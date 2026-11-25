@@ -8,6 +8,10 @@
 #include "aero_studio/assets/AssetDatabase.hpp"
 #include "aero_studio/core/EditorTransactionBus.hpp"
 #include "aero_studio/debug/ScriptDebuggerSession.hpp"
+#include "aero_studio/editors/SequencerEditorController.hpp"
+#include "aero_studio/editors/TilemapAndSpriteTool.hpp"
+#include "aero_studio/editors/VisualGraphEditorController.hpp"
+#include "aero_studio/editors/XamlDesignerController.hpp"
 #include "aero_studio/lang/LanguageWorkbenchBridge.hpp"
 #include "aero_studio/pie/PieSessionController.hpp"
 #include "aero_studio/plugins/EditorPluginRegistry.hpp"
@@ -23,6 +27,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace aero_studio {
@@ -164,7 +169,19 @@ public:
     [[nodiscard]] AssetDatabase& Assets() noexcept { return assetDb_; }
     [[nodiscard]] PieSessionController& Pie() noexcept { return *pie_; }
     [[nodiscard]] LanguageWorkbenchBridge& Language() noexcept { return langBridge_; }
-    [[nodiscard]] XamlSplitDesignerSession& XamlDesigner() noexcept { return xamlDesigner_; }
+    [[nodiscard]] XamlSplitDesignerSession& XamlDesigner() noexcept { return xamlController_.Session(); }
+    [[nodiscard]] XamlDesignerController& XamlController() noexcept { return xamlController_; }
+    [[nodiscard]] const XamlDesignerController& XamlController() const noexcept { return xamlController_; }
+    [[nodiscard]] VisualGraphEditorController& GraphEditor() noexcept { return graphEditor_; }
+    [[nodiscard]] const VisualGraphEditorController& GraphEditor() const noexcept { return graphEditor_; }
+    [[nodiscard]] aero_engine::LightRhiTarget& ShaderPreviewRhi() noexcept { return shaderPreviewRhi_; }
+    [[nodiscard]] const std::string& LastCompiledGraphCode() const noexcept { return lastCompiledGraphCode_; }
+    [[nodiscard]] bool LastCompiledGraphIsGlsl() const noexcept { return lastCompiledGraphIsGlsl_; }
+    [[nodiscard]] SequencerEditorController& SequencerEditor() noexcept { return sequencerEditor_; }
+    [[nodiscard]] const SequencerEditorController& SequencerEditor() const noexcept { return sequencerEditor_; }
+    [[nodiscard]] TilemapBrushController& TilemapTool() noexcept { return tilemapTool_; }
+    [[nodiscard]] const TilemapBrushController& TilemapTool() const noexcept { return tilemapTool_; }
+    [[nodiscard]] bool IsTilemapToolActive() const noexcept { return tilemapToolEnabled_; }
     [[nodiscard]] FrameProfilerAndRewind& Profiler() noexcept { return profiler_; }
     [[nodiscard]] TearOffWindowManager& TearOffManager() noexcept { return tearOff_; }
     [[nodiscard]] ProjectAotPackager& AotPackager() noexcept { return packager_; }
@@ -185,7 +202,7 @@ public:
     [[nodiscard]] aero_engine::GizmoAxis ActiveGizmoAxis() const noexcept { return activeGizmoAxis_; }
     [[nodiscard]] aero_engine::GizmoAxis HoveredGizmoAxis() const noexcept { return hoveredGizmoAxis_; }
     [[nodiscard]] const std::string& ActiveLanguageCode() const noexcept { return activeLanguageCode_; }
-    [[nodiscard]] const aero_engine::SequencerClip& ActiveSequencerClip() const noexcept { return activeSequencerClip_; }
+    [[nodiscard]] const aero_engine::SequencerClip& ActiveSequencerClip() const noexcept { return sequencerEditor_.Clip(); }
     [[nodiscard]] const AotCookReport& LastAotCookReport() const noexcept { return lastAotReport_; }
     [[nodiscard]] const ScriptReloadStats& LastReloadStats() const noexcept { return lastReloadStats_; }
     [[nodiscard]] StudioCursorShape CurrentCursorShape() const noexcept { return currentCursorShape_; }
@@ -230,6 +247,15 @@ private:
     void SyncAssetBrowserToUi();
     void SyncProfilerToUi();
     void SyncSequencerToUi();
+    void SyncSequencerPlayerMirror();
+    void SyncVisualGraphToUi();
+    void RenderShaderPreviewAndPublishTexture();
+    void UpdateVisualGraphLivePieHighlight();
+    void SyncXamlDesignerToUi(bool pushSourceBuffer);
+    void RefreshXamlVisualBounds();
+    [[nodiscard]] bool ScreenNormToWorld2D(float normX, float normY, float& outWorldX, float& outWorldY) const noexcept;
+    bool TryAutoKeyPropertyCommit(std::uint64_t entityId, std::string_view propPath, float floatVal);
+    bool InsertXamlPaletteControl(std::string_view controlKind);
     void SyncStatusBarToUi();
     void SyncDebuggerToUi();
     void SyncCodeBreakpointsToUi();
@@ -249,17 +275,20 @@ private:
     aero::AeroAppHost appHost_;
     aero_engine::LightRhiTarget viewportRhi_;
     aero_engine::LightRhiTarget gameViewportRhi_;
+    aero_engine::LightRhiTarget shaderPreviewRhi_;
     aero_engine::WorldRenderer worldRenderer_;
     aero_engine::ViewportCamera camera_;
     aero_engine::ViewportCamera gameCamera_;
     aero::VisualNodeId sceneViewportNodeId_{};
     aero::VisualNodeId gameViewportNodeId_{};
+    aero::VisualNodeId xamlCanvasHostNodeId_{};
 
     aero_engine::SceneDocument activeScene_;
     std::filesystem::path activeScenePath_;
     std::filesystem::path activeScriptPath_;
     std::filesystem::path activeXamlPath_;
     std::filesystem::path activeGraphPath_;
+    std::filesystem::path activeSequencerPath_;
     std::vector<std::filesystem::path> openScriptTabs_;
     std::unordered_map<std::string, std::string> scriptBuffersByPath_;
 
@@ -267,7 +296,10 @@ private:
     AssetDatabase assetDb_;
     std::unique_ptr<PieSessionController> pie_;
     LanguageWorkbenchBridge langBridge_;
-    XamlSplitDesignerSession xamlDesigner_;
+    XamlDesignerController xamlController_;
+    VisualGraphEditorController graphEditor_;
+    SequencerEditorController sequencerEditor_;
+    TilemapBrushController tilemapTool_;
     FrameProfilerAndRewind profiler_;
     TearOffWindowManager tearOff_;
     ProjectAotPackager packager_;
@@ -311,8 +343,21 @@ private:
     float lastPointerNormY_ = 0.0f;
 
     std::string activeLanguageCode_ = "en";
-    aero_engine::SequencerClip activeSequencerClip_{};
     std::size_t currentRewindSnapshotIndex_ = 0u;
+
+    // Phase 8.1 / 8.2 / 7.3 / 8.4 Interactive Authoring UI state
+    std::string selectedGraphNodeId_;
+    std::string lastCompiledGraphCode_;
+    bool lastCompiledGraphIsGlsl_ = false;
+    std::unordered_set<std::string> lastGraphRuntimeNodes_;
+    bool tilemapToolEnabled_ = false;
+    bool tilemapRectDragActive_ = false;
+    int tilemapRectStartX_ = 0;
+    int tilemapRectStartY_ = 0;
+    int tilemapRectEndX_ = 0;
+    int tilemapRectEndY_ = 0;
+    std::string lastSyncedXamlSource_;
+    bool xamlBoundsDirty_ = false;
     std::size_t diffBaselineSnapshotIndex_ = 0u;
     SnapshotDiffReport lastSnapshotDiff_{};
     AotCookReport lastAotReport_{};

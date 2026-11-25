@@ -241,7 +241,10 @@ StudioWorkbenchSession::StudioWorkbenchSession(const WorkbenchConfig& config)
     : config_(config),
       appHost_(BuildHostConfig(config)),
       pie_(std::make_unique<PieSessionController>(activeScene_, transactionBus_, assetDb_)),
-      xamlDesigner_(transactionBus_),
+      xamlController_(transactionBus_),
+      graphEditor_(transactionBus_),
+      sequencerEditor_(transactionBus_),
+      tilemapTool_(activeScene_, transactionBus_),
       profiler_(600u),
       tearOff_(config.stdlibDllPath, config.studioRootDir / ".aerocache", config.headless, config.enableHighDpi, config.dpiScale),
       packager_(assetDb_),
@@ -249,6 +252,8 @@ StudioWorkbenchSession::StudioWorkbenchSession(const WorkbenchConfig& config)
     realscript::game::GameApi stubApi;
     aero_engine::RegisterEngineScriptBindings(stubApi);
     langBridge_.InjectEngineAmbientStubs(stubApi);
+    sequencerEditor_.NewClip("MainTimeline", 2.0, true);
+    SyncSequencerPlayerMirror();
 }
 
 StudioWorkbenchSession::~StudioWorkbenchSession() {
@@ -262,8 +267,11 @@ StudioWorkbenchSession::~StudioWorkbenchSession() {
     assetDb_.StopBackgroundWatcher();
     sceneViewportNodeId_ = aero::VisualNodeId{};
     gameViewportNodeId_ = aero::VisualNodeId{};
+    xamlCanvasHostNodeId_ = aero::VisualNodeId{};
     appHost_.UnregisterExternalViewportTexture("viewport://scene_main");
     appHost_.UnregisterExternalViewportTexture("viewport://game_main");
+    appHost_.UnregisterExternalViewportTexture("viewport://shader_preview");
+    shaderPreviewRhi_.Shutdown();
     gameViewportRhi_.Shutdown();
     viewportRhi_.Shutdown();
     cursorManager_.Detach();
@@ -273,6 +281,7 @@ StudioWorkbenchSession::~StudioWorkbenchSession() {
 bool StudioWorkbenchSession::InitializeUI(std::string* outError) {
     sceneViewportNodeId_ = aero::VisualNodeId{};
     gameViewportNodeId_ = aero::VisualNodeId{};
+    xamlCanvasHostNodeId_ = aero::VisualNodeId{};
     if (!appHost_.InitializeRuntime()) {
         if (outError) *outError = "AeroAppHost runtime init failed: " + appHost_.LastError();
         return false;
@@ -302,6 +311,7 @@ bool StudioWorkbenchSession::InitializeUI(std::string* outError) {
         (config_.rhiBackend == RhiBackendPreference::Auto && !config_.headless && !config_.preferSoftwareRasterizer);
     viewportRhi_.Initialize(config_.sceneViewportWidth, config_.sceneViewportHeight, wantGlFbo);
     gameViewportRhi_.Initialize(config_.sceneViewportWidth, config_.sceneViewportHeight, wantGlFbo);
+    shaderPreviewRhi_.Initialize(128u, 128u, wantGlFbo);
 
     const std::filesystem::path xamlPath = config_.studioRootDir / "ui" / "StudioShell.xaml";
     const std::filesystem::path rsPath = config_.studioRootDir / "ui" / "StudioShell.rs";
@@ -327,12 +337,10 @@ bool StudioWorkbenchSession::InitializeUI(std::string* outError) {
     const aero::ObjectRef rootObj = appHost_.RootScriptObject();
     sceneViewportNodeId_ = ResolveScriptElementVisualNode(appHost_, rootObj, "SceneViewport");
     gameViewportNodeId_ = ResolveScriptElementVisualNode(appHost_, rootObj, "GameViewport");
+    xamlCanvasHostNodeId_ = ResolveScriptElementVisualNode(appHost_, rootObj, "XamlLiveCanvasHost");
 
-    activeSequencerClip_ = aero_engine::SequencerClip{};
-    activeSequencerClip_.SetName("MainTimeline");
-    activeSequencerClip_.SetDuration(2.0);
-    activeSequencerClip_.SetLooping(true);
-    sequencer_.SetClip(&activeSequencerClip_);
+    sequencerEditor_.NewClip("MainTimeline", 2.0, true);
+    SyncSequencerPlayerMirror();
 
     if (!config_.initialLanguage.empty() && config_.initialLanguage != "en") {
         (void)SetLanguage(config_.initialLanguage);
@@ -351,6 +359,8 @@ bool StudioWorkbenchSession::InitializeUI(std::string* outError) {
     SyncProjectSettingsToUi();
     SyncPluginsToUi();
     SyncDebuggerToUi();
+    SyncVisualGraphToUi();
+    SyncSequencerToUi();
     SyncSceneViewportOverlaysToUi();
     SyncOrientationCubeToUi();
     RenderSceneViewportAndPublishTexture();
@@ -362,10 +372,21 @@ bool StudioWorkbenchSession::InitializeUI(std::string* outError) {
 std::vector<realscript::compiler::SourceFile> StudioWorkbenchSession::GatherProjectScriptsAndGraphs() {
     std::vector<realscript::compiler::SourceFile> sources;
 
-    // 1. Deterministically compile any .agraph State Machine assets into in-memory .g.rs units
+    // 1. Deterministically compile any FSM / BT .agraph assets into in-memory .g.rs units
     for (const auto& graphRec : assetDb_.AssetsOfKind(AssetKind::StateGraph)) {
+        const std::string text = ReadFileUtf8(graphRec.absolutePath);
+        if (text.find("domain=\"shader\"") != std::string::npos) {
+            continue;
+        }
+        BehaviorTreeDocument btDoc;
+        if (text.find("domain=\"bt\"") != std::string::npos && btDoc.ParseFromText(text, nullptr)) {
+            sources.push_back(realscript::compiler::SourceFile{
+                graphRec.relativePath + ".g.rs",
+                btDoc.EmitRealScriptCode()});
+            continue;
+        }
         StateGraphDocument graphDoc;
-        if (graphDoc.ParseFromText(ReadFileUtf8(graphRec.absolutePath), nullptr)) {
+        if (graphDoc.ParseFromText(text, nullptr)) {
             sources.push_back(realscript::compiler::SourceFile{
                 graphRec.relativePath + ".g.rs",
                 graphDoc.EmitRealScriptCode()});
@@ -412,6 +433,17 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
     activeScriptPath_.clear();
     activeXamlPath_.clear();
     activeGraphPath_.clear();
+    activeSequencerPath_.clear();
+    selectedGraphNodeId_.clear();
+    lastCompiledGraphCode_.clear();
+    lastCompiledGraphIsGlsl_ = false;
+    lastGraphRuntimeNodes_.clear();
+    graphEditor_.ClearLivePieHighlight();
+    tilemapToolEnabled_ = false;
+    tilemapRectDragActive_ = false;
+    tilemapTool_.CancelStroke();
+    lastSyncedXamlSource_.clear();
+    xamlBoundsDirty_ = false;
     selectedEntityIds_.clear();
     selectedEntityId_ = 0u;
     drainedPlayLogCount_ = 0u;
@@ -551,37 +583,30 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
     if (!xamls.empty()) {
         activeXamlPath_ = xamls.front().absolutePath;
         const std::string xamlText = ReadFileUtf8(activeXamlPath_);
-        (void)xamlDesigner_.LoadSource(xamlText, nullptr);
-        if (rootObj.valid()) {
-            (void)appHost_.InvokeScriptMethod(
-                rootObj, "HostSetXamlBuffer",
-                {aero::UnifiedValue{aero::StringValue{std::string_view{xamlText}}}});
-        }
+        (void)xamlController_.LoadSource(xamlText, nullptr);
+        SyncXamlDesignerToUi(true);
     }
 
-    // Populate NodeGraphCanvas with first .agraph state machine if present
+    // Populate Visual Graph Editor with first .agraph asset (FSM / BT / Shader) if present
     const auto graphs = assetDb_.AssetsOfKind(AssetKind::StateGraph);
-    if (!graphs.empty() && rootObj.valid()) {
+    if (!graphs.empty()) {
         activeGraphPath_ = graphs.front().absolutePath;
-        StateGraphDocument gd;
-        if (gd.ParseFromText(ReadFileUtf8(activeGraphPath_), nullptr)) {
-            (void)appHost_.InvokeScriptMethod(rootObj, "HostClearStateGraph");
-            for (const auto& st : gd.states) {
-                (void)appHost_.InvokeScriptMethod(
-                    rootObj, "HostAddStateGraphNode",
-                    {aero::UnifiedValue{aero::StringValue{std::string_view{st.id}}},
-                     aero::UnifiedValue{aero::StringValue{std::string_view{st.title}}},
-                     aero::UnifiedValue{aero::FloatValue{st.x}},
-                     aero::UnifiedValue{aero::FloatValue{st.y}}});
-            }
-            for (const auto& tr : gd.transitions) {
-                (void)appHost_.InvokeScriptMethod(
-                    rootObj, "HostAddStateGraphLink",
-                    {aero::UnifiedValue{aero::StringValue{std::string_view{tr.fromStateId}}},
-                     aero::UnifiedValue{aero::StringValue{std::string_view{tr.toStateId}}}});
-            }
-        }
+        (void)graphEditor_.LoadFromFile(activeGraphPath_, nullptr);
+        graphEditor_.ClearLivePieHighlight();
+        SyncVisualGraphToUi();
+    } else {
+        graphEditor_.NewGraph(VisualGraphDomain::StateMachine, "MainGraph");
+        SyncVisualGraphToUi();
     }
+
+    // Populate Sequencer Editor with first .aseq clip if present, else fresh MainTimeline
+    const auto seqs = assetDb_.AssetsOfKind(AssetKind::Sequencer);
+    if (!seqs.empty() && sequencerEditor_.LoadFromFile(seqs.front().absolutePath, nullptr)) {
+        activeSequencerPath_ = seqs.front().absolutePath;
+    } else {
+        sequencerEditor_.NewClip("MainTimeline", 2.0, true);
+    }
+    SyncSequencerPlayerMirror();
 
     // Restore project-specific dock layout if present
     {
@@ -738,12 +763,8 @@ void StudioWorkbenchSession::PollBackgroundAssetChanges() {
 
     if (activeXamlChanged) {
         const std::string diskXaml = ReadFileUtf8(activeXamlPath_);
-        (void)xamlDesigner_.LoadSource(diskXaml, nullptr);
-        if (const aero::ObjectRef rootObj = appHost_.RootScriptObject(); rootObj.valid()) {
-            (void)appHost_.InvokeScriptMethod(
-                rootObj, "HostSetXamlBuffer",
-                {aero::UnifiedValue{aero::StringValue{std::string_view{diskXaml}}}});
-        }
+        (void)xamlController_.LoadSource(diskXaml, nullptr);
+        SyncXamlDesignerToUi(true);
         SyncGameViewportHudToUi();
         AppendConsoleLog(ConsoleSeverity::Info, "Watcher", "Reloaded XAML from disk: " + activeXamlPath_.filename().string());
     }
@@ -979,6 +1000,15 @@ bool StudioWorkbenchSession::TranslateSelectedEntities(float dx, float dy, float
         std::move(batch)));
     if (ok) {
         transactionBus_.BreakCoalesceChain();
+        if (sequencerEditor_.IsAutoKeyEnabled()) {
+            for (const auto id : selectedEntityIds_) {
+                if (const auto* ent = activeScene_.FindEntity(id)) {
+                    if (std::fabs(dx) > 1e-6f) (void)TryAutoKeyPropertyCommit(id, "Transform/Position.X", ent->localTransform.position.x);
+                    if (std::fabs(dy) > 1e-6f) (void)TryAutoKeyPropertyCommit(id, "Transform/Position.Y", ent->localTransform.position.y);
+                    if (std::fabs(dz) > 1e-6f) (void)TryAutoKeyPropertyCommit(id, "Transform/Position.Z", ent->localTransform.position.z);
+                }
+            }
+        }
         SyncInspectorToUi();
         SyncStatusBarToUi();
     }
@@ -1173,14 +1203,10 @@ bool StudioWorkbenchSession::SaveActiveXaml(const std::string& newXaml, std::str
     }
 
     std::string parseErr;
-    const bool parsedOk = xamlDesigner_.LoadSource(newXaml, &parseErr);
+    const bool parsedOk = xamlController_.LoadSource(newXaml, &parseErr);
     if (!parsedOk && outError) *outError = parseErr;
 
-    if (const aero::ObjectRef rootObj = appHost_.RootScriptObject(); rootObj.valid()) {
-        (void)appHost_.InvokeScriptMethod(
-            rootObj, "HostSetXamlBuffer",
-            {aero::UnifiedValue{aero::StringValue{std::string_view{newXaml}}}});
-    }
+    SyncXamlDesignerToUi(true);
 
     RefreshGitStatus();
     SyncAssetBrowserToUi();
@@ -1463,6 +1489,24 @@ void StudioWorkbenchSession::FocusCameraOnSelected() {
     }
 }
 
+bool StudioWorkbenchSession::ScreenNormToWorld2D(
+    float normX,
+    float normY,
+    float& outWorldX,
+    float& outWorldY) const noexcept {
+    if (camera_.projection != aero_engine::CameraProjectionKind::Orthographic2D) {
+        return false;
+    }
+    const float vpW = static_cast<float>(std::max<std::uint32_t>(1u, viewportRhi_.Width()));
+    const float vpH = static_cast<float>(std::max<std::uint32_t>(1u, viewportRhi_.Height()));
+    const float aspect = vpW / vpH;
+    const float ndcX = normX * 2.0f - 1.0f;
+    const float ndcY = 1.0f - normY * 2.0f;
+    outWorldX = camera_.position.x + ndcX * (camera_.orthoHalfHeight * aspect);
+    outWorldY = camera_.position.y + ndcY * camera_.orthoHalfHeight;
+    return true;
+}
+
 void StudioWorkbenchSession::HandleViewportPointerDown(float normX, float normY, int button, int modifiers) {
     lastPointerNormX_ = normX;
     lastPointerNormY_ = normY;
@@ -1483,6 +1527,53 @@ void StudioWorkbenchSession::HandleViewportPointerDown(float normX, float normY,
     }
 
     if (button == 0) {
+        // 0. Phase 7.3 Interactive 2D Tilemap Brush / Eraser / RectFill / FloodFill / Eyedropper
+        if (tilemapToolEnabled_ &&
+            !pie_->IsInPlaySession() &&
+            camera_.projection == aero_engine::CameraProjectionKind::Orthographic2D &&
+            selectedEntityId_ != 0u) {
+            if (const auto* tmEnt = activeScene_.FindEntity(selectedEntityId_); tmEnt && tmEnt->tilemap2D.has_value()) {
+                float wx = 0.0f, wy = 0.0f;
+                int tx = -1, ty = -1;
+                if (ScreenNormToWorld2D(normX, normY, wx, wy) &&
+                    tilemapTool_.WorldToTileCell(selectedEntityId_, wx, wy, tx, ty)) {
+                    tilemapTool_.SetTargetEntity(selectedEntityId_);
+                    const TilemapToolMode mode = tilemapTool_.Mode();
+                    if (mode == TilemapToolMode::Brush || mode == TilemapToolMode::Eraser) {
+                        tilemapRectDragActive_ = false;
+                        if (tilemapTool_.BeginStroke(selectedEntityId_)) {
+                            (void)tilemapTool_.PaintAt(tx, ty);
+                            RenderSceneViewportAndPublishTexture();
+                        }
+                        return;
+                    }
+                    if (mode == TilemapToolMode::FloodFill) {
+                        tilemapRectDragActive_ = false;
+                        if (tilemapTool_.FloodFill(selectedEntityId_, tx, ty, tilemapTool_.ActiveTileId())) {
+                            transactionBus_.BreakCoalesceChain();
+                            SyncInspectorToUi();
+                            SyncStatusBarToUi();
+                            RenderSceneViewportAndPublishTexture();
+                        }
+                        return;
+                    }
+                    if (mode == TilemapToolMode::RectFill) {
+                        tilemapRectDragActive_ = true;
+                        tilemapRectStartX_ = tx;
+                        tilemapRectStartY_ = ty;
+                        tilemapRectEndX_ = tx;
+                        tilemapRectEndY_ = ty;
+                        return;
+                    }
+                    if (mode == TilemapToolMode::Eyedropper) {
+                        (void)tilemapTool_.PickTileAndSelect(selectedEntityId_, tx, ty);
+                        SyncSceneViewportOverlaysToUi();
+                        return;
+                    }
+                }
+            }
+        }
+
         // 1. Top-right 3D Orientation Cube hit-test & camera snap
         if (drawOrientationCube_ && camera_.projection == aero_engine::CameraProjectionKind::Perspective3D) {
             const aero_engine::OrientationCubeFace cubeFace = worldRenderer_.HitTestOrientationCube(
@@ -1616,6 +1707,32 @@ void StudioWorkbenchSession::HandleViewportPointerMove(float normX, float normY,
     (void)modifiers;
     const float vpW = static_cast<float>(std::max<std::uint32_t>(1u, viewportRhi_.Width()));
     const float vpH = static_cast<float>(std::max<std::uint32_t>(1u, viewportRhi_.Height()));
+
+    if (tilemapTool_.IsStrokeActive()) {
+        float wx = 0.0f, wy = 0.0f;
+        int tx = -1, ty = -1;
+        if (ScreenNormToWorld2D(normX, normY, wx, wy) &&
+            tilemapTool_.WorldToTileCell(selectedEntityId_, wx, wy, tx, ty)) {
+            if (tilemapTool_.PaintAt(tx, ty)) {
+                RenderSceneViewportAndPublishTexture();
+            }
+        }
+        lastPointerNormX_ = normX;
+        lastPointerNormY_ = normY;
+        return;
+    }
+    if (tilemapRectDragActive_) {
+        float wx = 0.0f, wy = 0.0f;
+        int tx = -1, ty = -1;
+        if (ScreenNormToWorld2D(normX, normY, wx, wy) &&
+            tilemapTool_.WorldToTileCell(selectedEntityId_, wx, wy, tx, ty)) {
+            tilemapRectEndX_ = tx;
+            tilemapRectEndY_ = ty;
+        }
+        lastPointerNormX_ = normX;
+        lastPointerNormY_ = normY;
+        return;
+    }
 
     if (activeGizmoAxis_ != aero_engine::GizmoAxis::None && selectedEntityId_ != 0) {
         const float totalDxPx = (normX - gizmoDragStartNormX_) * vpW;
@@ -1928,6 +2045,33 @@ void StudioWorkbenchSession::HandleViewportPointerUp(float normX, float normY, i
     (void)button;
     lastPointerNormX_ = normX;
     lastPointerNormY_ = normY;
+
+    if (tilemapTool_.IsStrokeActive()) {
+        if (tilemapTool_.EndStroke()) {
+            transactionBus_.BreakCoalesceChain();
+            SyncInspectorToUi();
+            SyncStatusBarToUi();
+            RenderSceneViewportAndPublishTexture();
+        }
+        return;
+    }
+    if (tilemapRectDragActive_) {
+        tilemapRectDragActive_ = false;
+        if (tilemapTool_.RectFill(
+                selectedEntityId_,
+                tilemapRectStartX_,
+                tilemapRectStartY_,
+                tilemapRectEndX_,
+                tilemapRectEndY_,
+                tilemapTool_.ActiveTileId())) {
+            transactionBus_.BreakCoalesceChain();
+            SyncInspectorToUi();
+            SyncStatusBarToUi();
+            RenderSceneViewportAndPublishTexture();
+        }
+        return;
+    }
+
     if (activeGizmoAxis_ != aero_engine::GizmoAxis::None) {
         if (gizmoMode_ == aero_engine::TransformGizmoMode::Translate &&
             selectedEntityIds_.size() > 1u && !pie_->IsInPlaySession() &&
@@ -1951,6 +2095,29 @@ void StudioWorkbenchSession::HandleViewportPointerUp(float normX, float normY, i
         }
         activeGizmoAxis_ = aero_engine::GizmoAxis::None;
         transactionBus_.BreakCoalesceChain();
+        if (sequencerEditor_.IsAutoKeyEnabled() && selectedEntityId_ != 0u) {
+            if (const auto* ent = activeScene_.FindEntity(selectedEntityId_)) {
+                const auto& t = ent->localTransform;
+                if (std::fabs(t.position.x - gizmoStartTransform_.position.x) > 1e-4f)
+                    (void)TryAutoKeyPropertyCommit(selectedEntityId_, "Transform/Position.X", t.position.x);
+                if (std::fabs(t.position.y - gizmoStartTransform_.position.y) > 1e-4f)
+                    (void)TryAutoKeyPropertyCommit(selectedEntityId_, "Transform/Position.Y", t.position.y);
+                if (std::fabs(t.position.z - gizmoStartTransform_.position.z) > 1e-4f)
+                    (void)TryAutoKeyPropertyCommit(selectedEntityId_, "Transform/Position.Z", t.position.z);
+                if (std::fabs(t.rotationEulerDeg.x - gizmoStartTransform_.rotationEulerDeg.x) > 1e-4f)
+                    (void)TryAutoKeyPropertyCommit(selectedEntityId_, "Transform/Rotation.X", t.rotationEulerDeg.x);
+                if (std::fabs(t.rotationEulerDeg.y - gizmoStartTransform_.rotationEulerDeg.y) > 1e-4f)
+                    (void)TryAutoKeyPropertyCommit(selectedEntityId_, "Transform/Rotation.Y", t.rotationEulerDeg.y);
+                if (std::fabs(t.rotationEulerDeg.z - gizmoStartTransform_.rotationEulerDeg.z) > 1e-4f)
+                    (void)TryAutoKeyPropertyCommit(selectedEntityId_, "Transform/Rotation.Z", t.rotationEulerDeg.z);
+                if (std::fabs(t.scale.x - gizmoStartTransform_.scale.x) > 1e-4f)
+                    (void)TryAutoKeyPropertyCommit(selectedEntityId_, "Transform/Scale.X", t.scale.x);
+                if (std::fabs(t.scale.y - gizmoStartTransform_.scale.y) > 1e-4f)
+                    (void)TryAutoKeyPropertyCommit(selectedEntityId_, "Transform/Scale.Y", t.scale.y);
+                if (std::fabs(t.scale.z - gizmoStartTransform_.scale.z) > 1e-4f)
+                    (void)TryAutoKeyPropertyCommit(selectedEntityId_, "Transform/Scale.Z", t.scale.z);
+            }
+        }
         SyncInspectorToUi();
         SyncStatusBarToUi();
     }
@@ -2162,6 +2329,9 @@ bool StudioWorkbenchSession::ApplyBuiltInComponentPropertyEdit(
         "comp_prop_" + std::string(propPath)));
     if (ok && commitNow) {
         transactionBus_.BreakCoalesceChain();
+        if (sequencerEditor_.IsAutoKeyEnabled()) {
+            (void)TryAutoKeyPropertyCommit(entityId, propPath, floatVal);
+        }
         SyncInspectorToUi();
         SyncStatusBarToUi();
     }
@@ -2233,6 +2403,7 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
     if (cmd == "step") {
         pie_->StepSinglePlayFrame(1.0 / 60.0);
         DrainRuntimeDiagnosticsToConsole();
+        UpdateVisualGraphLivePieHighlight();
         SyncInspectorToUi();
         SyncDebuggerToUi();
         SyncStatusBarToUi();
@@ -2246,6 +2417,11 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         lastDebugLocals_.clear();
         pie_->StopPlay(false);
         drainedPlayLogCount_ = 0u;
+        if (!lastGraphRuntimeNodes_.empty() || !graphEditor_.ActiveRuntimeNodeIds().empty()) {
+            graphEditor_.ClearLivePieHighlight();
+            lastGraphRuntimeNodes_.clear();
+            SyncVisualGraphToUi();
+        }
         AppendConsoleLog(ConsoleSeverity::Info, "PIE", "Stopped Play Mode (discarded runtime edits)");
         SyncDebuggerToUi();
         SyncGameViewportHudToUi();
@@ -2261,6 +2437,11 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         lastDebugLocals_.clear();
         pie_->StopPlay(true);
         drainedPlayLogCount_ = 0u;
+        if (!lastGraphRuntimeNodes_.empty() || !graphEditor_.ActiveRuntimeNodeIds().empty()) {
+            graphEditor_.ClearLivePieHighlight();
+            lastGraphRuntimeNodes_.clear();
+            SyncVisualGraphToUi();
+        }
         AppendConsoleLog(ConsoleSeverity::Info, "PIE", "Stopped Play Mode & kept tweaks as 1 Undo transaction");
         SyncDebuggerToUi();
         SyncGameViewportHudToUi();
@@ -2272,6 +2453,12 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         const bool ok = transactionBus_.Undo();
         SyncOutlinerToUi();
         SyncInspectorToUi();
+        SyncSequencerPlayerMirror();
+        SyncSequencerToUi();
+        SyncVisualGraphToUi();
+        if (xamlController_.SourceText() != lastSyncedXamlSource_) {
+            SyncXamlDesignerToUi(true);
+        }
         SyncSceneViewportOverlaysToUi();
         SyncStatusBarToUi();
         return ok;
@@ -2280,6 +2467,12 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         const bool ok = transactionBus_.Redo();
         SyncOutlinerToUi();
         SyncInspectorToUi();
+        SyncSequencerPlayerMirror();
+        SyncSequencerToUi();
+        SyncVisualGraphToUi();
+        if (xamlController_.SourceText() != lastSyncedXamlSource_) {
+            SyncXamlDesignerToUi(true);
+        }
         SyncSceneViewportOverlaysToUi();
         SyncStatusBarToUi();
         return ok;
@@ -2288,6 +2481,7 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         camera_.projection = (camera_.projection == aero_engine::CameraProjectionKind::Perspective3D)
             ? aero_engine::CameraProjectionKind::Orthographic2D
             : aero_engine::CameraProjectionKind::Perspective3D;
+        SyncSceneViewportOverlaysToUi();
         SyncOrientationCubeToUi();
         SyncStatusBarToUi();
         return true;
@@ -2401,6 +2595,14 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
     if (cmd == "focus_pane_profiler" && rootObj.valid()) {
         layoutDirty_ = true;
         return appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"profiler"}}}});
+    }
+    if (cmd == "focus_pane_agraph" && rootObj.valid()) {
+        layoutDirty_ = true;
+        return appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"agraph"}}}});
+    }
+    if (cmd == "focus_pane_sequencer" && rootObj.valid()) {
+        layoutDirty_ = true;
+        return appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"sequencer"}}}});
     }
     if (cmd == "console_clear") {
         consoleEntries_.clear();
@@ -3035,6 +3237,10 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
                 "ui_inspector_" + propPath);
             if (cmd == "commit_prop") {
                 transactionBus_.BreakCoalesceChain();
+                if (ok && sequencerEditor_.IsAutoKeyEnabled() &&
+                    propPath != "Entity/Active" && propPath != "Entity/Name" && propPath != "Entity/UniqueName") {
+                    (void)TryAutoKeyPropertyCommit(selectedEntityId_, propPath, fv);
+                }
                 if (propPath == "Entity/Name" || propPath == "Entity/UniqueName" || propPath == "Entity/Active") {
                     SyncOutlinerToUi();
                 }
@@ -3295,34 +3501,25 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         if (rec->kind == AssetKind::Xaml) {
             activeXamlPath_ = rec->absolutePath;
             const std::string xamlText = ReadFileUtf8(activeXamlPath_);
-            (void)xamlDesigner_.LoadSource(xamlText, nullptr);
-            (void)appHost_.InvokeScriptMethod(
-                rootObj, "HostSetXamlBuffer",
-                {aero::UnifiedValue{aero::StringValue{std::string_view{xamlText}}}});
+            (void)xamlController_.LoadSource(xamlText, nullptr);
+            SyncXamlDesignerToUi(true);
             (void)appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"xaml"}}}});
             return true;
         }
         if (rec->kind == AssetKind::StateGraph) {
             activeGraphPath_ = rec->absolutePath;
-            StateGraphDocument gd;
-            if (gd.ParseFromText(ReadFileUtf8(activeGraphPath_), nullptr)) {
-                (void)appHost_.InvokeScriptMethod(rootObj, "HostClearStateGraph");
-                for (const auto& st : gd.states) {
-                    (void)appHost_.InvokeScriptMethod(
-                        rootObj, "HostAddStateGraphNode",
-                        {aero::UnifiedValue{aero::StringValue{std::string_view{st.id}}},
-                         aero::UnifiedValue{aero::StringValue{std::string_view{st.title}}},
-                         aero::UnifiedValue{aero::FloatValue{st.x}},
-                         aero::UnifiedValue{aero::FloatValue{st.y}}});
-                }
-                for (const auto& tr : gd.transitions) {
-                    (void)appHost_.InvokeScriptMethod(
-                        rootObj, "HostAddStateGraphLink",
-                        {aero::UnifiedValue{aero::StringValue{std::string_view{tr.fromStateId}}},
-                         aero::UnifiedValue{aero::StringValue{std::string_view{tr.toStateId}}}});
-                }
+            std::string graphErr;
+            if (graphEditor_.LoadFromFile(activeGraphPath_, &graphErr)) {
+                graphEditor_.ClearLivePieHighlight();
+                lastGraphRuntimeNodes_.clear();
+                selectedGraphNodeId_.clear();
+                SyncVisualGraphToUi();
                 (void)appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"agraph"}}}});
+                AppendConsoleLog(ConsoleSeverity::Info, "Graph", "Opened visual graph: " + rec->relativePath);
                 return true;
+            }
+            if (!graphErr.empty()) {
+                AppendConsoleLog(ConsoleSeverity::Error, "Graph", graphErr);
             }
             return false;
         }
@@ -3343,14 +3540,17 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
             return false;
         }
         if (rec->kind == AssetKind::Sequencer) {
-            aero_engine::SequencerClip clip;
-            if (clip.ParseFromText(ReadFileUtf8(rec->absolutePath), nullptr)) {
-                activeSequencerClip_ = std::move(clip);
-                sequencer_.SetClip(&activeSequencerClip_);
+            std::string seqErr;
+            if (sequencerEditor_.LoadFromFile(rec->absolutePath, &seqErr)) {
+                activeSequencerPath_ = rec->absolutePath;
+                SyncSequencerPlayerMirror();
                 SyncSequencerToUi();
                 (void)appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"sequencer"}}}});
                 AppendConsoleLog(ConsoleSeverity::Info, "Sequencer", "Loaded clip: " + rec->relativePath);
                 return true;
+            }
+            if (!seqErr.empty()) {
+                AppendConsoleLog(ConsoleSeverity::Error, "Sequencer", seqErr);
             }
             return false;
         }
@@ -3816,19 +4016,37 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         return lastPluginResult_.succeeded;
     }
 
-    // Sequencer
-    if (cmd == "seq_play") { sequencer_.Play(); SyncSequencerToUi(); return true; }
-    if (cmd == "seq_pause") { sequencer_.Pause(); SyncSequencerToUi(); return true; }
+    // Phase 8.2 Interactive Sequencer (Dope Sheet + Bezier Curve + Auto-Key + Events + .aseq Persistence)
+    if (cmd == "seq_play") {
+        sequencerEditor_.Play();
+        SyncSequencerPlayerMirror();
+        SyncSequencerToUi();
+        return true;
+    }
+    if (cmd == "seq_pause") {
+        sequencerEditor_.Pause();
+        SyncSequencerPlayerMirror();
+        SyncSequencerToUi();
+        return true;
+    }
     if (cmd == "seq_stop") {
-        sequencer_.Stop();
-        sequencer_.Seek(0.0, pie_->IsInPlaySession() ? nullptr : &activeScene_, pie_->ActivePlayWorld());
+        sequencerEditor_.Stop();
+        sequencerEditor_.Seek(0.0, pie_->IsInPlaySession() ? nullptr : &activeScene_, pie_->ActivePlayWorld());
+        SyncSequencerPlayerMirror();
         SyncInspectorToUi();
         SyncSequencerToUi();
         return true;
     }
     if (cmd == "seq_seek" && rootObj.valid()) {
-        const float targetTime = std::clamp(readHostFloat("PendingSequencerTime", 0.0f), 0.0f, static_cast<float>(activeSequencerClip_.Duration()));
-        sequencer_.Seek(static_cast<double>(targetTime), pie_->IsInPlaySession() ? nullptr : &activeScene_, pie_->ActivePlayWorld());
+        const float targetTime = std::clamp(
+            readHostFloat("PendingSequencerTime", 0.0f),
+            0.0f,
+            static_cast<float>(sequencerEditor_.Clip().Duration()));
+        sequencerEditor_.Seek(
+            static_cast<double>(targetTime),
+            pie_->IsInPlaySession() ? nullptr : &activeScene_,
+            pie_->ActivePlayWorld());
+        SyncSequencerPlayerMirror();
         SyncInspectorToUi();
         SyncSequencerToUi();
         return true;
@@ -3836,37 +4054,367 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
     if (cmd == "seq_add_key_pos_x" && selectedEntityId_ != 0) {
         aero_engine::FloatVec3 pos{};
         if (!FindSelectedEntityWorldPosition(pos)) return false;
-        aero_engine::FloatCurveTrack* trackPtr = nullptr;
-        for (auto& tr : activeSequencerClip_.floatTracks) {
-            if (tr.targetEntityId == selectedEntityId_ && tr.componentPropPath == "Transform/Position.X") {
-                trackPtr = &tr;
-                break;
-            }
+        const bool ok = sequencerEditor_.AddOrUpdateFloatKey(
+            selectedEntityId_,
+            "Transform/Position.X",
+            sequencerEditor_.CurrentTime(),
+            pos.x,
+            aero_engine::KeyframeInterpMode::Linear);
+        if (ok) {
+            transactionBus_.BreakCoalesceChain();
+            SyncSequencerPlayerMirror();
+            SyncSequencerToUi();
+            SyncStatusBarToUi();
         }
-        if (!trackPtr) {
-            activeSequencerClip_.floatTracks.push_back(aero_engine::FloatCurveTrack{
-                selectedEntityId_, "Transform/Position.X", {}});
-            trackPtr = &activeSequencerClip_.floatTracks.back();
-        }
-        const double t = sequencer_.CurrentTime();
-        bool updated = false;
-        for (auto& k : trackPtr->keys) {
-            if (std::fabs(k.time - t) < 1e-3) {
-                k.value = pos.x;
-                updated = true;
-                break;
-            }
-        }
-        if (!updated) {
-            trackPtr->keys.push_back(aero_engine::FloatKeyframe{
-                t, pos.x, 0.0f, 0.0f, aero_engine::KeyframeInterpMode::Linear});
-            std::sort(trackPtr->keys.begin(), trackPtr->keys.end(), [](const auto& a, const auto& b) {
-                return a.time < b.time;
-            });
-        }
-        sequencer_.SetClip(&activeSequencerClip_);
+        return ok;
+    }
+    if (cmd == "seq_toggle_autokey") {
+        sequencerEditor_.SetAutoKeyEnabled(!sequencerEditor_.IsAutoKeyEnabled());
         SyncSequencerToUi();
+        AppendConsoleLog(
+            ConsoleSeverity::Info,
+            "Sequencer",
+            sequencerEditor_.IsAutoKeyEnabled() ? "Auto-Key Recording ENABLED" : "Auto-Key Recording DISABLED");
         return true;
+    }
+    if (cmd == "seq_add_event") {
+        std::string payload;
+        if (rootObj.valid()) {
+            (void)ReadHostStringMember(appHost_, rootObj, "PendingTextPayload", payload);
+        }
+        std::string scriptType = "Script";
+        std::string methodName = "OnSequenceEvent";
+        if (selectedEntityId_ != 0u) {
+            if (const auto* ent = activeScene_.FindEntity(selectedEntityId_); ent && !ent->scripts.empty()) {
+                scriptType = ent->scripts.front().canonicalTypeName;
+            }
+        }
+        if (!payload.empty()) {
+            const std::size_t sep = payload.find("::");
+            if (sep != std::string::npos) {
+                scriptType = payload.substr(0u, sep);
+                methodName = payload.substr(sep + 2u);
+            } else {
+                methodName = payload;
+            }
+        }
+        const bool ok = sequencerEditor_.AddScriptEventKey(
+            sequencerEditor_.CurrentTime(),
+            selectedEntityId_,
+            scriptType,
+            methodName,
+            {});
+        if (ok) {
+            transactionBus_.BreakCoalesceChain();
+            SyncSequencerPlayerMirror();
+            SyncSequencerToUi();
+            SyncStatusBarToUi();
+            AppendConsoleLog(ConsoleSeverity::Info, "Sequencer", "Added event key: " + scriptType + "::" + methodName);
+        }
+        return ok;
+    }
+    if (cmd == "seq_save") {
+        std::filesystem::path targetPath = activeSequencerPath_.empty()
+            ? sequencerEditor_.ActiveFilePath()
+            : activeSequencerPath_;
+        if (targetPath.empty() && !assetDb_.ProjectRoot().empty()) {
+            std::string clipName = sequencerEditor_.Clip().Name();
+            if (clipName.empty()) clipName = "MainTimeline";
+            for (char& ch : clipName) {
+                if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_') ch = '_';
+            }
+            targetPath = assetDb_.ProjectRoot() / "animations" / (clipName + ".aseq");
+        }
+        if (targetPath.empty()) {
+            AppendConsoleLog(ConsoleSeverity::Warn, "Sequencer", "No target .aseq path available to save");
+            return false;
+        }
+        const bool wasWatching = assetDb_.IsWatcherRunning();
+        if (wasWatching) assetDb_.StopBackgroundWatcher();
+        std::string saveErr;
+        const bool saved = sequencerEditor_.SaveToFile(targetPath, &saveErr);
+        if (saved) {
+            activeSequencerPath_ = targetPath;
+            if (!assetDb_.ProjectRoot().empty()) {
+                std::error_code ec;
+                const auto rel = std::filesystem::relative(targetPath, assetDb_.ProjectRoot(), ec);
+                if (!ec) sessionModifiedRelPaths_.insert(rel.generic_string());
+            }
+            (void)assetDb_.ScanWorkspace();
+        }
+        if (wasWatching) assetDb_.StartBackgroundWatcher();
+        if (saved) {
+            RefreshGitStatus();
+            SyncAssetBrowserToUi();
+            SyncSequencerToUi();
+            SyncStatusBarToUi();
+            AppendConsoleLog(ConsoleSeverity::Info, "Sequencer", "Saved .aseq clip: " + targetPath.filename().string());
+        } else {
+            AppendConsoleLog(ConsoleSeverity::Error, "Sequencer", saveErr.empty() ? "Failed to save .aseq clip" : saveErr);
+        }
+        return saved;
+    }
+
+    // Phase 8.1 Interactive Visual Graph Editor (.agraph FSM / BT / ShaderGraph)
+    if (cmd == "graph_add_node") {
+        std::string kindOrTitle;
+        if (rootObj.valid()) {
+            (void)ReadHostStringMember(appHost_, rootObj, "PendingGraphNodeKind", kindOrTitle);
+            if (kindOrTitle.empty()) {
+                (void)ReadHostStringMember(appHost_, rootObj, "PendingTextPayload", kindOrTitle);
+            }
+        }
+        if (kindOrTitle.empty()) {
+            if (graphEditor_.Domain() == VisualGraphDomain::BehaviorTree) {
+                kindOrTitle = "Action";
+            } else if (graphEditor_.Domain() == VisualGraphDomain::ShaderGraph) {
+                kindOrTitle = "ColorConst";
+            } else {
+                kindOrTitle = "State";
+            }
+        }
+        const auto existingNodes = graphEditor_.BuildViewNodes();
+        const std::size_t idx = existingNodes.size();
+        const float nx = 60.0f + static_cast<float>(idx % 4u) * 210.0f;
+        const float ny = 60.0f + static_cast<float>(idx / 4u) * 125.0f;
+        const std::string addedId = graphEditor_.AddNode(kindOrTitle, nx, ny);
+        if (!addedId.empty()) {
+            transactionBus_.BreakCoalesceChain();
+            selectedGraphNodeId_ = addedId;
+            SyncVisualGraphToUi();
+            SyncStatusBarToUi();
+            AppendConsoleLog(ConsoleSeverity::Info, "Graph", "Added node '" + addedId + "' (" + kindOrTitle + ")");
+            return true;
+        }
+        return false;
+    }
+    if (cmd == "graph_connect") {
+        std::string fromNode;
+        std::string toNode;
+        std::string fromPin;
+        std::string toPin;
+        std::string linkLabel;
+        if (rootObj.valid()) {
+            (void)ReadHostStringMember(appHost_, rootObj, "PendingGraphFromNode", fromNode);
+            (void)ReadHostStringMember(appHost_, rootObj, "PendingGraphToNode", toNode);
+            (void)ReadHostStringMember(appHost_, rootObj, "PendingGraphFromPin", fromPin);
+            (void)ReadHostStringMember(appHost_, rootObj, "PendingGraphToPin", toPin);
+            (void)ReadHostStringMember(appHost_, rootObj, "PendingGraphLinkLabel", linkLabel);
+        }
+        const auto viewNodes = graphEditor_.BuildViewNodes();
+        if ((fromNode.empty() || toNode.empty()) && viewNodes.size() >= 2u) {
+            fromNode = viewNodes[viewNodes.size() - 2u].id;
+            toNode = viewNodes[viewNodes.size() - 1u].id;
+        }
+        if (fromNode.empty() || toNode.empty()) return false;
+        if (fromPin.empty() || toPin.empty()) {
+            for (const auto& vn : viewNodes) {
+                if (vn.id == fromNode && fromPin.empty() && !vn.outputs.empty()) {
+                    fromPin = vn.outputs.front();
+                }
+                if (vn.id == toNode && toPin.empty() && !vn.inputs.empty()) {
+                    toPin = vn.inputs.front();
+                }
+            }
+        }
+        if (graphEditor_.ConnectPins(fromNode, fromPin, toNode, toPin, linkLabel)) {
+            transactionBus_.BreakCoalesceChain();
+            SyncVisualGraphToUi();
+            SyncStatusBarToUi();
+            AppendConsoleLog(ConsoleSeverity::Info, "Graph", "Connected " + fromNode + " -> " + toNode);
+            return true;
+        }
+        return false;
+    }
+    if (cmd == "graph_remove_node") {
+        std::string targetId;
+        if (rootObj.valid()) {
+            (void)ReadHostStringMember(appHost_, rootObj, "PendingGraphNodeId", targetId);
+        }
+        if (targetId.empty() && rootObj.valid()) {
+            const int selIdx = readHostInt("StateMachineGraph.SelectedNodeIndex", -1);
+            const auto viewNodes = graphEditor_.BuildViewNodes();
+            if (selIdx >= 0 && static_cast<std::size_t>(selIdx) < viewNodes.size()) {
+                targetId = viewNodes[static_cast<std::size_t>(selIdx)].id;
+            }
+        }
+        if (targetId.empty()) {
+            targetId = selectedGraphNodeId_;
+        }
+        if (targetId.empty()) {
+            const auto viewNodes = graphEditor_.BuildViewNodes();
+            if (!viewNodes.empty()) {
+                targetId = viewNodes.back().id;
+            }
+        }
+        if (targetId.empty()) return false;
+        if (graphEditor_.RemoveNode(targetId)) {
+            transactionBus_.BreakCoalesceChain();
+            if (selectedGraphNodeId_ == targetId) selectedGraphNodeId_.clear();
+            SyncVisualGraphToUi();
+            SyncStatusBarToUi();
+            AppendConsoleLog(ConsoleSeverity::Info, "Graph", "Removed node '" + targetId + "'");
+            return true;
+        }
+        return false;
+    }
+    if (cmd == "graph_save_compile") {
+        std::filesystem::path targetPath = activeGraphPath_.empty()
+            ? graphEditor_.ActiveFilePath()
+            : activeGraphPath_;
+        if (targetPath.empty() && !assetDb_.ProjectRoot().empty()) {
+            targetPath = assetDb_.ProjectRoot() / "graphs" / "VisualGraph.agraph";
+        }
+        std::string saveErr;
+        bool saved = true;
+        if (!targetPath.empty()) {
+            const bool wasWatching = assetDb_.IsWatcherRunning();
+            if (wasWatching) assetDb_.StopBackgroundWatcher();
+            saved = graphEditor_.SaveToFile(targetPath, &saveErr);
+            if (saved) {
+                activeGraphPath_ = targetPath;
+                if (!assetDb_.ProjectRoot().empty()) {
+                    std::error_code ec;
+                    const auto rel = std::filesystem::relative(targetPath, assetDb_.ProjectRoot(), ec);
+                    if (!ec) sessionModifiedRelPaths_.insert(rel.generic_string());
+                }
+                (void)assetDb_.ScanWorkspace();
+            }
+            if (wasWatching) assetDb_.StartBackgroundWatcher();
+        }
+
+        std::string compiledCode;
+        bool isGlsl = false;
+        std::string compileErr;
+        const bool compiled = graphEditor_.CompileOutput(compiledCode, isGlsl, &compileErr);
+        if (compiled) {
+            lastCompiledGraphCode_ = compiledCode;
+            lastCompiledGraphIsGlsl_ = isGlsl;
+            if (isGlsl) {
+                RenderShaderPreviewAndPublishTexture();
+            } else {
+                const auto allSources = GatherProjectScriptsAndGraphs();
+                if (!allSources.empty()) {
+                    lastReloadStats_ = pie_->CompileOrHotReloadScripts(allSources);
+                    RefreshDebugProgramBinding();
+                }
+            }
+            AppendConsoleLog(
+                ConsoleSeverity::Info,
+                "Graph",
+                std::string(isGlsl ? "Saved & compiled GLSL ShaderGraph (" : "Saved & compiled .agraph -> .g.rs (") +
+                    std::to_string(compiledCode.size()) + " bytes)");
+        } else {
+            AppendConsoleLog(ConsoleSeverity::Error, "Graph", compileErr.empty() ? "Graph compile failed" : compileErr);
+        }
+        if (!saved && !saveErr.empty()) {
+            AppendConsoleLog(ConsoleSeverity::Error, "Graph", saveErr);
+        }
+        RefreshGitStatus();
+        SyncAssetBrowserToUi();
+        SyncVisualGraphToUi();
+        SyncStatusBarToUi();
+        return saved && compiled;
+    }
+
+    // Phase 7.3 2D Tilemap Brush & Paint Mode Tool Strip
+    if (cmd == "tilemap_mode_off") {
+        tilemapToolEnabled_ = false;
+        tilemapRectDragActive_ = false;
+        tilemapTool_.CancelStroke();
+        SyncSceneViewportOverlaysToUi();
+        SyncStatusBarToUi();
+        return true;
+    }
+    if (cmd == "tilemap_mode_brush") {
+        tilemapToolEnabled_ = true;
+        tilemapRectDragActive_ = false;
+        tilemapTool_.SetMode(TilemapToolMode::Brush);
+        SyncSceneViewportOverlaysToUi();
+        SyncStatusBarToUi();
+        return true;
+    }
+    if (cmd == "tilemap_mode_eraser") {
+        tilemapToolEnabled_ = true;
+        tilemapRectDragActive_ = false;
+        tilemapTool_.SetMode(TilemapToolMode::Eraser);
+        SyncSceneViewportOverlaysToUi();
+        SyncStatusBarToUi();
+        return true;
+    }
+    if (cmd == "tilemap_mode_rect") {
+        tilemapToolEnabled_ = true;
+        tilemapRectDragActive_ = false;
+        tilemapTool_.SetMode(TilemapToolMode::RectFill);
+        SyncSceneViewportOverlaysToUi();
+        SyncStatusBarToUi();
+        return true;
+    }
+    if (cmd == "tilemap_mode_flood") {
+        tilemapToolEnabled_ = true;
+        tilemapRectDragActive_ = false;
+        tilemapTool_.SetMode(TilemapToolMode::FloodFill);
+        SyncSceneViewportOverlaysToUi();
+        SyncStatusBarToUi();
+        return true;
+    }
+    if (cmd == "tilemap_tile_1") {
+        tilemapTool_.SetActiveTileId(1);
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    }
+    if (cmd == "tilemap_tile_2") {
+        tilemapTool_.SetActiveTileId(2);
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    }
+
+    // Phase 8.4 Interactive XAML Visual Designer 2.0 (Control Palette + Canvas Hit-Test + Adorner + Resize)
+    if (cmd == "xaml_insert_button") { return InsertXamlPaletteControl("Button"); }
+    if (cmd == "xaml_insert_textblock") { return InsertXamlPaletteControl("TextBlock"); }
+    if (cmd == "xaml_insert_stackpanel") { return InsertXamlPaletteControl("StackPanel"); }
+    if (cmd == "xaml_insert_slider") { return InsertXamlPaletteControl("Slider"); }
+    if (cmd == "xaml_insert_checkbox") { return InsertXamlPaletteControl("CheckBox"); }
+    if (cmd == "xaml_insert_control" && rootObj.valid()) {
+        std::string kind;
+        (void)ReadHostStringMember(appHost_, rootObj, "PendingTextPayload", kind);
+        return !kind.empty() && InsertXamlPaletteControl(kind);
+    }
+    if (cmd == "xaml_canvas_click" && rootObj.valid()) {
+        const float cx = readHostFloat("PendingXamlClickX", 0.0f);
+        const float cy = readHostFloat("PendingXamlClickY", 0.0f);
+        RefreshXamlVisualBounds();
+        std::int32_t hitId = -1;
+        SelectionAdornerRect adorner{};
+        if (xamlController_.HitTestCanvasPoint(cx, cy, hitId, &adorner)) {
+            xamlController_.SelectElement(hitId);
+            SyncXamlDesignerToUi(false);
+            return true;
+        }
+        xamlController_.SelectElement(-1);
+        SyncXamlDesignerToUi(false);
+        return false;
+    }
+    if (cmd == "xaml_resize_selected" && rootObj.valid()) {
+        const float dx = readHostFloat("PendingXamlResizeDx", 0.0f);
+        const float dy = readHostFloat("PendingXamlResizeDy", 0.0f);
+        const int handleIdx = readHostInt("PendingXamlHandleIndex", 7);
+        RefreshXamlVisualBounds();
+        if (xamlController_.ResizeOrMoveSelectedElement(dx, dy, handleIdx)) {
+            transactionBus_.BreakCoalesceChain();
+            SyncXamlDesignerToUi(true);
+            SyncGameViewportHudToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        return false;
+    }
+    if (cmd == "xaml_code_cursor_sync" && rootObj.valid()) {
+        const int line1 = std::max(1, readHostInt("PendingCodeLine", 0) + 1);
+        const int col1 = std::max(1, readHostInt("PendingCodeCol", 0) + 1);
+        const std::int32_t selId = xamlController_.SyncSelectionFromCodeCursor(line1, col1);
+        SyncXamlDesignerToUi(false);
+        return selId >= 0;
     }
 
     // Multi-Window Tear-Off & AOT Export
@@ -4142,13 +4690,13 @@ void StudioWorkbenchSession::SyncGameViewportHudToUi() {
     if (hudRec) {
         std::error_code ec;
         if (!activeXamlPath_.empty() && std::filesystem::equivalent(hudRec->absolutePath, activeXamlPath_, ec) &&
-            !xamlDesigner_.SourceText().empty()) {
-            hudXaml = xamlDesigner_.SourceText();
+            !xamlController_.SourceText().empty()) {
+            hudXaml = xamlController_.SourceText();
         } else {
             hudXaml = ReadFileUtf8(hudRec->absolutePath);
         }
-    } else if (!xamlDesigner_.SourceText().empty()) {
-        hudXaml = xamlDesigner_.SourceText();
+    } else if (!xamlController_.SourceText().empty()) {
+        hudXaml = xamlController_.SourceText();
     }
 
     (void)appHost_.InvokeScriptMethod(
@@ -4183,6 +4731,22 @@ void StudioWorkbenchSession::SyncSceneViewportOverlaysToUi() {
          aero::UnifiedValue{drawCameraGizmos_},
          aero::UnifiedValue{drawLightGizmos_},
          aero::UnifiedValue{drawOrientationCube_}});
+    bool hasTilemapSelected = false;
+    if (selectedEntityId_ != 0u) {
+        if (const auto* ent = activeScene_.FindEntity(selectedEntityId_); ent && ent->tilemap2D.has_value()) {
+            hasTilemapSelected = true;
+        }
+    }
+    const bool showTilemapStrip =
+        tilemapToolEnabled_ ||
+        hasTilemapSelected ||
+        camera_.projection == aero_engine::CameraProjectionKind::Orthographic2D;
+    (void)appHost_.InvokeScriptMethod(
+        rootObj, "HostSetTilemapToolbarState",
+        {aero::UnifiedValue{tilemapToolEnabled_},
+         aero::UnifiedValue{static_cast<std::int64_t>(tilemapTool_.Mode())},
+         aero::UnifiedValue{static_cast<std::int64_t>(tilemapTool_.ActiveTileId())},
+         aero::UnifiedValue{showTilemapStrip}});
     SyncOrientationCubeToUi();
 }
 
@@ -4971,31 +5535,381 @@ void StudioWorkbenchSession::SyncPluginsToUi() {
     (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitPluginMenus");
 }
 
+void StudioWorkbenchSession::SyncSequencerPlayerMirror() {
+    sequencer_.SetClip(&sequencerEditor_.Clip());
+    if (sequencerEditor_.IsPlaying()) {
+        sequencer_.Play();
+    } else {
+        sequencer_.Pause();
+    }
+    sequencer_.Seek(sequencerEditor_.CurrentTime(), nullptr, nullptr);
+}
+
+bool StudioWorkbenchSession::TryAutoKeyPropertyCommit(
+    std::uint64_t entityId,
+    std::string_view propPath,
+    float floatVal) {
+    if (!sequencerEditor_.IsAutoKeyEnabled() || entityId == 0u || propPath.empty()) {
+        return false;
+    }
+    const bool added = sequencerEditor_.OnPropertyMutated(entityId, propPath, floatVal);
+    if (added) {
+        transactionBus_.BreakCoalesceChain();
+        SyncSequencerPlayerMirror();
+        SyncSequencerToUi();
+    }
+    return added;
+}
+
+void StudioWorkbenchSession::SyncVisualGraphToUi() {
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+    if (!rootObj.valid()) return;
+
+    const VisualGraphDomain dom = graphEditor_.Domain();
+    const int domIdx = static_cast<int>(dom);
+    const char* domLabel = (dom == VisualGraphDomain::BehaviorTree)
+        ? "BT"
+        : (dom == VisualGraphDomain::ShaderGraph ? "Shader" : "FSM");
+    const bool showShaderPreview = (dom == VisualGraphDomain::ShaderGraph);
+
+    (void)appHost_.InvokeScriptMethod(
+        rootObj, "HostSetGraphDomain",
+        {aero::UnifiedValue{static_cast<std::int64_t>(domIdx)},
+         aero::UnifiedValue{aero::StringValue{std::string_view{domLabel}}},
+         aero::UnifiedValue{showShaderPreview}});
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearStateGraph");
+
+    const auto viewNodes = graphEditor_.BuildViewNodes();
+    const auto viewLinks = graphEditor_.BuildViewLinks();
+
+    std::unordered_map<std::string, const VisualGraphViewNode*> nodeMap;
+    nodeMap.reserve(viewNodes.size());
+    for (const auto& vn : viewNodes) {
+        nodeMap[vn.id] = &vn;
+    }
+
+    auto joinPins = [](const std::vector<std::string>& pins) -> std::string {
+        std::string out;
+        for (std::size_t i = 0u; i < pins.size(); ++i) {
+            if (i > 0u) out.push_back(',');
+            out += pins[i];
+        }
+        return out;
+    };
+
+    for (const auto& vn : viewNodes) {
+        const char* accentHex = "#FF1D4ED8";
+        if (vn.isActiveRuntime) {
+            accentHex = "#FF22C55E"; // Bright live PIE active state/node highlight
+        } else if (vn.isInitial) {
+            accentHex = "#FF0284C7";
+        } else if (dom == VisualGraphDomain::BehaviorTree) {
+            if (vn.category == "Selector") accentHex = "#FF6366F1";
+            else if (vn.category == "Sequence") accentHex = "#FF0EA5E9";
+            else if (vn.category == "Condition") accentHex = "#FFD97706";
+            else accentHex = "#FF0F766E";
+        } else if (dom == VisualGraphDomain::ShaderGraph) {
+            if (vn.category == "Output") accentHex = "#FFEA580C";
+            else if (vn.category == "Math") accentHex = "#FF7C3AED";
+            else if (vn.category == "Constant") accentHex = "#FF0D9488";
+            else accentHex = "#FF2563EB";
+        }
+
+        const std::string insCsv = joinPins(vn.inputs);
+        const std::string outsCsv = joinPins(vn.outputs);
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddVisualGraphNode",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{vn.id}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{vn.title}}},
+             aero::UnifiedValue{aero::FloatValue{vn.x}},
+             aero::UnifiedValue{aero::FloatValue{vn.y}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{insCsv}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{outsCsv}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{accentHex}}},
+             aero::UnifiedValue{vn.isActiveRuntime}});
+    }
+
+    for (const auto& vl : viewLinks) {
+        int fromPinIdx = 0;
+        int toPinIdx = 0;
+        if (const auto it = nodeMap.find(vl.fromNodeId); it != nodeMap.end()) {
+            const auto& outs = it->second->outputs;
+            for (std::size_t i = 0u; i < outs.size(); ++i) {
+                if (outs[i] == vl.fromPin) {
+                    fromPinIdx = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+        if (const auto it = nodeMap.find(vl.toNodeId); it != nodeMap.end()) {
+            const auto& ins = it->second->inputs;
+            for (std::size_t i = 0u; i < ins.size(); ++i) {
+                if (ins[i] == vl.toPin) {
+                    toPinIdx = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+        const char* wireHex = vl.isHotRuntime ? "#FFFACC15" : "#FF38BDF8";
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddVisualGraphLink",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{vl.fromNodeId}}},
+             aero::UnifiedValue{static_cast<std::int64_t>(fromPinIdx)},
+             aero::UnifiedValue{aero::StringValue{std::string_view{vl.toNodeId}}},
+             aero::UnifiedValue{static_cast<std::int64_t>(toPinIdx)},
+             aero::UnifiedValue{aero::StringValue{std::string_view{wireHex}}},
+             aero::UnifiedValue{vl.isHotRuntime}});
+    }
+
+    if (showShaderPreview) {
+        RenderShaderPreviewAndPublishTexture();
+    }
+}
+
+void StudioWorkbenchSession::RenderShaderPreviewAndPublishTexture() {
+    if (graphEditor_.Domain() != VisualGraphDomain::ShaderGraph) return;
+    if (shaderPreviewRhi_.Width() == 0u || shaderPreviewRhi_.Height() == 0u) return;
+
+    std::string err;
+    const float elapsedSec = static_cast<float>(frameCounter_) * (1.0f / 60.0f);
+    if (graphEditor_.RenderShaderPreview(shaderPreviewRhi_, elapsedSec, 25.0f, &err)) {
+        const bool zeroCopy = shaderPreviewRhi_.HasZeroCopyGlTexture();
+        appHost_.RegisterExternalViewportTexture(
+            "viewport://shader_preview",
+            shaderPreviewRhi_.GlColorTextureId(),
+            shaderPreviewRhi_.Width(),
+            shaderPreviewRhi_.Height(),
+            zeroCopy,
+            zeroCopy ? std::vector<std::uint8_t>{} : shaderPreviewRhi_.ColorPixels());
+    }
+}
+
+void StudioWorkbenchSession::UpdateVisualGraphLivePieHighlight() {
+    if (!pie_->IsInPlaySession() || !pie_->ActivePlayWorld()) return;
+    if (graphEditor_.Domain() == VisualGraphDomain::ShaderGraph) return;
+
+    (void)graphEditor_.UpdateLivePieHighlight(*pie_->ActivePlayWorld(), selectedEntityId_);
+    if (graphEditor_.ActiveRuntimeNodeIds() != lastGraphRuntimeNodes_) {
+        lastGraphRuntimeNodes_ = graphEditor_.ActiveRuntimeNodeIds();
+        SyncVisualGraphToUi();
+    }
+}
+
+void StudioWorkbenchSession::RefreshXamlVisualBounds() {
+    if (xamlController_.Dom().ElementCount() == 0u) return;
+
+    aero::VisualNodeId previewRoot{};
+    if (const aero::ObjectRef rootObj = appHost_.RootScriptObject(); rootObj.valid()) {
+        xamlCanvasHostNodeId_ = ResolveScriptElementVisualNode(appHost_, rootObj, "XamlLiveCanvasHost");
+    }
+    if (xamlCanvasHostNodeId_.IsValid() && appHost_.World().IsAlive(xamlCanvasHostNodeId_)) {
+        if (const auto* hostNode = appHost_.World().GetNode(xamlCanvasHostNodeId_)) {
+            for (const auto cid : hostNode->children) {
+                if (cid.IsValid() && appHost_.World().IsAlive(cid)) {
+                    previewRoot = cid;
+                    break;
+                }
+            }
+        }
+    }
+
+    bool usedLiveBounds = false;
+    if (previewRoot.IsValid()) {
+        const std::size_t synced = xamlController_.SyncVisualBoundsFromAppHost(appHost_, previewRoot);
+        if (synced > 0u) {
+            for (const auto& b : xamlController_.ElementBounds()) {
+                if (b.width > 1.0f && b.height > 1.0f) {
+                    usedLiveBounds = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (!usedLiveBounds) {
+        float fallbackW = 420.0f;
+        float fallbackH = 360.0f;
+        if (xamlCanvasHostNodeId_.IsValid() && appHost_.World().IsAlive(xamlCanvasHostNodeId_)) {
+            const float hw = appHost_.World().GetLayoutRectScalar(xamlCanvasHostNodeId_, aero::VisualLayoutRectQuery::ViewportWidth);
+            const float hh = appHost_.World().GetLayoutRectScalar(xamlCanvasHostNodeId_, aero::VisualLayoutRectQuery::ViewportHeight);
+            if (hw > 40.0f) fallbackW = hw;
+            if (hh > 40.0f) fallbackH = hh;
+        }
+        (void)xamlController_.ComputeFallbackVisualBounds(fallbackW, fallbackH);
+    }
+}
+
+void StudioWorkbenchSession::SyncXamlDesignerToUi(bool pushSourceBuffer) {
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+    const std::string& src = xamlController_.SourceText();
+    if (pushSourceBuffer) {
+        lastSyncedXamlSource_ = src;
+        xamlBoundsDirty_ = true;
+        if (rootObj.valid()) {
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostSetXamlBuffer",
+                {aero::UnifiedValue{aero::StringValue{std::string_view{src}}}});
+        }
+    }
+
+    RefreshXamlVisualBounds();
+
+    if (!rootObj.valid()) return;
+    const auto adorner = xamlController_.GetSelectionAdorner();
+    if (adorner.has_value()) {
+        int line1 = 1;
+        if (const auto* el = xamlController_.Dom().GetElement(adorner->elementId)) {
+            line1 = std::max(1, el->openTagSpan.startLine);
+        }
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostSetXamlSelectionAdorner",
+            {aero::UnifiedValue{static_cast<std::int64_t>(adorner->elementId)},
+             aero::UnifiedValue{aero::StringValue{std::string_view{adorner->tagName}}},
+             aero::UnifiedValue{static_cast<std::int64_t>(line1)},
+             aero::UnifiedValue{aero::FloatValue{adorner->x}},
+             aero::UnifiedValue{aero::FloatValue{adorner->y}},
+             aero::UnifiedValue{aero::FloatValue{adorner->w}},
+             aero::UnifiedValue{aero::FloatValue{adorner->h}},
+             aero::UnifiedValue{true}});
+    } else {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostSetXamlSelectionAdorner",
+            {aero::UnifiedValue{static_cast<std::int64_t>(-1)},
+             aero::UnifiedValue{aero::StringValue{std::string_view{""}}},
+             aero::UnifiedValue{static_cast<std::int64_t>(0)},
+             aero::UnifiedValue{aero::FloatValue{0.0f}},
+             aero::UnifiedValue{aero::FloatValue{0.0f}},
+             aero::UnifiedValue{aero::FloatValue{0.0f}},
+             aero::UnifiedValue{aero::FloatValue{0.0f}},
+             aero::UnifiedValue{false}});
+    }
+}
+
+bool StudioWorkbenchSession::InsertXamlPaletteControl(std::string_view controlKind) {
+    const auto& dom = xamlController_.Dom();
+    if (dom.ElementCount() == 0u) return false;
+
+    auto isMultiChildPanel = [](std::string_view tag) noexcept {
+        return tag == "StackPanel" || tag == "Grid" || tag == "Canvas" ||
+               tag == "DockPanel" || tag == "WrapPanel";
+    };
+    auto isContainerTag = [&](std::string_view tag) noexcept {
+        return isMultiChildPanel(tag) || tag == "Border" || tag == "Window" ||
+               tag == "UserControl" || tag == "ScrollViewer";
+    };
+
+    std::int32_t parentId = -1;
+    const std::int32_t selId = xamlController_.SelectedElementId();
+    if (const auto* selEl = dom.GetElement(selId)) {
+        const std::string_view tag = selEl->localName.empty() ? std::string_view(selEl->rawName) : std::string_view(selEl->localName);
+        if (isMultiChildPanel(tag) && !selEl->isSelfClosing) {
+            parentId = selId;
+        }
+    }
+    if (parentId < 0) {
+        for (const auto& el : dom.Elements()) {
+            const std::string_view tag = el.localName.empty() ? std::string_view(el.rawName) : std::string_view(el.localName);
+            if (isMultiChildPanel(tag) && !el.isSelfClosing) {
+                parentId = el.id;
+                break;
+            }
+        }
+    }
+    if (parentId < 0) {
+        if (const auto* selEl = dom.GetElement(selId)) {
+            const std::string_view tag = selEl->localName.empty() ? std::string_view(selEl->rawName) : std::string_view(selEl->localName);
+            if (isContainerTag(tag) && !selEl->isSelfClosing) {
+                parentId = selId;
+            }
+        }
+    }
+    if (parentId < 0) {
+        parentId = dom.RootElementId();
+    }
+    if (parentId < 0) return false;
+
+    if (!xamlController_.InsertPaletteControl(parentId, controlKind)) {
+        return false;
+    }
+    transactionBus_.BreakCoalesceChain();
+    // Auto-select the newly inserted child element
+    if (const auto* pEl = xamlController_.Dom().GetElement(parentId); pEl && !pEl->children.empty()) {
+        xamlController_.SelectElement(pEl->children.back());
+    }
+    SyncXamlDesignerToUi(true);
+    SyncGameViewportHudToUi();
+    SyncStatusBarToUi();
+    AppendConsoleLog(ConsoleSeverity::Info, "XAML", "Inserted palette control <" + std::string(controlKind) + ">");
+    return true;
+}
+
 void StudioWorkbenchSession::SyncSequencerToUi() {
     const aero::ObjectRef rootObj = appHost_.RootScriptObject();
     if (!rootObj.valid()) return;
 
+    const auto& clip = sequencerEditor_.Clip();
     std::size_t keyCount = 0;
-    for (const auto& tr : activeSequencerClip_.floatTracks) {
+    for (const auto& tr : clip.floatTracks) {
         keyCount += tr.keys.size();
     }
-    char buf[160]{};
+    char buf[220]{};
     std::snprintf(
         buf,
         sizeof(buf),
-        "Clip: %s | t=%.2fs / %.2fs | %s | Tracks=%zu | Keys=%zu",
-        activeSequencerClip_.Name().c_str(),
-        sequencer_.CurrentTime(),
-        activeSequencerClip_.Duration(),
-        sequencer_.IsPlaying() ? "PLAYING" : "PAUSED",
-        activeSequencerClip_.floatTracks.size(),
-        keyCount);
+        "Clip: %s | t=%.2fs / %.2fs | %s | AutoKey=%s | Tracks=%zu | Keys=%zu | Events=%zu",
+        clip.Name().c_str(),
+        sequencerEditor_.CurrentTime(),
+        clip.Duration(),
+        sequencerEditor_.IsPlaying() ? "PLAYING" : "PAUSED",
+        sequencerEditor_.IsAutoKeyEnabled() ? "ON" : "OFF",
+        clip.floatTracks.size(),
+        keyCount,
+        clip.eventKeys.size());
     (void)appHost_.InvokeScriptMethod(
         rootObj, "HostSetSequencerState",
-        {aero::UnifiedValue{aero::FloatValue{static_cast<float>(sequencer_.CurrentTime())}},
-         aero::UnifiedValue{aero::FloatValue{static_cast<float>(activeSequencerClip_.Duration())}},
-         aero::UnifiedValue{sequencer_.IsPlaying()},
+        {aero::UnifiedValue{aero::FloatValue{static_cast<float>(sequencerEditor_.CurrentTime())}},
+         aero::UnifiedValue{aero::FloatValue{static_cast<float>(clip.Duration())}},
+         aero::UnifiedValue{sequencerEditor_.IsPlaying()},
          aero::UnifiedValue{aero::StringValue{std::string_view{buf}}}});
+
+    // Push Dope Sheet & Bezier Curve Canvas data (track 0 sampled curve + diamond keys + event ticks + Auto-Key state)
+    std::string trackLabel = "No Track";
+    if (!clip.floatTracks.empty()) {
+        trackLabel = "#" + std::to_string(clip.floatTracks[0].targetEntityId) + " " + clip.floatTracks[0].componentPropPath;
+    }
+    (void)appHost_.InvokeScriptMethod(
+        rootObj, "HostBeginSequencerCurve",
+        {aero::UnifiedValue{aero::StringValue{std::string_view{trackLabel}}},
+         aero::UnifiedValue{aero::FloatValue{static_cast<float>(clip.Duration())}},
+         aero::UnifiedValue{aero::FloatValue{static_cast<float>(sequencerEditor_.CurrentTime())}},
+         aero::UnifiedValue{sequencerEditor_.IsAutoKeyEnabled()}});
+
+    if (!clip.floatTracks.empty()) {
+        std::vector<double> sampleTimes;
+        std::vector<float> sampleValues;
+        if (sequencerEditor_.SampleTrackCurvePoints(0u, 48u, sampleTimes, sampleValues)) {
+            const std::size_t n = std::min(sampleTimes.size(), sampleValues.size());
+            for (std::size_t i = 0u; i < n; ++i) {
+                (void)appHost_.InvokeScriptMethod(
+                    rootObj, "HostAddSequencerCurveSample",
+                    {aero::UnifiedValue{aero::FloatValue{static_cast<float>(sampleTimes[i])}},
+                     aero::UnifiedValue{aero::FloatValue{sampleValues[i]}}});
+            }
+        }
+        for (const auto& k : clip.floatTracks[0].keys) {
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostAddSequencerKeyMarker",
+                {aero::UnifiedValue{aero::FloatValue{static_cast<float>(k.time)}},
+                 aero::UnifiedValue{aero::FloatValue{k.value}},
+                 aero::UnifiedValue{static_cast<std::int64_t>(k.mode)}});
+        }
+    }
+    for (const auto& ev : clip.eventKeys) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddSequencerEventMarker",
+            {aero::UnifiedValue{aero::FloatValue{static_cast<float>(ev.time)}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{ev.methodName}}}});
+    }
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitSequencerCurve");
 }
 
 void StudioWorkbenchSession::SyncStatusBarToUi() {
@@ -5049,7 +5963,9 @@ void StudioWorkbenchSession::StepFrame(float dtSeconds) {
         SyncStatusBarToUi();
     }
     DrainRuntimeDiagnosticsToConsole();
-    sequencer_.Advance(static_cast<double>(dtSeconds), pie_->IsInPlaySession() ? nullptr : &activeScene_, pie_->ActivePlayWorld());
+    UpdateVisualGraphLivePieHighlight();
+    sequencerEditor_.Advance(static_cast<double>(dtSeconds), pie_->IsInPlaySession() ? nullptr : &activeScene_, pie_->ActivePlayWorld());
+    SyncSequencerPlayerMirror();
     const auto t1 = std::chrono::steady_clock::now();
 
     const float currentDpi = appHost_.WindowHost().DpiScale();
@@ -5064,9 +5980,17 @@ void StudioWorkbenchSession::StepFrame(float dtSeconds) {
     appHost_.StepFrame(dtSeconds, true);
     const bool uiActed = ProcessPendingUiMailbox();
     const bool resized = SyncSceneViewportSizeToLayout() || SyncGameViewportSizeToLayout();
-    if (uiActed || resized) {
-        RenderSceneViewportAndPublishTexture();
-        RenderGameViewportAndPublishTexture();
+    bool xamlResynced = false;
+    if (xamlBoundsDirty_) {
+        xamlBoundsDirty_ = false;
+        SyncXamlDesignerToUi(false);
+        xamlResynced = true;
+    }
+    if (uiActed || resized || xamlResynced) {
+        if (uiActed || resized) {
+            RenderSceneViewportAndPublishTexture();
+            RenderGameViewportAndPublishTexture();
+        }
         appHost_.StepFrame(0.0f, true);
     }
     tearOff_.StepAllTearOffWindows(dtSeconds);
@@ -5094,7 +6018,7 @@ void StudioWorkbenchSession::StepFrame(float dtSeconds) {
     if (frameCounter_ % 10u == 0u) {
         SyncProfilerToUi();
     }
-    if (sequencer_.IsPlaying()) {
+    if (sequencerEditor_.IsPlaying()) {
         SyncSequencerToUi();
     }
 }
@@ -5146,10 +6070,15 @@ std::uint64_t StudioWorkbenchSession::RunDesktopLoop(std::uint64_t maxFrames) {
         ProcessPendingUiMailbox();
         pie_->TickFrame(static_cast<double>(dt));
         DrainRuntimeDiagnosticsToConsole();
-        sequencer_.Advance(
+        UpdateVisualGraphLivePieHighlight();
+        sequencerEditor_.Advance(
             static_cast<double>(dt),
             pie_->IsInPlaySession() ? nullptr : &activeScene_,
             pie_->ActivePlayWorld());
+        SyncSequencerPlayerMirror();
+        if (sequencerEditor_.IsPlaying()) {
+            SyncSequencerToUi();
+        }
         if (pie_->IsInPlaySession() && pie_->ActivePlayWorld() && (frameCounter_ % 5u == 0u)) {
             if (profiler_.CaptureWorldSnapshot(*pie_->ActivePlayWorld(), frameCounter_, static_cast<double>(frameCounter_) / 60.0, nullptr) &&
                 profiler_.SnapshotCount() > 0u) {

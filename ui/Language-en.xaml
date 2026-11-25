@@ -231,4 +231,42 @@
   <sys:String x:Key="TipCollidersAll">Toggle 2D &amp; 3D Collider Wireframes</sys:String>
   <sys:String x:Key="TipCamGizmos">Toggle Camera Frustum Gizmos</sys:String>
   <sys:String x:Key="TipLightGizmos">Toggle Light Radius &amp; Direction Gizmos</sys:String>
+
+  <!-- Phase 8.1/8.2/8.4 & 7.3 Interactive Authoring UI -->
+  <sys:String x:Key="BtnSeqAutoKey">Auto-Key</sys:String>
+  <sys:String x:Key="BtnSeqAddEvent">+Event</sys:String>
+  <sys:String x:Key="BtnSeqSave">Save .aseq</sys:String>
+  <sys:String x:Key="BtnGraphAddNode">+Node</sys:String>
+  <sys:String x:Key="BtnGraphConnect">Connect</sys:String>
+  <sys:String x:Key="BtnGraphDelNode">Del Node</sys:String>
+  <sys:String x:Key="BtnGraphSaveCompile">Save &amp; Compile</sys:String>
+  <sys:String x:Key="BtnTmOff">Off</sys:String>
+  <sys:String x:Key="BtnTmBrush">Brush</sys:String>
+  <sys:String x:Key="BtnTmEraser">Eraser</sys:String>
+  <sys:String x:Key="BtnTmRect">Rect</sys:String>
+  <sys:String x:Key="BtnTmFlood">Flood</sys:String>
+  <sys:String x:Key="BtnXamlAddButton">+Button</sys:String>
+  <sys:String x:Key="BtnXamlAddTextBlock">+TextBlock</sys:String>
+  <sys:String x:Key="BtnXamlAddStackPanel">+StackPanel</sys:String>
+  <sys:String x:Key="BtnXamlAddSlider">+Slider</sys:String>
+  <sys:String x:Key="BtnXamlAddCheckBox">+CheckBox</sys:String>
+
+  <sys:String x:Key="TipSeqAutoKey">Toggle Auto-Key Recording on Property Edits</sys:String>
+  <sys:String x:Key="TipSeqAddEvent">Insert Script Event Key at Current Time</sys:String>
+  <sys:String x:Key="TipSeqSave">Save Active Sequencer Clip (.aseq)</sys:String>
+  <sys:String x:Key="TipGraphAddNode">Add Node to Active Visual Graph</sys:String>
+  <sys:String x:Key="TipGraphConnect">Connect Visual Graph Nodes</sys:String>
+  <sys:String x:Key="TipGraphDelNode">Remove Selected Visual Graph Node</sys:String>
+  <sys:String x:Key="TipGraphSaveCompile">Save .agraph and Compile Output (.g.rs / GLSL)</sys:String>
+  <sys:String x:Key="TipTmOff">Disable 2D Tilemap Paint Tool</sys:String>
+  <sys:String x:Key="TipTmBrush">2D Tilemap Brush Paint Mode</sys:String>
+  <sys:String x:Key="TipTmEraser">2D Tilemap Eraser Mode</sys:String>
+  <sys:String x:Key="TipTmRect">2D Tilemap Rectangle Fill Mode</sys:String>
+  <sys:String x:Key="TipTmFlood">2D Tilemap Flood Fill Mode</sys:String>
+  <sys:String x:Key="TipXamlAddButton">Insert Button Control into Active XAML</sys:String>
+  <sys:String x:Key="TipXamlAddTextBlock">Insert TextBlock Control into Active XAML</sys:String>
+  <sys:String x:Key="TipXamlAddStackPanel">Insert StackPanel Container into Active XAML</sys:String>
+  <sys:String x:Key="TipXamlAddSlider">Insert Slider Control into Active XAML</sys:String>
+  <sys:String x:Key="TipXamlAddCheckBox">Insert CheckBox Control into Active XAML</sys:String>
+  <sys:String x:Key="TipXamlSave">Save Active XAML Document to Disk</sys:String>
 </ResourceDictionary>

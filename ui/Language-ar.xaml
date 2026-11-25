@@ -231,4 +231,42 @@
   <sys:String x:Key="TipCollidersAll">إظهار أو إخفاء إطارات مصادمات 2D و 3D</sys:String>
   <sys:String x:Key="TipCamGizmos">إظهار أو إخفاء هرم رؤية الكاميرا</sys:String>
   <sys:String x:Key="TipLightGizmos">إظهار أو إخفاء أدوات نطاق واتجاه الإضاءة</sys:String>
+
+  <!-- Phase 8.1/8.2/8.4 & 7.3 واجهة التأليف التفاعلي -->
+  <sys:String x:Key="BtnSeqAutoKey">مفتاح تلقائي</sys:String>
+  <sys:String x:Key="BtnSeqAddEvent">+حدث</sys:String>
+  <sys:String x:Key="BtnSeqSave">حفظ .aseq</sys:String>
+  <sys:String x:Key="BtnGraphAddNode">+عقدة</sys:String>
+  <sys:String x:Key="BtnGraphConnect">ربط</sys:String>
+  <sys:String x:Key="BtnGraphDelNode">حذف عقدة</sys:String>
+  <sys:String x:Key="BtnGraphSaveCompile">حفظ وترجمة</sys:String>
+  <sys:String x:Key="BtnTmOff">إيقاف</sys:String>
+  <sys:String x:Key="BtnTmBrush">فرشاة</sys:String>
+  <sys:String x:Key="BtnTmEraser">ممحاة</sys:String>
+  <sys:String x:Key="BtnTmRect">مستطيل</sys:String>
+  <sys:String x:Key="BtnTmFlood">تعبئة</sys:String>
+  <sys:String x:Key="BtnXamlAddButton">+زر</sys:String>
+  <sys:String x:Key="BtnXamlAddTextBlock">+نص</sys:String>
+  <sys:String x:Key="BtnXamlAddStackPanel">+لوحة</sys:String>
+  <sys:String x:Key="BtnXamlAddSlider">+شريط</sys:String>
+  <sys:String x:Key="BtnXamlAddCheckBox">+مربع</sys:String>
+
+  <sys:String x:Key="TipSeqAutoKey">تبديل تسجيل المفاتيح التلقائي عند تعديل الخصائص</sys:String>
+  <sys:String x:Key="TipSeqAddEvent">إدراج مفتاح حدث برمجي عند الوقت الحالي</sys:String>
+  <sys:String x:Key="TipSeqSave">حفظ مقطع المسلسل الزمني النشط (.aseq)</sys:String>
+  <sys:String x:Key="TipGraphAddNode">إضافة عقدة جديدة إلى المخطط البصري النشط</sys:String>
+  <sys:String x:Key="TipGraphConnect">توصيل عقد المخطط البصري</sys:String>
+  <sys:String x:Key="TipGraphDelNode">حذف العقدة المحددة من المخطط البصري</sys:String>
+  <sys:String x:Key="TipGraphSaveCompile">حفظ ملف .agraph وترجمة المخرجات (.g.rs / GLSL)</sys:String>
+  <sys:String x:Key="TipTmOff">تعطيل أداة رسم خريطة البلاط ثنائية الأبعاد</sys:String>
+  <sys:String x:Key="TipTmBrush">وضع فرشاة خريطة البلاط ثنائية الأبعاد</sys:String>
+  <sys:String x:Key="TipTmEraser">وضع ممحاة خريطة البلاط ثنائية الأبعاد</sys:String>
+  <sys:String x:Key="TipTmRect">وضع تعبئة مستطيل لخريطة البلاط ثنائية الأبعاد</sys:String>
+  <sys:String x:Key="TipTmFlood">وضع التعبئة الكاملة لخريطة البلاط ثنائية الأبعاد</sys:String>
+  <sys:String x:Key="TipXamlAddButton">إدراج عنصر Button في مستند XAML النشط</sys:String>
+  <sys:String x:Key="TipXamlAddTextBlock">إدراج عنصر TextBlock في مستند XAML النشط</sys:String>
+  <sys:String x:Key="TipXamlAddStackPanel">إدراج حاوية StackPanel في مستند XAML النشط</sys:String>
+  <sys:String x:Key="TipXamlAddSlider">إدراج عنصر Slider في مستند XAML النشط</sys:String>
+  <sys:String x:Key="TipXamlAddCheckBox">إدراج عنصر CheckBox في مستند XAML النشط</sys:String>
+  <sys:String x:Key="TipXamlSave">حفظ مستند XAML النشط على القرص</sys:String>
 </ResourceDictionary>

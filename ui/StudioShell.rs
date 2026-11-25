@@ -107,9 +107,18 @@ public partial class StudioShell : Window {
     public Border CameraPipOverlay;
     public TextBlock CameraPipTitleText;
     public Image CameraPipImage;
+    private Button _btnVpShading;
     private Button _btnVpGrid;
     private Button _btnVpColliders2D;
+    private Button _btnVpCollidersAll;
+    private Button _btnVpCamGizmos;
+    private Button _btnVpLightGizmos;
     private Button _btnVpSpace;
+    private int _shadingMode = 0;
+    private bool _oriCubeVisible = true;
+    private float _oriR0 = 1.0f; private float _oriR1 = 0.0f; private float _oriR2 = 0.0f;
+    private float _oriU0 = 0.0f; private float _oriU1 = 1.0f; private float _oriU2 = 0.0f;
+    private float _oriF0 = 0.0f; private float _oriF1 = 0.0f; private float _oriF2 = 1.0f;
 
     // Code & XAML Editors
     public CodeEditorView CodeWorkbench;
@@ -166,7 +175,7 @@ public partial class StudioShell : Window {
     public Dictionary<int, bool> _outlinerCollapsed;
     public string _outlinerFilterText = "";
 
-    // Assets & Phase 6.4 Content Drawer 2.0
+    // Assets & Phase 6.4 / 7.2 / 9.2 Content Drawer 2.0 + Git VCS Badges
     public StackPanel AssetListPanel;
     public TextBox AssetSearchBox;
     public TextBlock PrefabIsolationBanner;
@@ -174,6 +183,7 @@ public partial class StudioShell : Window {
     private string[] _assetPaths;
     private string[] _assetKinds;
     private bool[] _assetIsPrefab;
+    private string[] _assetVcsBadges;
     public string _assetFilterText = "";
     public string _assetCategoryFilter = "All";
     private Button _btnCatAll;
@@ -182,8 +192,12 @@ public partial class StudioShell : Window {
     private Button _btnCatScripts;
     private Button _btnCatXaml;
     private Button _btnCatGraphs;
+    private Button _btnCatMaterials;
+    private Button _btnCatSeqs;
     private Button _btnNewScript;
     private Button _btnNewScene;
+    private Button _btnNewMaterial;
+    private Button _btnNewSequencer;
 
     // Structured Console (Phase 5.4)
     public TextBlock ConsoleOutput;
@@ -212,11 +226,54 @@ public partial class StudioShell : Window {
     private string[] _qoMatchPayloads;
     private int[] _qoMatchEntityIds;
 
-    // Profiler & Sequencer
+    // Profiler (Phase 9.1 Stacked Chart + RSBS Snapshot Diff) & Sequencer
+    public CustomDrawElement ProfilerChartCanvas;
     public TextBlock ProfilerStatsText;
+    public TextBlock ProfilerDiffText;
     public Slider ProfilerRewindSlider;
     public TextBlock SequencerStatsText;
     public Slider SequencerTimeSlider;
+    private float[] _profSimMs;
+    private float[] _profWorldMs;
+    private float[] _profUiMs;
+    public int ProfilerChartDrawCount = 0;
+
+    // Phase 8.3 Integrated Script Debugger Pane
+    public TextBlock DebugStatusText;
+    public TextBox DebugWatchBox;
+    public TextBlock DebugWatchResultText;
+    public StackPanel DebugCallStackList;
+    public StackPanel DebugLocalsList;
+    private Button _btnDbgContinue;
+    private Button _btnDbgPause;
+    private Button _btnDbgStepOver;
+    private Button _btnDbgStepInto;
+    private Button _btnDbgStepOut;
+    private Button _btnDbgDap;
+    private Button _btnDbgEval;
+    public bool _suppressBreakpointEvents = false;
+    private bool _dapRunning = false;
+
+    // Phase 9.2 Project Hub & Project Settings Modal Popups
+    public Popup ProjectHubPopup;
+    public StackPanel ProjectHubRecentList;
+    public TextBox HubProjectNameBox;
+    public TextBox HubProjectDirBox;
+    private string[] _recentProjNames;
+    private string[] _recentProjDirs;
+    public Popup ProjectSettingsPopup;
+    public TextBox ProjSettingsNameBox;
+    public TextBox ProjSettingsStartupSceneBox;
+    public Button ProjSettingsOfpaToggle;
+    public StackPanel ProjSettingsInputList;
+    public StackPanel ProjSettingsPhysicsLayersList;
+    public bool _projSettingsOfpaEnabled = false;
+
+    // Phase 9.3 Self-Hosted Editor Plugins (Tools -> Plugins)
+    public MenuItem ToolsMenu;
+    public MenuItem PluginsMenu;
+    private string[] _pluginMenuPaths;
+    private string[] _pluginMenuShortcuts;
 
     private CodeDiagnosticItem[] _cachedDiags;
     private InspectorPropertyItem[] _stagingInspector;
@@ -246,6 +303,8 @@ public partial class StudioShell : Window {
     private Button _btnProfPrev;
     private Button _btnProfLatest;
     private Button _btnProfClear;
+    private Button _btnProfSetBaseline;
+    private Button _btnProfDiff;
     private Button _btnSeqPlay;
     private Button _btnSeqPause;
     private Button _btnSeqStop;
@@ -262,6 +321,7 @@ public partial class StudioShell : Window {
     private DockPane _paneGraph;
     private DockPane _paneSequencer;
     private DockPane _paneProfiler;
+    private DockPane _paneDebugger;
 
     // C++ <-> Aero.UI Host Command Mailbox
     public int CommandSeq = 0;
@@ -277,12 +337,25 @@ public partial class StudioShell : Window {
     public string PendingComponentName = "";
     public string PendingSignalName = "";
     public string PendingInputAction = "";
+    public int PendingInputKeyCode = 0;
     public int PendingCodeLine = 0;
     public int PendingCodeCol = 0;
     public int PendingEntityId = 0;
     public int PendingParentEntityId = 0;
     public int PendingRewindIndex = 0;
     public float PendingSequencerTime = 0.0f;
+    public int PendingBreakpointLine = 0;
+    public string PendingBreakpointLines = "";
+    public string PendingWatchExpr = "";
+    public int PendingDapPort = 4711;
+    public string PendingProjectName = "";
+    public string PendingProjectDir = "";
+    public string PendingStartupScene = "";
+    public bool PendingUseOfpa = false;
+    public int PendingPhysicsLayerIndex = -1;
+    public string PendingPhysicsLayerName = "";
+    public string PendingNewInputAction = "";
+    public string PendingNewInputKeys = "";
     public string ActiveLanguageCode = "en";
     public float LastViewportClickX = 0.0f;
     public float LastViewportClickY = 0.0f;
@@ -307,6 +380,14 @@ public partial class StudioShell : Window {
         this.PendingComponentName = "";
         this.PendingSignalName = "";
         this.PendingInputAction = "";
+        this.PendingBreakpointLines = "";
+        this.PendingWatchExpr = "";
+        this.PendingProjectName = "";
+        this.PendingProjectDir = "";
+        this.PendingStartupScene = "";
+        this.PendingPhysicsLayerName = "";
+        this.PendingNewInputAction = "";
+        this.PendingNewInputKeys = "";
         this.ActiveLanguageCode = "en";
 
         ToolTipService.EnsureInstalled();
@@ -325,6 +406,7 @@ public partial class StudioShell : Window {
         this._assetPaths = new string[0];
         this._assetKinds = new string[0];
         this._assetIsPrefab = new bool[0];
+        this._assetVcsBadges = new string[0];
         this._outlinerIds = new int[0];
         this._outlinerParentIds = new int[0];
         this._outlinerNames = new string[0];
@@ -337,26 +419,29 @@ public partial class StudioShell : Window {
         this._consoleMsgs = new string[0];
         this._availScriptTypes = new string[0];
         this._availScriptAttached = new bool[0];
-        this._builtInCompNames = new string[7];
-        this._builtInCompNames[0] = "MeshRenderer3D";
-        this._builtInCompNames[1] = "SpriteRenderer2D";
-        this._builtInCompNames[2] = "Tilemap2D";
-        this._builtInCompNames[3] = "CameraComponent";
-        this._builtInCompNames[4] = "DirectionalLight3D";
-        this._builtInCompNames[5] = "Collider2D";
-        this._builtInCompNames[6] = "Collider3D";
-        this._builtInCompPresent = new bool[7];
+        this._builtInCompNames = new string[0];
+        this._builtInCompPresent = new bool[0];
         this._qoMatchKinds = new string[0];
         this._qoMatchPayloads = new string[0];
         this._qoMatchEntityIds = new int[0];
+        this._profSimMs = new float[0];
+        this._profWorldMs = new float[0];
+        this._profUiMs = new float[0];
+        this._recentProjNames = new string[0];
+        this._recentProjDirs = new string[0];
+        this._pluginMenuPaths = new string[0];
+        this._pluginMenuShortcuts = new string[0];
 
         // 0. Build Top Menu Bar
         this.BuildTopMenuBar();
 
-        // 1. Scene Viewport + Quick Overlay Bar + Camera PiP Indicator
+        // 1. Scene Viewport + Quick Overlay Bar + 3D Orientation Cube Overlay + Camera PiP Indicator
         this.SceneViewport = new ViewportSurface();
         this.SceneViewport.TextureUri = "viewport://scene_main";
-        this.SceneViewport.OverlayBadgeText = "3D Perspective | Edit Mode";
+        this.SceneViewport.OverlayBadgeText = "3D Perspective | Lit | Edit Mode";
+        this.SceneViewport.GizmoRenderCallback = (DrawingContext dc) => {
+            self.RenderOrientationCubeOverlay(dc);
+        };
         this.SceneViewport.ViewportPointerDown += (object s, ViewportInputEventArgs e) => {
             self.OnViewportPointerDown(e);
         };
@@ -388,11 +473,19 @@ public partial class StudioShell : Window {
         var vpOverlayStack = new StackPanel();
         vpOverlayStack.Orientation = Orientation.Horizontal;
         vpOverlayStack.Spacing = 4.0f;
+        this._btnVpShading = this.MakeTinyButton("Lit", "Cycle Viewport Shading Mode (Lit/Unlit/Wire/Normals/ID)", "#FF1D4ED8", "#FFFFFFFF", "shading_cycle");
         this._btnVpGrid = this.MakeTinyButton("Grid", "Toggle Scene Viewport World Grid", "#FF2563EB", "#FFFFFFFF", "toggle_grid");
         this._btnVpColliders2D = this.MakeTinyButton("2D Colliders", "Toggle 2D Collider Gizmo Overlays", "#FF1E293B", "#FFE2E8F0", "toggle_2d_colliders");
-        this._btnVpSpace = this.MakeTinyButton("World", "Toggle World / Local Transform Gizmo Space", "#FF1E293B", "#FFE2E8F0", "toggle_gizmo_space");
+        this._btnVpCollidersAll = this.MakeTinyButton("Colliders", "Toggle 2D & 3D Collider Wireframes", "#FF1E293B", "#FFE2E8F0", "toggle_collider_gizmos");
+        this._btnVpCamGizmos = this.MakeTinyButton("Cams", "Toggle Camera Frustum Gizmos", "#FF1E293B", "#FFE2E8F0", "toggle_camera_gizmos");
+        this._btnVpLightGizmos = this.MakeTinyButton("Lights", "Toggle Light Gizmos", "#FF1E293B", "#FFE2E8F0", "toggle_light_gizmos");
+        this._btnVpSpace = this.MakeTinyButton("World", "Toggle World / Local Transform Gizmo Space (X)", "#FF1E293B", "#FFE2E8F0", "toggle_gizmo_space");
+        vpOverlayStack.AddChild(this._btnVpShading);
         vpOverlayStack.AddChild(this._btnVpGrid);
         vpOverlayStack.AddChild(this._btnVpColliders2D);
+        vpOverlayStack.AddChild(this._btnVpCollidersAll);
+        vpOverlayStack.AddChild(this._btnVpCamGizmos);
+        vpOverlayStack.AddChild(this._btnVpLightGizmos);
         vpOverlayStack.AddChild(this._btnVpSpace);
         vpOverlayBorder.Child = vpOverlayStack;
         sceneVpHost.AddChild(vpOverlayBorder);
@@ -493,6 +586,11 @@ public partial class StudioShell : Window {
         this.CodeWorkbench.CaretMoved += (object s, EventArgs e) => {
             self.UpdateCodeCaretStatus();
         };
+        this.CodeWorkbench.BreakpointsChanged += (object s, EventArgs e) => {
+            if (!self._suppressBreakpointEvents) {
+                self.OnCodeBreakpointsChanged();
+            }
+        };
         this.CodeWorkbench.MouseMove += (object s, MouseEventArgs e) => {
             self.OnCodeWorkbenchMouseMove(e);
         };
@@ -579,7 +677,7 @@ public partial class StudioShell : Window {
         inspActBar.AddChild(this._btnAttachScript);
         inspActionBorder.Child = inspActBar;
 
-        // Add Component Popup
+        // Add Component Popup (scrollable for all 15 SceneDocument built-in components)
         this.AddComponentPopup = new Popup();
         this.AddComponentPopup.PlacementTarget = this._btnAddComponent;
         this.AddComponentPopup.Placement = "Bottom";
@@ -590,11 +688,15 @@ public partial class StudioShell : Window {
         addCompCard.BorderThickness = new Thickness(1.0f);
         addCompCard.CornerRadius = new CornerRadius(6.0f);
         addCompCard.Padding = new Thickness(6.0f);
-        addCompCard.MinWidth = 220.0f;
+        addCompCard.MinWidth = 230.0f;
+        addCompCard.MaxHeight = 320.0f;
+        var addCompScroll = new ScrollViewer();
+        addCompScroll.MaxHeight = 304.0f;
         this.AddComponentList = new StackPanel();
         this.AddComponentList.Orientation = Orientation.Vertical;
         this.AddComponentList.Spacing = 4.0f;
-        addCompCard.Child = this.AddComponentList;
+        addCompScroll.Content = this.AddComponentList;
+        addCompCard.Child = addCompScroll;
         this.AddComponentPopup.Child = addCompCard;
 
         this._btnAddComponent.Click += (object s, RoutedEventArgs e) => {
@@ -741,10 +843,14 @@ public partial class StudioShell : Window {
 
         this._btnNewScript = this.MakeTinyButton("+Script", "Create New RealScript (.rs) Asset", "#FF0F766E", "#FFFFFFFF", "new_script");
         this._btnNewScene = this.MakeTinyButton("+Scene", "Create New Scene (.ascene) Asset", "#FF1D4ED8", "#FFFFFFFF", "new_scene");
+        this._btnNewMaterial = this.MakeTinyButton("+Mat", "Create New Material (.amat) Asset", "#FF0E7490", "#FFFFFFFF", "new_material");
+        this._btnNewSequencer = this.MakeTinyButton("+Seq", "Create New Sequencer Clip (.aseq) Asset", "#FF9D174D", "#FFFFFFFF", "new_sequencer");
         this._btnAssetRefresh = this.MakeTinyButton("Refresh", "Rescan Project Assets Folder", "#FF1E293B", "#FFE2E8F0", "refresh_assets");
         this._btnExitIsolation = this.MakeTinyButton("Exit Isolation", "Exit Prefab Isolation & Return to Active Scene", "#FF7C3AED", "#FFFFFFFF", "exit_prefab_isolation");
         assetBar.AddChild(this._btnNewScript);
         assetBar.AddChild(this._btnNewScene);
+        assetBar.AddChild(this._btnNewMaterial);
+        assetBar.AddChild(this._btnNewSequencer);
         assetBar.AddChild(this._btnAssetRefresh);
         assetBar.AddChild(this._btnExitIsolation);
 
@@ -766,12 +872,16 @@ public partial class StudioShell : Window {
         this._btnCatScripts = this.MakeCategoryTabButton("Scripts", "Script");
         this._btnCatXaml = this.MakeCategoryTabButton("XAML", "XAML");
         this._btnCatGraphs = this.MakeCategoryTabButton("Graphs", "Graph");
+        this._btnCatMaterials = this.MakeCategoryTabButton("Materials", "Material");
+        this._btnCatSeqs = this.MakeCategoryTabButton("Seqs", "Seq");
         assetCatBar.AddChild(this._btnCatAll);
         assetCatBar.AddChild(this._btnCatScenes);
         assetCatBar.AddChild(this._btnCatPrefabs);
         assetCatBar.AddChild(this._btnCatScripts);
         assetCatBar.AddChild(this._btnCatXaml);
         assetCatBar.AddChild(this._btnCatGraphs);
+        assetCatBar.AddChild(this._btnCatMaterials);
+        assetCatBar.AddChild(this._btnCatSeqs);
 
         var assetScroll = new ScrollViewer();
         UIElement.SetGridRow(assetScroll, 2);
@@ -915,29 +1025,33 @@ public partial class StudioShell : Window {
         seqHost.AddChild(this.SequencerTimeSlider);
         seqHost.AddChild(seqStatsBorder);
 
-        // 10. Profiler & RSBS Time-Travel Rewind Pane
+        // 10. Profiler (Phase 9.1 Stacked Bar Chart + RSBS Snapshot Diff) & Rewind Pane
         var profilerHost = new Grid();
-        profilerHost.SetRowDefinitions("34,26,*");
+        profilerHost.SetRowDefinitions("32,22,92,*");
         var profBar = new StackPanel();
         profBar.Orientation = Orientation.Horizontal;
-        profBar.Spacing = 6.0f;
+        profBar.Spacing = 5.0f;
         profBar.Margin = new Thickness(6.0f, 3.0f, 6.0f, 3.0f);
         UIElement.SetGridRow(profBar, 0);
 
-        this._btnProfCapture = this.MakeMiniButton("Capture", "Capture World State Snapshot Now", "#FF0F766E", "#FFFFFFFF", "profiler_capture");
-        this._btnProfPrev = this.MakeMiniButton("<< Rewind", "Rewind to Previous Snapshot", "#FF2563EB", "#FFFFFFFF", "profiler_rewind_prev");
-        this._btnProfLatest = this.MakeMiniButton("Latest", "Jump to Latest Captured Snapshot", "#FF1E293B", "#FFE2E8F0", "profiler_rewind_latest");
-        this._btnProfClear = this.MakeMiniButton("Clear", "Clear All Recorded Rewind Snapshots", "#FF7F1D1D", "#FFFEE2E2", "profiler_clear");
+        this._btnProfCapture = this.MakeTinyButton("Capture", "Capture World State Snapshot Now", "#FF0F766E", "#FFFFFFFF", "profiler_capture");
+        this._btnProfPrev = this.MakeTinyButton("<< Rewind", "Rewind to Previous Snapshot", "#FF2563EB", "#FFFFFFFF", "profiler_rewind_prev");
+        this._btnProfLatest = this.MakeTinyButton("Latest", "Jump to Latest Captured Snapshot", "#FF1E293B", "#FFE2E8F0", "profiler_rewind_latest");
+        this._btnProfClear = this.MakeTinyButton("Clear", "Clear All Recorded Rewind Snapshots", "#FF7F1D1D", "#FFFEE2E2", "profiler_clear");
+        this._btnProfSetBaseline = this.MakeTinyButton("Set Baseline A", "Pin Current RSBS Snapshot as Diff Baseline A", "#FF4338CA", "#FFFFFFFF", "profiler_set_baseline_a");
+        this._btnProfDiff = this.MakeTinyButton("Diff A -> Cur", "Compare RSBS Snapshot A Against Current Snapshot", "#FF0E7490", "#FFFFFFFF", "profiler_diff_a_to_current");
         profBar.AddChild(this._btnProfCapture);
         profBar.AddChild(this._btnProfPrev);
         profBar.AddChild(this._btnProfLatest);
         profBar.AddChild(this._btnProfClear);
+        profBar.AddChild(this._btnProfSetBaseline);
+        profBar.AddChild(this._btnProfDiff);
 
         this.ProfilerRewindSlider = new Slider();
         this.ProfilerRewindSlider.Minimum = 0.0f;
         this.ProfilerRewindSlider.Maximum = 1.0f;
         this.ProfilerRewindSlider.Value = 0.0f;
-        this.ProfilerRewindSlider.Margin = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
+        this.ProfilerRewindSlider.Margin = new Thickness(8.0f, 1.0f, 8.0f, 1.0f);
         UIElement.SetGridRow(this.ProfilerRewindSlider, 1);
         this.ProfilerRewindSlider.ValueChanged += (object s, RoutedPropertyChangedEventArgs<float> e) => {
             if (!self._suppressSliderEvents) {
@@ -946,21 +1060,155 @@ public partial class StudioShell : Window {
             }
         };
 
+        var profChartBorder = new Border();
+        profChartBorder.Background = new SolidColorBrush("#FF070B14");
+        profChartBorder.BorderBrush = new SolidColorBrush("#FF1E293B");
+        profChartBorder.BorderThickness = new Thickness(1.0f);
+        profChartBorder.Margin = new Thickness(6.0f, 2.0f, 6.0f, 2.0f);
+        UIElement.SetGridRow(profChartBorder, 2);
+        this.ProfilerChartCanvas = new CustomDrawElement((DrawingContext dc) => {
+            self.RenderProfilerChart(dc);
+        });
+        this.ProfilerChartCanvas.Height = 86.0f;
+        this.ProfilerChartCanvas.HorizontalAlignment = HorizontalAlignment.Stretch;
+        profChartBorder.Child = this.ProfilerChartCanvas;
+
+        var profilerScroll = new ScrollViewer();
+        UIElement.SetGridRow(profilerScroll, 3);
         var profilerBorder = new Border();
         profilerBorder.Background = new SolidColorBrush("#FF0B1120");
-        profilerBorder.Padding = new Thickness(8.0f);
-        UIElement.SetGridRow(profilerBorder, 2);
+        profilerBorder.Padding = new Thickness(8.0f, 4.0f, 8.0f, 4.0f);
+        var profInfoStack = new StackPanel();
+        profInfoStack.Orientation = Orientation.Vertical;
+        profInfoStack.Spacing = 4.0f;
         this.ProfilerStatsText = new TextBlock();
-        this.ProfilerStatsText.FontSize = 12.0f;
+        this.ProfilerStatsText.FontSize = 11.5f;
         this.ProfilerStatsText.Foreground = new SolidColorBrush("#FF38BDF8");
         this.ProfilerStatsText.Text = "Frame Profiler & RSBS Time-Travel Rewind Ring Ready";
-        profilerBorder.Child = this.ProfilerStatsText;
+        this.ProfilerDiffText = new TextBlock();
+        this.ProfilerDiffText.FontSize = 11.5f;
+        this.ProfilerDiffText.Foreground = new SolidColorBrush("#FF4ADE80");
+        this.ProfilerDiffText.Text = "RSBS Diff: Pin Baseline A and click 'Diff A -> Cur' to inspect field deltas.";
+        profInfoStack.AddChild(this.ProfilerStatsText);
+        profInfoStack.AddChild(this.ProfilerDiffText);
+        profilerBorder.Child = profInfoStack;
+        profilerScroll.Content = profilerBorder;
+
         profilerHost.AddChild(profBar);
         profilerHost.AddChild(this.ProfilerRewindSlider);
-        profilerHost.AddChild(profilerBorder);
+        profilerHost.AddChild(profChartBorder);
+        profilerHost.AddChild(profilerScroll);
 
-        // 11. Quick Open & Command Palette Modal Popup (Phase 6.4)
+        // 10b. Phase 8.3 Integrated Script Debugger Pane (paneId="debugger")
+        var dbgHost = new Grid();
+        dbgHost.SetRowDefinitions("32,28,*");
+        dbgHost.Background = new SolidColorBrush("#FF0B1120");
+
+        var dbgBar = new StackPanel();
+        dbgBar.Orientation = Orientation.Horizontal;
+        dbgBar.Spacing = 4.0f;
+        dbgBar.Margin = new Thickness(6.0f, 3.0f, 6.0f, 3.0f);
+        UIElement.SetGridRow(dbgBar, 0);
+        this._btnDbgContinue = this.MakeTinyButton("Continue", "Resume Script Execution", "#FF16A34A", "#FFFFFFFF", "dbg_continue");
+        this._btnDbgPause = this.MakeTinyButton("Pause", "Break / Pause Execution", "#FFD97706", "#FFFFFFFF", "dbg_pause");
+        this._btnDbgStepOver = this.MakeTinyButton("Step Over", "Step Over Next Line", "#FF2563EB", "#FFFFFFFF", "dbg_step_over");
+        this._btnDbgStepInto = this.MakeTinyButton("Step Into", "Step Into Function Call", "#FF2563EB", "#FFFFFFFF", "dbg_step_into");
+        this._btnDbgStepOut = this.MakeTinyButton("Step Out", "Step Out of Current Frame", "#FF2563EB", "#FFFFFFFF", "dbg_step_out");
+        this._btnDbgDap = this.MakeTinyButton("DAP :4711", "Start / Stop Embedded DAP TCP Server (:4711)", "#FF334155", "#FFE2E8F0", "dbg_toggle_dap");
+        this.DebugStatusText = new TextBlock("IDLE | BPs: 0");
+        this.DebugStatusText.FontSize = 11.0f;
+        this.DebugStatusText.Foreground = new SolidColorBrush("#FF94A3B8");
+        this.DebugStatusText.VerticalAlignment = VerticalAlignment.Center;
+        this.DebugStatusText.Margin = new Thickness(6.0f, 0.0f, 0.0f, 0.0f);
+        dbgBar.AddChild(this._btnDbgContinue);
+        dbgBar.AddChild(this._btnDbgPause);
+        dbgBar.AddChild(this._btnDbgStepOver);
+        dbgBar.AddChild(this._btnDbgStepInto);
+        dbgBar.AddChild(this._btnDbgStepOut);
+        dbgBar.AddChild(this._btnDbgDap);
+        dbgBar.AddChild(this.DebugStatusText);
+
+        var dbgWatchBar = new StackPanel();
+        dbgWatchBar.Orientation = Orientation.Horizontal;
+        dbgWatchBar.Spacing = 5.0f;
+        dbgWatchBar.Margin = new Thickness(6.0f, 2.0f, 6.0f, 2.0f);
+        UIElement.SetGridRow(dbgWatchBar, 1);
+        this.DebugWatchBox = new TextBox();
+        this.DebugWatchBox.PlaceholderText = "Watch expression (e.g. Ticks + 1)...";
+        this.DebugWatchBox.Width = 220.0f;
+        this.DebugWatchBox.Height = 22.0f;
+        this.DebugWatchBox.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
+        this.DebugWatchBox.FontSize = 11.0f;
+        this.DebugWatchBox.KeyDown += (object s, KeyEventArgs e) => {
+            if (e.Key == KeyCode.Enter) {
+                self.PendingWatchExpr = self.DebugWatchBox.Text == null ? "" : self.DebugWatchBox.Text.Trim();
+                self.EnqueueCommand("dbg_eval_watch");
+                e.Handled = true;
+            }
+        };
+        this._btnDbgEval = this.MakeTinyButton("Evaluate", "Evaluate Watch Expression in Active Stack Frame", "#FF0F766E", "#FFFFFFFF", "");
+        this._btnDbgEval.Click += (object s, RoutedEventArgs e) => {
+            self.PendingWatchExpr = self.DebugWatchBox.Text == null ? "" : self.DebugWatchBox.Text.Trim();
+            self.EnqueueCommand("dbg_eval_watch");
+        };
+        this.DebugWatchResultText = new TextBlock("Watch: (ready)");
+        this.DebugWatchResultText.FontSize = 11.5f;
+        this.DebugWatchResultText.Foreground = new SolidColorBrush("#FF38BDF8");
+        this.DebugWatchResultText.VerticalAlignment = VerticalAlignment.Center;
+        dbgWatchBar.AddChild(this.DebugWatchBox);
+        dbgWatchBar.AddChild(this._btnDbgEval);
+        dbgWatchBar.AddChild(this.DebugWatchResultText);
+
+        var dbgSplit = new Grid();
+        dbgSplit.SetColumnDefinitions("*,*");
+        dbgSplit.ColumnSpacing = 6.0f;
+        dbgSplit.Margin = new Thickness(6.0f, 2.0f, 6.0f, 4.0f);
+        UIElement.SetGridRow(dbgSplit, 2);
+
+        var stackCard = new Border();
+        stackCard.Background = new SolidColorBrush("#FF0F172A");
+        stackCard.BorderBrush = new SolidColorBrush("#FF1E293B");
+        stackCard.BorderThickness = new Thickness(1.0f);
+        stackCard.Padding = new Thickness(6.0f, 4.0f, 6.0f, 4.0f);
+        UIElement.SetGridColumn(stackCard, 0);
+        var stackScroll = new ScrollViewer();
+        this.DebugCallStackList = new StackPanel();
+        this.DebugCallStackList.Orientation = Orientation.Vertical;
+        this.DebugCallStackList.Spacing = 2.0f;
+        var emptyStackTxt = new TextBlock("Call Stack (empty)");
+        emptyStackTxt.FontSize = 11.0f;
+        emptyStackTxt.Foreground = new SolidColorBrush("#FF64748B");
+        this.DebugCallStackList.AddChild(emptyStackTxt);
+        stackScroll.Content = this.DebugCallStackList;
+        stackCard.Child = stackScroll;
+
+        var localsCard = new Border();
+        localsCard.Background = new SolidColorBrush("#FF0F172A");
+        localsCard.BorderBrush = new SolidColorBrush("#FF1E293B");
+        localsCard.BorderThickness = new Thickness(1.0f);
+        localsCard.Padding = new Thickness(6.0f, 4.0f, 6.0f, 4.0f);
+        UIElement.SetGridColumn(localsCard, 1);
+        var localsScroll = new ScrollViewer();
+        this.DebugLocalsList = new StackPanel();
+        this.DebugLocalsList.Orientation = Orientation.Vertical;
+        this.DebugLocalsList.Spacing = 2.0f;
+        var emptyLocTxt = new TextBlock("Locals (empty)");
+        emptyLocTxt.FontSize = 11.0f;
+        emptyLocTxt.Foreground = new SolidColorBrush("#FF64748B");
+        this.DebugLocalsList.AddChild(emptyLocTxt);
+        localsScroll.Content = this.DebugLocalsList;
+        localsCard.Child = localsScroll;
+
+        dbgSplit.AddChild(stackCard);
+        dbgSplit.AddChild(localsCard);
+        dbgHost.AddChild(dbgBar);
+        dbgHost.AddChild(dbgWatchBar);
+        dbgHost.AddChild(dbgSplit);
+
+        // 11. Quick Open, Command Palette, Project Hub & Project Settings Modal Popups
         this.BuildQuickOpenPalette();
+        this.BuildProjectHubModal();
+        this.BuildProjectSettingsModal();
 
         // 12. Register all DockingWorkspace Panes
         this._paneOutliner = this.MainDock.RegisterPane("outliner", "Outliner", outlinerHost, DockZone.Left);
@@ -974,6 +1222,7 @@ public partial class StudioShell : Window {
         this._paneGraph = this.MainDock.RegisterPane("agraph", "Visual Graph (.agraph)", this.StateMachineGraph, DockZone.Bottom);
         this._paneSequencer = this.MainDock.RegisterPane("sequencer", "Sequencer", seqHost, DockZone.Bottom);
         this._paneProfiler = this.MainDock.RegisterPane("profiler", "Profiler & Rewind", profilerHost, DockZone.Bottom);
+        this._paneDebugger = this.MainDock.RegisterPane("debugger", "Debugger", dbgHost, DockZone.Bottom);
         this.MainDock.LeftSplitRatio = 0.22f;
         this.MainDock.ActivatePane("viewport");
         this.MainDock.ActivatePane("console");
@@ -1109,8 +1358,13 @@ public partial class StudioShell : Window {
         var self = this;
 
         this._miFile = this.MakeTopMenu(this.LocText("MenuFile", "File"));
+        this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuProjectHub", "Project Hub..."), "", "open_project_hub"));
+        this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuProjectSettings", "Project Settings..."), "", "open_project_settings"));
+        this._miFile.AddItem(new Separator());
         this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewScene", "New Scene"), "", "new_scene"));
         this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewScript", "New Script"), "", "new_script"));
+        this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewMaterial", "New Material (.amat)"), "", "new_material"));
+        this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewSequencer", "New Sequencer (.aseq)"), "", "new_sequencer"));
         this._miFile.AddItem(new Separator());
         this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveScene", "Save Scene"), "Ctrl+S", "save_scene"));
         this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveXaml", "Save XAML"), "", "save_xaml"));
@@ -1136,6 +1390,10 @@ public partial class StudioShell : Window {
         this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePlane", "Create 3D Plane"), "", "create_plane"));
         this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCamera", "Create Camera"), "", "create_camera"));
         this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateLight", "Create Directional Light"), "", "create_light"));
+        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePointLight", "Create Point Light"), "", "create_point_light"));
+        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSpotLight", "Create Spot Light"), "", "create_spot_light"));
+        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateWorldEnv", "Create World Environment"), "", "create_world_env"));
+        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateAudioSource", "Create Audio Source"), "", "create_audio_source"));
         this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSprite", "Create 2D Sprite"), "", "create_sprite"));
         this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateTilemap", "Create 2D Tilemap"), "", "create_tilemap"));
         this._miEntity.AddItem(new Separator());
@@ -1144,14 +1402,28 @@ public partial class StudioShell : Window {
 
         this._miView = this.MakeTopMenu(this.LocText("MenuView", "View"));
         this._miView.AddItem(this.MakeMenuAction(this.LocText("BtnToggle2D3D", "3D / 2D"), "", "toggle_2d_3d"));
+        var shadeSub = new MenuItem(this.LocText("MenuShadingMode", "Shading Mode"));
+        shadeSub.FontSize = 11.5f;
+        shadeSub.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
+        shadeSub.AddItem(this.MakeMenuAction(this.LocText("ShadeLit", "Lit"), "", "shading_lit"));
+        shadeSub.AddItem(this.MakeMenuAction(this.LocText("ShadeUnlit", "Unlit"), "", "shading_unlit"));
+        shadeSub.AddItem(this.MakeMenuAction(this.LocText("ShadeWireframe", "Wireframe"), "", "shading_wireframe"));
+        shadeSub.AddItem(this.MakeMenuAction(this.LocText("ShadeNormals", "Normals"), "", "shading_normals"));
+        shadeSub.AddItem(this.MakeMenuAction(this.LocText("ShadeEntityId", "Entity ID"), "", "shading_entity_id"));
+        this._miView.AddItem(shadeSub);
         this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuToggleGrid", "Toggle Grid"), "", "toggle_grid"));
         this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuToggleColliders2D", "Toggle 2D Colliders"), "", "toggle_2d_colliders"));
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuToggleCollidersAll", "Toggle All Colliders"), "", "toggle_collider_gizmos"));
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuToggleCameraGizmos", "Toggle Camera Gizmos"), "", "toggle_camera_gizmos"));
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuToggleLightGizmos", "Toggle Light Gizmos"), "", "toggle_light_gizmos"));
         this._miView.AddItem(new Separator());
         this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneViewport", "Scene Viewport"), "", "focus_pane_viewport"));
         this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneGameViewport", "Game Viewport"), "", "focus_pane_game_viewport"));
         this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneScript", "Code (.rs)"), "", "focus_pane_script"));
         this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneXaml", "XAML Split Designer"), "", "focus_pane_xaml"));
         this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneConsole", "Console & Diagnostics"), "", "focus_pane_console"));
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneDebugger", "Debugger"), "", "focus_pane_debugger"));
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneProfiler", "Profiler & Rewind"), "", "focus_pane_profiler"));
         this._miView.AddItem(new Separator());
         this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuResetLayout", "Reset Dock Layout"), "", "reset_layout"));
 
@@ -1174,6 +1446,16 @@ public partial class StudioShell : Window {
         this._miBuild.AddItem(this.MakeMenuAction(this.LocText("BtnStep", "Step"), "", "step"));
         this._miBuild.AddItem(this.MakeMenuAction(this.LocText("BtnStop", "Stop"), "", "stop"));
         this._miBuild.AddItem(this.MakeMenuAction(this.LocText("BtnSave", "Save & HotReload"), "", "save_hotreload"));
+        this._miBuild.AddItem(new Separator());
+        this.ToolsMenu = new MenuItem(this.LocText("MenuTools", "Tools"));
+        this.ToolsMenu.FontSize = 11.5f;
+        this.ToolsMenu.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
+        this.PluginsMenu = new MenuItem(this.LocText("MenuPlugins", "Plugins"));
+        this.PluginsMenu.FontSize = 11.5f;
+        this.PluginsMenu.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
+        this.RebuildPluginsMenuItems();
+        this.ToolsMenu.AddItem(this.PluginsMenu);
+        this._miBuild.AddItem(this.ToolsMenu);
         this._miBuild.AddItem(new Separator());
         this._miBuild.AddItem(this.MakeMenuAction(this.LocText("BtnExportAot", "AOT"), "", "export_aot"));
 
@@ -1278,6 +1560,255 @@ public partial class StudioShell : Window {
         this.QuickOpenPopup.Child = card;
     }
 
+    private void BuildProjectHubModal() {
+        var self = this;
+        this.ProjectHubPopup = new Popup();
+        this.ProjectHubPopup.PlacementTarget = this.LayoutRoot;
+        this.ProjectHubPopup.Placement = "Bottom";
+        this.ProjectHubPopup.HorizontalOffset = 260.0f;
+        this.ProjectHubPopup.VerticalOffset = -560.0f;
+        this.ProjectHubPopup.StaysOpen = false;
+
+        var card = new Border();
+        card.Background = new SolidColorBrush("#FF0F172A");
+        card.BorderBrush = new SolidColorBrush("#FF38BDF8");
+        card.BorderThickness = new Thickness(1.5f);
+        card.CornerRadius = new CornerRadius(8.0f);
+        card.Padding = new Thickness(12.0f);
+        card.Width = 560.0f;
+
+        var layout = new Grid();
+        layout.SetRowDefinitions("26,Auto,Auto,170");
+        layout.RowSpacing = 8.0f;
+
+        var hdrRow = new Grid();
+        hdrRow.SetColumnDefinitions("*,Auto");
+        UIElement.SetGridRow(hdrRow, 0);
+        var hdrTxt = new TextBlock("Project Hub — Recent Projects & Templates");
+        hdrTxt.FontSize = 13.0f;
+        hdrTxt.FontWeight = "Bold";
+        hdrTxt.Foreground = new SolidColorBrush("#FF38BDF8");
+        hdrTxt.VerticalAlignment = VerticalAlignment.Center;
+        UIElement.SetGridColumn(hdrTxt, 0);
+        var closeBtn = this.MakeTinyButton("X", "Close Project Hub (Esc)", "#FF1E293B", "#FFE2E8F0", "");
+        closeBtn.Click += (object s, RoutedEventArgs e) => { self.HostCloseProjectHub(); };
+        UIElement.SetGridColumn(closeBtn, 1);
+        hdrRow.AddChild(hdrTxt);
+        hdrRow.AddChild(closeBtn);
+
+        var createStack = new StackPanel();
+        createStack.Orientation = Orientation.Vertical;
+        createStack.Spacing = 5.0f;
+        UIElement.SetGridRow(createStack, 1);
+        var newLbl = new TextBlock("Create New Project from Template:");
+        newLbl.FontSize = 11.5f;
+        newLbl.FontWeight = "Bold";
+        newLbl.Foreground = new SolidColorBrush("#FFE2E8F0");
+        var nameRow = new StackPanel();
+        nameRow.Orientation = Orientation.Horizontal;
+        nameRow.Spacing = 6.0f;
+        this.HubProjectNameBox = new TextBox();
+        this.HubProjectNameBox.PlaceholderText = "Project Name (e.g. MyAeroGame)";
+        this.HubProjectNameBox.Text = "MyAeroGame";
+        this.HubProjectNameBox.Width = 220.0f;
+        this.HubProjectNameBox.Height = 24.0f;
+        this.HubProjectNameBox.FontSize = 11.5f;
+        this.HubProjectDirBox = new TextBox();
+        this.HubProjectDirBox.PlaceholderText = "Optional target folder path...";
+        this.HubProjectDirBox.Width = 290.0f;
+        this.HubProjectDirBox.Height = 24.0f;
+        this.HubProjectDirBox.FontSize = 11.5f;
+        nameRow.AddChild(this.HubProjectNameBox);
+        nameRow.AddChild(this.HubProjectDirBox);
+
+        var tplBtns = new StackPanel();
+        tplBtns.Orientation = Orientation.Horizontal;
+        tplBtns.Spacing = 6.0f;
+        var btnBlank = this.MakeMiniButton("Blank", "Create Blank Project", "#FF1E293B", "#FFE2E8F0", "");
+        btnBlank.Click += (object s, RoutedEventArgs e) => { self.TriggerHubCreate("hub_create_blank"); };
+        var btn2D = this.MakeMiniButton("Platformer 2D", "Create 2D Platformer Template Project", "#FF0F766E", "#FFFFFFFF", "");
+        btn2D.Click += (object s, RoutedEventArgs e) => { self.TriggerHubCreate("hub_create_platformer2d"); };
+        var btn3D = this.MakeMiniButton("Action 3D", "Create 3D Action Template Project", "#FF1D4ED8", "#FFFFFFFF", "");
+        btn3D.Click += (object s, RoutedEventArgs e) => { self.TriggerHubCreate("hub_create_action3d"); };
+        var btnUi = this.MakeMiniButton("UI App", "Create AeroGUI2 UI App Template Project", "#FF7C3AED", "#FFFFFFFF", "");
+        btnUi.Click += (object s, RoutedEventArgs e) => { self.TriggerHubCreate("hub_create_uiapp"); };
+        tplBtns.AddChild(btnBlank);
+        tplBtns.AddChild(btn2D);
+        tplBtns.AddChild(btn3D);
+        tplBtns.AddChild(btnUi);
+        createStack.AddChild(newLbl);
+        createStack.AddChild(nameRow);
+        createStack.AddChild(tplBtns);
+
+        var recLbl = new TextBlock("Recent Projects:");
+        recLbl.FontSize = 11.5f;
+        recLbl.FontWeight = "Bold";
+        recLbl.Foreground = new SolidColorBrush("#FF94A3B8");
+        UIElement.SetGridRow(recLbl, 2);
+
+        var recScroll = new ScrollViewer();
+        UIElement.SetGridRow(recScroll, 3);
+        this.ProjectHubRecentList = new StackPanel();
+        this.ProjectHubRecentList.Orientation = Orientation.Vertical;
+        this.ProjectHubRecentList.Spacing = 4.0f;
+        recScroll.Content = this.ProjectHubRecentList;
+
+        layout.AddChild(hdrRow);
+        layout.AddChild(createStack);
+        layout.AddChild(recLbl);
+        layout.AddChild(recScroll);
+        card.Child = layout;
+        this.ProjectHubPopup.Child = card;
+    }
+
+    public void TriggerHubCreate(string cmd) {
+        this.PendingProjectName = (this.HubProjectNameBox != null && this.HubProjectNameBox.Text != null) ? this.HubProjectNameBox.Text.Trim() : "MyAeroGame";
+        this.PendingProjectDir = (this.HubProjectDirBox != null && this.HubProjectDirBox.Text != null) ? this.HubProjectDirBox.Text.Trim() : "";
+        this.EnqueueCommand(cmd);
+    }
+
+    private void BuildProjectSettingsModal() {
+        var self = this;
+        this.ProjectSettingsPopup = new Popup();
+        this.ProjectSettingsPopup.PlacementTarget = this.LayoutRoot;
+        this.ProjectSettingsPopup.Placement = "Bottom";
+        this.ProjectSettingsPopup.HorizontalOffset = 240.0f;
+        this.ProjectSettingsPopup.VerticalOffset = -570.0f;
+        this.ProjectSettingsPopup.StaysOpen = false;
+
+        var card = new Border();
+        card.Background = new SolidColorBrush("#FF0F172A");
+        card.BorderBrush = new SolidColorBrush("#FF10B981");
+        card.BorderThickness = new Thickness(1.5f);
+        card.CornerRadius = new CornerRadius(8.0f);
+        card.Padding = new Thickness(12.0f);
+        card.Width = 580.0f;
+
+        var layout = new Grid();
+        layout.SetRowDefinitions("26,Auto,160,30");
+        layout.RowSpacing = 8.0f;
+
+        var hdrRow = new Grid();
+        hdrRow.SetColumnDefinitions("*,Auto");
+        UIElement.SetGridRow(hdrRow, 0);
+        var hdrTxt = new TextBlock("Project Settings (project.aeroproj)");
+        hdrTxt.FontSize = 13.0f;
+        hdrTxt.FontWeight = "Bold";
+        hdrTxt.Foreground = new SolidColorBrush("#FF34D399");
+        hdrTxt.VerticalAlignment = VerticalAlignment.Center;
+        UIElement.SetGridColumn(hdrTxt, 0);
+        var closeBtn = this.MakeTinyButton("X", "Close Project Settings (Esc)", "#FF1E293B", "#FFE2E8F0", "");
+        closeBtn.Click += (object s, RoutedEventArgs e) => { self.HostCloseProjectSettings(); };
+        UIElement.SetGridColumn(closeBtn, 1);
+        hdrRow.AddChild(hdrTxt);
+        hdrRow.AddChild(closeBtn);
+
+        var genStack = new StackPanel();
+        genStack.Orientation = Orientation.Vertical;
+        genStack.Spacing = 5.0f;
+        UIElement.SetGridRow(genStack, 1);
+
+        var r1 = new StackPanel();
+        r1.Orientation = Orientation.Horizontal;
+        r1.Spacing = 8.0f;
+        var lName = new TextBlock("Project Name:"); lName.FontSize = 11.5f; lName.Width = 110.0f; lName.Foreground = new SolidColorBrush("#FFCBD5E1"); lName.VerticalAlignment = VerticalAlignment.Center;
+        this.ProjSettingsNameBox = new TextBox();
+        this.ProjSettingsNameBox.Width = 220.0f;
+        this.ProjSettingsNameBox.Height = 24.0f;
+        this.ProjSettingsNameBox.FontSize = 11.5f;
+        r1.AddChild(lName);
+        r1.AddChild(this.ProjSettingsNameBox);
+
+        var r2 = new StackPanel();
+        r2.Orientation = Orientation.Horizontal;
+        r2.Spacing = 8.0f;
+        var lScene = new TextBlock("Startup Scene:"); lScene.FontSize = 11.5f; lScene.Width = 110.0f; lScene.Foreground = new SolidColorBrush("#FFCBD5E1"); lScene.VerticalAlignment = VerticalAlignment.Center;
+        this.ProjSettingsStartupSceneBox = new TextBox();
+        this.ProjSettingsStartupSceneBox.Width = 300.0f;
+        this.ProjSettingsStartupSceneBox.Height = 24.0f;
+        this.ProjSettingsStartupSceneBox.FontSize = 11.5f;
+        r2.AddChild(lScene);
+        r2.AddChild(this.ProjSettingsStartupSceneBox);
+
+        var r3 = new StackPanel();
+        r3.Orientation = Orientation.Horizontal;
+        r3.Spacing = 8.0f;
+        this.ProjSettingsOfpaToggle = this.MakeMiniButton("Text-OFPA Shards: OFF", "Save Scenes as One-File-Per-Actor Shards (entities/<id>.aent)", "#FF1E293B", "#FFE2E8F0", "");
+        this.ProjSettingsOfpaToggle.Click += (object s, RoutedEventArgs e) => {
+            self._projSettingsOfpaEnabled = !self._projSettingsOfpaEnabled;
+            self.UpdateOfpaToggleVisual();
+        };
+        r3.AddChild(this.ProjSettingsOfpaToggle);
+
+        genStack.AddChild(r1);
+        genStack.AddChild(r2);
+        genStack.AddChild(r3);
+
+        var cols = new Grid();
+        cols.SetColumnDefinitions("*,*");
+        cols.ColumnSpacing = 8.0f;
+        UIElement.SetGridRow(cols, 2);
+
+        var inCard = new Border();
+        inCard.Background = new SolidColorBrush("#FF0B1120");
+        inCard.BorderBrush = new SolidColorBrush("#FF1E293B");
+        inCard.BorderThickness = new Thickness(1.0f);
+        inCard.Padding = new Thickness(6.0f);
+        UIElement.SetGridColumn(inCard, 0);
+        var inScroll = new ScrollViewer();
+        this.ProjSettingsInputList = new StackPanel();
+        this.ProjSettingsInputList.Orientation = Orientation.Vertical;
+        this.ProjSettingsInputList.Spacing = 3.0f;
+        inScroll.Content = this.ProjSettingsInputList;
+        inCard.Child = inScroll;
+
+        var physCard = new Border();
+        physCard.Background = new SolidColorBrush("#FF0B1120");
+        physCard.BorderBrush = new SolidColorBrush("#FF1E293B");
+        physCard.BorderThickness = new Thickness(1.0f);
+        physCard.Padding = new Thickness(6.0f);
+        UIElement.SetGridColumn(physCard, 1);
+        var physScroll = new ScrollViewer();
+        this.ProjSettingsPhysicsLayersList = new StackPanel();
+        this.ProjSettingsPhysicsLayersList.Orientation = Orientation.Vertical;
+        this.ProjSettingsPhysicsLayersList.Spacing = 3.0f;
+        physScroll.Content = this.ProjSettingsPhysicsLayersList;
+        physCard.Child = physScroll;
+
+        cols.AddChild(inCard);
+        cols.AddChild(physCard);
+
+        var footBar = new StackPanel();
+        footBar.Orientation = Orientation.Horizontal;
+        footBar.Spacing = 8.0f;
+        UIElement.SetGridRow(footBar, 3);
+        var saveBtn = this.MakeMiniButton("Save project.aeroproj", "Save Project Settings to project.aeroproj", "#FF0F766E", "#FFFFFFFF", "");
+        saveBtn.Click += (object s, RoutedEventArgs e) => {
+            self.PendingProjectName = self.ProjSettingsNameBox.Text == null ? "" : self.ProjSettingsNameBox.Text.Trim();
+            self.PendingStartupScene = self.ProjSettingsStartupSceneBox.Text == null ? "" : self.ProjSettingsStartupSceneBox.Text.Trim();
+            self.PendingUseOfpa = self._projSettingsOfpaEnabled;
+            self.EnqueueCommand("save_project_settings");
+        };
+        var doneBtn = this.MakeMiniButton("Close", "Close Settings Dialog", "#FF1E293B", "#FFE2E8F0", "");
+        doneBtn.Click += (object s, RoutedEventArgs e) => { self.HostCloseProjectSettings(); };
+        footBar.AddChild(saveBtn);
+        footBar.AddChild(doneBtn);
+
+        layout.AddChild(hdrRow);
+        layout.AddChild(genStack);
+        layout.AddChild(cols);
+        layout.AddChild(footBar);
+        card.Child = layout;
+        this.ProjectSettingsPopup.Child = card;
+    }
+
+    public void UpdateOfpaToggleVisual() {
+        if (this.ProjSettingsOfpaToggle == null) { return; }
+        this.ProjSettingsOfpaToggle.SetContent(this._projSettingsOfpaEnabled ? "Text-OFPA Shards: ON" : "Text-OFPA Shards: OFF");
+        this.ProjSettingsOfpaToggle.Background = new SolidColorBrush(this._projSettingsOfpaEnabled ? "#FF0F766E" : "#FF1E293B");
+        this.ProjSettingsOfpaToggle.Foreground = new SolidColorBrush("#FFFFFFFF");
+    }
+
     public string LocText(string key, string fallback) {
         string src = "Language-en.xaml";
         if (this._vm != null && this._vm.SelectedLanguage != null &&
@@ -1333,12 +1864,22 @@ public partial class StudioShell : Window {
         this.ApplyLocButton(this._btnExtractPrefab, "BtnExtractPrefab", "Prefab", "TipExtractPrefab", "Extract Selected Subtree into a Reusable Prefab");
         this.ApplyLocButton(this._btnNewScript, "BtnNewScript", "+Script", "TipNewScript", "Create New RealScript (.rs) Asset");
         this.ApplyLocButton(this._btnNewScene, "BtnNewScene", "+Scene", "TipNewScene", "Create New Scene (.ascene) Asset");
+        this.ApplyLocButton(this._btnNewMaterial, "BtnNewMaterial", "+Mat", "TipNewMaterial", "Create New Material (.amat) Asset");
+        this.ApplyLocButton(this._btnNewSequencer, "BtnNewSequencer", "+Seq", "TipNewSequencer", "Create New Sequencer Clip (.aseq) Asset");
         this.ApplyLocButton(this._btnAssetRefresh, "BtnRefresh", "Refresh", "TipRefresh", "Rescan Project Assets Folder");
         this.ApplyLocButton(this._btnExitIsolation, "BtnExitIsolation", "Exit Isolation", "TipExitIsolation", "Exit Prefab Isolation & Return to Active Scene");
         this.ApplyLocButton(this._btnProfCapture, "BtnCapture", "Capture", "TipCapture", "Capture World State Snapshot Now");
         this.ApplyLocButton(this._btnProfPrev, "BtnRewindPrev", "<< Rewind", "TipRewindPrev", "Rewind to Previous Snapshot");
         this.ApplyLocButton(this._btnProfLatest, "BtnRewindLatest", "Latest", "TipRewindLatest", "Jump to Latest Captured Snapshot");
         this.ApplyLocButton(this._btnProfClear, "BtnClear", "Clear", "TipClear", "Clear All Recorded Rewind Snapshots");
+        this.ApplyLocButton(this._btnProfSetBaseline, "BtnSetBaselineA", "Set Baseline A", "TipSetBaselineA", "Pin Current RSBS Snapshot as Diff Baseline A");
+        this.ApplyLocButton(this._btnProfDiff, "BtnDiffSnapshots", "Diff A -> Cur", "TipDiffSnapshots", "Compare RSBS Snapshot A Against Current Snapshot");
+        this.ApplyLocButton(this._btnDbgContinue, "BtnDbgContinue", "Continue", "TipDbgContinue", "Resume Script Execution");
+        this.ApplyLocButton(this._btnDbgPause, "BtnDbgPause", "Pause", "TipDbgPause", "Break / Pause Execution");
+        this.ApplyLocButton(this._btnDbgStepOver, "BtnDbgStepOver", "Step Over", "TipDbgStepOver", "Step Over Next Line");
+        this.ApplyLocButton(this._btnDbgStepInto, "BtnDbgStepInto", "Step Into", "TipDbgStepInto", "Step Into Function Call");
+        this.ApplyLocButton(this._btnDbgStepOut, "BtnDbgStepOut", "Step Out", "TipDbgStepOut", "Step Out of Current Frame");
+        this.ApplyLocButton(this._btnDbgEval, "BtnDbgEval", "Evaluate", "TipDbgEval", "Evaluate Watch Expression");
         this.ApplyLocButton(this._btnSeqPlay, "BtnSeqPlay", "Seq Play", "TipSeqPlay", "Play Sequencer Timeline");
         this.ApplyLocButton(this._btnSeqPause, "BtnSeqPause", "Seq Pause", "TipSeqPause", "Pause Sequencer Timeline");
         this.ApplyLocButton(this._btnSeqStop, "BtnSeqStop", "Seq Stop", "TipSeqStop", "Stop Sequencer & Rewind to Start");
@@ -1352,7 +1893,10 @@ public partial class StudioShell : Window {
         this.ApplyLocButton(this._btnCodeFormat, "BtnFormat", "Format", "TipFormat", "Format Active Script (Shift+Alt+F)");
         this.ApplyLocButton(this._btnVpGrid, "BtnGrid", "Grid", "TipGrid", "Toggle Scene Viewport World Grid");
         this.ApplyLocButton(this._btnVpColliders2D, "BtnColliders2D", "2D Colliders", "TipColliders2D", "Toggle 2D Collider Gizmo Overlays");
-        this.ApplyLocButton(this._btnVpSpace, this._localGizmoSpace ? "BtnSpaceLocal" : "BtnSpaceWorld", this._localGizmoSpace ? "Local" : "World", "TipGizmoSpace", "Toggle World / Local Transform Gizmo Space");
+        this.ApplyLocButton(this._btnVpCollidersAll, "BtnCollidersAll", "Colliders", "TipCollidersAll", "Toggle 2D & 3D Collider Wireframes");
+        this.ApplyLocButton(this._btnVpCamGizmos, "BtnCamGizmos", "Cams", "TipCamGizmos", "Toggle Camera Frustum Gizmos");
+        this.ApplyLocButton(this._btnVpLightGizmos, "BtnLightGizmos", "Lights", "TipLightGizmos", "Toggle Light Gizmos");
+        this.ApplyLocButton(this._btnVpSpace, this._localGizmoSpace ? "BtnSpaceLocal" : "BtnSpaceWorld", this._localGizmoSpace ? "Local" : "World", "TipGizmoSpace", "Toggle World / Local Transform Gizmo Space (X)");
         this.ApplyLocButton(this._btnConCollapse, "BtnCollapse", "Collapse", "TipCollapse", "Collapse Identical Console Entries");
         this.ApplyLocButton(this._btnConClear, "BtnClear", "Clear", "TipClear", "Clear Console Log");
 
@@ -1362,6 +1906,8 @@ public partial class StudioShell : Window {
         if (this._btnCatScripts != null) { this._btnCatScripts.SetContent(this.LocText("FilterScripts", "Scripts")); }
         if (this._btnCatXaml != null) { this._btnCatXaml.SetContent(this.LocText("FilterXaml", "XAML")); }
         if (this._btnCatGraphs != null) { this._btnCatGraphs.SetContent(this.LocText("FilterGraphs", "Graphs")); }
+        if (this._btnCatMaterials != null) { this._btnCatMaterials.SetContent(this.LocText("FilterMaterials", "Materials")); }
+        if (this._btnCatSeqs != null) { this._btnCatSeqs.SetContent(this.LocText("FilterSeqs", "Seqs")); }
         if (this.EnumPickersExpander != null) { this.EnumPickersExpander.SetHeader(this.LocText("HdrComponentTools", "Component & Enum Pickers")); }
         if (this.SignalsExpander != null) { this.SignalsExpander.SetHeader(this.LocText("HdrSignals", "Signals")); }
 
@@ -1376,6 +1922,7 @@ public partial class StudioShell : Window {
         if (this._paneGraph != null) { this._paneGraph.Title = this.LocText("PaneGraph", "Visual Graph (.agraph)"); }
         if (this._paneSequencer != null) { this._paneSequencer.Title = this.LocText("PaneSequencer", "Sequencer"); }
         if (this._paneProfiler != null) { this._paneProfiler.Title = this.LocText("PaneProfiler", "Profiler & Rewind"); }
+        if (this._paneDebugger != null) { this._paneDebugger.Title = this.LocText("PaneDebugger", "Debugger"); }
 
         this.RefreshDockGroupTabHeaders(DockZone.Left);
         this.RefreshDockGroupTabHeaders(DockZone.Center);
@@ -1538,6 +2085,54 @@ public partial class StudioShell : Window {
         this.EnqueueCommand("viewport_wheel");
     }
 
+    private int KeyCodeToAeroInt(KeyCode key) {
+        if (key == KeyCode.Tab) { return 1; }
+        if (key == KeyCode.Enter) { return 2; }
+        if (key == KeyCode.Space) { return 3; }
+        if (key == KeyCode.Escape) { return 4; }
+        if (key == KeyCode.Left) { return 7; }
+        if (key == KeyCode.Right) { return 8; }
+        if (key == KeyCode.Up) { return 9; }
+        if (key == KeyCode.Down) { return 10; }
+        if (key == KeyCode.A) { return 15; }
+        if (key == KeyCode.B) { return 16; }
+        if (key == KeyCode.C) { return 17; }
+        if (key == KeyCode.D) { return 18; }
+        if (key == KeyCode.E) { return 19; }
+        if (key == KeyCode.F) { return 20; }
+        if (key == KeyCode.G) { return 21; }
+        if (key == KeyCode.H) { return 22; }
+        if (key == KeyCode.I) { return 23; }
+        if (key == KeyCode.J) { return 24; }
+        if (key == KeyCode.K) { return 25; }
+        if (key == KeyCode.L) { return 26; }
+        if (key == KeyCode.M) { return 27; }
+        if (key == KeyCode.N) { return 28; }
+        if (key == KeyCode.O) { return 29; }
+        if (key == KeyCode.P) { return 30; }
+        if (key == KeyCode.Q) { return 31; }
+        if (key == KeyCode.R) { return 32; }
+        if (key == KeyCode.S) { return 33; }
+        if (key == KeyCode.T) { return 34; }
+        if (key == KeyCode.U) { return 35; }
+        if (key == KeyCode.V) { return 36; }
+        if (key == KeyCode.W) { return 37; }
+        if (key == KeyCode.X) { return 38; }
+        if (key == KeyCode.Y) { return 39; }
+        if (key == KeyCode.Z) { return 40; }
+        if (key == KeyCode.D0) { return 41; }
+        if (key == KeyCode.D1) { return 42; }
+        if (key == KeyCode.D2) { return 43; }
+        if (key == KeyCode.D3) { return 44; }
+        if (key == KeyCode.D4) { return 45; }
+        if (key == KeyCode.D5) { return 46; }
+        if (key == KeyCode.D6) { return 47; }
+        if (key == KeyCode.D7) { return 48; }
+        if (key == KeyCode.D8) { return 49; }
+        if (key == KeyCode.D9) { return 50; }
+        return 0;
+    }
+
     private string MapKeyToGameAction(KeyCode key) {
         if (key == KeyCode.W || key == KeyCode.Up) { return "MoveUp"; }
         if (key == KeyCode.S || key == KeyCode.Down) { return "MoveDown"; }
@@ -1548,11 +2143,27 @@ public partial class StudioShell : Window {
     }
 
     public void OnGameViewportKey(KeyEventArgs e, bool isDown) {
+        int kc = this.KeyCodeToAeroInt(e.Key);
         string act = this.MapKeyToGameAction(e.Key);
-        if (act.Length == 0) { return; }
+        if (kc == 0 && act.Length == 0) { return; }
+        this.PendingInputKeyCode = kc;
         this.PendingInputAction = act;
         this.EnqueueCommand(isDown ? "game_input_down" : "game_input_up");
         e.Handled = true;
+    }
+
+    public void OnCodeBreakpointsChanged() {
+        if (this.CodeWorkbench == null) { return; }
+        string acc = "";
+        int cnt = this.CodeWorkbench.LineCount();
+        for (int ln = 1; ln <= cnt; ln += 1) {
+            if (this.CodeWorkbench.HasBreakpoint(ln)) {
+                if (acc.Length > 0) { acc = acc + ","; }
+                acc = acc + EditorMath.IntToStr(ln);
+            }
+        }
+        this.PendingBreakpointLines = acc;
+        this.EnqueueCommand("dbg_sync_breakpoints");
     }
 
     public void OnShellPreviewKeyDown(KeyEventArgs e) {
@@ -1560,10 +2171,22 @@ public partial class StudioShell : Window {
         bool shift = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
         bool alt = KeyModifiers.Has(e.Modifiers, KeyModifiers.Alt());
 
-        if (e.Key == KeyCode.Escape && this.QuickOpenPopup != null && this.QuickOpenPopup.IsOpen) {
-            this.HostCloseQuickOpen();
-            e.Handled = true;
-            return;
+        if (e.Key == KeyCode.Escape) {
+            if (this.QuickOpenPopup != null && this.QuickOpenPopup.IsOpen) {
+                this.HostCloseQuickOpen();
+                e.Handled = true;
+                return;
+            }
+            if (this.ProjectHubPopup != null && this.ProjectHubPopup.IsOpen) {
+                this.HostCloseProjectHub();
+                e.Handled = true;
+                return;
+            }
+            if (this.ProjectSettingsPopup != null && this.ProjectSettingsPopup.IsOpen) {
+                this.HostCloseProjectSettings();
+                e.Handled = true;
+                return;
+            }
         }
         if (ctrl && e.Key == KeyCode.P) {
             this.HostOpenQuickOpen(shift);
@@ -1611,6 +2234,7 @@ public partial class StudioShell : Window {
         if (e.Key == KeyCode.W) { this.EnqueueCommand("gizmo_translate"); e.Handled = true; return; }
         if (e.Key == KeyCode.E) { this.EnqueueCommand("gizmo_rotate"); e.Handled = true; return; }
         if (e.Key == KeyCode.R) { this.EnqueueCommand("gizmo_scale"); e.Handled = true; return; }
+        if (e.Key == KeyCode.X) { this.EnqueueCommand("toggle_gizmo_space"); e.Handled = true; return; }
         if (e.Key == KeyCode.G) { this.EnqueueCommand("gizmo_toggle_snap"); e.Handled = true; return; }
         if (e.Key == KeyCode.F) { this.EnqueueCommand("focus_selected"); e.Handled = true; return; }
         if (e.Key == KeyCode.Delete) { this.EnqueueCommand("delete_entity"); e.Handled = true; return; }
@@ -1740,6 +2364,88 @@ public partial class StudioShell : Window {
         }
     }
 
+    public void HostSetSceneViewportExtendedOverlays(int shadingMode, bool collidersAll, bool cameraGizmos, bool lightGizmos, bool showOriCube) {
+        this._shadingMode = shadingMode;
+        this._oriCubeVisible = showOriCube;
+        if (this._btnVpShading != null) {
+            string sLbl = "Lit";
+            string sBg = "#FF1D4ED8";
+            if (shadingMode == 1) { sLbl = this.LocText("ShadeUnlit", "Unlit"); sBg = "#FF0E7490"; }
+            else if (shadingMode == 2) { sLbl = this.LocText("ShadeWireframe", "Wireframe"); sBg = "#FF7C3AED"; }
+            else if (shadingMode == 3) { sLbl = this.LocText("ShadeNormals", "Normals"); sBg = "#FF0F766E"; }
+            else if (shadingMode == 4) { sLbl = this.LocText("ShadeEntityId", "Entity ID"); sBg = "#FFB45309"; }
+            else { sLbl = this.LocText("ShadeLit", "Lit"); }
+            this._btnVpShading.SetContent(sLbl);
+            this._btnVpShading.Background = new SolidColorBrush(sBg);
+        }
+        if (this._btnVpCollidersAll != null) {
+            this._btnVpCollidersAll.Background = new SolidColorBrush(collidersAll ? "#FF0F766E" : "#FF1E293B");
+        }
+        if (this._btnVpCamGizmos != null) {
+            this._btnVpCamGizmos.Background = new SolidColorBrush(cameraGizmos ? "#FF0284C7" : "#FF1E293B");
+        }
+        if (this._btnVpLightGizmos != null) {
+            this._btnVpLightGizmos.Background = new SolidColorBrush(lightGizmos ? "#FFD97706" : "#FF1E293B");
+        }
+        if (this.SceneViewport != null) {
+            this.SceneViewport.InvalidateGizmos();
+        }
+    }
+
+    public void HostSetOrientationCubeBasis(
+        float r0, float r1, float r2,
+        float u0, float u1, float u2,
+        float f0, float f1, float f2,
+        bool visible) {
+        this._oriR0 = r0; this._oriR1 = r1; this._oriR2 = r2;
+        this._oriU0 = u0; this._oriU1 = u1; this._oriU2 = u2;
+        this._oriF0 = f0; this._oriF1 = f1; this._oriF2 = f2;
+        this._oriCubeVisible = visible;
+        if (this.SceneViewport != null) {
+            this.SceneViewport.InvalidateGizmos();
+        }
+    }
+
+    public void RenderOrientationCubeOverlay(DrawingContext dc) {
+        if (!this._oriCubeVisible || this.SceneViewport == null) { return; }
+        float vw = this.SceneViewport.ActualWidth > 120.0f ? this.SceneViewport.ActualWidth : 640.0f;
+        float size = 76.0f;
+        float margin = 14.0f;
+        float left = vw - margin - size;
+        float top = margin;
+        float cx = left + size * 0.5f;
+        float cy = top + size * 0.5f;
+        float half = size * 0.34f;
+
+        uint cardBg = ParseUtil.PackArgb(185u, 15u, 23u, 42u);
+        uint cardBorder = ParseUtil.PackArgb(210u, 51u, 65u, 85u);
+        uint colX = ParseUtil.PackArgb(255u, 244u, 63u, 94u);
+        uint colY = ParseUtil.PackArgb(255u, 34u, 197u, 94u);
+        uint colZ = ParseUtil.PackArgb(255u, 59u, 130u, 246u);
+        uint colWhite = ParseUtil.PackArgb(255u, 248u, 250u, 252u);
+
+        dc.FillRoundedRect(left, top, size, size, 8.0f, 8.0f, cardBg);
+        dc.StrokeRoundedRect(left, top, size, size, 8.0f, 8.0f, cardBorder, 1.0f);
+
+        float xx = cx + this._oriR0 * half;
+        float xy = cy - this._oriU0 * half;
+        float yx = cx + this._oriR1 * half;
+        float yy = cy - this._oriU1 * half;
+        float zx = cx + this._oriR2 * half;
+        float zy = cy - this._oriU2 * half;
+
+        dc.DrawLine(cx, cy, xx, xy, colX, 2.2f);
+        dc.DrawLine(cx, cy, yx, yy, colY, 2.2f);
+        dc.DrawLine(cx, cy, zx, zy, colZ, 2.2f);
+
+        dc.FillEllipse(xx, xy, 7.0f, 7.0f, colX);
+        dc.FillEllipse(yx, yy, 7.0f, 7.0f, colY);
+        dc.FillEllipse(zx, zy, 7.0f, 7.0f, colZ);
+        dc.DrawText("X", xx - 4.0f, xy - 6.0f, 12.0f, 12.0f, "", 9.5f, colWhite, HorizontalAlignment.Left, VerticalAlignment.Top);
+        dc.DrawText("Y", yx - 4.0f, yy - 6.0f, 12.0f, 12.0f, "", 9.5f, colWhite, HorizontalAlignment.Left, VerticalAlignment.Top);
+        dc.DrawText("Z", zx - 4.0f, zy - 6.0f, 12.0f, 12.0f, "", 9.5f, colWhite, HorizontalAlignment.Left, VerticalAlignment.Top);
+    }
+
     public void HostSetGameViewportState(string badgeText, bool isPlaying) {
         this._isPlayMode = isPlaying;
         if (this.GameViewport != null) {
@@ -1792,7 +2498,35 @@ public partial class StudioShell : Window {
     public void HostSetPendingComponentName(string c) { this.PendingComponentName = c == null ? "" : c; }
     public void HostSetPendingCodePos(int line0, int col0) { this.PendingCodeLine = line0; this.PendingCodeCol = col0; }
     public void HostSetPendingReparent(int entityId, int newParentId) { this.PendingEntityId = entityId; this.PendingParentEntityId = newParentId; }
-    public void HostSetPendingInputAction(string act) { this.PendingInputAction = act == null ? "" : act; }
+    public void HostSetPendingInputAction(string act) {
+        this.PendingInputKeyCode = 0;
+        this.PendingInputAction = act == null ? "" : act;
+    }
+    public void HostSetPendingInputKey(int aeroKeyCode) {
+        this.PendingInputAction = "";
+        this.PendingInputKeyCode = aeroKeyCode;
+    }
+    public void HostSetPendingBreakpointLine(int line1Based) { this.PendingBreakpointLine = line1Based; }
+    public void HostSetPendingWatchExpr(string expr) {
+        this.PendingWatchExpr = expr == null ? "" : expr;
+        if (this.DebugWatchBox != null) { this.DebugWatchBox.Text = this.PendingWatchExpr; }
+    }
+    public void HostSetPendingDapPort(int port) { this.PendingDapPort = port; }
+    public void HostSetPendingNewProject(string name, string dir) {
+        this.PendingProjectName = name == null ? "" : name;
+        this.PendingProjectDir = dir == null ? "" : dir;
+        if (this.HubProjectNameBox != null) { this.HubProjectNameBox.Text = this.PendingProjectName; }
+        if (this.HubProjectDirBox != null) { this.HubProjectDirBox.Text = this.PendingProjectDir; }
+    }
+    public void HostSetPendingProjectSettings(string name, string startupScene, bool useOfpa) {
+        this.PendingProjectName = name == null ? "" : name;
+        this.PendingStartupScene = startupScene == null ? "" : startupScene;
+        this.PendingUseOfpa = useOfpa;
+        this._projSettingsOfpaEnabled = useOfpa;
+        if (this.ProjSettingsNameBox != null) { this.ProjSettingsNameBox.Text = this.PendingProjectName; }
+        if (this.ProjSettingsStartupSceneBox != null) { this.ProjSettingsStartupSceneBox.Text = this.PendingStartupScene; }
+        this.UpdateOfpaToggleVisual();
+    }
     public void HostSetPendingPropertyEdit(string propPath, float fv, bool bv, string txt) {
         this.PendingPropPath = propPath == null ? "" : propPath;
         this.PendingFloatVal = fv;
@@ -2228,18 +2962,24 @@ public partial class StudioShell : Window {
     }
 
     // =========================================================================
-    // Content Drawer 2.0 (Phase 6.4)
+    // Content Drawer 2.0 + Git VCS Badges (Phase 6.4 + 7.2 + 9.2)
     // =========================================================================
     public void HostClearAssets() {
         this._assetPaths = new string[0];
         this._assetKinds = new string[0];
         this._assetIsPrefab = new bool[0];
+        this._assetVcsBadges = new string[0];
     }
 
     public void HostAddAsset(string relPath, string kindTag, bool isPrefab) {
+        this.HostAddAssetWithVcs(relPath, kindTag, isPrefab, "");
+    }
+
+    public void HostAddAssetWithVcs(string relPath, string kindTag, bool isPrefab, string vcsBadge) {
         this._assetPaths.Push(relPath == null ? "" : relPath);
         this._assetKinds.Push(kindTag == null ? "Asset" : kindTag);
         this._assetIsPrefab.Push(isPrefab);
+        this._assetVcsBadges.Push(vcsBadge == null ? "" : vcsBadge);
     }
 
     public void HostCommitAssets() {
@@ -2267,6 +3007,8 @@ public partial class StudioShell : Window {
         if (this._btnCatScripts != null) { this._btnCatScripts.Background = new SolidColorBrush(this._assetCategoryFilter == "Script" ? "#FF2563EB" : "#FF1E293B"); }
         if (this._btnCatXaml != null) { this._btnCatXaml.Background = new SolidColorBrush(this._assetCategoryFilter == "XAML" ? "#FF2563EB" : "#FF1E293B"); }
         if (this._btnCatGraphs != null) { this._btnCatGraphs.Background = new SolidColorBrush(this._assetCategoryFilter == "Graph" ? "#FF2563EB" : "#FF1E293B"); }
+        if (this._btnCatMaterials != null) { this._btnCatMaterials.Background = new SolidColorBrush(this._assetCategoryFilter == "Material" ? "#FF2563EB" : "#FF1E293B"); }
+        if (this._btnCatSeqs != null) { this._btnCatSeqs.Background = new SolidColorBrush(this._assetCategoryFilter == "Seq" ? "#FF2563EB" : "#FF1E293B"); }
         this.RebuildAssetRows();
     }
 
@@ -2295,6 +3037,8 @@ public partial class StudioShell : Window {
             string p = this._assetPaths[i] == null ? "" : this._assetPaths[i];
             string k = this._assetKinds[i] == null ? "Asset" : this._assetKinds[i];
             bool isPref = this._assetIsPrefab[i];
+            string vcs = (this._assetVcsBadges != null && i < this._assetVcsBadges.Length && this._assetVcsBadges[i] != null)
+                ? this._assetVcsBadges[i] : "";
             if (cat != "All" && k != cat) { continue; }
             if (filter.Length > 0) {
                 if (!p.ToLower().Contains(filter) && !k.ToLower().Contains(filter)) {
@@ -2309,10 +3053,23 @@ public partial class StudioShell : Window {
             var tag = new TextBlock();
             tag.Text = "[" + k + "] " + p;
             tag.FontSize = 11.5f;
-            tag.Width = 260.0f;
+            tag.Width = 240.0f;
             tag.Foreground = new SolidColorBrush("#FFE2E8F0");
             tag.VerticalAlignment = VerticalAlignment.Center;
             row.AddChild(tag);
+
+            if (vcs.Length > 0) {
+                var vcsLbl = new TextBlock(vcs);
+                vcsLbl.FontSize = 10.5f;
+                vcsLbl.FontWeight = "Bold";
+                string vcsCol = "#FFFBBF24";
+                if (vcs == "[A]") { vcsCol = "#FF4ADE80"; }
+                else if (vcs == "[?]") { vcsCol = "#FF38BDF8"; }
+                else if (vcs == "[!]") { vcsCol = "#FFF87171"; }
+                vcsLbl.Foreground = new SolidColorBrush(vcsCol);
+                vcsLbl.VerticalAlignment = VerticalAlignment.Center;
+                row.AddChild(vcsLbl);
+            }
 
             row.AddChild(this.MakeAssetRowButton(openLbl, openTip, "#FF1E293B", "#FFE2E8F0", capturedPath, "open_asset"));
             if (isPref) {
@@ -2504,11 +3261,370 @@ public partial class StudioShell : Window {
                 this.AddQuickOpenRow("Cmd", cmdLabels[i], cmdIds[i], 0, "#FFFBBF24");
             }
         }
+        if (this._pluginMenuPaths != null) {
+            for (int i = 0; i < this._pluginMenuPaths.Length; i += 1) {
+                string mp = this._pluginMenuPaths[i];
+                if (q.Length == 0 || mp.ToLower().Contains(q)) {
+                    this.AddQuickOpenRow("Cmd", "Plugin: " + mp, "plugin_run:" + mp, 0, "#FFC084FC");
+                }
+            }
+        }
     }
 
     // =========================================================================
-    // Profiler & Sequencer Sync
+    // Profiler Chart, RSBS Snapshot Diff & Sequencer Sync (Phase 9.1)
     // =========================================================================
+    public void HostBeginProfilerChart() {
+        this._profSimMs = new float[0];
+        this._profWorldMs = new float[0];
+        this._profUiMs = new float[0];
+    }
+
+    public void HostAddProfilerSample(float simMs, float worldMs, float uiMs) {
+        this._profSimMs.Push(simMs);
+        this._profWorldMs.Push(worldMs);
+        this._profUiMs.Push(uiMs);
+    }
+
+    public void HostCommitProfilerChart() {
+        if (this.ProfilerChartCanvas != null) {
+            this.ProfilerChartCanvas.InvalidateDraw();
+        }
+    }
+
+    public void RenderProfilerChart(DrawingContext dc) {
+        this.ProfilerChartDrawCount = this.ProfilerChartDrawCount + 1;
+        float w = (this.ProfilerChartCanvas != null && this.ProfilerChartCanvas.ActualWidth > 40.0f)
+            ? this.ProfilerChartCanvas.ActualWidth : 520.0f;
+        float h = (this.ProfilerChartCanvas != null && this.ProfilerChartCanvas.ActualHeight > 20.0f)
+            ? this.ProfilerChartCanvas.ActualHeight : 86.0f;
+
+        uint colBg = ParseUtil.PackArgb(255u, 7u, 11u, 20u);
+        uint colGrid = ParseUtil.PackArgb(90u, 51u, 65u, 85u);
+        uint colGreen = ParseUtil.PackArgb(230u, 34u, 197u, 94u);
+        uint colRed = ParseUtil.PackArgb(230u, 239u, 68u, 68u);
+        uint colSim = ParseUtil.PackArgb(255u, 59u, 130u, 246u);
+        uint colWorld = ParseUtil.PackArgb(255u, 16u, 185u, 129u);
+        uint colUi = ParseUtil.PackArgb(255u, 245u, 158u, 11u);
+        uint colMuted = ParseUtil.PackArgb(220u, 148u, 163u, 184u);
+
+        dc.FillRect(0.0f, 0.0f, w, h, colBg);
+
+        float maxMs = 40.0f;
+        int n = this._profSimMs != null ? this._profSimMs.Length : 0;
+        for (int i = 0; i < n; i += 1) {
+            float tot = this._profSimMs[i] + this._profWorldMs[i] + this._profUiMs[i];
+            if (tot * 1.15f > maxMs) { maxMs = tot * 1.15f; }
+        }
+
+        float chartTop = 14.0f;
+        float chartH = h - chartTop - 4.0f;
+        if (chartH < 10.0f) { chartH = 10.0f; }
+
+        // 16.6ms (60fps green) & 33.3ms (30fps red) horizontal budget lines
+        float y16 = chartTop + chartH * (1.0f - (16.6f / maxMs));
+        float y33 = chartTop + chartH * (1.0f - (33.3f / maxMs));
+        dc.DrawLine(0.0f, chartTop, w, chartTop, colGrid, 1.0f);
+        dc.DrawLine(0.0f, y16, w, y16, colGreen, 1.2f);
+        dc.DrawLine(0.0f, y33, w, y33, colRed, 1.2f);
+
+        // Legend & budget labels
+        dc.FillRect(6.0f, 3.0f, 8.0f, 8.0f, colSim);
+        dc.DrawText("Sim", 16.0f, 1.0f, 34.0f, 12.0f, "", 9.5f, colMuted, HorizontalAlignment.Left, VerticalAlignment.Top);
+        dc.FillRect(52.0f, 3.0f, 8.0f, 8.0f, colWorld);
+        dc.DrawText("World", 62.0f, 1.0f, 44.0f, 12.0f, "", 9.5f, colMuted, HorizontalAlignment.Left, VerticalAlignment.Top);
+        dc.FillRect(108.0f, 3.0f, 8.0f, 8.0f, colUi);
+        dc.DrawText("UI", 118.0f, 1.0f, 24.0f, 12.0f, "", 9.5f, colMuted, HorizontalAlignment.Left, VerticalAlignment.Top);
+        dc.DrawText("16.6ms", w - 48.0f, y16 - 11.0f, 46.0f, 12.0f, "", 9.0f, colGreen, HorizontalAlignment.Right, VerticalAlignment.Top);
+        dc.DrawText("33.3ms", w - 48.0f, y33 - 11.0f, 46.0f, 12.0f, "", 9.0f, colRed, HorizontalAlignment.Right, VerticalAlignment.Top);
+
+        if (n <= 0) { return; }
+        int slots = 60;
+        float barSlotW = (w - 12.0f) / (float)slots;
+        float barW = barSlotW > 2.5f ? (barSlotW - 1.5f) : 1.5f;
+        int startOffset = slots - n;
+        if (startOffset < 0) { startOffset = 0; }
+
+        for (int i = 0; i < n; i += 1) {
+            float simH = (this._profSimMs[i] / maxMs) * chartH;
+            float wrdH = (this._profWorldMs[i] / maxMs) * chartH;
+            float uiH = (this._profUiMs[i] / maxMs) * chartH;
+            if (simH < 1.0f && this._profSimMs[i] > 0.0f) { simH = 1.0f; }
+            if (wrdH < 1.0f && this._profWorldMs[i] > 0.0f) { wrdH = 1.0f; }
+            if (uiH < 1.0f && this._profUiMs[i] > 0.0f) { uiH = 1.0f; }
+
+            float bx = 6.0f + (float)(startOffset + i) * barSlotW;
+            float curY = chartTop + chartH;
+            if (simH > 0.0f) {
+                curY = curY - simH;
+                dc.FillRect(bx, curY, barW, simH, colSim);
+            }
+            if (wrdH > 0.0f) {
+                curY = curY - wrdH;
+                dc.FillRect(bx, curY, barW, wrdH, colWorld);
+            }
+            if (uiH > 0.0f) {
+                curY = curY - uiH;
+                dc.FillRect(bx, curY, barW, uiH, colUi);
+            }
+        }
+    }
+
+    public void HostSetProfilerDiffReport(int baseIdx, int curIdx, string diffSummary) {
+        if (this.ProfilerDiffText != null) {
+            this.ProfilerDiffText.Text = diffSummary == null ? "" : diffSummary;
+        }
+    }
+
+    // =========================================================================
+    // Phase 8.3 Integrated Script Debugger Sync
+    // =========================================================================
+    public void HostSetCodeBreakpoints(string linesCsv) {
+        if (this.CodeWorkbench == null) { return; }
+        this._suppressBreakpointEvents = true;
+        var desired = new Dictionary<int, bool>();
+        if (linesCsv != null && linesCsv.Length > 0) {
+            string[] parts = linesCsv.Split(",");
+            for (int i = 0; i < parts.Length; i += 1) {
+                int ln = EditorMath.RoundToInt(ParseUtil.ParseFloat(parts[i], 0.0f));
+                if (ln > 0) { desired[ln] = true; }
+            }
+        }
+        int cnt = this.CodeWorkbench.LineCount();
+        for (int ln = 1; ln <= cnt; ln += 1) {
+            bool want = desired.ContainsKey(ln) && desired[ln];
+            if (this.CodeWorkbench.HasBreakpoint(ln) != want) {
+                this.CodeWorkbench.ToggleBreakpoint(ln);
+            }
+        }
+        this._suppressBreakpointEvents = false;
+    }
+
+    public void HostSetDebuggerState(bool isPaused, bool dapRunning, int dapPort, string statusText, int activeExecLine) {
+        this._dapRunning = dapRunning;
+        if (this.DebugStatusText != null) {
+            this.DebugStatusText.Text = statusText == null ? "" : statusText;
+            this.DebugStatusText.Foreground = new SolidColorBrush(isPaused ? "#FFFBBF24" : "#FF94A3B8");
+        }
+        if (this._btnDbgDap != null) {
+            this._btnDbgDap.Background = new SolidColorBrush(dapRunning ? "#FF0F766E" : "#FF334155");
+            string lbl = dapRunning ? ("DAP :" + EditorMath.IntToStr(dapPort) + " ON") : "DAP :4711";
+            this._btnDbgDap.SetContent(lbl);
+        }
+        if (this.CodeWorkbench != null) {
+            this.CodeWorkbench.ActiveExecutionLine = activeExecLine;
+        }
+    }
+
+    public void HostClearDebugCallStack() {
+        if (this.DebugCallStackList != null) { this.DebugCallStackList.ClearChildren(); }
+    }
+
+    public void HostAddDebugFrame(int frameId, string funcName, string filePath, int line1Based) {
+        if (this.DebugCallStackList == null) { return; }
+        string fn = funcName == null ? "?" : funcName;
+        string fp = filePath == null ? "" : filePath;
+        var tb = new TextBlock("#" + EditorMath.IntToStr(frameId) + " " + fn + " (" + fp + ":" + EditorMath.IntToStr(line1Based) + ")");
+        tb.FontSize = 11.0f;
+        tb.Foreground = new SolidColorBrush("#FF38BDF8");
+        this.DebugCallStackList.AddChild(tb);
+    }
+
+    public void HostCommitDebugCallStack() {
+        if (this.DebugCallStackList != null && this.DebugCallStackList.Children().Length == 0) {
+            var tb = new TextBlock("Call Stack (empty)");
+            tb.FontSize = 11.0f;
+            tb.Foreground = new SolidColorBrush("#FF64748B");
+            this.DebugCallStackList.AddChild(tb);
+        }
+    }
+
+    public void HostClearDebugLocals() {
+        if (this.DebugLocalsList != null) { this.DebugLocalsList.ClearChildren(); }
+    }
+
+    public void HostAddDebugLocal(string name, string typeName, string valueText, bool isArg) {
+        if (this.DebugLocalsList == null) { return; }
+        string prefix = isArg ? "[arg] " : "";
+        var tb = new TextBlock(prefix + name + " : " + typeName + " = " + valueText);
+        tb.FontSize = 11.0f;
+        tb.Foreground = new SolidColorBrush("#FFE2E8F0");
+        this.DebugLocalsList.AddChild(tb);
+    }
+
+    public void HostCommitDebugLocals() {
+        if (this.DebugLocalsList != null && this.DebugLocalsList.Children().Length == 0) {
+            var tb = new TextBlock("Locals (empty)");
+            tb.FontSize = 11.0f;
+            tb.Foreground = new SolidColorBrush("#FF64748B");
+            this.DebugLocalsList.AddChild(tb);
+        }
+    }
+
+    public void HostSetDebugWatchResult(string expr, string resultText, bool isError) {
+        if (this.DebugWatchResultText != null) {
+            this.DebugWatchResultText.Text = (expr == null ? "" : expr) + " => " + (resultText == null ? "" : resultText);
+            this.DebugWatchResultText.Foreground = new SolidColorBrush(isError ? "#FFF87171" : "#FF4ADE80");
+        }
+    }
+
+    // =========================================================================
+    // Phase 9.2 Project Hub & Project Settings Sync
+    // =========================================================================
+    public void HostOpenProjectHub() {
+        if (this.ProjectHubPopup != null) { this.ProjectHubPopup.IsOpen = true; }
+    }
+    public void HostCloseProjectHub() {
+        if (this.ProjectHubPopup != null) { this.ProjectHubPopup.IsOpen = false; }
+    }
+    public bool IsProjectHubVisible() {
+        return this.ProjectHubPopup != null && this.ProjectHubPopup.IsOpen;
+    }
+
+    public void HostClearRecentProjects() {
+        this._recentProjNames = new string[0];
+        this._recentProjDirs = new string[0];
+    }
+
+    public void HostAddRecentProject(string name, string dirPath) {
+        this._recentProjNames.Push(name == null ? "Project" : name);
+        this._recentProjDirs.Push(dirPath == null ? "" : dirPath);
+    }
+
+    public void HostCommitRecentProjects() {
+        if (this.ProjectHubRecentList == null) { return; }
+        this.ProjectHubRecentList.ClearChildren();
+        var self = this;
+        if (this._recentProjNames.Length == 0) {
+            var empty = new TextBlock("No recent projects recorded yet.");
+            empty.FontSize = 11.0f;
+            empty.Foreground = new SolidColorBrush("#FF64748B");
+            this.ProjectHubRecentList.AddChild(empty);
+            return;
+        }
+        for (int i = 0; i < this._recentProjNames.Length; i += 1) {
+            string pName = this._recentProjNames[i];
+            string pDir = this._recentProjDirs[i];
+            string capDir = pDir;
+            var btn = new Button();
+            btn.SetContent(pName + "  (" + pDir + ")");
+            btn.FontSize = 11.0f;
+            btn.Height = 24.0f;
+            btn.Padding = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
+            btn.HorizontalAlignment = HorizontalAlignment.Stretch;
+            btn.HorizontalContentAlignment = HorizontalAlignment.Left;
+            btn.Background = new SolidColorBrush("#FF1E293B");
+            btn.Foreground = new SolidColorBrush("#FFE2E8F0");
+            btn.Click += (object s, RoutedEventArgs e) => {
+                self.HostCloseProjectHub();
+                self.PendingProjectDir = capDir;
+                self.EnqueueCommand("hub_open_recent");
+            };
+            this.ProjectHubRecentList.AddChild(btn);
+        }
+    }
+
+    public void HostOpenProjectSettings() {
+        if (this.ProjectSettingsPopup != null) { this.ProjectSettingsPopup.IsOpen = true; }
+    }
+    public void HostCloseProjectSettings() {
+        if (this.ProjectSettingsPopup != null) { this.ProjectSettingsPopup.IsOpen = false; }
+    }
+    public bool IsProjectSettingsVisible() {
+        return this.ProjectSettingsPopup != null && this.ProjectSettingsPopup.IsOpen;
+    }
+
+    public void HostSetProjectSettings(string name, string startupScene, bool useOfpa, string renderMode) {
+        this._projSettingsOfpaEnabled = useOfpa;
+        this.PendingUseOfpa = useOfpa;
+        if (this.ProjSettingsNameBox != null) { this.ProjSettingsNameBox.Text = name == null ? "" : name; }
+        if (this.ProjSettingsStartupSceneBox != null) { this.ProjSettingsStartupSceneBox.Text = startupScene == null ? "" : startupScene; }
+        this.UpdateOfpaToggleVisual();
+    }
+
+    public void HostClearProjectInputBindings() {
+        if (this.ProjSettingsInputList != null) {
+            this.ProjSettingsInputList.ClearChildren();
+            var hdr = new TextBlock("InputMap Bindings:");
+            hdr.FontSize = 11.0f;
+            hdr.FontWeight = "Bold";
+            hdr.Foreground = new SolidColorBrush("#FF38BDF8");
+            this.ProjSettingsInputList.AddChild(hdr);
+        }
+    }
+
+    public void HostAddProjectInputBinding(string actionName, string keysCsv, string axisName) {
+        if (this.ProjSettingsInputList == null) { return; }
+        string txt = actionName + " : [" + (keysCsv == null ? "" : keysCsv) + "]";
+        if (axisName != null && axisName.Length > 0) { txt = txt + " -> " + axisName; }
+        var tb = new TextBlock(txt);
+        tb.FontSize = 10.5f;
+        tb.Foreground = new SolidColorBrush("#FFE2E8F0");
+        this.ProjSettingsInputList.AddChild(tb);
+    }
+
+    public void HostCommitProjectInputBindings() {}
+
+    public void HostClearPhysicsLayers() {
+        if (this.ProjSettingsPhysicsLayersList != null) {
+            this.ProjSettingsPhysicsLayersList.ClearChildren();
+            var hdr = new TextBlock("Physics Layers (0..7):");
+            hdr.FontSize = 11.0f;
+            hdr.FontWeight = "Bold";
+            hdr.Foreground = new SolidColorBrush("#FF34D399");
+            this.ProjSettingsPhysicsLayersList.AddChild(hdr);
+        }
+    }
+
+    public void HostAddPhysicsLayer(int idx, string name) {
+        if (this.ProjSettingsPhysicsLayersList == null) { return; }
+        var tb = new TextBlock("Layer " + EditorMath.IntToStr(idx) + ": " + (name == null ? "" : name));
+        tb.FontSize = 10.5f;
+        tb.Foreground = new SolidColorBrush("#FFE2E8F0");
+        this.ProjSettingsPhysicsLayersList.AddChild(tb);
+    }
+
+    public void HostCommitPhysicsLayers() {}
+
+    // =========================================================================
+    // Phase 9.3 Self-Hosted Editor Plugins (Tools -> Plugins)
+    // =========================================================================
+    public void HostClearPluginMenus() {
+        this._pluginMenuPaths = new string[0];
+        this._pluginMenuShortcuts = new string[0];
+    }
+
+    public void HostAddPluginMenu(string menuPath, string shortcut) {
+        this._pluginMenuPaths.Push(menuPath == null ? "" : menuPath);
+        this._pluginMenuShortcuts.Push(shortcut == null ? "" : shortcut);
+    }
+
+    public void HostCommitPluginMenus() {
+        this.RebuildPluginsMenuItems();
+    }
+
+    public int PluginMenuItemCount() {
+        return this._pluginMenuPaths != null ? this._pluginMenuPaths.Length : 0;
+    }
+
+    public void RebuildPluginsMenuItems() {
+        if (this.PluginsMenu == null) { return; }
+        this.PluginsMenu.ClearItems();
+        this.PluginsMenu.AddItem(this.MakeMenuAction(this.LocText("MenuRescanPlugins", "Rescan Plugins"), "", "plugin_rescan"));
+        this.PluginsMenu.AddItem(new Separator());
+        if (this._pluginMenuPaths == null || this._pluginMenuPaths.Length == 0) {
+            var none = new MenuItem(this.LocText("MenuNoPlugins", "(No plugins discovered)"));
+            none.FontSize = 11.0f;
+            none.IsEnabled = false;
+            this.PluginsMenu.AddItem(none);
+            return;
+        }
+        for (int i = 0; i < this._pluginMenuPaths.Length; i += 1) {
+            string mp = this._pluginMenuPaths[i];
+            string sc = (this._pluginMenuShortcuts != null && i < this._pluginMenuShortcuts.Length) ? this._pluginMenuShortcuts[i] : "";
+            this.PluginsMenu.AddItem(this.MakeMenuAction(mp, sc, "plugin_run:" + mp));
+        }
+    }
     public void HostSetProfilerState(string summary, int snapshotCount, int currentIndex) {
         if (this.ProfilerStatsText != null) {
             this.ProfilerStatsText.Text = summary;
@@ -2549,14 +3665,25 @@ public partial class StudioShell : Window {
         }
     }
 
+    public void HostClearBuiltInComponents() {
+        this._builtInCompNames = new string[0];
+        this._builtInCompPresent = new bool[0];
+    }
+
+    public void HostAddBuiltInComponent(string name, bool present) {
+        this._builtInCompNames.Push(name == null ? "" : name);
+        this._builtInCompPresent.Push(present);
+    }
+
     public void HostSetBuiltInComponentPresence(bool hasMesh, bool hasSprite, bool hasTilemap, bool hasCam, bool hasLight, bool hasCol2D, bool hasCol3D) {
-        this._builtInCompPresent[0] = hasMesh;
-        this._builtInCompPresent[1] = hasSprite;
-        this._builtInCompPresent[2] = hasTilemap;
-        this._builtInCompPresent[3] = hasCam;
-        this._builtInCompPresent[4] = hasLight;
-        this._builtInCompPresent[5] = hasCol2D;
-        this._builtInCompPresent[6] = hasCol3D;
+        this.HostClearBuiltInComponents();
+        this.HostAddBuiltInComponent("MeshRenderer3D", hasMesh);
+        this.HostAddBuiltInComponent("SpriteRenderer2D", hasSprite);
+        this.HostAddBuiltInComponent("Tilemap2D", hasTilemap);
+        this.HostAddBuiltInComponent("Camera", hasCam);
+        this.HostAddBuiltInComponent("DirectionalLight3D", hasLight);
+        this.HostAddBuiltInComponent("Collider2D", hasCol2D);
+        this.HostAddBuiltInComponent("Collider3D", hasCol3D);
     }
 
     public void RebuildAddComponentPopup() {

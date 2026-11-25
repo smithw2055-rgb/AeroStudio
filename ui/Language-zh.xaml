@@ -174,4 +174,61 @@
   <sys:String x:Key="TipGrid">显示或隐藏场景视口世界网格</sys:String>
   <sys:String x:Key="TipColliders2D">显示或隐藏 2D 碰撞体线框</sys:String>
   <sys:String x:Key="TipGizmoSpace">切换世界 / 局部坐标系</sys:String>
+
+  <!-- Phase 7-9: Rendering, Gizmos, Debugger, Profiler Diff, Project Hub & Plugins -->
+  <sys:String x:Key="MenuProjectHub">项目中心...</sys:String>
+  <sys:String x:Key="MenuProjectSettings">项目设置...</sys:String>
+  <sys:String x:Key="MenuNewMaterial">新建材质 (.amat)</sys:String>
+  <sys:String x:Key="MenuNewSequencer">新建序列 (.aseq)</sys:String>
+  <sys:String x:Key="MenuCreatePointLight">创建点光源</sys:String>
+  <sys:String x:Key="MenuCreateSpotLight">创建聚光灯</sys:String>
+  <sys:String x:Key="MenuCreateWorldEnv">创建世界环境</sys:String>
+  <sys:String x:Key="MenuCreateAudioSource">创建音频源</sys:String>
+  <sys:String x:Key="MenuShadingMode">着色模式</sys:String>
+  <sys:String x:Key="MenuToggleCollidersAll">切换全部碰撞体</sys:String>
+  <sys:String x:Key="MenuToggleCameraGizmos">切换相机视锥体</sys:String>
+  <sys:String x:Key="MenuToggleLightGizmos">切换光源辅助线</sys:String>
+  <sys:String x:Key="MenuTools">工具</sys:String>
+  <sys:String x:Key="MenuPlugins">插件</sys:String>
+  <sys:String x:Key="MenuRescanPlugins">重新扫描编辑器插件</sys:String>
+  <sys:String x:Key="MenuNoPlugins">(未加载编辑器插件)</sys:String>
+
+  <sys:String x:Key="ShadeLit">光照</sys:String>
+  <sys:String x:Key="ShadeUnlit">无光照</sys:String>
+  <sys:String x:Key="ShadeWireframe">线框</sys:String>
+  <sys:String x:Key="ShadeNormals">法线</sys:String>
+  <sys:String x:Key="ShadeEntityId">实体ID</sys:String>
+
+  <sys:String x:Key="PaneDebugger">调试器</sys:String>
+
+  <sys:String x:Key="BtnNewMaterial">+材质</sys:String>
+  <sys:String x:Key="BtnNewSequencer">+序列</sys:String>
+  <sys:String x:Key="BtnSetBaselineA">设为基线 A</sys:String>
+  <sys:String x:Key="BtnDiffSnapshots">对比 A -&gt; 当前</sys:String>
+  <sys:String x:Key="BtnDbgContinue">继续</sys:String>
+  <sys:String x:Key="BtnDbgPause">中断</sys:String>
+  <sys:String x:Key="BtnDbgStepOver">逐过程</sys:String>
+  <sys:String x:Key="BtnDbgStepInto">逐语句</sys:String>
+  <sys:String x:Key="BtnDbgStepOut">跳出</sys:String>
+  <sys:String x:Key="BtnDbgEval">求值</sys:String>
+  <sys:String x:Key="BtnCollidersAll">碰撞体</sys:String>
+  <sys:String x:Key="BtnCamGizmos">相机</sys:String>
+  <sys:String x:Key="BtnLightGizmos">光源</sys:String>
+
+  <sys:String x:Key="FilterMaterials">材质</sys:String>
+  <sys:String x:Key="FilterSeqs">序列</sys:String>
+
+  <sys:String x:Key="TipNewMaterial">创建新的材质 (.amat) 资产</sys:String>
+  <sys:String x:Key="TipNewSequencer">创建新的时间轴序列 (.aseq) 资产</sys:String>
+  <sys:String x:Key="TipSetBaselineA">将当前 RSBS 快照固定为对比基线 A</sys:String>
+  <sys:String x:Key="TipDiffSnapshots">对比 RSBS 基线快照 A 与当前快照的差异</sys:String>
+  <sys:String x:Key="TipDbgContinue">恢复脚本继续执行</sys:String>
+  <sys:String x:Key="TipDbgPause">暂停 / 中断脚本执行</sys:String>
+  <sys:String x:Key="TipDbgStepOver">单步跳过当前行</sys:String>
+  <sys:String x:Key="TipDbgStepInto">单步进入函数调用</sys:String>
+  <sys:String x:Key="TipDbgStepOut">跳出当前调用栈帧</sys:String>
+  <sys:String x:Key="TipDbgEval">计算监视表达式的值</sys:String>
+  <sys:String x:Key="TipCollidersAll">显示或隐藏 2D 与 3D 碰撞体线框</sys:String>
+  <sys:String x:Key="TipCamGizmos">显示或隐藏相机视锥体辅助线</sys:String>
+  <sys:String x:Key="TipLightGizmos">显示或隐藏光源范围与方向辅助线</sys:String>
 </ResourceDictionary>

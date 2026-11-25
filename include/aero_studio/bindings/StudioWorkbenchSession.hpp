@@ -7,9 +7,12 @@
 #include "aero_engine/world/SceneDocument.hpp"
 #include "aero_studio/assets/AssetDatabase.hpp"
 #include "aero_studio/core/EditorTransactionBus.hpp"
+#include "aero_studio/debug/ScriptDebuggerSession.hpp"
 #include "aero_studio/lang/LanguageWorkbenchBridge.hpp"
 #include "aero_studio/pie/PieSessionController.hpp"
+#include "aero_studio/plugins/EditorPluginRegistry.hpp"
 #include "aero_studio/profiler/FrameProfilerAndRewind.hpp"
+#include "aero_studio/project/ProjectManager.hpp"
 #include "aero_studio/publish/ProjectAotPackager.hpp"
 #include "aero_studio/window/StudioCursorManager.hpp"
 #include "aero_studio/window/TearOffWindowManager.hpp"
@@ -102,8 +105,56 @@ public:
     void ClearConsoleLogs();
     [[nodiscard]] const std::vector<ConsoleLogEntry>& ConsoleEntries() const noexcept { return consoleEntries_; }
 
-    // Game Viewport PIE input forwarding
+    // Game Viewport PIE input forwarding (Actions + InputMap Aero KeyCode)
     void SetGameInputAction(std::string_view action, bool pressed);
+    void SetGameInputKey(std::uint16_t aeroKeyCode, bool pressed);
+
+    // Phase 7.1-7.3 Shading, Gizmo & Orientation Cube controls
+    [[nodiscard]] aero_engine::RhiShadingMode ShadingMode() const noexcept { return shadingMode_; }
+    void SetShadingMode(aero_engine::RhiShadingMode mode);
+    [[nodiscard]] bool ShowColliderGizmos() const noexcept { return drawColliderGizmos_; }
+    [[nodiscard]] bool ShowCameraGizmos() const noexcept { return drawCameraGizmos_; }
+    [[nodiscard]] bool ShowLightGizmos() const noexcept { return drawLightGizmos_; }
+    [[nodiscard]] bool ShowOrientationCube() const noexcept { return drawOrientationCube_; }
+    [[nodiscard]] aero_engine::OrientationCubeFace LastSnappedOrientationFace() const noexcept { return lastSnappedOrientationFace_; }
+    void SnapCameraToOrientationFace(aero_engine::OrientationCubeFace face);
+
+    // Phase 8.3 Integrated Script Debugger
+    [[nodiscard]] ScriptDebuggerSession& Debugger() noexcept { return debugger_; }
+    [[nodiscard]] const ScriptDebuggerSession& Debugger() const noexcept { return debugger_; }
+    [[nodiscard]] std::size_t ActiveDebugExecutionLine() const noexcept { return activeDebugExecutionLine_; }
+    [[nodiscard]] const std::string& LastWatchExpression() const noexcept { return lastWatchExpression_; }
+    [[nodiscard]] const std::string& LastWatchResult() const noexcept { return lastWatchResult_; }
+    [[nodiscard]] std::uint64_t DebuggerStopCount() const noexcept { return debuggerStopCount_; }
+
+    // Phase 9.1 Profiler & RSBS Snapshot Diff
+    [[nodiscard]] std::size_t DiffBaselineSnapshotIndex() const noexcept { return diffBaselineSnapshotIndex_; }
+    [[nodiscard]] const SnapshotDiffReport& LastSnapshotDiff() const noexcept { return lastSnapshotDiff_; }
+
+    // Phase 9.2 Project Hub, Project Settings (.aeroproj), Text-OFPA & Git Status
+    [[nodiscard]] ProjectSettings& Settings() noexcept { return projectSettings_; }
+    [[nodiscard]] const ProjectSettings& Settings() const noexcept { return projectSettings_; }
+    [[nodiscard]] ProjectHubService& ProjectHub() noexcept { return projectHub_; }
+    [[nodiscard]] const GitStatusReport& LastGitStatus() const noexcept { return lastGitStatus_; }
+    [[nodiscard]] std::filesystem::path ProjectSettingsFilePath() const;
+    [[nodiscard]] std::filesystem::path OfpaSceneDirPath() const;
+    bool SaveProjectSettings(std::string* outError = nullptr);
+    bool CreateProjectFromTemplateAndOpen(
+        const std::filesystem::path& destDir,
+        std::string_view name,
+        TemplateKind kind,
+        std::string* outError = nullptr);
+    void RefreshGitStatus();
+
+    // Phase 9.3 Self-Hosted Editor Plugins
+    [[nodiscard]] EditorPluginRegistry& Plugins() noexcept { return pluginRegistry_; }
+    [[nodiscard]] const EditorPluginRegistry& Plugins() const noexcept { return pluginRegistry_; }
+    [[nodiscard]] const PluginExecutionResult& LastPluginResult() const noexcept { return lastPluginResult_; }
+    void ScanAndLoadEditorPlugins();
+
+    // AssetDatabase 2.0 Reference Report & Thumbnail Cache
+    [[nodiscard]] const AssetReferenceReport& LastAssetReferenceReport() const noexcept { return lastAssetReferenceReport_; }
+    [[nodiscard]] std::size_t BakedThumbnailCount() const noexcept { return bakedThumbnailCount_; }
 
     [[nodiscard]] aero::AeroAppHost& AppHost() noexcept { return appHost_; }
     [[nodiscard]] const aero::AeroAppHost& AppHost() const noexcept { return appHost_; }
@@ -165,6 +216,7 @@ private:
     void HandleViewportWheel(float wheelDelta);
     void FocusCameraOnSelected();
     [[nodiscard]] bool FindSelectedEntityWorldPosition(aero_engine::FloatVec3& outPos) const;
+    [[nodiscard]] bool FindSelectedEntityWorldMatrix(aero_engine::FloatMat4& outWorldMat, aero_engine::FloatVec3& outPos) const;
     bool ApplyBuiltInComponentPropertyEdit(
         std::uint64_t entityId,
         std::string_view propPath,
@@ -179,9 +231,19 @@ private:
     void SyncProfilerToUi();
     void SyncSequencerToUi();
     void SyncStatusBarToUi();
+    void SyncDebuggerToUi();
+    void SyncCodeBreakpointsToUi();
+    void SyncProjectHubToUi();
+    void SyncProjectSettingsToUi();
+    void SyncPluginsToUi();
+    void SyncOrientationCubeToUi();
+    void RefreshDebugProgramBinding();
+    void AttachDebuggerToActivePlayWorld();
+    void ApplyProjectInputBindingsToWorld(aero_engine::EngineWorld& world);
     void PollAndAutoRedockClosedTearOffWindows();
     void UpdateMouseCursor(bool isBusy = false);
     std::vector<realscript::compiler::SourceFile> GatherProjectScriptsAndGraphs();
+    std::vector<realscript::compiler::SourceFile> GatherPluginSources();
 
     WorkbenchConfig config_;
     aero::AeroAppHost appHost_;
@@ -218,10 +280,16 @@ private:
     };
 
     aero_engine::TransformGizmoMode gizmoMode_ = aero_engine::TransformGizmoMode::Translate;
+    aero_engine::RhiShadingMode shadingMode_ = aero_engine::RhiShadingMode::Lit;
     bool gizmoSnapEnabled_ = false;
     bool drawWorldGrid_ = true;
     bool draw2DColliderGizmos_ = false;
+    bool drawColliderGizmos_ = false;
+    bool drawCameraGizmos_ = false;
+    bool drawLightGizmos_ = false;
+    bool drawOrientationCube_ = true;
     bool localGizmoSpace_ = false;
+    aero_engine::OrientationCubeFace lastSnappedOrientationFace_ = aero_engine::OrientationCubeFace::None;
     aero_engine::GizmoAxis activeGizmoAxis_ = aero_engine::GizmoAxis::None;
     aero_engine::GizmoAxis hoveredGizmoAxis_ = aero_engine::GizmoAxis::None;
     float gizmoDragStartNormX_ = 0.0f;
@@ -229,6 +297,13 @@ private:
     float gizmoAxisScreenDirX_ = 1.0f;
     float gizmoAxisScreenDirY_ = 0.0f;
     float gizmoPixelsPerUnit_ = 60.0f;
+    aero_engine::FloatVec3 gizmoBasisX_{1.0f, 0.0f, 0.0f};
+    aero_engine::FloatVec3 gizmoBasisY_{0.0f, 1.0f, 0.0f};
+    aero_engine::FloatVec3 gizmoBasisZ_{0.0f, 0.0f, 1.0f};
+    aero_engine::FloatVec2 gizmoScreenAxisX_{60.0f, 0.0f};
+    aero_engine::FloatVec2 gizmoScreenAxisY_{0.0f, -60.0f};
+    aero_engine::FloatVec2 gizmoScreenAxisZ_{42.0f, 42.0f};
+    aero_engine::FloatVec2 gizmoStartSpriteSize_{1.0f, 1.0f};
     aero_engine::FloatTransform3D gizmoStartTransform_{};
     std::vector<std::pair<std::uint64_t, aero_engine::FloatTransform3D>> gizmoMultiStartTransforms_;
     ViewportCamDragMode camDragMode_ = ViewportCamDragMode::None;
@@ -238,6 +313,8 @@ private:
     std::string activeLanguageCode_ = "en";
     aero_engine::SequencerClip activeSequencerClip_{};
     std::size_t currentRewindSnapshotIndex_ = 0u;
+    std::size_t diffBaselineSnapshotIndex_ = 0u;
+    SnapshotDiffReport lastSnapshotDiff_{};
     AotCookReport lastAotReport_{};
     bool codePaneTornOff_ = false;
     StudioCursorManager cursorManager_{};
@@ -256,13 +333,41 @@ private:
     std::size_t drainedEditToolLogCount_ = 0u;
     std::string lastDrainedToolTrap_;
 
-    // Phase 5.4 / 6.4 inspection state
+    // Phase 5.4 / 6.4 / 7.x inspection state
     DeleteImpactReport lastDeleteImpactReport_{};
+    AssetReferenceReport lastAssetReferenceReport_{};
     std::vector<std::string> lastAssetReferencerPaths_;
+    std::size_t bakedThumbnailCount_ = 0u;
     std::vector<std::string> lastCodeCompletions_;
     std::string lastCodeHoverText_;
     std::uint32_t newAssetCounter_ = 1u;
     bool layoutDirty_ = false;
+
+    // Phase 8.3 Integrated Script Debugger
+    ScriptDebuggerSession debugger_;
+    std::unique_ptr<realscript::game::GameApi> cachedDebugApi_;
+    std::shared_ptr<const realscript::runtime::ProgramImage> cachedDebugProgram_;
+    std::size_t activeDebugExecutionLine_ = 0u;
+    std::string activeDebugSourcePath_;
+    std::vector<CallStackFrame> lastDebugCallStack_;
+    std::vector<LocalVariable> lastDebugLocals_;
+    std::string lastWatchExpression_;
+    std::string lastWatchResult_;
+    std::uint64_t debuggerStopCount_ = 0u;
+    bool debuggerWatchError_ = false;
+
+    // Phase 9.2 Project Hub, .aeroproj Settings & Git/OFPA Status
+    ProjectSettings projectSettings_{};
+    std::filesystem::path projectSettingsPath_;
+    ProjectHubService projectHub_;
+    GitStatusScanner gitScanner_;
+    GitStatusReport lastGitStatus_{};
+    std::unordered_map<std::string, std::int64_t> fsTimestampBaseline_;
+    std::set<std::string> sessionModifiedRelPaths_;
+
+    // Phase 9.3 Self-Hosted Editor Plugins
+    EditorPluginRegistry pluginRegistry_{100000u};
+    PluginExecutionResult lastPluginResult_{};
 };
 
 } // namespace aero_studio

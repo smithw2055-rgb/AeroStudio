@@ -174,4 +174,61 @@
   <sys:String x:Key="TipGrid">إظهار أو إخفاء شبكة العالم</sys:String>
   <sys:String x:Key="TipColliders2D">إظهار أو إخفاء إطارات مصادمات 2D</sys:String>
   <sys:String x:Key="TipGizmoSpace">التبديل بين الإحداثيات العالمية والمحلية</sys:String>
+
+  <!-- Phase 7-9: Rendering, Gizmos, Debugger, Profiler Diff, Project Hub & Plugins -->
+  <sys:String x:Key="MenuProjectHub">مركز المشاريع...</sys:String>
+  <sys:String x:Key="MenuProjectSettings">إعدادات المشروع...</sys:String>
+  <sys:String x:Key="MenuNewMaterial">مادة جديدة (.amat)</sys:String>
+  <sys:String x:Key="MenuNewSequencer">مسلسل جديد (.aseq)</sys:String>
+  <sys:String x:Key="MenuCreatePointLight">إنشاء ضوء نقطي</sys:String>
+  <sys:String x:Key="MenuCreateSpotLight">إنشاء ضوء كشاف</sys:String>
+  <sys:String x:Key="MenuCreateWorldEnv">إنشاء بيئة العالم</sys:String>
+  <sys:String x:Key="MenuCreateAudioSource">إنشاء مصدر صوت</sys:String>
+  <sys:String x:Key="MenuShadingMode">وضع التظليل</sys:String>
+  <sys:String x:Key="MenuToggleCollidersAll">تبديل كل المصادمات</sys:String>
+  <sys:String x:Key="MenuToggleCameraGizmos">تبديل أدوات الكاميرا</sys:String>
+  <sys:String x:Key="MenuToggleLightGizmos">تبديل أدوات الإضاءة</sys:String>
+  <sys:String x:Key="MenuTools">أدوات</sys:String>
+  <sys:String x:Key="MenuPlugins">الإضافات</sys:String>
+  <sys:String x:Key="MenuRescanPlugins">إعادة فحص الإضافات</sys:String>
+  <sys:String x:Key="MenuNoPlugins">(لا توجد إضافات محمّلة)</sys:String>
+
+  <sys:String x:Key="ShadeLit">مضاء</sys:String>
+  <sys:String x:Key="ShadeUnlit">غير مضاء</sys:String>
+  <sys:String x:Key="ShadeWireframe">شبكي</sys:String>
+  <sys:String x:Key="ShadeNormals">النواظم</sys:String>
+  <sys:String x:Key="ShadeEntityId">معرّف الكيان</sys:String>
+
+  <sys:String x:Key="PaneDebugger">المصحّح</sys:String>
+
+  <sys:String x:Key="BtnNewMaterial">+مادة</sys:String>
+  <sys:String x:Key="BtnNewSequencer">+مسلسل</sys:String>
+  <sys:String x:Key="BtnSetBaselineA">تثبيت الأساس A</sys:String>
+  <sys:String x:Key="BtnDiffSnapshots">مقارنة A -&gt; الحالي</sys:String>
+  <sys:String x:Key="BtnDbgContinue">متابعة</sys:String>
+  <sys:String x:Key="BtnDbgPause">إيقاف</sys:String>
+  <sys:String x:Key="BtnDbgStepOver">تخطي</sys:String>
+  <sys:String x:Key="BtnDbgStepInto">دخول</sys:String>
+  <sys:String x:Key="BtnDbgStepOut">خروج</sys:String>
+  <sys:String x:Key="BtnDbgEval">تقييم</sys:String>
+  <sys:String x:Key="BtnCollidersAll">المصادمات</sys:String>
+  <sys:String x:Key="BtnCamGizmos">كاميرات</sys:String>
+  <sys:String x:Key="BtnLightGizmos">أضواء</sys:String>
+
+  <sys:String x:Key="FilterMaterials">مواد</sys:String>
+  <sys:String x:Key="FilterSeqs">مسلسلات</sys:String>
+
+  <sys:String x:Key="TipNewMaterial">إنشاء أصل مادة جديد (.amat)</sys:String>
+  <sys:String x:Key="TipNewSequencer">إنشاء مقطع مسلسل زمني جديد (.aseq)</sys:String>
+  <sys:String x:Key="TipSetBaselineA">تثبيت لقطة RSBS الحالية كأساس مقارنة A</sys:String>
+  <sys:String x:Key="TipDiffSnapshots">مقارنة لقطة الأساس A باللقطة الحالية</sys:String>
+  <sys:String x:Key="TipDbgContinue">استئناف تنفيذ النص البرمجي</sys:String>
+  <sys:String x:Key="TipDbgPause">إيقاف التنفيذ مؤقتاً للتصحيح</sys:String>
+  <sys:String x:Key="TipDbgStepOver">تخطي السطر الحالي</sys:String>
+  <sys:String x:Key="TipDbgStepInto">الدخول إلى استدعاء الدالة</sys:String>
+  <sys:String x:Key="TipDbgStepOut">الخروج من إطار التنفيذ الحالي</sys:String>
+  <sys:String x:Key="TipDbgEval">تقييم تعبير المراقبة</sys:String>
+  <sys:String x:Key="TipCollidersAll">إظهار أو إخفاء إطارات مصادمات 2D و 3D</sys:String>
+  <sys:String x:Key="TipCamGizmos">إظهار أو إخفاء هرم رؤية الكاميرا</sys:String>
+  <sys:String x:Key="TipLightGizmos">إظهار أو إخفاء أدوات نطاق واتجاه الإضاءة</sys:String>
 </ResourceDictionary>

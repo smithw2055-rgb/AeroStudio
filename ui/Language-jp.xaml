@@ -231,4 +231,42 @@
   <sys:String x:Key="TipCollidersAll">2D・3D コライダー枠の表示切替</sys:String>
   <sys:String x:Key="TipCamGizmos">カメラフラスタムギズモの表示切替</sys:String>
   <sys:String x:Key="TipLightGizmos">ライト範囲・方向ギズモの表示切替</sys:String>
+
+  <!-- Phase 8.1/8.2/8.4 & 7.3 インタラクティブオーサリングUI -->
+  <sys:String x:Key="BtnSeqAutoKey">自動キー</sys:String>
+  <sys:String x:Key="BtnSeqAddEvent">+イベント</sys:String>
+  <sys:String x:Key="BtnSeqSave">.aseq保存</sys:String>
+  <sys:String x:Key="BtnGraphAddNode">+ノード</sys:String>
+  <sys:String x:Key="BtnGraphConnect">接続</sys:String>
+  <sys:String x:Key="BtnGraphDelNode">ノード削除</sys:String>
+  <sys:String x:Key="BtnGraphSaveCompile">保存＆コンパイル</sys:String>
+  <sys:String x:Key="BtnTmOff">オフ</sys:String>
+  <sys:String x:Key="BtnTmBrush">ブラシ</sys:String>
+  <sys:String x:Key="BtnTmEraser">消しゴム</sys:String>
+  <sys:String x:Key="BtnTmRect">矩形</sys:String>
+  <sys:String x:Key="BtnTmFlood">塗りつぶし</sys:String>
+  <sys:String x:Key="BtnXamlAddButton">+ボタン</sys:String>
+  <sys:String x:Key="BtnXamlAddTextBlock">+テキスト</sys:String>
+  <sys:String x:Key="BtnXamlAddStackPanel">+パネル</sys:String>
+  <sys:String x:Key="BtnXamlAddSlider">+スライダー</sys:String>
+  <sys:String x:Key="BtnXamlAddCheckBox">+チェック</sys:String>
+
+  <sys:String x:Key="TipSeqAutoKey">プロパティ変更時の自動キーフレーム記録を切替</sys:String>
+  <sys:String x:Key="TipSeqAddEvent">現在時刻にスクリプトイベントキーを挿入</sys:String>
+  <sys:String x:Key="TipSeqSave">アクティブなシーケンサークリップ (.aseq) を保存</sys:String>
+  <sys:String x:Key="TipGraphAddNode">ビジュアルグラフにノードを追加</sys:String>
+  <sys:String x:Key="TipGraphConnect">ビジュアルグラフのノードピンを接続</sys:String>
+  <sys:String x:Key="TipGraphDelNode">選択中のビジュアルグラフノードを削除</sys:String>
+  <sys:String x:Key="TipGraphSaveCompile">.agraph を保存してコード出力 (.g.rs / GLSL) をコンパイル</sys:String>
+  <sys:String x:Key="TipTmOff">2D タイルマップ描画ツールを無効化</sys:String>
+  <sys:String x:Key="TipTmBrush">2D タイルマップブラシ描画モード</sys:String>
+  <sys:String x:Key="TipTmEraser">2D タイルマップ消しゴムモード</sys:String>
+  <sys:String x:Key="TipTmRect">2D タイルマップ矩形塗りつぶしモード</sys:String>
+  <sys:String x:Key="TipTmFlood">2D タイルマップフラッドフィルモード</sys:String>
+  <sys:String x:Key="TipXamlAddButton">アクティブな XAML に Button コントロールを挿入</sys:String>
+  <sys:String x:Key="TipXamlAddTextBlock">アクティブな XAML に TextBlock コントロールを挿入</sys:String>
+  <sys:String x:Key="TipXamlAddStackPanel">アクティブな XAML に StackPanel コンテナを挿入</sys:String>
+  <sys:String x:Key="TipXamlAddSlider">アクティブな XAML に Slider コントロールを挿入</sys:String>
+  <sys:String x:Key="TipXamlAddCheckBox">アクティブな XAML に CheckBox コントロールを挿入</sys:String>
+  <sys:String x:Key="TipXamlSave">アクティブな XAML ドキュメントをディスクに保存</sys:String>
 </ResourceDictionary>

@@ -114,6 +114,14 @@ public partial class StudioShell : Window {
     private Button _btnVpCamGizmos;
     private Button _btnVpLightGizmos;
     private Button _btnVpSpace;
+    public Border TilemapToolStrip;
+    private Button _btnTmOff;
+    private Button _btnTmBrush;
+    private Button _btnTmEraser;
+    private Button _btnTmRect;
+    private Button _btnTmFlood;
+    private Button _btnTmTile1;
+    private Button _btnTmTile2;
     private int _shadingMode = 0;
     private bool _oriCubeVisible = true;
     private float _oriR0 = 1.0f; private float _oriR1 = 0.0f; private float _oriR2 = 0.0f;
@@ -126,7 +134,23 @@ public partial class StudioShell : Window {
     public TextBlock CodeHoverStatusText;
     public Grid XamlSplitPane;
     public Border XamlLiveCanvasHost;
+    public CustomDrawElement XamlAdornerCanvas;
     public CodeEditorView XamlCodeWorkbench;
+    private Button _btnXamlAddButton;
+    private Button _btnXamlAddTextBlock;
+    private Button _btnXamlAddStackPanel;
+    private Button _btnXamlAddSlider;
+    private Button _btnXamlAddCheckBox;
+    private Button _btnXamlSave;
+    public bool _suppressXamlCaretEvents = false;
+    private bool _xamlAdornerVisible = false;
+    private int _xamlAdornerElemId = -1;
+    private string _xamlAdornerTag = "";
+    private float _xamlAdornerX = 0.0f;
+    private float _xamlAdornerY = 0.0f;
+    private float _xamlAdornerW = 0.0f;
+    private float _xamlAdornerH = 0.0f;
+    public int XamlAdornerDrawCount = 0;
     private Button _btnCodeComplete;
     private Button _btnCodeFormat;
     private Button _btnCodeSave;
@@ -160,8 +184,20 @@ public partial class StudioShell : Window {
     private string[] _builtInCompNames;
     private bool[] _builtInCompPresent;
 
-    // Outliner & Phase 6.1 TreeView + ContextMenu
+    // Outliner & Phase 6.1 TreeView + ContextMenu + Phase 8.1 Visual Graph Editor
     public NodeGraphCanvas StateMachineGraph;
+    public Border GraphDomainBadgeBorder;
+    public TextBlock GraphDomainBadgeText;
+    public Border GraphShaderPreviewBox;
+    public Image GraphShaderPreviewImage;
+    private Button _btnGraphAddNode;
+    private Button _btnGraphConnect;
+    private Button _btnGraphDelNode;
+    private Button _btnGraphSaveCompile;
+    public int GraphNodeCount = 0;
+    public int GraphLinkCount = 0;
+    public int GraphActiveRuntimeCount = 0;
+    public string GraphDomainName = "FSM";
     public TreeView OutlinerTree;
     public StackPanel OutlinerList;
     public TextBox OutlinerSearchBox;
@@ -233,6 +269,19 @@ public partial class StudioShell : Window {
     public Slider ProfilerRewindSlider;
     public TextBlock SequencerStatsText;
     public Slider SequencerTimeSlider;
+    public CustomDrawElement SequencerCurveCanvas;
+    private string _seqTrackLabel = "No Track";
+    private float _seqDuration = 2.0f;
+    private float _seqCurTime = 0.0f;
+    private bool _seqAutoKeyOn = false;
+    private float[] _seqSampleTimes;
+    private float[] _seqSampleValues;
+    private float[] _seqKeyTimes;
+    private float[] _seqKeyValues;
+    private int[] _seqKeyModes;
+    private float[] _seqEventTimes;
+    private string[] _seqEventNames;
+    public int SequencerCurveDrawCount = 0;
     private float[] _profSimMs;
     private float[] _profWorldMs;
     private float[] _profUiMs;
@@ -309,6 +358,9 @@ public partial class StudioShell : Window {
     private Button _btnSeqPause;
     private Button _btnSeqStop;
     private Button _btnSeqAddKey;
+    private Button _btnSeqAutoKey;
+    private Button _btnSeqAddEvent;
+    private Button _btnSeqSave;
 
     private DockPane _paneOutliner;
     private DockPane _paneViewport;
@@ -356,6 +408,18 @@ public partial class StudioShell : Window {
     public string PendingPhysicsLayerName = "";
     public string PendingNewInputAction = "";
     public string PendingNewInputKeys = "";
+    public string PendingGraphNodeKind = "";
+    public string PendingGraphNodeId = "";
+    public string PendingGraphFromNode = "";
+    public string PendingGraphToNode = "";
+    public string PendingGraphFromPin = "";
+    public string PendingGraphToPin = "";
+    public string PendingGraphLinkLabel = "";
+    public float PendingXamlClickX = 0.0f;
+    public float PendingXamlClickY = 0.0f;
+    public float PendingXamlResizeDx = 0.0f;
+    public float PendingXamlResizeDy = 0.0f;
+    public int PendingXamlHandleIndex = 7;
     public string ActiveLanguageCode = "en";
     public float LastViewportClickX = 0.0f;
     public float LastViewportClickY = 0.0f;
@@ -388,6 +452,16 @@ public partial class StudioShell : Window {
         this.PendingPhysicsLayerName = "";
         this.PendingNewInputAction = "";
         this.PendingNewInputKeys = "";
+        this.PendingGraphNodeKind = "";
+        this.PendingGraphNodeId = "";
+        this.PendingGraphFromNode = "";
+        this.PendingGraphToNode = "";
+        this.PendingGraphFromPin = "";
+        this.PendingGraphToPin = "";
+        this.PendingGraphLinkLabel = "";
+        this.GraphDomainName = "FSM";
+        this._xamlAdornerTag = "";
+        this._seqTrackLabel = "No Track";
         this.ActiveLanguageCode = "en";
 
         ToolTipService.EnsureInstalled();
@@ -427,6 +501,13 @@ public partial class StudioShell : Window {
         this._profSimMs = new float[0];
         this._profWorldMs = new float[0];
         this._profUiMs = new float[0];
+        this._seqSampleTimes = new float[0];
+        this._seqSampleValues = new float[0];
+        this._seqKeyTimes = new float[0];
+        this._seqKeyValues = new float[0];
+        this._seqKeyModes = new int[0];
+        this._seqEventTimes = new float[0];
+        this._seqEventNames = new string[0];
         this._recentProjNames = new string[0];
         this._recentProjDirs = new string[0];
         this._pluginMenuPaths = new string[0];
@@ -489,6 +570,37 @@ public partial class StudioShell : Window {
         vpOverlayStack.AddChild(this._btnVpSpace);
         vpOverlayBorder.Child = vpOverlayStack;
         sceneVpHost.AddChild(vpOverlayBorder);
+
+        // Phase 7.3 Compact 2D Tilemap Tool Strip Overlay
+        this.TilemapToolStrip = new Border();
+        this.TilemapToolStrip.Background = new SolidColorBrush("#CC0F172A");
+        this.TilemapToolStrip.BorderBrush = new SolidColorBrush("#FF334155");
+        this.TilemapToolStrip.BorderThickness = new Thickness(1.0f);
+        this.TilemapToolStrip.CornerRadius = new CornerRadius(5.0f);
+        this.TilemapToolStrip.Padding = new Thickness(5.0f, 3.0f, 5.0f, 3.0f);
+        this.TilemapToolStrip.Margin = new Thickness(8.0f, 32.0f, 8.0f, 8.0f);
+        this.TilemapToolStrip.HorizontalAlignment = HorizontalAlignment.Left;
+        this.TilemapToolStrip.VerticalAlignment = VerticalAlignment.Top;
+        this.TilemapToolStrip.Visibility = Visibility.Collapsed;
+        var tmStack = new StackPanel();
+        tmStack.Orientation = Orientation.Horizontal;
+        tmStack.Spacing = 3.0f;
+        this._btnTmOff = this.MakeTinyButton("Off", "Disable 2D Tilemap Paint Tool", "#FF334155", "#FFFFFFFF", "tilemap_mode_off");
+        this._btnTmBrush = this.MakeTinyButton("Brush", "2D Tilemap Brush Paint Mode", "#FF1E293B", "#FFE2E8F0", "tilemap_mode_brush");
+        this._btnTmEraser = this.MakeTinyButton("Eraser", "2D Tilemap Eraser Mode", "#FF1E293B", "#FFE2E8F0", "tilemap_mode_eraser");
+        this._btnTmRect = this.MakeTinyButton("Rect", "2D Tilemap Rectangle Fill Mode", "#FF1E293B", "#FFE2E8F0", "tilemap_mode_rect");
+        this._btnTmFlood = this.MakeTinyButton("Flood", "2D Tilemap Flood Fill Mode", "#FF1E293B", "#FFE2E8F0", "tilemap_mode_flood");
+        this._btnTmTile1 = this.MakeTinyButton("T1", "Select Tile ID 1", "#FF0F766E", "#FFFFFFFF", "tilemap_tile_1");
+        this._btnTmTile2 = this.MakeTinyButton("T2", "Select Tile ID 2", "#FF1E293B", "#FFE2E8F0", "tilemap_tile_2");
+        tmStack.AddChild(this._btnTmOff);
+        tmStack.AddChild(this._btnTmBrush);
+        tmStack.AddChild(this._btnTmEraser);
+        tmStack.AddChild(this._btnTmRect);
+        tmStack.AddChild(this._btnTmFlood);
+        tmStack.AddChild(this._btnTmTile1);
+        tmStack.AddChild(this._btnTmTile2);
+        this.TilemapToolStrip.Child = tmStack;
+        sceneVpHost.AddChild(this.TilemapToolStrip);
 
         this.CameraPipOverlay = new Border();
         this.CameraPipOverlay.Background = new SolidColorBrush("#EE0B1120");
@@ -611,24 +723,81 @@ public partial class StudioShell : Window {
         codePaneHost.AddChild(this.CodeWorkbench);
         codePaneHost.AddChild(codeStatusBorder);
 
-        // 4. Split-Screen Live XAML Designer
+        // 4. Split-Screen Live XAML Designer 2.0 (Phase 8.4 Palette + Selection Adorner + Hit-Test)
         this.XamlCodeWorkbench = new CodeEditorView();
         this.XamlCodeWorkbench.Language = "xaml";
         this.XamlCodeWorkbench.SaveRequested += (object s, EventArgs e) => {
             self.RequestSaveXaml();
         };
+        this.XamlCodeWorkbench.CaretMoved += (object s, EventArgs e) => {
+            if (!self._suppressXamlCaretEvents && self.XamlCodeWorkbench != null) {
+                self.PendingCodeLine = self.XamlCodeWorkbench.CaretLine;
+                self.PendingCodeCol = self.XamlCodeWorkbench.CaretColumn;
+                self.EnqueueCommand("xaml_code_cursor_sync");
+            }
+        };
 
         this.XamlSplitPane = new Grid();
         this.XamlSplitPane.SetColumnDefinitions("*,*");
         this.XamlSplitPane.ColumnSpacing = 6.0f;
+
+        var xamlLeftPanel = new Grid();
+        xamlLeftPanel.SetRowDefinitions("30,*");
+        UIElement.SetGridColumn(xamlLeftPanel, 0);
+
+        var xamlPaletteBar = new StackPanel();
+        xamlPaletteBar.Orientation = Orientation.Horizontal;
+        xamlPaletteBar.Spacing = 4.0f;
+        xamlPaletteBar.Margin = new Thickness(4.0f, 3.0f, 4.0f, 3.0f);
+        UIElement.SetGridRow(xamlPaletteBar, 0);
+
+        this._btnXamlAddButton = this.MakeTinyButton("+Button", "Insert Button Control into Active XAML", "#FF1E293B", "#FFE2E8F0", "xaml_insert_button");
+        this._btnXamlAddTextBlock = this.MakeTinyButton("+TextBlock", "Insert TextBlock Control into Active XAML", "#FF1E293B", "#FFE2E8F0", "xaml_insert_textblock");
+        this._btnXamlAddStackPanel = this.MakeTinyButton("+StackPanel", "Insert StackPanel Container into Active XAML", "#FF1E293B", "#FFE2E8F0", "xaml_insert_stackpanel");
+        this._btnXamlAddSlider = this.MakeTinyButton("+Slider", "Insert Slider Control into Active XAML", "#FF1E293B", "#FFE2E8F0", "xaml_insert_slider");
+        this._btnXamlAddCheckBox = this.MakeTinyButton("+CheckBox", "Insert CheckBox Control into Active XAML", "#FF1E293B", "#FFE2E8F0", "xaml_insert_checkbox");
+        this._btnXamlSave = this.MakeTinyButton("Save XAML", "Save Active XAML Document to Disk", "#FF0F766E", "#FFFFFFFF", "");
+        this._btnXamlSave.Click += (object s, RoutedEventArgs e) => { self.RequestSaveXaml(); };
+        xamlPaletteBar.AddChild(this._btnXamlAddButton);
+        xamlPaletteBar.AddChild(this._btnXamlAddTextBlock);
+        xamlPaletteBar.AddChild(this._btnXamlAddStackPanel);
+        xamlPaletteBar.AddChild(this._btnXamlAddSlider);
+        xamlPaletteBar.AddChild(this._btnXamlAddCheckBox);
+        xamlPaletteBar.AddChild(this._btnXamlSave);
+
+        var xamlCanvasFrame = new Border();
+        xamlCanvasFrame.Background = new SolidColorBrush("#FF0F172A");
+        xamlCanvasFrame.BorderBrush = new SolidColorBrush("#FF334155");
+        xamlCanvasFrame.BorderThickness = new Thickness(1.0f);
+        xamlCanvasFrame.Padding = new Thickness(10.0f);
+        UIElement.SetGridRow(xamlCanvasFrame, 1);
+
+        var xamlCanvasLayer = new Grid();
         this.XamlLiveCanvasHost = new Border();
-        this.XamlLiveCanvasHost.Background = new SolidColorBrush("#FF0F172A");
-        this.XamlLiveCanvasHost.BorderBrush = new SolidColorBrush("#FF334155");
-        this.XamlLiveCanvasHost.BorderThickness = new Thickness(1.0f);
-        this.XamlLiveCanvasHost.Padding = new Thickness(12.0f);
-        UIElement.SetGridColumn(this.XamlLiveCanvasHost, 0);
+        this.XamlLiveCanvasHost.Background = new SolidColorBrush("#00000000");
+        this.XamlLiveCanvasHost.BorderThickness = new Thickness(0.0f);
+        this.XamlLiveCanvasHost.Padding = new Thickness(0.0f);
+        this.XamlAdornerCanvas = new CustomDrawElement((DrawingContext dc) => {
+            self.RenderXamlSelectionAdorner(dc);
+        });
+        this.XamlAdornerCanvas.HorizontalAlignment = HorizontalAlignment.Stretch;
+        this.XamlAdornerCanvas.VerticalAlignment = VerticalAlignment.Stretch;
+        this.XamlAdornerCanvas.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
+            Point pt = e.GetPosition(self.XamlAdornerCanvas);
+            self.PendingXamlClickX = pt.X;
+            self.PendingXamlClickY = pt.Y;
+            self.EnqueueCommand("xaml_canvas_click");
+            e.Handled = true;
+        };
+        xamlCanvasLayer.AddChild(this.XamlLiveCanvasHost);
+        xamlCanvasLayer.AddChild(this.XamlAdornerCanvas);
+        xamlCanvasFrame.Child = xamlCanvasLayer;
+
+        xamlLeftPanel.AddChild(xamlPaletteBar);
+        xamlLeftPanel.AddChild(xamlCanvasFrame);
+
         UIElement.SetGridColumn(this.XamlCodeWorkbench, 1);
-        this.XamlSplitPane.AddChild(this.XamlLiveCanvasHost);
+        this.XamlSplitPane.AddChild(xamlLeftPanel);
         this.XamlSplitPane.AddChild(this.XamlCodeWorkbench);
 
         // 5. Inspector Pane (Prefab Overrides Bar + Add Component / Attach Script + PropertyGrid + Enum/Signals Extras)
@@ -771,7 +940,74 @@ public partial class StudioShell : Window {
         inspectorHost.AddChild(this.EntityInspector);
         inspectorHost.AddChild(extrasStack);
 
+        // 5b. Phase 8.1 Visual Graph Editor Pane (Toolbar + Domain Badge + NodeGraphCanvas + Shader Preview)
+        var graphHost = new Grid();
+        graphHost.SetRowDefinitions("32,*");
+        var graphBar = new StackPanel();
+        graphBar.Orientation = Orientation.Horizontal;
+        graphBar.Spacing = 5.0f;
+        graphBar.Margin = new Thickness(6.0f, 3.0f, 6.0f, 3.0f);
+        UIElement.SetGridRow(graphBar, 0);
+
+        this._btnGraphAddNode = this.MakeTinyButton("+Node", "Add Node to Active Visual Graph", "#FF2563EB", "#FFFFFFFF", "graph_add_node");
+        this._btnGraphConnect = this.MakeTinyButton("Connect", "Connect Visual Graph Nodes", "#FF0E7490", "#FFFFFFFF", "graph_connect");
+        this._btnGraphDelNode = this.MakeTinyButton("Del Node", "Remove Selected Visual Graph Node", "#FF7F1D1D", "#FFFEE2E2", "graph_remove_node");
+        this._btnGraphSaveCompile = this.MakeTinyButton("Save & Compile", "Save .agraph and Compile Output (.g.rs / GLSL)", "#FF0F766E", "#FFFFFFFF", "graph_save_compile");
+
+        this.GraphDomainBadgeBorder = new Border();
+        this.GraphDomainBadgeBorder.Background = new SolidColorBrush("#FF1E3A8A");
+        this.GraphDomainBadgeBorder.BorderBrush = new SolidColorBrush("#FF38BDF8");
+        this.GraphDomainBadgeBorder.BorderThickness = new Thickness(1.0f);
+        this.GraphDomainBadgeBorder.CornerRadius = new CornerRadius(4.0f);
+        this.GraphDomainBadgeBorder.Padding = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
+        this.GraphDomainBadgeBorder.VerticalAlignment = VerticalAlignment.Center;
+        this.GraphDomainBadgeText = new TextBlock("FSM");
+        this.GraphDomainBadgeText.FontSize = 11.0f;
+        this.GraphDomainBadgeText.FontWeight = "Bold";
+        this.GraphDomainBadgeText.Foreground = new SolidColorBrush("#FFE0F2FE");
+        this.GraphDomainBadgeBorder.Child = this.GraphDomainBadgeText;
+
+        graphBar.AddChild(this._btnGraphAddNode);
+        graphBar.AddChild(this._btnGraphConnect);
+        graphBar.AddChild(this._btnGraphDelNode);
+        graphBar.AddChild(this._btnGraphSaveCompile);
+        graphBar.AddChild(this.GraphDomainBadgeBorder);
+
+        var graphBody = new Grid();
+        graphBody.SetColumnDefinitions("*,Auto");
+        UIElement.SetGridRow(graphBody, 1);
+
         this.StateMachineGraph = new NodeGraphCanvas();
+        UIElement.SetGridColumn(this.StateMachineGraph, 0);
+
+        this.GraphShaderPreviewBox = new Border();
+        this.GraphShaderPreviewBox.Background = new SolidColorBrush("#FF0B1120");
+        this.GraphShaderPreviewBox.BorderBrush = new SolidColorBrush("#FF334155");
+        this.GraphShaderPreviewBox.BorderThickness = new Thickness(1.0f, 0.0f, 0.0f, 0.0f);
+        this.GraphShaderPreviewBox.Padding = new Thickness(6.0f);
+        this.GraphShaderPreviewBox.Width = 132.0f;
+        this.GraphShaderPreviewBox.Visibility = Visibility.Collapsed;
+        UIElement.SetGridColumn(this.GraphShaderPreviewBox, 1);
+        var shaderPrevStack = new StackPanel();
+        shaderPrevStack.Orientation = Orientation.Vertical;
+        shaderPrevStack.Spacing = 4.0f;
+        var shaderPrevLbl = new TextBlock("Shader Preview");
+        shaderPrevLbl.FontSize = 10.5f;
+        shaderPrevLbl.FontWeight = "Bold";
+        shaderPrevLbl.Foreground = new SolidColorBrush("#FFF59E0B");
+        this.GraphShaderPreviewImage = new Image();
+        this.GraphShaderPreviewImage.Source = "viewport://shader_preview";
+        this.GraphShaderPreviewImage.Width = 116.0f;
+        this.GraphShaderPreviewImage.Height = 116.0f;
+        this.GraphShaderPreviewImage.Stretch = Stretch.Fill;
+        shaderPrevStack.AddChild(shaderPrevLbl);
+        shaderPrevStack.AddChild(this.GraphShaderPreviewImage);
+        this.GraphShaderPreviewBox.Child = shaderPrevStack;
+
+        graphBody.AddChild(this.StateMachineGraph);
+        graphBody.AddChild(this.GraphShaderPreviewBox);
+        graphHost.AddChild(graphBar);
+        graphHost.AddChild(graphBody);
 
         // 6. Outliner Pane (CRUD Bar + Search + Hierarchical TreeView + ContextMenu)
         var outlinerHost = new Grid();
@@ -981,29 +1217,35 @@ public partial class StudioShell : Window {
         consoleHost.AddChild(consoleScroll);
         consoleHost.AddChild(consoleLatestBorder);
 
-        // 9. Sequencer Timeline Pane
+        // 9. Sequencer Timeline Pane (Phase 8.2 Auto-Key + Dope Sheet & Bezier Curve Canvas)
         var seqHost = new Grid();
-        seqHost.SetRowDefinitions("34,26,*");
+        seqHost.SetRowDefinitions("32,22,*,22");
         var seqBar = new StackPanel();
         seqBar.Orientation = Orientation.Horizontal;
-        seqBar.Spacing = 6.0f;
+        seqBar.Spacing = 5.0f;
         seqBar.Margin = new Thickness(6.0f, 3.0f, 6.0f, 3.0f);
         UIElement.SetGridRow(seqBar, 0);
 
-        this._btnSeqPlay = this.MakeMiniButton("Seq Play", "Play Sequencer Timeline", "#FF16A34A", "#FFFFFFFF", "seq_play");
-        this._btnSeqPause = this.MakeMiniButton("Seq Pause", "Pause Sequencer Timeline", "#FFD97706", "#FFFFFFFF", "seq_pause");
-        this._btnSeqStop = this.MakeMiniButton("Seq Stop", "Stop Sequencer & Rewind to Start", "#FFDC2626", "#FFFFFFFF", "seq_stop");
-        this._btnSeqAddKey = this.MakeMiniButton("+Key Pos.X", "Insert Transform Position.X Keyframe at Current Time", "#FF2563EB", "#FFFFFFFF", "seq_add_key_pos_x");
+        this._btnSeqPlay = this.MakeTinyButton("Seq Play", "Play Sequencer Timeline", "#FF16A34A", "#FFFFFFFF", "seq_play");
+        this._btnSeqPause = this.MakeTinyButton("Seq Pause", "Pause Sequencer Timeline", "#FFD97706", "#FFFFFFFF", "seq_pause");
+        this._btnSeqStop = this.MakeTinyButton("Seq Stop", "Stop Sequencer & Rewind to Start", "#FF7F1D1D", "#FFFEE2E2", "seq_stop");
+        this._btnSeqAddKey = this.MakeTinyButton("+Key Pos.X", "Insert Transform Position.X Keyframe at Current Time", "#FF2563EB", "#FFFFFFFF", "seq_add_key_pos_x");
+        this._btnSeqAutoKey = this.MakeTinyButton("Auto-Key", "Toggle Auto-Key Recording on Property Edits", "#FF1E293B", "#FFFCA5A5", "seq_toggle_autokey");
+        this._btnSeqAddEvent = this.MakeTinyButton("+Event", "Insert Script Event Key at Current Time", "#FF6D28D9", "#FFFFFFFF", "seq_add_event");
+        this._btnSeqSave = this.MakeTinyButton("Save .aseq", "Save Active Sequencer Clip (.aseq)", "#FF0F766E", "#FFFFFFFF", "seq_save");
         seqBar.AddChild(this._btnSeqPlay);
         seqBar.AddChild(this._btnSeqPause);
         seqBar.AddChild(this._btnSeqStop);
         seqBar.AddChild(this._btnSeqAddKey);
+        seqBar.AddChild(this._btnSeqAutoKey);
+        seqBar.AddChild(this._btnSeqAddEvent);
+        seqBar.AddChild(this._btnSeqSave);
 
         this.SequencerTimeSlider = new Slider();
         this.SequencerTimeSlider.Minimum = 0.0f;
         this.SequencerTimeSlider.Maximum = 2.0f;
         this.SequencerTimeSlider.Value = 0.0f;
-        this.SequencerTimeSlider.Margin = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
+        this.SequencerTimeSlider.Margin = new Thickness(8.0f, 1.0f, 8.0f, 1.0f);
         UIElement.SetGridRow(this.SequencerTimeSlider, 1);
         this.SequencerTimeSlider.ValueChanged += (object s, RoutedPropertyChangedEventArgs<float> e) => {
             if (!self._suppressSliderEvents) {
@@ -1012,17 +1254,31 @@ public partial class StudioShell : Window {
             }
         };
 
+        var seqCurveBorder = new Border();
+        seqCurveBorder.Background = new SolidColorBrush("#FF070B14");
+        seqCurveBorder.BorderBrush = new SolidColorBrush("#FF1E293B");
+        seqCurveBorder.BorderThickness = new Thickness(1.0f);
+        seqCurveBorder.Margin = new Thickness(6.0f, 2.0f, 6.0f, 2.0f);
+        UIElement.SetGridRow(seqCurveBorder, 2);
+        this.SequencerCurveCanvas = new CustomDrawElement((DrawingContext dc) => {
+            self.RenderSequencerCurveCanvas(dc);
+        });
+        this.SequencerCurveCanvas.HorizontalAlignment = HorizontalAlignment.Stretch;
+        this.SequencerCurveCanvas.VerticalAlignment = VerticalAlignment.Stretch;
+        seqCurveBorder.Child = this.SequencerCurveCanvas;
+
         var seqStatsBorder = new Border();
         seqStatsBorder.Background = new SolidColorBrush("#FF0B1120");
-        seqStatsBorder.Padding = new Thickness(8.0f);
-        UIElement.SetGridRow(seqStatsBorder, 2);
+        seqStatsBorder.Padding = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
+        UIElement.SetGridRow(seqStatsBorder, 3);
         this.SequencerStatsText = new TextBlock();
-        this.SequencerStatsText.FontSize = 12.0f;
+        this.SequencerStatsText.FontSize = 11.0f;
         this.SequencerStatsText.Foreground = new SolidColorBrush("#FF94A3B8");
         this.SequencerStatsText.Text = "Sequencer Ready (0.00s / 2.00s)";
         seqStatsBorder.Child = this.SequencerStatsText;
         seqHost.AddChild(seqBar);
         seqHost.AddChild(this.SequencerTimeSlider);
+        seqHost.AddChild(seqCurveBorder);
         seqHost.AddChild(seqStatsBorder);
 
         // 10. Profiler (Phase 9.1 Stacked Bar Chart + RSBS Snapshot Diff) & Rewind Pane
@@ -1219,7 +1475,7 @@ public partial class StudioShell : Window {
         this._paneInspector = this.MainDock.RegisterPane("inspector", "Inspector", inspectorHost, DockZone.Right);
         this._paneAssets = this.MainDock.RegisterPane("assets", "Assets", assetHost, DockZone.Bottom);
         this._paneConsole = this.MainDock.RegisterPane("console", "Console & Diagnostics", consoleHost, DockZone.Bottom);
-        this._paneGraph = this.MainDock.RegisterPane("agraph", "Visual Graph (.agraph)", this.StateMachineGraph, DockZone.Bottom);
+        this._paneGraph = this.MainDock.RegisterPane("agraph", "Visual Graph (.agraph)", graphHost, DockZone.Bottom);
         this._paneSequencer = this.MainDock.RegisterPane("sequencer", "Sequencer", seqHost, DockZone.Bottom);
         this._paneProfiler = this.MainDock.RegisterPane("profiler", "Profiler & Rewind", profilerHost, DockZone.Bottom);
         this._paneDebugger = this.MainDock.RegisterPane("debugger", "Debugger", dbgHost, DockZone.Bottom);
@@ -1884,6 +2140,24 @@ public partial class StudioShell : Window {
         this.ApplyLocButton(this._btnSeqPause, "BtnSeqPause", "Seq Pause", "TipSeqPause", "Pause Sequencer Timeline");
         this.ApplyLocButton(this._btnSeqStop, "BtnSeqStop", "Seq Stop", "TipSeqStop", "Stop Sequencer & Rewind to Start");
         this.ApplyLocButton(this._btnSeqAddKey, "BtnSeqAddKey", "+Key Pos.X", "TipSeqAddKey", "Insert Transform Position.X Keyframe at Current Time");
+        this.ApplyLocButton(this._btnSeqAutoKey, "BtnSeqAutoKey", "Auto-Key", "TipSeqAutoKey", "Toggle Auto-Key Recording on Property Edits");
+        this.ApplyLocButton(this._btnSeqAddEvent, "BtnSeqAddEvent", "+Event", "TipSeqAddEvent", "Insert Script Event Key at Current Time");
+        this.ApplyLocButton(this._btnSeqSave, "BtnSeqSave", "Save .aseq", "TipSeqSave", "Save Active Sequencer Clip (.aseq)");
+        this.ApplyLocButton(this._btnGraphAddNode, "BtnGraphAddNode", "+Node", "TipGraphAddNode", "Add Node to Active Visual Graph");
+        this.ApplyLocButton(this._btnGraphConnect, "BtnGraphConnect", "Connect", "TipGraphConnect", "Connect Visual Graph Nodes");
+        this.ApplyLocButton(this._btnGraphDelNode, "BtnGraphDelNode", "Del Node", "TipGraphDelNode", "Remove Selected Visual Graph Node");
+        this.ApplyLocButton(this._btnGraphSaveCompile, "BtnGraphSaveCompile", "Save & Compile", "TipGraphSaveCompile", "Save .agraph and Compile Output");
+        this.ApplyLocButton(this._btnTmOff, "BtnTmOff", "Off", "TipTmOff", "Disable 2D Tilemap Paint Tool");
+        this.ApplyLocButton(this._btnTmBrush, "BtnTmBrush", "Brush", "TipTmBrush", "2D Tilemap Brush Paint Mode");
+        this.ApplyLocButton(this._btnTmEraser, "BtnTmEraser", "Eraser", "TipTmEraser", "2D Tilemap Eraser Mode");
+        this.ApplyLocButton(this._btnTmRect, "BtnTmRect", "Rect", "TipTmRect", "2D Tilemap Rectangle Fill Mode");
+        this.ApplyLocButton(this._btnTmFlood, "BtnTmFlood", "Flood", "TipTmFlood", "2D Tilemap Flood Fill Mode");
+        this.ApplyLocButton(this._btnXamlAddButton, "BtnXamlAddButton", "+Button", "TipXamlAddButton", "Insert Button Control into Active XAML");
+        this.ApplyLocButton(this._btnXamlAddTextBlock, "BtnXamlAddTextBlock", "+TextBlock", "TipXamlAddTextBlock", "Insert TextBlock Control into Active XAML");
+        this.ApplyLocButton(this._btnXamlAddStackPanel, "BtnXamlAddStackPanel", "+StackPanel", "TipXamlAddStackPanel", "Insert StackPanel Container into Active XAML");
+        this.ApplyLocButton(this._btnXamlAddSlider, "BtnXamlAddSlider", "+Slider", "TipXamlAddSlider", "Insert Slider Control into Active XAML");
+        this.ApplyLocButton(this._btnXamlAddCheckBox, "BtnXamlAddCheckBox", "+CheckBox", "TipXamlAddCheckBox", "Insert CheckBox Control into Active XAML");
+        this.ApplyLocButton(this._btnXamlSave, "MenuSaveXaml", "Save XAML", "TipXamlSave", "Save Active XAML Document to Disk");
         this.ApplyLocButton(this._btnPrefabApply, "BtnApplyAll", "Apply All", "TipApplyAll", "Apply All Prefab Instance Overrides Back to Source Prefab");
         this.ApplyLocButton(this._btnPrefabRevert, "BtnRevertAll", "Revert All", "TipRevertAll", "Revert All Overrides on This Prefab Instance");
         this.ApplyLocButton(this._btnPrefabOpen, "BtnOpenPrefab", "Open Prefab", "TipOpenPrefab", "Open Source Prefab in Isolation Stage");
@@ -2533,6 +2807,57 @@ public partial class StudioShell : Window {
         this.PendingBoolVal = bv;
         this.PendingTextPayload = txt == null ? "" : txt;
     }
+    public void HostSetPendingGraphNode(string kind, string nodeId) {
+        this.PendingGraphNodeKind = kind == null ? "" : kind;
+        this.PendingGraphNodeId = nodeId == null ? "" : nodeId;
+    }
+    public void HostSetPendingGraphLink(string fromNode, string fromPin, string toNode, string toPin, string label) {
+        this.PendingGraphFromNode = fromNode == null ? "" : fromNode;
+        this.PendingGraphFromPin = fromPin == null ? "" : fromPin;
+        this.PendingGraphToNode = toNode == null ? "" : toNode;
+        this.PendingGraphToPin = toPin == null ? "" : toPin;
+        this.PendingGraphLinkLabel = label == null ? "" : label;
+    }
+    public void HostSetPendingXamlClick(float x, float y) {
+        this.PendingXamlClickX = x;
+        this.PendingXamlClickY = y;
+    }
+    public void HostSetPendingXamlResize(float dx, float dy, int handleIndex) {
+        this.PendingXamlResizeDx = dx;
+        this.PendingXamlResizeDy = dy;
+        this.PendingXamlHandleIndex = handleIndex;
+    }
+
+    public void HostSetTilemapToolbarState(bool enabled, int mode, int activeTileId, bool showStrip) {
+        if (this.TilemapToolStrip != null) {
+            this.TilemapToolStrip.Visibility = showStrip ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (this._btnTmOff != null) {
+            this._btnTmOff.Background = new SolidColorBrush(!enabled ? "#FF334155" : "#FF1E293B");
+        }
+        if (this._btnTmBrush != null) {
+            this._btnTmBrush.Background = new SolidColorBrush((enabled && mode == 0) ? "#FF2563EB" : "#FF1E293B");
+        }
+        if (this._btnTmEraser != null) {
+            this._btnTmEraser.Background = new SolidColorBrush((enabled && mode == 1) ? "#FFDC2626" : "#FF1E293B");
+        }
+        if (this._btnTmRect != null) {
+            this._btnTmRect.Background = new SolidColorBrush((enabled && mode == 2) ? "#FF7C3AED" : "#FF1E293B");
+        }
+        if (this._btnTmFlood != null) {
+            this._btnTmFlood.Background = new SolidColorBrush((enabled && mode == 3) ? "#FF0E7490" : "#FF1E293B");
+        }
+        if (this._btnTmTile1 != null) {
+            this._btnTmTile1.Background = new SolidColorBrush(activeTileId == 1 ? "#FF0F766E" : "#FF1E293B");
+        }
+        if (this._btnTmTile2 != null) {
+            this._btnTmTile2.Background = new SolidColorBrush(activeTileId == 2 ? "#FFD97706" : "#FF1E293B");
+        }
+    }
+
+    public bool IsTilemapStripVisible() {
+        return this.TilemapToolStrip != null && this.TilemapToolStrip.Visibility == Visibility.Visible;
+    }
 
     // =========================================================================
     // Structured Multi-Line Console (Phase 5.4)
@@ -2774,7 +3099,9 @@ public partial class StudioShell : Window {
     }
 
     public void HostSetXamlBuffer(string xamlCode) {
+        this._suppressXamlCaretEvents = true;
         this.XamlCodeWorkbench.Text = xamlCode == null ? "" : xamlCode;
+        this._suppressXamlCaretEvents = false;
         if (xamlCode != null && xamlCode.Length > 0) {
             UIElement parsedPreview = XamlReader.Parse(xamlCode);
             if (parsedPreview != null) {
@@ -2785,6 +3112,80 @@ public partial class StudioShell : Window {
 
     public string HostGetXamlBuffer() {
         return this.XamlCodeWorkbench != null ? this.XamlCodeWorkbench.Text : "";
+    }
+
+    public void HostSetXamlSelectionAdorner(int elemId, string tagName, int line1Based, float x, float y, float w, float h, bool visible) {
+        this._xamlAdornerElemId = elemId;
+        this._xamlAdornerTag = tagName == null ? "" : tagName;
+        this._xamlAdornerX = x;
+        this._xamlAdornerY = y;
+        this._xamlAdornerW = w;
+        this._xamlAdornerH = h;
+        this._xamlAdornerVisible = visible && w > 0.5f && h > 0.5f;
+        if (visible && line1Based >= 1 && this.XamlCodeWorkbench != null) {
+            this._suppressXamlCaretEvents = true;
+            this.XamlCodeWorkbench.SetCaretPosition(line1Based - 1, 0);
+            this._suppressXamlCaretEvents = false;
+        }
+        if (this.XamlAdornerCanvas != null) {
+            this.XamlAdornerCanvas.InvalidateDraw();
+        }
+    }
+
+    public void RenderXamlSelectionAdorner(DrawingContext dc) {
+        this.XamlAdornerDrawCount = this.XamlAdornerDrawCount + 1;
+        if (!this._xamlAdornerVisible) { return; }
+
+        float x = this._xamlAdornerX;
+        float y = this._xamlAdornerY;
+        float w = this._xamlAdornerW;
+        float h = this._xamlAdornerH;
+
+        uint colBox = ParseUtil.PackArgb(255u, 56u, 189u, 248u);
+        uint colTint = ParseUtil.PackArgb(36u, 56u, 189u, 248u);
+        uint colHandleFill = ParseUtil.PackArgb(255u, 248u, 250u, 252u);
+        uint colHandleBorder = ParseUtil.PackArgb(255u, 37u, 99u, 235u);
+        uint colTagBg = ParseUtil.PackArgb(225u, 29u, 78u, 216u);
+        uint colWhite = ParseUtil.PackArgb(255u, 248u, 250u, 252u);
+
+        dc.FillRect(x, y, w, h, colTint);
+        dc.StrokeRect(x, y, w, h, colBox, 1.8f);
+
+        // Tag pill header
+        if (this._xamlAdornerTag != null && this._xamlAdornerTag.Length > 0) {
+            float tagY = y >= 18.0f ? (y - 16.0f) : y;
+            dc.FillRoundedRect(x, tagY, 96.0f, 15.0f, 3.0f, 3.0f, colTagBg);
+            dc.DrawText("<" + this._xamlAdornerTag + ">", x + 4.0f, tagY + 1.0f, 88.0f, 13.0f, "", 9.5f, colWhite, HorizontalAlignment.Left, VerticalAlignment.Top);
+        }
+
+        // 8 Corner + Edge Resize Handles
+        float hs = 8.0f;
+        float half = 4.0f;
+        float mx = x + w * 0.5f;
+        float my = y + h * 0.5f;
+        float rx = x + w;
+        float by = y + h;
+
+        float[] hxs = new float[8];
+        float[] hys = new float[8];
+        hxs[0] = x - half;  hys[0] = y - half;
+        hxs[1] = mx - half; hys[1] = y - half;
+        hxs[2] = rx - half; hys[2] = y - half;
+        hxs[3] = x - half;  hys[3] = my - half;
+        hxs[4] = rx - half; hys[4] = my - half;
+        hxs[5] = x - half;  hys[5] = by - half;
+        hxs[6] = mx - half; hys[6] = by - half;
+        hxs[7] = rx - half; hys[7] = by - half;
+        for (int i = 0; i < 8; i += 1) {
+            dc.FillRect(hxs[i], hys[i], hs, hs, colHandleFill);
+            dc.StrokeRect(hxs[i], hys[i], hs, hs, colHandleBorder, 1.2f);
+        }
+    }
+
+    public bool IsXamlAdornerVisible() { return this._xamlAdornerVisible; }
+    public int GetXamlAdornerDrawCount() { return this.XamlAdornerDrawCount; }
+    public int GetXamlCaretLine1Based() {
+        return this.XamlCodeWorkbench != null ? (this.XamlCodeWorkbench.CaretLine + 1) : 0;
     }
 
     public void HostClearDiagnostics() {
@@ -3639,6 +4040,8 @@ public partial class StudioShell : Window {
     }
 
     public void HostSetSequencerState(float curTime, float duration, bool isPlaying, string summary) {
+        this._seqCurTime = curTime;
+        this._seqDuration = duration > 0.05f ? duration : 2.0f;
         if (this.SequencerStatsText != null) {
             this.SequencerStatsText.Text = summary;
         }
@@ -3651,7 +4054,175 @@ public partial class StudioShell : Window {
             this.SequencerTimeSlider.Value = clampedT;
             this._suppressSliderEvents = false;
         }
+        if (this.SequencerCurveCanvas != null) {
+            this.SequencerCurveCanvas.InvalidateDraw();
+        }
     }
+
+    public void HostBeginSequencerCurve(string trackLabel, float duration, float curTime, bool autoKeyEnabled) {
+        this._seqTrackLabel = trackLabel == null ? "No Track" : trackLabel;
+        this._seqDuration = duration > 0.05f ? duration : 2.0f;
+        this._seqCurTime = curTime;
+        this._seqAutoKeyOn = autoKeyEnabled;
+        this._seqSampleTimes = new float[0];
+        this._seqSampleValues = new float[0];
+        this._seqKeyTimes = new float[0];
+        this._seqKeyValues = new float[0];
+        this._seqKeyModes = new int[0];
+        this._seqEventTimes = new float[0];
+        this._seqEventNames = new string[0];
+        if (this._btnSeqAutoKey != null) {
+            this._btnSeqAutoKey.Background = new SolidColorBrush(autoKeyEnabled ? "#FFDC2626" : "#FF1E293B");
+            this._btnSeqAutoKey.Foreground = new SolidColorBrush(autoKeyEnabled ? "#FFFFFFFF" : "#FFFCA5A5");
+        }
+    }
+
+    public void HostAddSequencerCurveSample(float t, float v) {
+        this._seqSampleTimes.Push(t);
+        this._seqSampleValues.Push(v);
+    }
+
+    public void HostAddSequencerKeyMarker(float t, float v, int mode) {
+        this._seqKeyTimes.Push(t);
+        this._seqKeyValues.Push(v);
+        this._seqKeyModes.Push(mode);
+    }
+
+    public void HostAddSequencerEventMarker(float t, string label) {
+        this._seqEventTimes.Push(t);
+        this._seqEventNames.Push(label == null ? "Event" : label);
+    }
+
+    public void HostCommitSequencerCurve() {
+        if (this.SequencerCurveCanvas != null) {
+            this.SequencerCurveCanvas.InvalidateDraw();
+        }
+    }
+
+    public void RenderSequencerCurveCanvas(DrawingContext dc) {
+        this.SequencerCurveDrawCount = this.SequencerCurveDrawCount + 1;
+        float w = (this.SequencerCurveCanvas != null && this.SequencerCurveCanvas.ActualWidth > 40.0f)
+            ? this.SequencerCurveCanvas.ActualWidth : 540.0f;
+        float h = (this.SequencerCurveCanvas != null && this.SequencerCurveCanvas.ActualHeight > 24.0f)
+            ? this.SequencerCurveCanvas.ActualHeight : 92.0f;
+
+        uint colBg = ParseUtil.PackArgb(255u, 7u, 11u, 20u);
+        uint colDopeBg = ParseUtil.PackArgb(255u, 15u, 23u, 42u);
+        uint colGrid = ParseUtil.PackArgb(100u, 51u, 65u, 85u);
+        uint colCurve = ParseUtil.PackArgb(255u, 56u, 189u, 248u);
+        uint colKeyFill = ParseUtil.PackArgb(255u, 245u, 158u, 11u);
+        uint colKeyEdge = ParseUtil.PackArgb(255u, 254u, 240u, 138u);
+        uint colEvent = ParseUtil.PackArgb(255u, 168u, 85u, 247u);
+        uint colPlayhead = ParseUtil.PackArgb(255u, 239u, 68u, 68u);
+        uint colText = ParseUtil.PackArgb(230u, 203u, 213u, 225u);
+        uint colMuted = ParseUtil.PackArgb(200u, 148u, 163u, 184u);
+
+        dc.FillRect(0.0f, 0.0f, w, h, colBg);
+
+        float dopeH = 18.0f;
+        dc.FillRect(0.0f, 0.0f, w, dopeH, colDopeBg);
+        dc.DrawLine(0.0f, dopeH, w, dopeH, colGrid, 1.0f);
+        dc.DrawText(this._seqTrackLabel, 8.0f, 2.0f, 220.0f, 14.0f, "", 10.0f, colText, HorizontalAlignment.Left, VerticalAlignment.Top);
+
+        float marginL = 10.0f;
+        float marginR = 10.0f;
+        float plotTop = dopeH + 8.0f;
+        float plotBottom = h - 8.0f;
+        float plotW = w - marginL - marginR;
+        float plotH = plotBottom - plotTop;
+        if (plotW < 20.0f) { plotW = 20.0f; }
+        if (plotH < 16.0f) { plotH = 16.0f; }
+
+        float dur = this._seqDuration > 0.05f ? this._seqDuration : 2.0f;
+
+        // Horizontal value grid lines (4 lanes) + Vertical time grid lines (0%, 25%, 50%, 75%, 100%)
+        for (int r = 0; r <= 3; r += 1) {
+            float gy = plotTop + plotH * ((float)r / 3.0f);
+            dc.DrawLine(marginL, gy, marginL + plotW, gy, colGrid, 1.0f);
+        }
+        for (int c = 0; c <= 4; c += 1) {
+            float frac = (float)c / 4.0f;
+            float gx = marginL + plotW * frac;
+            dc.DrawLine(gx, dopeH, gx, plotBottom, colGrid, 1.0f);
+        }
+
+        // Compute value range from samples + keys
+        int sn = this._seqSampleTimes != null ? this._seqSampleTimes.Length : 0;
+        int kn = this._seqKeyTimes != null ? this._seqKeyTimes.Length : 0;
+        float minV = 0.0f;
+        float maxV = 1.0f;
+        bool hasVal = false;
+        for (int i = 0; i < sn; i += 1) {
+            float v = this._seqSampleValues[i];
+            if (!hasVal || v < minV) { minV = v; }
+            if (!hasVal || v > maxV) { maxV = v; }
+            hasVal = true;
+        }
+        for (int i = 0; i < kn; i += 1) {
+            float v = this._seqKeyValues[i];
+            if (!hasVal || v < minV) { minV = v; }
+            if (!hasVal || v > maxV) { maxV = v; }
+            hasVal = true;
+        }
+        if (!hasVal) { minV = 0.0f; maxV = 1.0f; }
+        float spanV = maxV - minV;
+        if (spanV < 0.05f) {
+            minV = minV - 0.5f;
+            maxV = maxV + 0.5f;
+            spanV = maxV - minV;
+        }
+
+        // Smooth sampled Bezier curve polyline
+        if (sn >= 2) {
+            for (int i = 1; i < sn; i += 1) {
+                float x0 = marginL + (this._seqSampleTimes[i - 1] / dur) * plotW;
+                float y0 = plotBottom - ((this._seqSampleValues[i - 1] - minV) / spanV) * plotH;
+                float x1 = marginL + (this._seqSampleTimes[i] / dur) * plotW;
+                float y1 = plotBottom - ((this._seqSampleValues[i] - minV) / spanV) * plotH;
+                dc.DrawLine(x0, y0, x1, y1, colCurve, 2.0f);
+            }
+        } else if (kn == 0) {
+            dc.DrawText("No keyframes on track 0 — toggle Auto-Key or click +Key Pos.X", marginL + 8.0f, plotTop + 4.0f, plotW - 16.0f, 16.0f, "", 10.0f, colMuted, HorizontalAlignment.Left, VerticalAlignment.Top);
+        }
+
+        // Diamond keyframe markers (curve + dope sheet top lane)
+        for (int i = 0; i < kn; i += 1) {
+            float kx = marginL + (this._seqKeyTimes[i] / dur) * plotW;
+            float ky = plotBottom - ((this._seqKeyValues[i] - minV) / spanV) * plotH;
+            float d = 5.0f;
+            dc.FillRect(kx - 3.0f, ky - 3.0f, 6.0f, 6.0f, colKeyFill);
+            dc.DrawLine(kx, ky - d, kx + d, ky, colKeyEdge, 1.5f);
+            dc.DrawLine(kx + d, ky, kx, ky + d, colKeyEdge, 1.5f);
+            dc.DrawLine(kx, ky + d, kx - d, ky, colKeyEdge, 1.5f);
+            dc.DrawLine(kx - d, ky, kx, ky - d, colKeyEdge, 1.5f);
+
+            // Dope-sheet strip diamond
+            float dy = dopeH * 0.5f;
+            float ds = 3.5f;
+            dc.DrawLine(kx, dy - ds, kx + ds, dy, colKeyFill, 1.5f);
+            dc.DrawLine(kx + ds, dy, kx, dy + ds, colKeyFill, 1.5f);
+            dc.DrawLine(kx, dy + ds, kx - ds, dy, colKeyFill, 1.5f);
+            dc.DrawLine(kx - ds, dy, kx, dy - ds, colKeyFill, 1.5f);
+        }
+
+        // Script event markers on dope-sheet bar
+        int en = this._seqEventTimes != null ? this._seqEventTimes.Length : 0;
+        for (int i = 0; i < en; i += 1) {
+            float ex = marginL + (this._seqEventTimes[i] / dur) * plotW;
+            dc.DrawLine(ex, 2.0f, ex, dopeH - 2.0f, colEvent, 2.0f);
+            dc.FillEllipse(ex, dopeH * 0.5f, 3.0f, 3.0f, colEvent);
+        }
+
+        // Vertical red playhead line at CurrentTime()
+        float tNorm = this._seqCurTime / dur;
+        if (tNorm < 0.0f) { tNorm = 0.0f; }
+        if (tNorm > 1.0f) { tNorm = 1.0f; }
+        float px = marginL + tNorm * plotW;
+        dc.FillRect(px - 4.0f, 0.0f, 8.0f, 7.0f, colPlayhead);
+        dc.DrawLine(px, 0.0f, px, h, colPlayhead, 2.0f);
+    }
+
+    public int GetSequencerCurveDrawCount() { return this.SequencerCurveDrawCount; }
 
     // =========================================================================
     // Inspector Sync (Phase 6.2: Prefab Bar + Add Component + Attach Script + Enum/Signals)
@@ -3930,7 +4501,28 @@ public partial class StudioShell : Window {
         this.EntityInspector.SetProperties(this._stagingInspector);
     }
 
+    public void HostSetGraphDomain(int domainIdx, string badgeText, bool showShaderPreview) {
+        this.GraphDomainName = (badgeText == null || badgeText.Length == 0) ? "FSM" : badgeText;
+        if (this.GraphDomainBadgeText != null) {
+            this.GraphDomainBadgeText.Text = this.GraphDomainName;
+        }
+        if (this.GraphDomainBadgeBorder != null) {
+            string bg = "#FF1E3A8A";
+            string brd = "#FF38BDF8";
+            if (domainIdx == 1) { bg = "#FF4C1D95"; brd = "#FFA78BFA"; }
+            else if (domainIdx == 2) { bg = "#FF7C2D12"; brd = "#FFFB923C"; }
+            this.GraphDomainBadgeBorder.Background = new SolidColorBrush(bg);
+            this.GraphDomainBadgeBorder.BorderBrush = new SolidColorBrush(brd);
+        }
+        if (this.GraphShaderPreviewBox != null) {
+            this.GraphShaderPreviewBox.Visibility = showShaderPreview ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
     public void HostClearStateGraph() {
+        this.GraphNodeCount = 0;
+        this.GraphLinkCount = 0;
+        this.GraphActiveRuntimeCount = 0;
         this.StateMachineGraph.SetGraph(new NodeGraphNodeData[0], new NodeGraphLinkData[0]);
     }
 
@@ -3943,11 +4535,50 @@ public partial class StudioShell : Window {
         nd.Inputs = ins;
         nd.Outputs = outs;
         this.StateMachineGraph.AddNode(nd);
+        this.GraphNodeCount = this.GraphNodeCount + 1;
+    }
+
+    public void HostAddVisualGraphNode(string id, string title, float x, float y, string inputsCsv, string outputsCsv, string accentHex, bool isActiveRuntime) {
+        var nd = new NodeGraphNodeData(id, isActiveRuntime ? ("* " + title) : title, x, y);
+        if (accentHex != null && accentHex.Length > 0) {
+            nd.AccentRgba = ParseUtil.ParseColor(accentHex);
+        }
+        string[] ins = (inputsCsv != null && inputsCsv.Length > 0) ? inputsCsv.Split(",") : new string[0];
+        string[] outs = (outputsCsv != null && outputsCsv.Length > 0) ? outputsCsv.Split(",") : new string[0];
+        nd.Inputs = ins;
+        nd.Outputs = outs;
+        int maxPins = ins.Length > outs.Length ? ins.Length : outs.Length;
+        if (maxPins > 2) {
+            nd.Height = 46.0f + (float)maxPins * 18.0f;
+        }
+        this.StateMachineGraph.AddNode(nd);
+        this.GraphNodeCount = this.GraphNodeCount + 1;
+        if (isActiveRuntime) {
+            this.GraphActiveRuntimeCount = this.GraphActiveRuntimeCount + 1;
+        }
     }
 
     public void HostAddStateGraphLink(string fromId, string toId) {
         this.StateMachineGraph.AddLink(new NodeGraphLinkData(fromId, 0, toId, 0));
+        this.GraphLinkCount = this.GraphLinkCount + 1;
     }
+
+    public void HostAddVisualGraphLink(string fromId, int fromPinIdx, string toId, int toPinIdx, string wireHex, bool isHotRuntime) {
+        var lnk = new NodeGraphLinkData(fromId, fromPinIdx, toId, toPinIdx);
+        if (wireHex != null && wireHex.Length > 0) {
+            lnk.WireRgba = ParseUtil.ParseColor(wireHex);
+        }
+        this.StateMachineGraph.AddLink(lnk);
+        this.GraphLinkCount = this.GraphLinkCount + 1;
+    }
+
+    public int GraphVisibleNodeCount() { return this.GraphNodeCount; }
+    public int GraphVisibleLinkCount() { return this.GraphLinkCount; }
+    public int GraphActiveRuntimeNodeCount() { return this.GraphActiveRuntimeCount; }
+    public bool IsGraphShaderPreviewVisible() {
+        return this.GraphShaderPreviewBox != null && this.GraphShaderPreviewBox.Visibility == Visibility.Visible;
+    }
+    public string GetGraphDomainBadgeText() { return this.GraphDomainName; }
 
     public void HostActivateDockPane(string paneId) {
         this.MainDock.ActivatePane(paneId);

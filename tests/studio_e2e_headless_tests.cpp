@@ -1,8 +1,10 @@
+#include "aero_engine/assets/TextureLoader.hpp"
 #include "aero_studio/bindings/StudioWorkbenchSession.hpp"
 
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -1924,6 +1926,461 @@ public class WorkbenchToolsPlugin {
     std::filesystem::remove_all(tmpHub, ec);
 }
 
+void TestPhase8InteractiveAuthoringUiWiring() {
+    std::error_code ec;
+    const auto src3D = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples" / "3d_physics_playground";
+    const auto src2D = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples" / "2d_platformer";
+    const auto tmp3D = std::filesystem::temp_directory_path(ec) / "aerostudio_e2e_phase8_3d";
+    const auto tmp2D = std::filesystem::temp_directory_path(ec) / "aerostudio_e2e_phase8_2d";
+    std::filesystem::remove_all(tmp3D, ec);
+    std::filesystem::remove_all(tmp2D, ec);
+    std::filesystem::copy(src3D, tmp3D, std::filesystem::copy_options::recursive, ec);
+    std::filesystem::copy(src2D, tmp2D, std::filesystem::copy_options::recursive, ec);
+
+    // Add BT + ShaderGraph .agraph assets and a multi-child XAML layout into tmp3D for full 3-domain & designer E2E
+    {
+        std::ofstream btOut(tmp3D / "graphs" / "GuardAI.agraph", std::ios::binary);
+        btOut << "@aero-graph guid=77777777-1111-4000-8000-000000000001 version=1 domain=\"bt\" module=\"Playground.AI\" class=\"GuardAiTree\" root=\"root\"\n"
+              << "bt_node id=\"root\" kind=\"Selector\" children=\"patrol\"\n"
+              << "bt_node id=\"patrol\" kind=\"Action\" hook=\"DoPatrol\"\n";
+    }
+    {
+        std::ofstream shOut(tmp3D / "graphs" / "PlasmaMat.agraph", std::ios::binary);
+        shOut << "@aero-graph guid=77777777-2222-4000-8000-000000000002 version=1 domain=\"shader\" name=\"PlasmaMat\"\n"
+              << "shader_node id=\"col\" op=\"ColorConst\" r=0.20 g=0.75 b=0.95 a=1.0\n"
+              << "shader_node id=\"rough\" op=\"FloatConst\" v=0.25\n"
+              << "shader_node id=\"master\" op=\"PbrMaster\" a=\"col\" b=\"rough\"\n";
+    }
+    {
+        std::ofstream xamlOut(tmp3D / "ui" / "DesignerPanel.xaml", std::ios::binary);
+        xamlOut << "<!-- @aero-asset guid=77777777-3333-4000-8000-000000000003 -->\n"
+                << "<StackPanel xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"\n"
+                << "            xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"\n"
+                << "            x:Name=\"DesignerRoot\" Orientation=\"Vertical\" Spacing=\"8\">\n"
+                << "  <TextBlock x:Name=\"TitleLbl\" Text=\"Designer Ready\" Width=\"160\" Height=\"24\" />\n"
+                << "</StackPanel>\n";
+    }
+
+    {
+        aero_studio::WorkbenchConfig cfg{};
+        cfg.windowWidth = 1440u;
+        cfg.windowHeight = 860u;
+        cfg.sceneViewportWidth = 640u;
+        cfg.sceneViewportHeight = 400u;
+        cfg.headless = true;
+        cfg.preferSoftwareRasterizer = true;
+
+        aero_studio::StudioWorkbenchSession studio(cfg);
+        std::string err;
+        CHECK(studio.InitializeUI(&err));
+        CHECK(studio.OpenProject(tmp3D, &err));
+        studio.StepFrame(1.0f / 60.0f);
+
+        const aero::ObjectRef rootObj = studio.AppHost().RootScriptObject();
+        CHECK(rootObj.valid());
+
+        auto callInt = [&](std::string_view method) -> int {
+            aero::UnifiedValue rv{};
+            std::int64_t iv = 0;
+            if (studio.AppHost().InvokeScriptMethod(rootObj, method, {}, &rv) && rv.tryGetInt64(iv)) {
+                return static_cast<int>(iv);
+            }
+            return -1;
+        };
+        auto callBool = [&](std::string_view method) -> bool {
+            aero::UnifiedValue rv{};
+            if (studio.AppHost().InvokeScriptMethod(rootObj, method, {}, &rv)) {
+                if (const auto* b = std::get_if<bool>(&rv)) return *b;
+            }
+            return false;
+        };
+        auto callString = [&](std::string_view method) -> std::string {
+            aero::UnifiedValue rv{};
+            if (studio.AppHost().InvokeScriptMethod(rootObj, method, {}, &rv)) {
+                if (const auto* s = std::get_if<std::string>(&rv)) return *s;
+                if (const auto* ref = std::get_if<aero::rs_rt::ObjectRef>(&rv);
+                    ref && ref->valid() && ref->kind == aero::rs_rt::ObjectKind::String) {
+                    if (const auto sv = studio.AppHost().Domains().stringViewAcrossDomains(*ref)) {
+                        return std::string(sv->data(), sv->size());
+                    }
+                }
+            }
+            return {};
+        };
+
+        // =====================================================================
+        // 1. Phase 8.1: Interactive Visual Graph Editor (FSM, BT, ShaderGraph + Undo + Preview + PIE Highlight)
+        // =====================================================================
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingAssetPath",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"graphs/EnemyPatrol.agraph"}}}}));
+        CHECK(studio.ExecuteCommand("open_asset"));
+        CHECK(studio.GraphEditor().Domain() == aero_studio::VisualGraphDomain::StateMachine);
+        CHECK(callString("GetGraphDomainBadgeText") == "FSM");
+        CHECK(!callBool("IsGraphShaderPreviewVisible"));
+        CHECK(callInt("GraphVisibleNodeCount") == 3);
+        CHECK(callInt("GraphVisibleLinkCount") == 3);
+
+        // Add node + connect + Undo + Redo + Save & Compile
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingGraphNode",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"Chase"}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{""}}}}));
+        CHECK(studio.ExecuteCommand("graph_add_node"));
+        CHECK(studio.GraphEditor().HasNode("Chase"));
+        CHECK(callInt("GraphVisibleNodeCount") == 4);
+
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingGraphLink",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"Alert"}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{"Transition"}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{"Chase"}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{"Enter"}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{"Engage"}}}}));
+        CHECK(studio.ExecuteCommand("graph_connect"));
+        CHECK(callInt("GraphVisibleLinkCount") == 4);
+
+        CHECK(studio.ExecuteCommand("undo"));
+        CHECK(callInt("GraphVisibleLinkCount") == 3);
+        CHECK(studio.ExecuteCommand("undo"));
+        CHECK(!studio.GraphEditor().HasNode("Chase"));
+        CHECK(callInt("GraphVisibleNodeCount") == 3);
+        CHECK(studio.ExecuteCommand("redo"));
+        CHECK(studio.GraphEditor().HasNode("Chase"));
+        CHECK(studio.ExecuteCommand("redo"));
+        CHECK(callInt("GraphVisibleLinkCount") == 4);
+
+        CHECK(studio.ExecuteCommand("graph_save_compile"));
+        CHECK(!studio.LastCompiledGraphCode().empty());
+        CHECK(!studio.LastCompiledGraphIsGlsl());
+        CHECK(studio.LastCompiledGraphCode().find("Chase") != std::string::npos);
+
+        // Remove node + undo restore
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingGraphNode",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{""}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{"Chase"}}}}));
+        CHECK(studio.ExecuteCommand("graph_remove_node"));
+        CHECK(!studio.GraphEditor().HasNode("Chase"));
+        CHECK(studio.ExecuteCommand("undo"));
+        CHECK(studio.GraphEditor().HasNode("Chase"));
+
+        // Live PIE runtime state highlighting on selected entity carrying EnemyPatrolGraph
+        CHECK(studio.ExecuteCommand("create_empty"));
+        const std::uint64_t fsmEntityId = studio.SelectedEntityId();
+        CHECK(studio.AttachScriptComponent(fsmEntityId, "Playground.AI::EnemyPatrolGraph"));
+        CHECK(studio.ExecuteCommand("play"));
+        studio.StepFrame(1.0f / 60.0f);
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(!studio.GraphEditor().ActiveRuntimeNodeIds().empty());
+        CHECK(callInt("GraphActiveRuntimeNodeCount") >= 1);
+        CHECK(studio.ExecuteCommand("stop"));
+        CHECK(studio.GraphEditor().ActiveRuntimeNodeIds().empty());
+        CHECK(callInt("GraphActiveRuntimeNodeCount") == 0);
+
+        // Open BehaviorTree (.agraph domain="bt") + Compile
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingAssetPath",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"graphs/GuardAI.agraph"}}}}));
+        CHECK(studio.ExecuteCommand("open_asset"));
+        CHECK(studio.GraphEditor().Domain() == aero_studio::VisualGraphDomain::BehaviorTree);
+        CHECK(callString("GetGraphDomainBadgeText") == "BT");
+        CHECK(callInt("GraphVisibleNodeCount") == 2);
+        CHECK(studio.ExecuteCommand("graph_save_compile"));
+        CHECK(!studio.LastCompiledGraphIsGlsl());
+        CHECK(!studio.LastCompiledGraphCode().empty());
+
+        // Open ShaderGraph (.agraph domain="shader") + Live Shader Preview Sphere
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingAssetPath",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"graphs/PlasmaMat.agraph"}}}}));
+        CHECK(studio.ExecuteCommand("open_asset"));
+        CHECK(studio.GraphEditor().Domain() == aero_studio::VisualGraphDomain::ShaderGraph);
+        CHECK(callString("GetGraphDomainBadgeText") == "Shader");
+        CHECK(callBool("IsGraphShaderPreviewVisible"));
+        CHECK(studio.ExecuteCommand("graph_save_compile"));
+        CHECK(studio.LastCompiledGraphIsGlsl());
+        CHECK(studio.LastCompiledGraphCode().find("void main()") != std::string::npos);
+        std::vector<std::uint8_t> shaderPrevPx;
+        CHECK(studio.ShaderPreviewRhi().ReadbackColorRgba(shaderPrevPx));
+        CHECK(shaderPrevPx.size() == 128u * 128u * 4u);
+        bool shaderHasBrightPx = false;
+        for (std::size_t i = 0; i + 3u < shaderPrevPx.size(); i += 4u) {
+            if (shaderPrevPx[i + 1u] > 90u || shaderPrevPx[i + 2u] > 120u) {
+                shaderHasBrightPx = true;
+                break;
+            }
+        }
+        CHECK(shaderHasBrightPx);
+
+        // =====================================================================
+        // 2. Phase 8.2: Interactive Sequencer (.aseq Open/Save + Auto-Key + Event + Bezier Curve Canvas)
+        // =====================================================================
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingAssetPath",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"animations/HeroHover.aseq"}}}}));
+        CHECK(studio.ExecuteCommand("open_asset"));
+        CHECK(studio.ActiveSequencerClip().Name() == "HeroHover");
+        CHECK(!studio.ActiveSequencerClip().floatTracks.empty());
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(callInt("GetSequencerCurveDrawCount") >= 1);
+
+        // Toggle Auto-Key ON, seek to 0.5s, commit Transform/Position.X property -> auto-key inserted!
+        studio.SelectEntity(4u);
+        CHECK(!studio.SequencerEditor().IsAutoKeyEnabled());
+        CHECK(studio.ExecuteCommand("seq_toggle_autokey"));
+        CHECK(studio.SequencerEditor().IsAutoKeyEnabled());
+
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingSequencerTime",
+            {aero::UnifiedValue{aero::FloatValue{0.5f}}}));
+        CHECK(studio.ExecuteCommand("seq_seek"));
+
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingPropertyEdit",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"Transform/Position.X"}}},
+             aero::UnifiedValue{aero::FloatValue{3.75f}},
+             aero::UnifiedValue{false},
+             aero::UnifiedValue{aero::StringValue{std::string_view{""}}}}));
+        CHECK(studio.ExecuteCommand("commit_prop"));
+        const int autoTrackIdx = studio.SequencerEditor().FindFloatTrackIndex(4u, "Transform/Position.X");
+        CHECK(autoTrackIdx >= 0);
+        if (autoTrackIdx >= 0) {
+            const auto& keys = studio.ActiveSequencerClip().floatTracks[static_cast<std::size_t>(autoTrackIdx)].keys;
+            CHECK(!keys.empty());
+            CHECK(std::fabs(keys.front().time - 0.5) < 1e-3);
+            CHECK(std::fabs(keys.front().value - 3.75f) < 1e-3f);
+        }
+
+        // Add Script Event Key + Save .aseq to disk
+        CHECK(studio.ExecuteCommand("seq_add_event"));
+        CHECK(!studio.ActiveSequencerClip().eventKeys.empty());
+        CHECK(studio.ExecuteCommand("seq_save"));
+        {
+            std::ifstream seqIn(tmp3D / "animations" / "HeroHover.aseq", std::ios::binary);
+            std::ostringstream ss;
+            ss << seqIn.rdbuf();
+            const std::string savedSeq = ss.str();
+            CHECK(savedSeq.find("Transform/Position.X") != std::string::npos);
+            CHECK(savedSeq.find("OnSequenceEvent") != std::string::npos);
+        }
+        CHECK(studio.ExecuteCommand("seq_toggle_autokey"));
+        CHECK(!studio.SequencerEditor().IsAutoKeyEnabled());
+
+        // Capture full-window 1440x860 workbench overview screenshot (Scene + Inspector + Outliner + Sequencer)
+        CHECK(studio.ExecuteCommand("focus_pane_viewport"));
+        CHECK(studio.ExecuteCommand("focus_pane_sequencer"));
+        studio.SelectEntity(4u);
+        studio.StepFrame(1.0f / 60.0f);
+        studio.StepFrame(1.0f / 60.0f);
+
+        std::vector<std::uint8_t> overviewRgba;
+        CHECK(studio.AppHost().RenderHeadlessRgba(cfg.windowWidth, cfg.windowHeight, overviewRgba));
+        CHECK(overviewRgba.size() == static_cast<std::size_t>(cfg.windowWidth) * cfg.windowHeight * 4u);
+        aero_engine::TextureImageData pngImg{};
+        pngImg.width = cfg.windowWidth;
+        pngImg.height = cfg.windowHeight;
+        pngImg.rgba = std::move(overviewRgba);
+        std::vector<std::uint8_t> pngBytes;
+        CHECK(aero_engine::TextureLoader::EncodePng(pngImg, pngBytes));
+        CHECK(pngBytes.size() > 1024u);
+        CHECK(pngBytes[0] == 0x89u && pngBytes[1] == 'P' && pngBytes[2] == 'N' && pngBytes[3] == 'G');
+        if (const char* outEnv = std::getenv("AEROSTUDIO_PHASE9_SCREENSHOT_OUT"); outEnv && outEnv[0] != '\0') {
+            const std::filesystem::path outPath(outEnv);
+            if (outPath.has_parent_path()) {
+                std::filesystem::create_directories(outPath.parent_path(), ec);
+            }
+            std::ofstream pngOut(outPath, std::ios::binary | std::ios::trunc);
+            pngOut.write(reinterpret_cast<const char*>(pngBytes.data()), static_cast<std::streamsize>(pngBytes.size()));
+            CHECK(pngOut.good());
+        }
+
+        // =====================================================================
+        // 3. Phase 8.4: Interactive XAML Visual Designer 2.0 (Palette + Hit-Test + Adorner + Resize + Undo)
+        // =====================================================================
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingAssetPath",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"ui/DesignerPanel.xaml"}}}}));
+        CHECK(studio.ExecuteCommand("open_asset"));
+        studio.StepFrame(1.0f / 60.0f);
+
+        const std::size_t lenBeforeInsert = studio.XamlDesigner().SourceText().size();
+        CHECK(studio.ExecuteCommand("xaml_insert_button"));
+        CHECK(studio.XamlDesigner().SourceText().find("<Button ") != std::string::npos);
+        CHECK(studio.XamlDesigner().SourceText().size() > lenBeforeInsert);
+        CHECK(studio.ExecuteCommand("xaml_insert_slider"));
+        CHECK(studio.XamlDesigner().SourceText().find("<Slider ") != std::string::npos);
+        studio.StepFrame(1.0f / 60.0f);
+
+        // Locate inserted Button bounds, click on canvas -> selection adorner + caret line sync!
+        const aero_studio::DesignerElementBounds* btnBounds = nullptr;
+        for (const auto& b : studio.XamlController().ElementBounds()) {
+            if (b.tagName == "Button") {
+                btnBounds = &b;
+                break;
+            }
+        }
+        CHECK(btnBounds != nullptr);
+        if (btnBounds) {
+            const float clickX = btnBounds->x + btnBounds->width * 0.5f;
+            const float clickY = btnBounds->y + btnBounds->height * 0.5f;
+            CHECK(studio.AppHost().InvokeScriptMethod(
+                rootObj, "HostSetPendingXamlClick",
+                {aero::UnifiedValue{aero::FloatValue{clickX}},
+                 aero::UnifiedValue{aero::FloatValue{clickY}}}));
+            CHECK(studio.ExecuteCommand("xaml_canvas_click"));
+            studio.StepFrame(1.0f / 60.0f);
+
+            CHECK(studio.XamlController().SelectedElementId() == btnBounds->elementId);
+            const auto adorner = studio.XamlController().GetSelectionAdorner();
+            CHECK(adorner.has_value());
+            CHECK(callBool("IsXamlAdornerVisible"));
+            CHECK(callInt("GetXamlAdornerDrawCount") >= 1);
+            CHECK(callInt("GetXamlCaretLine1Based") >= 2);
+
+            // Resize selected Button via BottomRight handle (index 7) + verify surgical XAML patch + Undo!
+            CHECK(studio.AppHost().InvokeScriptMethod(
+                rootObj, "HostSetPendingXamlResize",
+                {aero::UnifiedValue{aero::FloatValue{40.0f}},
+                 aero::UnifiedValue{aero::FloatValue{16.0f}},
+                 aero::UnifiedValue{static_cast<std::int64_t>(7)}}));
+            CHECK(studio.ExecuteCommand("xaml_resize_selected"));
+            const std::string& resizedXaml = studio.XamlDesigner().SourceText();
+            const std::size_t btnPos = resizedXaml.find("<Button ");
+            CHECK(btnPos != std::string::npos);
+            const std::string btnTag = btnPos != std::string::npos ? resizedXaml.substr(btnPos, 120u) : std::string{};
+            CHECK(btnTag.find("Width=\"160\"") != std::string::npos);
+            CHECK(btnTag.find("Height=\"48\"") != std::string::npos);
+
+            CHECK(studio.ExecuteCommand("undo"));
+            CHECK(studio.XamlDesigner().SourceText().find("Width=\"120\"") != std::string::npos);
+        }
+
+        // Undo both palette insertions
+        CHECK(studio.ExecuteCommand("undo"));
+        CHECK(studio.XamlDesigner().SourceText().find("<Slider ") == std::string::npos);
+        CHECK(studio.ExecuteCommand("undo"));
+        CHECK(studio.XamlDesigner().SourceText().find("<Button ") == std::string::npos);
+
+        // =====================================================================
+        // 4. Phase 7.3: 2D Tilemap Brush & FloodFill Tool Routing + Single-Undo Atomicity
+        // =====================================================================
+        CHECK(studio.OpenProject(tmp2D, &err));
+        CHECK(studio.Camera().projection == aero_engine::CameraProjectionKind::Orthographic2D);
+        CHECK(studio.ExecuteCommand("focus_pane_viewport"));
+        CHECK(studio.ExecuteCommand("create_tilemap"));
+        const std::uint64_t tmEntityId = studio.SelectedEntityId();
+        {
+            auto* tmEnt = studio.ActiveScene().FindEntity(tmEntityId);
+            CHECK(tmEnt != nullptr && tmEnt->tilemap2D.has_value());
+            tmEnt->localTransform.position = {0.0f, 0.0f, 0.0f};
+            tmEnt->tilemap2D->width = 6;
+            tmEnt->tilemap2D->height = 6;
+            tmEnt->tilemap2D->tileSize = 1.0f;
+            tmEnt->tilemap2D->cells.assign(36u, 1);
+        }
+        studio.Camera().position = {3.0f, 3.0f, 20.0f};
+        studio.Camera().target = {3.0f, 3.0f, 0.0f};
+        studio.Camera().orthoHalfHeight = 5.0f;
+        studio.StepFrame(1.0f / 60.0f);
+
+        CHECK(studio.ExecuteCommand("tilemap_mode_brush"));
+        CHECK(studio.ExecuteCommand("tilemap_tile_2"));
+        CHECK(studio.IsTilemapToolActive());
+        CHECK(studio.TilemapTool().Mode() == aero_studio::TilemapToolMode::Brush);
+        CHECK(studio.TilemapTool().ActiveTileId() == 2);
+        CHECK(callBool("IsTilemapStripVisible"));
+
+        // Locate SceneViewport UI rect and paint 2 cells in a single drag stroke
+        aero::VisualNodeId vpNode{};
+        aero::UnifiedValue vpObjVal{};
+        if (studio.AppHost().ReadScriptMember(rootObj, "SceneViewport", vpObjVal)) {
+            if (const auto* vr = std::get_if<aero::ObjectRef>(&vpObjVal)) {
+                aero::UnifiedValue nhVal{};
+                aero::NativeHandle nh{};
+                if (studio.AppHost().ReadScriptMember(*vr, "__nativeHandle", nhVal) && nhVal.tryGetNativeHandle(nh)) {
+                    vpNode = studio.AppHost().World().ResolveHandle(nh);
+                }
+            }
+        }
+        CHECK(vpNode.IsValid());
+        const auto* vpNodePtr = studio.AppHost().World().GetNode(vpNode);
+        CHECK(vpNodePtr != nullptr);
+        const float vpX = vpNodePtr ? vpNodePtr->layout.layoutRect.x : 0.0f;
+        const float vpY = vpNodePtr ? vpNodePtr->layout.layoutRect.y : 0.0f;
+        const float vpW = vpNodePtr ? vpNodePtr->layout.layoutRect.width : 640.0f;
+        const float vpH = vpNodePtr ? vpNodePtr->layout.layoutRect.height : 400.0f;
+
+        aero_engine::WorldRenderer helperRenderer;
+        auto projectCellToUi = [&](int tx, int ty, float& outUiX, float& outUiY) -> bool {
+            float sx = 0.0f, sy = 0.0f;
+            const aero_engine::FloatVec3 wp{static_cast<float>(tx) + 0.5f, static_cast<float>(ty) + 0.5f, 0.0f};
+            if (!helperRenderer.ProjectWorldToScreen(
+                    wp, studio.Camera(),
+                    studio.ViewportRhi().Width(), studio.ViewportRhi().Height(),
+                    sx, sy)) {
+                return false;
+            }
+            outUiX = vpX + (sx / static_cast<float>(studio.ViewportRhi().Width())) * vpW;
+            outUiY = vpY + (sy / static_cast<float>(studio.ViewportRhi().Height())) * vpH;
+            return true;
+        };
+
+        float c1x = 0.0f, c1y = 0.0f, c2x = 0.0f, c2y = 0.0f;
+        CHECK(projectCellToUi(1, 1, c1x, c1y));
+        CHECK(projectCellToUi(2, 1, c2x, c2y));
+
+        studio.AppHost().InjectPointerButton(c1x, c1y, aero::PointerButton::Left, true);
+        studio.StepFrame(1.0f / 60.0f);
+        studio.AppHost().InjectPointerMove(c2x, c2y);
+        studio.StepFrame(1.0f / 60.0f);
+        studio.AppHost().InjectPointerButton(c2x, c2y, aero::PointerButton::Left, false);
+        studio.StepFrame(1.0f / 60.0f);
+
+        {
+            const auto& cells = studio.ActiveScene().FindEntity(tmEntityId)->tilemap2D->cells;
+            CHECK(cells[1u * 6u + 1u] == 2);
+            CHECK(cells[1u * 6u + 2u] == 2);
+            CHECK(cells[0u] == 1);
+        }
+
+        // Single Undo reverts BOTH brush cells atomically!
+        CHECK(studio.ExecuteCommand("undo"));
+        {
+            const auto& cells = studio.ActiveScene().FindEntity(tmEntityId)->tilemap2D->cells;
+            CHECK(cells[1u * 6u + 1u] == 1);
+            CHECK(cells[1u * 6u + 2u] == 1);
+        }
+
+        // FloodFill entire 6x6 region to tile ID 2 via viewport click + Single Undo!
+        CHECK(studio.ExecuteCommand("tilemap_mode_flood"));
+        CHECK(studio.ExecuteCommand("tilemap_tile_2"));
+        float f0x = 0.0f, f0y = 0.0f;
+        CHECK(projectCellToUi(0, 0, f0x, f0y));
+        studio.AppHost().InjectPointerButton(f0x, f0y, aero::PointerButton::Left, true);
+        studio.StepFrame(1.0f / 60.0f);
+        studio.AppHost().InjectPointerButton(f0x, f0y, aero::PointerButton::Left, false);
+        studio.StepFrame(1.0f / 60.0f);
+        {
+            const auto& cells = studio.ActiveScene().FindEntity(tmEntityId)->tilemap2D->cells;
+            CHECK(cells[0u] == 2);
+            CHECK(cells[35u] == 2);
+        }
+        CHECK(studio.ExecuteCommand("undo"));
+        {
+            const auto& cells = studio.ActiveScene().FindEntity(tmEntityId)->tilemap2D->cells;
+            CHECK(cells[0u] == 1);
+            CHECK(cells[35u] == 1);
+        }
+
+        CHECK(studio.ExecuteCommand("tilemap_mode_off"));
+        CHECK(!studio.IsTilemapToolActive());
+    }
+
+    std::filesystem::remove_all(tmp3D, ec);
+    std::filesystem::remove_all(tmp2D, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1933,6 +2390,7 @@ int main() {
     TestLocalizationAndPhase53WorkbenchPanels();
     TestPhase54AndPhase6WorkbenchWorkflow();
     TestPhase7To9WorkbenchVisualsDebuggerHubAndPlugins();
+    TestPhase8InteractiveAuthoringUiWiring();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "studio_e2e_headless_tests FAILED (%d failures)\n", gFailures);

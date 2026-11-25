@@ -231,4 +231,42 @@
   <sys:String x:Key="TipCollidersAll">显示或隐藏 2D 与 3D 碰撞体线框</sys:String>
   <sys:String x:Key="TipCamGizmos">显示或隐藏相机视锥体辅助线</sys:String>
   <sys:String x:Key="TipLightGizmos">显示或隐藏光源范围与方向辅助线</sys:String>
+
+  <!-- Phase 8.1/8.2/8.4 & 7.3 交互式可视化创作界面 -->
+  <sys:String x:Key="BtnSeqAutoKey">自动关键帧</sys:String>
+  <sys:String x:Key="BtnSeqAddEvent">+事件</sys:String>
+  <sys:String x:Key="BtnSeqSave">保存 .aseq</sys:String>
+  <sys:String x:Key="BtnGraphAddNode">+节点</sys:String>
+  <sys:String x:Key="BtnGraphConnect">连线</sys:String>
+  <sys:String x:Key="BtnGraphDelNode">删除节点</sys:String>
+  <sys:String x:Key="BtnGraphSaveCompile">保存并编译</sys:String>
+  <sys:String x:Key="BtnTmOff">关闭</sys:String>
+  <sys:String x:Key="BtnTmBrush">画笔</sys:String>
+  <sys:String x:Key="BtnTmEraser">橡皮</sys:String>
+  <sys:String x:Key="BtnTmRect">矩形</sys:String>
+  <sys:String x:Key="BtnTmFlood">填充</sys:String>
+  <sys:String x:Key="BtnXamlAddButton">+按钮</sys:String>
+  <sys:String x:Key="BtnXamlAddTextBlock">+文本</sys:String>
+  <sys:String x:Key="BtnXamlAddStackPanel">+面板</sys:String>
+  <sys:String x:Key="BtnXamlAddSlider">+滑块</sys:String>
+  <sys:String x:Key="BtnXamlAddCheckBox">+复选框</sys:String>
+
+  <sys:String x:Key="TipSeqAutoKey">切换属性修改自动录制关键帧模式</sys:String>
+  <sys:String x:Key="TipSeqAddEvent">在当前时间插入脚本事件关键帧</sys:String>
+  <sys:String x:Key="TipSeqSave">保存当前时间轴序列 (.aseq)</sys:String>
+  <sys:String x:Key="TipGraphAddNode">向当前可视化节点图添加新节点</sys:String>
+  <sys:String x:Key="TipGraphConnect">连接可视化节点图中的节点引脚</sys:String>
+  <sys:String x:Key="TipGraphDelNode">移除选中的可视化节点</sys:String>
+  <sys:String x:Key="TipGraphSaveCompile">保存 .agraph 并编译输出 (.g.rs / GLSL)</sys:String>
+  <sys:String x:Key="TipTmOff">关闭 2D 瓦片地图绘制工具</sys:String>
+  <sys:String x:Key="TipTmBrush">2D 瓦片地图画笔绘制模式</sys:String>
+  <sys:String x:Key="TipTmEraser">2D 瓦片地图橡皮擦除模式</sys:String>
+  <sys:String x:Key="TipTmRect">2D 瓦片地图矩形区域填充模式</sys:String>
+  <sys:String x:Key="TipTmFlood">2D 瓦片地图油漆桶洪水填充模式</sys:String>
+  <sys:String x:Key="TipXamlAddButton">向当前 XAML 文档插入 Button 控件</sys:String>
+  <sys:String x:Key="TipXamlAddTextBlock">向当前 XAML 文档插入 TextBlock 控件</sys:String>
+  <sys:String x:Key="TipXamlAddStackPanel">向当前 XAML 文档插入 StackPanel 容器</sys:String>
+  <sys:String x:Key="TipXamlAddSlider">向当前 XAML 文档插入 Slider 滑块控件</sys:String>
+  <sys:String x:Key="TipXamlAddCheckBox">向当前 XAML 文档插入 CheckBox 复选框</sys:String>
+  <sys:String x:Key="TipXamlSave">将当前 XAML 文档保存到磁盘</sys:String>
 </ResourceDictionary>

@@ -1,11 +1,13 @@
 #include "aero_studio/bindings/StudioWorkbenchSession.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_set>
 #include <vector>
 
@@ -924,6 +926,421 @@ void TestLocalizationAndPhase53WorkbenchPanels() {
     std::filesystem::remove_all(tmp3D, ec);
 }
 
+void TestPhase54AndPhase6WorkbenchWorkflow() {
+    std::error_code ec;
+    const auto src3D = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples" / "3d_physics_playground";
+    const auto src2D = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples" / "2d_platformer";
+    const auto tmp3D = std::filesystem::temp_directory_path(ec) / "aerostudio_phase54_6_e2e_3d";
+    const auto tmp2D = std::filesystem::temp_directory_path(ec) / "aerostudio_phase54_6_e2e_2d";
+    std::filesystem::remove_all(tmp3D, ec);
+    std::filesystem::remove_all(tmp2D, ec);
+    std::filesystem::copy(src3D, tmp3D, std::filesystem::copy_options::recursive, ec);
+    std::filesystem::copy(src2D, tmp2D, std::filesystem::copy_options::recursive, ec);
+
+    aero_studio::WorkbenchConfig cfg{};
+    cfg.windowWidth = 1440u;
+    cfg.windowHeight = 860u;
+    cfg.sceneViewportWidth = 640u;
+    cfg.sceneViewportHeight = 400u;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+
+    {
+        aero_studio::StudioWorkbenchSession studio(cfg);
+        std::string err;
+        CHECK(studio.InitializeUI(&err));
+        if (!err.empty()) {
+            std::fprintf(stderr, "Phase54/6 InitializeUI error: %s\n", err.c_str());
+            return;
+        }
+        CHECK(studio.OpenProject(tmp3D, &err));
+        CHECK(err.empty());
+        CHECK(studio.Assets().IsWatcherRunning());
+        studio.StepFrame(1.0f / 60.0f);
+
+        const aero::ObjectRef rootObj = studio.AppHost().RootScriptObject();
+        CHECK(rootObj.valid());
+
+        auto callInt = [&](std::string_view method) -> std::int64_t {
+            aero::UnifiedValue rv{};
+            std::int64_t out = -1;
+            if (studio.AppHost().InvokeScriptMethod(rootObj, method, {}, &rv)) {
+                (void)rv.tryGetInt64(out);
+            }
+            return out;
+        };
+        auto callBool = [&](std::string_view method) -> bool {
+            aero::UnifiedValue rv{};
+            if (studio.AppHost().InvokeScriptMethod(rootObj, method, {}, &rv)) {
+                if (const auto* bp = std::get_if<bool>(&rv)) return *bp;
+            }
+            return false;
+        };
+        auto callStr = [&](std::string_view method) -> std::string {
+            aero::UnifiedValue rv{};
+            if (studio.AppHost().InvokeScriptMethod(rootObj, method, {}, &rv)) {
+                if (const auto* sp = std::get_if<std::string>(&rv)) return *sp;
+                if (const auto* sref = std::get_if<aero::rs_rt::ObjectRef>(&rv)) {
+                    if (auto sv = studio.AppHost().Domains().stringViewAcrossDomains(*sref)) {
+                        return std::string(sv->data(), sv->size());
+                    }
+                }
+            }
+            return {};
+        };
+
+        // ---------------------------------------------------------------------
+        // 1. Phase 5.4: save_xaml persistence + XamlSplitDesignerSession reload
+        // ---------------------------------------------------------------------
+        const std::string updatedXaml =
+            "<!-- @aero-asset guid=33333333-2222-4000-8000-000000000006 -->\n"
+            "<Border xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"\n"
+            "        xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"\n"
+            "        x:Name=\"PlaygroundHud\" Padding=\"10\" Background=\"#AA090D16\" CornerRadius=\"6\">\n"
+            "  <TextBlock x:Name=\"HudLabel\" Text=\"Phase54 Saved HUD\" FontSize=\"15\" Foreground=\"#FF4ADE80\"/>\n"
+            "</Border>\n";
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetXamlBuffer",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{updatedXaml}}}}));
+        CHECK(studio.AppHost().InvokeScriptMethod(rootObj, "RequestSaveXaml"));
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(studio.XamlDesigner().SourceText().find("Phase54 Saved HUD") != std::string::npos);
+        {
+            std::ifstream in(tmp3D / "ui" / "DebugHud.xaml", std::ios::binary);
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            CHECK(ss.str().find("Phase54 Saved HUD") != std::string::npos);
+        }
+
+        // ---------------------------------------------------------------------
+        // 2. Phase 5.4: Structured Multi-Line Console accumulation, filtering & collapse
+        // ---------------------------------------------------------------------
+        CHECK(studio.ExecuteCommand("play"));
+        studio.StepFrame(1.0f / 60.0f);
+        bool sawPieLog = false;
+        for (const auto& entry : studio.ConsoleEntries()) {
+            if (entry.message.find("CrateMover started") != std::string::npos) {
+                sawPieLog = true;
+                break;
+            }
+        }
+        CHECK(sawPieLog);
+        CHECK(studio.ExecuteCommand("stop"));
+
+        studio.AppendConsoleLog(aero_studio::ConsoleSeverity::Warn, "UnitTest", "DuplicateWarning");
+        studio.AppendConsoleLog(aero_studio::ConsoleSeverity::Warn, "UnitTest", "DuplicateWarning");
+        studio.AppendConsoleLog(aero_studio::ConsoleSeverity::Error, "UnitTest", "CriticalFailure");
+        CHECK(callInt("ConsoleEntryCount") >= 4);
+
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetConsoleFilter",
+            {aero::UnifiedValue{static_cast<std::int64_t>(1)},
+             aero::UnifiedValue{false},
+             aero::UnifiedValue{aero::StringValue{std::string_view{""}}}}));
+        const std::int64_t warnUncollapsed = callInt("ConsoleVisibleRowCount");
+        CHECK(warnUncollapsed >= 2);
+
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetConsoleFilter",
+            {aero::UnifiedValue{static_cast<std::int64_t>(1)},
+             aero::UnifiedValue{true},
+             aero::UnifiedValue{aero::StringValue{std::string_view{""}}}}));
+        const std::int64_t warnCollapsed = callInt("ConsoleVisibleRowCount");
+        CHECK(warnCollapsed == 1);
+
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetConsoleFilter",
+            {aero::UnifiedValue{static_cast<std::int64_t>(-1)},
+             aero::UnifiedValue{false},
+             aero::UnifiedValue{aero::StringValue{std::string_view{"CriticalFailure"}}}}));
+        CHECK(callInt("ConsoleVisibleRowCount") == 1);
+
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetConsoleFilter",
+            {aero::UnifiedValue{static_cast<std::int64_t>(-1)},
+             aero::UnifiedValue{false},
+             aero::UnifiedValue{aero::StringValue{std::string_view{""}}}}));
+
+        // ---------------------------------------------------------------------
+        // 3. Phase 5.4: Top Menu Bar + Dock Layout Save / Restore (.aerocache/layout.cfg)
+        // ---------------------------------------------------------------------
+        aero::UnifiedValue menuObjVal{};
+        CHECK(studio.AppHost().ReadScriptMember(rootObj, "TopMenuBar", menuObjVal));
+        if (const auto* menuRef = std::get_if<aero::ObjectRef>(&menuObjVal); menuRef && menuRef->valid()) {
+            aero::UnifiedValue itemCntVal{};
+            std::int64_t menuCnt = 0;
+            CHECK(studio.AppHost().InvokeScriptMethod(*menuRef, "ItemCount", {}, &itemCntVal));
+            CHECK(itemCntVal.tryGetInt64(menuCnt) && menuCnt == 6);
+        } else {
+            CHECK(false);
+        }
+
+        CHECK(studio.ExecuteCommand("focus_pane_game_viewport"));
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(callStr("HostGetActiveCenterPaneId") == "game_viewport");
+        CHECK(studio.ExecuteCommand("save_layout"));
+        CHECK(std::filesystem::exists(tmp3D / ".aerocache" / "layout.cfg"));
+
+        CHECK(studio.ExecuteCommand("reset_layout"));
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(callStr("HostGetActiveCenterPaneId") == "viewport");
+
+        CHECK(studio.RestoreDockLayout());
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(callStr("HostGetActiveCenterPaneId") == "game_viewport");
+        CHECK(studio.ExecuteCommand("reset_layout"));
+
+        // ---------------------------------------------------------------------
+        // 4. Phase 5.4: Code Editor Multi-Tab, Completion, Format & Hover
+        // ---------------------------------------------------------------------
+        CHECK(studio.OpenScriptTabs().size() == 1u);
+        CHECK(studio.ExecuteCommand("new_script"));
+        CHECK(studio.OpenScriptTabs().size() >= 2u);
+
+        const std::string messyScript =
+            "// @aero-asset guid=33333333-2222-4000-8000-000000000099\n"
+            "module GameScripts;\n"
+            "import Aero.Engine;\n"
+            "public class FormatCheck {\n"
+            "public double Rate=5.0;\n"
+            "public void OnStart(){Log(\"hi\");}\n"
+            "}\n";
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetScriptBuffer",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{messyScript}}}}));
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingCodePos",
+            {aero::UnifiedValue{static_cast<std::int64_t>(5)},
+             aero::UnifiedValue{static_cast<std::int64_t>(22)}}));
+        CHECK(studio.ExecuteCommand("code_complete"));
+        CHECK(studio.ExecuteCommand("code_format"));
+        const std::string afterFmt = callStr("HostGetScriptBuffer");
+        CHECK(!afterFmt.empty());
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingCodePos",
+            {aero::UnifiedValue{static_cast<std::int64_t>(4)},
+             aero::UnifiedValue{static_cast<std::int64_t>(16)}}));
+        (void)studio.ExecuteCommand("code_hover");
+
+        // ---------------------------------------------------------------------
+        // 5. Phase 5.4: Background Asset Watcher external file change detection
+        // ---------------------------------------------------------------------
+        const std::size_t consoleBeforeWatch = studio.ConsoleEntries().size();
+        {
+            const auto cratePath = tmp3D / "scripts" / "CrateMover.rs";
+            std::ifstream in(cratePath, std::ios::binary);
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            std::string modified = ss.str() + "\n// external disk touch\n";
+            std::ofstream out(cratePath, std::ios::binary);
+            out << modified;
+            out.flush();
+        }
+        bool watcherTriggered = false;
+        for (int attempt = 0; attempt < 25; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(60));
+            studio.StepFrame(1.0f / 60.0f);
+            for (std::size_t i = consoleBeforeWatch; i < studio.ConsoleEntries().size(); ++i) {
+                if (studio.ConsoleEntries()[i].source == "Watcher") {
+                    watcherTriggered = true;
+                    break;
+                }
+            }
+            if (watcherTriggered) break;
+        }
+        CHECK(watcherTriggered);
+
+        // ---------------------------------------------------------------------
+        // 6. Phase 6.1: Hierarchical TreeView Outliner, Reparenting, Extract Prefab & Multi-Selection
+        // ---------------------------------------------------------------------
+        const std::int64_t rootsBefore = callInt("OutlinerRootCount");
+        CHECK(studio.ExecuteCommand("create_cube"));
+        const std::uint64_t parentCubeId = studio.SelectedEntityId();
+        CHECK(studio.ExecuteCommand("create_sphere"));
+        const std::uint64_t childSphereId = studio.SelectedEntityId();
+        CHECK(callInt("OutlinerRootCount") == rootsBefore + 2);
+
+        CHECK(studio.ReparentEntity(childSphereId, parentCubeId));
+        CHECK(studio.ActiveScene().FindEntity(childSphereId)->parentId == parentCubeId);
+        CHECK(callInt("OutlinerRootCount") == rootsBefore + 1);
+        CHECK(studio.ExecuteCommand("undo"));
+        CHECK(studio.ActiveScene().FindEntity(childSphereId)->parentId == 0u);
+        CHECK(studio.ExecuteCommand("redo"));
+        CHECK(studio.ActiveScene().FindEntity(childSphereId)->parentId == parentCubeId);
+
+        // Extract parentCubeId + childSphereId subtree to reusable Prefab
+        studio.SelectEntity(parentCubeId);
+        CHECK(studio.ExtractSelectedToPrefab("prefabs/ExtractedCluster.ascene"));
+        CHECK(std::filesystem::exists(tmp3D / "prefabs" / "ExtractedCluster.ascene"));
+        CHECK(studio.ActiveScene().FindEntity(parentCubeId)->prefabInstance.has_value());
+
+        // Multi-Selection: Batch Translate, Batch Duplicate, Batch Delete (each = 1 Undo transaction)
+        CHECK(studio.ExecuteCommand("create_cube"));
+        const std::uint64_t msA = studio.SelectedEntityId();
+        CHECK(studio.ExecuteCommand("create_cube"));
+        const std::uint64_t msB = studio.SelectedEntityId();
+        studio.SelectEntity(msA);
+        studio.ToggleEntitySelection(msB);
+        CHECK(studio.SelectedEntityIds().size() == 2u);
+
+        const float aStartX = studio.ActiveScene().FindEntity(msA)->localTransform.position.x;
+        const float bStartX = studio.ActiveScene().FindEntity(msB)->localTransform.position.x;
+        CHECK(studio.TranslateSelectedEntities(3.0f, 0.0f, 0.0f));
+        CHECK(std::fabs(studio.ActiveScene().FindEntity(msA)->localTransform.position.x - (aStartX + 3.0f)) < 1e-4f);
+        CHECK(std::fabs(studio.ActiveScene().FindEntity(msB)->localTransform.position.x - (bStartX + 3.0f)) < 1e-4f);
+        CHECK(studio.ExecuteCommand("undo"));
+        CHECK(std::fabs(studio.ActiveScene().FindEntity(msA)->localTransform.position.x - aStartX) < 1e-4f);
+        CHECK(std::fabs(studio.ActiveScene().FindEntity(msB)->localTransform.position.x - bStartX) < 1e-4f);
+
+        const std::size_t beforeBatchDup = studio.ActiveScene().Entities().size();
+        CHECK(studio.ExecuteCommand("duplicate_entity"));
+        CHECK(studio.ActiveScene().Entities().size() == beforeBatchDup + 2u);
+        CHECK(studio.SelectedEntityIds().size() == 2u);
+        CHECK(studio.ExecuteCommand("delete_entity"));
+        CHECK(studio.ActiveScene().Entities().size() == beforeBatchDup);
+        CHECK(studio.ExecuteCommand("undo"));
+        CHECK(studio.ActiveScene().Entities().size() == beforeBatchDup + 2u);
+
+        // ---------------------------------------------------------------------
+        // 7. Phase 6.2: +Add Component, +Attach Script, Built-In Props & Prefab Apply/Revert
+        // ---------------------------------------------------------------------
+        CHECK(studio.ExecuteCommand("create_empty"));
+        const std::uint64_t emptyId = studio.SelectedEntityId();
+        CHECK(studio.AddBuiltInComponent(emptyId, "CameraComponent"));
+        CHECK(studio.AddBuiltInComponent(emptyId, "DirectionalLight3D"));
+        CHECK(studio.AddBuiltInComponent(emptyId, "Collider2D"));
+        CHECK(studio.ActiveScene().FindEntity(emptyId)->camera.has_value());
+        CHECK(studio.ActiveScene().FindEntity(emptyId)->dirLight3D.has_value());
+        CHECK(studio.ActiveScene().FindEntity(emptyId)->collider2D.has_value());
+
+        // Edit CameraComponent/FOV via UI mailbox
+        CHECK(studio.AppHost().InvokeScriptMethod(rootObj, "HostSetPendingPropertyEdit",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"CameraComponent/FOV"}}},
+             aero::UnifiedValue{aero::FloatValue{78.0f}},
+             aero::UnifiedValue{false},
+             aero::UnifiedValue{aero::StringValue{std::string_view{""}}}}));
+        CHECK(studio.ExecuteCommand("commit_prop"));
+        CHECK(std::fabs(studio.ActiveScene().FindEntity(emptyId)->camera->fovDegrees - 78.0f) < 1e-3f);
+
+        CHECK(studio.AttachScriptComponent(emptyId, "Playground::CrateMover"));
+        CHECK(studio.ActiveScene().FindEntity(emptyId)->scripts.size() == 1u);
+        CHECK(studio.RemoveBuiltInComponent(emptyId, "Collider2D"));
+        CHECK(!studio.ActiveScene().FindEntity(emptyId)->collider2D.has_value());
+
+        // Prefab Instance Revert All + Undo + Apply All (StackedCratePrefab id=5 has override ColorR=0.95)
+        studio.SelectEntity(5u);
+        CHECK(studio.ActiveScene().FindEntity(5u)->prefabInstance.has_value());
+        CHECK(!studio.ActiveScene().FindEntity(5u)->prefabInstance->overrides.empty());
+        CHECK(studio.ExecuteCommand("prefab_revert_all"));
+        CHECK(studio.ActiveScene().FindEntity(5u)->prefabInstance->overrides.empty());
+        CHECK(studio.ExecuteCommand("undo"));
+        CHECK(!studio.ActiveScene().FindEntity(5u)->prefabInstance->overrides.empty());
+        CHECK(studio.ExecuteCommand("prefab_apply_all"));
+        CHECK(studio.ActiveScene().FindEntity(5u)->prefabInstance->overrides.empty());
+        aero_engine::SceneDocument updatedCratePrefab;
+        CHECK(updatedCratePrefab.LoadFromFile(tmp3D / "prefabs" / "CratePrefab.ascene", &err));
+        CHECK(std::fabs(updatedCratePrefab.FindEntity(1u)->mesh3D->albedo.r - 0.95f) < 1e-3f);
+
+        // ---------------------------------------------------------------------
+        // 8. Phase 6.3: Game Viewport Rendering, PIE Input Action Routing, HUD Overlay & Overlays
+        // ---------------------------------------------------------------------
+        CHECK(studio.ShowWorldGrid());
+        CHECK(studio.ExecuteCommand("toggle_grid"));
+        CHECK(!studio.ShowWorldGrid());
+        CHECK(studio.ExecuteCommand("toggle_2d_colliders"));
+        CHECK(studio.Show2DColliderGizmos());
+        CHECK(studio.ExecuteCommand("toggle_gizmo_space"));
+        CHECK(studio.IsLocalGizmoSpace());
+
+        CHECK(studio.OpenProject(tmp2D, &err));
+        CHECK(err.empty());
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(studio.GameViewportRhi().DrawCallCount() >= 4u);
+        CHECK(!callBool("GameHudOverlayActive"));
+
+        CHECK(studio.ExecuteCommand("play"));
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(callBool("GameHudOverlayActive"));
+
+        float playerStartX = 0.0f;
+        for (const auto& fe : studio.Pie().CurrentViewportEntities()) {
+            if (fe.documentEntityId == 3u) playerStartX = fe.resolved.localTransform.position.x;
+        }
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingInputAction",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"MoveRight"}}}}));
+        CHECK(studio.ExecuteCommand("game_input_down"));
+        for (int f = 0; f < 10; ++f) {
+            studio.StepFrame(0.05f);
+        }
+        float playerMovedX = 0.0f;
+        for (const auto& fe : studio.Pie().CurrentViewportEntities()) {
+            if (fe.documentEntityId == 3u) playerMovedX = fe.resolved.localTransform.position.x;
+        }
+        CHECK(playerMovedX > playerStartX + 1.0f);
+        CHECK(studio.ExecuteCommand("game_input_up"));
+        CHECK(studio.ExecuteCommand("stop"));
+        CHECK(!callBool("GameHudOverlayActive"));
+
+        // ---------------------------------------------------------------------
+        // 9. Phase 6.4: Content Drawer 2.0 (Safe Delete & Refs) + Ctrl+P Quick Open / Command Palette
+        // ---------------------------------------------------------------------
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingAssetPath",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"prefabs/Coin.ascene"}}}}));
+        CHECK(studio.ExecuteCommand("inspect_asset_refs"));
+        CHECK(!studio.LastAssetReferencerPaths().empty());
+        CHECK(studio.LastAssetReferencerPaths().front().find("Level1.ascene") != std::string::npos);
+
+        // Referenced prefab MUST be blocked from safe delete!
+        CHECK(!studio.ExecuteCommand("safe_delete_asset"));
+        CHECK(!studio.LastDeleteImpactReport().SafeToDelete());
+        CHECK(std::filesystem::exists(tmp2D / "prefabs" / "Coin.ascene"));
+
+        // Newly created unreferenced scene CAN be safely deleted!
+        CHECK(studio.ExecuteCommand("new_scene"));
+        std::string newSceneRel;
+        for (const auto& rec : studio.Assets().AssetsOfKind(aero_studio::AssetKind::Scene)) {
+            if (rec.relativePath.find("NewScene") != std::string::npos) {
+                newSceneRel = rec.relativePath;
+                break;
+            }
+        }
+        CHECK(!newSceneRel.empty());
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingAssetPath",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{newSceneRel}}}}));
+        CHECK(studio.ExecuteCommand("safe_delete_asset"));
+        CHECK(studio.LastDeleteImpactReport().SafeToDelete());
+        CHECK(!std::filesystem::exists(tmp2D / newSceneRel));
+
+        // Quick Open (Ctrl+P) & Command Palette (Ctrl+Shift+P)
+        CHECK(studio.AppHost().InvokeScriptMethod(rootObj, "HostOpenQuickOpen", {aero::UnifiedValue{false}}));
+        CHECK(callBool("IsQuickOpenVisible"));
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetQuickOpenQuery",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"Player2D"}}}}));
+        CHECK(callInt("QuickOpenResultCount") >= 1);
+        CHECK(callBool("HostExecuteTopQuickOpenResult"));
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(!callBool("IsQuickOpenVisible"));
+        CHECK(callStr("HostGetActiveCenterPaneId") == "script");
+
+        const bool gridBeforeCmd = studio.ShowWorldGrid();
+        CHECK(studio.AppHost().InvokeScriptMethod(rootObj, "HostOpenQuickOpen", {aero::UnifiedValue{true}}));
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetQuickOpenQuery",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{">Toggle World Grid"}}}}));
+        CHECK(callInt("QuickOpenResultCount") >= 1);
+        CHECK(callBool("HostExecuteTopQuickOpenResult"));
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(studio.ShowWorldGrid() != gridBeforeCmd);
+    }
+
+    std::filesystem::remove_all(tmp3D, ec);
+    std::filesystem::remove_all(tmp2D, ec);
+}
+
 } // namespace
 
 int main() {
@@ -931,6 +1348,7 @@ int main() {
     TestSystemDpiScalingAndRuntimeDpiChange();
     TestPhase5ViewportCameraGizmosOutlinerAndFullInspector();
     TestLocalizationAndPhase53WorkbenchPanels();
+    TestPhase54AndPhase6WorkbenchWorkflow();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "studio_e2e_headless_tests FAILED (%d failures)\n", gFailures);

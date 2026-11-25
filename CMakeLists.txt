@@ -55,6 +55,8 @@ endif()
 add_library(aero_engine STATIC
     src/engine/rhi/LightRhi.cpp
     src/engine/assets/GltfLoader.cpp
+    src/engine/assets/TextureLoader.cpp
+    src/engine/assets/MaterialAsset.cpp
     src/engine/world/SceneDocument.cpp
     src/engine/render/WorldRenderer.cpp
     src/engine/physics/DeterministicPhysics.cpp

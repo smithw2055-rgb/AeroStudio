@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 
@@ -106,6 +107,20 @@ constexpr float kRadToDeg = 180.0f / 3.14159265358979323846f;
     return parts;
 }
 
+[[nodiscard]] bool ParseColorCsv(std::string_view val, FloatColor& out) {
+    const auto p = SplitCsv(val);
+    double r = 1.0, g = 1.0, b = 1.0, a = 1.0;
+    if (p.size() >= 4u && ParseDoubleSv(p[0], r) && ParseDoubleSv(p[1], g) && ParseDoubleSv(p[2], b) && ParseDoubleSv(p[3], a)) {
+        out = {static_cast<float>(r), static_cast<float>(g), static_cast<float>(b), static_cast<float>(a)};
+        return true;
+    }
+    if (p.size() >= 3u && ParseDoubleSv(p[0], r) && ParseDoubleSv(p[1], g) && ParseDoubleSv(p[2], b)) {
+        out = {static_cast<float>(r), static_cast<float>(g), static_cast<float>(b), 1.0f};
+        return true;
+    }
+    return false;
+}
+
 void AppendEntityRecordLines(const EntityRecord& e, std::string& out) {
     out += "[entity id=" + std::to_string(e.id) + "]\n";
     out += "name=" + EscapeString(e.name) + "\n";
@@ -114,6 +129,9 @@ void AppendEntityRecordLines(const EntityRecord& e, std::string& out) {
     }
     out += "parent=" + std::to_string(e.parentId) + "\n";
     out += std::string("active=") + (e.active ? "true" : "false") + "\n";
+    if (e.locked) {
+        out += "locked=true\n";
+    }
     out += "pos=" + FormatFloat4(e.localTransform.position.x) + "," +
            FormatFloat4(e.localTransform.position.y) + "," +
            FormatFloat4(e.localTransform.position.z) + "\n";
@@ -159,6 +177,9 @@ void AppendEntityRecordLines(const EntityRecord& e, std::string& out) {
         out += "mesh3d.primitive=" + std::to_string(static_cast<int>(m.primitive)) + "\n";
         out += "mesh3d.guid=" + m.meshGuid.toString() + "\n";
         out += "mesh3d.path=" + EscapeString(m.meshPath) + "\n";
+        if (!m.materialPath.empty()) {
+            out += "mesh3d.material=" + EscapeString(m.materialPath) + "\n";
+        }
         out += "mesh3d.albedo=" + FormatFloat4(m.albedo.r) + "," + FormatFloat4(m.albedo.g) + "," +
                FormatFloat4(m.albedo.b) + "," + FormatFloat4(m.albedo.a) + "\n";
         out += "mesh3d.metallic=" + FormatFloat4(m.metallic) + "\n";
@@ -171,6 +192,36 @@ void AppendEntityRecordLines(const EntityRecord& e, std::string& out) {
                FormatFloat4(l.color.b) + "," + FormatFloat4(l.color.a) + "\n";
         out += "light3d.intensity=" + FormatFloat4(l.intensity) + "\n";
         out += std::string("light3d.shadows=") + (l.castShadows ? "true" : "false") + "\n";
+    }
+    if (e.pointLight3D.has_value()) {
+        const auto& pl = *e.pointLight3D;
+        out += "pointlight3d.color=" + FormatFloat4(pl.color.r) + "," + FormatFloat4(pl.color.g) + "," +
+               FormatFloat4(pl.color.b) + "," + FormatFloat4(pl.color.a) + "\n";
+        out += "pointlight3d.intensity=" + FormatFloat4(pl.intensity) + "\n";
+        out += "pointlight3d.range=" + FormatFloat4(pl.range) + "\n";
+        out += std::string("pointlight3d.shadows=") + (pl.castShadows ? "true" : "false") + "\n";
+    }
+    if (e.spotLight3D.has_value()) {
+        const auto& sl = *e.spotLight3D;
+        out += "spotlight3d.color=" + FormatFloat4(sl.color.r) + "," + FormatFloat4(sl.color.g) + "," +
+               FormatFloat4(sl.color.b) + "," + FormatFloat4(sl.color.a) + "\n";
+        out += "spotlight3d.intensity=" + FormatFloat4(sl.intensity) + "\n";
+        out += "spotlight3d.range=" + FormatFloat4(sl.range) + "\n";
+        out += "spotlight3d.inner_cone=" + FormatFloat4(sl.innerConeDeg) + "\n";
+        out += "spotlight3d.outer_cone=" + FormatFloat4(sl.outerConeDeg) + "\n";
+    }
+    if (e.worldEnvironment.has_value()) {
+        const auto& env = *e.worldEnvironment;
+        out += "worldenv.sky_top=" + FormatFloat4(env.skyTop.r) + "," + FormatFloat4(env.skyTop.g) + "," +
+               FormatFloat4(env.skyTop.b) + "," + FormatFloat4(env.skyTop.a) + "\n";
+        out += "worldenv.sky_horizon=" + FormatFloat4(env.skyHorizon.r) + "," + FormatFloat4(env.skyHorizon.g) + "," +
+               FormatFloat4(env.skyHorizon.b) + "," + FormatFloat4(env.skyHorizon.a) + "\n";
+        out += "worldenv.ground=" + FormatFloat4(env.groundColor.r) + "," + FormatFloat4(env.groundColor.g) + "," +
+               FormatFloat4(env.groundColor.b) + "," + FormatFloat4(env.groundColor.a) + "\n";
+        out += "worldenv.fog_density=" + FormatFloat4(env.fogDensity) + "\n";
+        out += "worldenv.fog_color=" + FormatFloat4(env.fogColor.r) + "," + FormatFloat4(env.fogColor.g) + "," +
+               FormatFloat4(env.fogColor.b) + "," + FormatFloat4(env.fogColor.a) + "\n";
+        out += "worldenv.exposure=" + FormatFloat4(env.exposure) + "\n";
     }
     if (e.collider2D.has_value()) {
         const auto& c = *e.collider2D;
@@ -185,6 +236,56 @@ void AppendEntityRecordLines(const EntityRecord& e, std::string& out) {
         out += "collider3d.offset=" + FormatFloat4(c.offset.x) + "," + FormatFloat4(c.offset.y) + "," + FormatFloat4(c.offset.z) + "\n";
         out += std::string("collider3d.trigger=") + (c.isTrigger ? "true" : "false") + "\n";
         out += "collider3d.layer=" + std::to_string(c.layerMask) + "\n";
+    }
+    if (e.rigidBody2D.has_value()) {
+        const auto& rb = *e.rigidBody2D;
+        out += "rb2d.type=" + std::to_string(rb.bodyType) + "\n";
+        out += "rb2d.mass=" + FormatFloat4(rb.mass) + "\n";
+        out += "rb2d.gravity_scale=" + FormatFloat4(rb.gravityScale) + "\n";
+        out += "rb2d.linear_damping=" + FormatFloat4(rb.linearDamping) + "\n";
+        out += "rb2d.restitution=" + FormatFloat4(rb.restitution) + "\n";
+        out += "rb2d.friction=" + FormatFloat4(rb.friction) + "\n";
+        out += std::string("rb2d.fixed_rotation=") + (rb.fixedRotation ? "true" : "false") + "\n";
+    }
+    if (e.rigidBody3D.has_value()) {
+        const auto& rb = *e.rigidBody3D;
+        out += "rb3d.type=" + std::to_string(rb.bodyType) + "\n";
+        out += "rb3d.mass=" + FormatFloat4(rb.mass) + "\n";
+        out += "rb3d.gravity_scale=" + FormatFloat4(rb.gravityScale) + "\n";
+        out += "rb3d.linear_damping=" + FormatFloat4(rb.linearDamping) + "\n";
+        out += "rb3d.restitution=" + FormatFloat4(rb.restitution) + "\n";
+        out += "rb3d.friction=" + FormatFloat4(rb.friction) + "\n";
+        out += std::string("rb3d.freeze_rotation=") + (rb.freezeRotation ? "true" : "false") + "\n";
+    }
+    if (e.audioSource.has_value()) {
+        const auto& as = *e.audioSource;
+        out += "audio_src.clip=" + EscapeString(as.clipPath) + "\n";
+        out += "audio_src.volume=" + FormatFloat4(as.volume) + "\n";
+        out += "audio_src.pitch=" + FormatFloat4(as.pitch) + "\n";
+        out += std::string("audio_src.loop=") + (as.loop ? "true" : "false") + "\n";
+        out += std::string("audio_src.play_on_start=") + (as.playOnStart ? "true" : "false") + "\n";
+        out += std::string("audio_src.spatial3d=") + (as.spatial3D ? "true" : "false") + "\n";
+        out += "audio_src.max_dist=" + FormatFloat4(as.maxDistance) + "\n";
+    }
+    if (e.audioListener.has_value()) {
+        const auto& al = *e.audioListener;
+        out += std::string("audio_listener.primary=") + (al.primary ? "true" : "false") + "\n";
+        out += "audio_listener.master_volume=" + FormatFloat4(al.masterVolume) + "\n";
+    }
+    if (e.sequencerPlayer.has_value()) {
+        const auto& sp = *e.sequencerPlayer;
+        out += "sequencer.clip=" + EscapeString(sp.clipPath) + "\n";
+        out += std::string("sequencer.play_on_start=") + (sp.playOnStart ? "true" : "false") + "\n";
+        out += std::string("sequencer.loop=") + (sp.loop ? "true" : "false") + "\n";
+        out += "sequencer.speed=" + FormatFloat4(sp.speed) + "\n";
+    }
+    for (const auto& sig : e.signals) {
+        out += "signal.begin=1\n";
+        out += "signal.src_comp=" + EscapeString(sig.sourceComponent) + "\n";
+        out += "signal.name=" + EscapeString(sig.signalName) + "\n";
+        out += "signal.target_id=" + std::to_string(sig.targetEntityId) + "\n";
+        out += "signal.target_comp=" + EscapeString(sig.targetComponent) + "\n";
+        out += "signal.target_method=" + EscapeString(sig.targetMethod) + "\n";
     }
     for (const auto& sc : e.scripts) {
         out += "script.begin=" + EscapeString(sc.canonicalTypeName) + "," + (sc.enabled ? "true" : "false") + "\n";
@@ -259,7 +360,6 @@ FloatTransform3D FloatTransform3D::FromDeterministic(const realscript::game::Tra
     const float qz = static_cast<float>(det.rotation.z.raw) / 256.0f;
     const float qw = static_cast<float>(det.rotation.w.raw) / 256.0f;
 
-    // Extract Euler XYZ degrees
     const float sinrCosp = 2.0f * (qw * qx + qy * qz);
     const float cosrCosp = 1.0f - 2.0f * (qx * qx + qy * qy);
     out.rotationEulerDeg.x = std::atan2(sinrCosp, cosrCosp) * kRadToDeg;
@@ -458,6 +558,203 @@ const EntityRecord* SceneDocument::FindByUniqueName(std::string_view uniqueName)
     return nullptr;
 }
 
+bool SceneDocument::AddComponentByName(EntityRecord& entity, std::string_view componentName) {
+    if (componentName == "Camera" || componentName == "CameraComponent") {
+        if (entity.camera.has_value()) return false;
+        entity.camera.emplace();
+        return true;
+    }
+    if (componentName == "SpriteRenderer2D" || componentName == "Sprite2D") {
+        if (entity.sprite2D.has_value()) return false;
+        entity.sprite2D.emplace();
+        return true;
+    }
+    if (componentName == "Tilemap2D") {
+        if (entity.tilemap2D.has_value()) return false;
+        entity.tilemap2D.emplace();
+        return true;
+    }
+    if (componentName == "MeshRenderer3D" || componentName == "Mesh3D") {
+        if (entity.mesh3D.has_value()) return false;
+        entity.mesh3D.emplace();
+        return true;
+    }
+    if (componentName == "DirectionalLight3D") {
+        if (entity.dirLight3D.has_value()) return false;
+        entity.dirLight3D.emplace();
+        return true;
+    }
+    if (componentName == "PointLight3D") {
+        if (entity.pointLight3D.has_value()) return false;
+        entity.pointLight3D.emplace();
+        return true;
+    }
+    if (componentName == "SpotLight3D") {
+        if (entity.spotLight3D.has_value()) return false;
+        entity.spotLight3D.emplace();
+        return true;
+    }
+    if (componentName == "WorldEnvironment") {
+        if (entity.worldEnvironment.has_value()) return false;
+        entity.worldEnvironment.emplace();
+        return true;
+    }
+    if (componentName == "Collider2D" || componentName == "Collider2DData") {
+        if (entity.collider2D.has_value()) return false;
+        entity.collider2D.emplace();
+        return true;
+    }
+    if (componentName == "Collider3D" || componentName == "Collider3DData") {
+        if (entity.collider3D.has_value()) return false;
+        entity.collider3D.emplace();
+        return true;
+    }
+    if (componentName == "RigidBody2D" || componentName == "RigidBody2DData") {
+        if (entity.rigidBody2D.has_value()) return false;
+        entity.rigidBody2D.emplace();
+        return true;
+    }
+    if (componentName == "RigidBody3D" || componentName == "RigidBody3DData") {
+        if (entity.rigidBody3D.has_value()) return false;
+        entity.rigidBody3D.emplace();
+        return true;
+    }
+    if (componentName == "AudioSource" || componentName == "AudioSourceData") {
+        if (entity.audioSource.has_value()) return false;
+        entity.audioSource.emplace();
+        return true;
+    }
+    if (componentName == "AudioListener" || componentName == "AudioListenerData") {
+        if (entity.audioListener.has_value()) return false;
+        entity.audioListener.emplace();
+        return true;
+    }
+    if (componentName == "SequencerPlayer" || componentName == "SequencerPlayerData") {
+        if (entity.sequencerPlayer.has_value()) return false;
+        entity.sequencerPlayer.emplace();
+        return true;
+    }
+    return false;
+}
+
+bool SceneDocument::RemoveComponentByName(EntityRecord& entity, std::string_view componentName) {
+    if (componentName == "Camera" || componentName == "CameraComponent") {
+        if (!entity.camera.has_value()) return false;
+        entity.camera.reset();
+        return true;
+    }
+    if (componentName == "SpriteRenderer2D" || componentName == "Sprite2D") {
+        if (!entity.sprite2D.has_value()) return false;
+        entity.sprite2D.reset();
+        return true;
+    }
+    if (componentName == "Tilemap2D") {
+        if (!entity.tilemap2D.has_value()) return false;
+        entity.tilemap2D.reset();
+        return true;
+    }
+    if (componentName == "MeshRenderer3D" || componentName == "Mesh3D") {
+        if (!entity.mesh3D.has_value()) return false;
+        entity.mesh3D.reset();
+        return true;
+    }
+    if (componentName == "DirectionalLight3D") {
+        if (!entity.dirLight3D.has_value()) return false;
+        entity.dirLight3D.reset();
+        return true;
+    }
+    if (componentName == "PointLight3D") {
+        if (!entity.pointLight3D.has_value()) return false;
+        entity.pointLight3D.reset();
+        return true;
+    }
+    if (componentName == "SpotLight3D") {
+        if (!entity.spotLight3D.has_value()) return false;
+        entity.spotLight3D.reset();
+        return true;
+    }
+    if (componentName == "WorldEnvironment") {
+        if (!entity.worldEnvironment.has_value()) return false;
+        entity.worldEnvironment.reset();
+        return true;
+    }
+    if (componentName == "Collider2D" || componentName == "Collider2DData") {
+        if (!entity.collider2D.has_value()) return false;
+        entity.collider2D.reset();
+        return true;
+    }
+    if (componentName == "Collider3D" || componentName == "Collider3DData") {
+        if (!entity.collider3D.has_value()) return false;
+        entity.collider3D.reset();
+        return true;
+    }
+    if (componentName == "RigidBody2D" || componentName == "RigidBody2DData") {
+        if (!entity.rigidBody2D.has_value()) return false;
+        entity.rigidBody2D.reset();
+        return true;
+    }
+    if (componentName == "RigidBody3D" || componentName == "RigidBody3DData") {
+        if (!entity.rigidBody3D.has_value()) return false;
+        entity.rigidBody3D.reset();
+        return true;
+    }
+    if (componentName == "AudioSource" || componentName == "AudioSourceData") {
+        if (!entity.audioSource.has_value()) return false;
+        entity.audioSource.reset();
+        return true;
+    }
+    if (componentName == "AudioListener" || componentName == "AudioListenerData") {
+        if (!entity.audioListener.has_value()) return false;
+        entity.audioListener.reset();
+        return true;
+    }
+    if (componentName == "SequencerPlayer" || componentName == "SequencerPlayerData") {
+        if (!entity.sequencerPlayer.has_value()) return false;
+        entity.sequencerPlayer.reset();
+        return true;
+    }
+    return false;
+}
+
+bool SceneDocument::HasComponentByName(const EntityRecord& entity, std::string_view componentName) noexcept {
+    if (componentName == "Camera" || componentName == "CameraComponent") return entity.camera.has_value();
+    if (componentName == "SpriteRenderer2D" || componentName == "Sprite2D") return entity.sprite2D.has_value();
+    if (componentName == "Tilemap2D") return entity.tilemap2D.has_value();
+    if (componentName == "MeshRenderer3D" || componentName == "Mesh3D") return entity.mesh3D.has_value();
+    if (componentName == "DirectionalLight3D") return entity.dirLight3D.has_value();
+    if (componentName == "PointLight3D") return entity.pointLight3D.has_value();
+    if (componentName == "SpotLight3D") return entity.spotLight3D.has_value();
+    if (componentName == "WorldEnvironment") return entity.worldEnvironment.has_value();
+    if (componentName == "Collider2D" || componentName == "Collider2DData") return entity.collider2D.has_value();
+    if (componentName == "Collider3D" || componentName == "Collider3DData") return entity.collider3D.has_value();
+    if (componentName == "RigidBody2D" || componentName == "RigidBody2DData") return entity.rigidBody2D.has_value();
+    if (componentName == "RigidBody3D" || componentName == "RigidBody3DData") return entity.rigidBody3D.has_value();
+    if (componentName == "AudioSource" || componentName == "AudioSourceData") return entity.audioSource.has_value();
+    if (componentName == "AudioListener" || componentName == "AudioListenerData") return entity.audioListener.has_value();
+    if (componentName == "SequencerPlayer" || componentName == "SequencerPlayerData") return entity.sequencerPlayer.has_value();
+    return false;
+}
+
+std::vector<std::string_view> SceneDocument::BuiltInComponentNames() {
+    return {
+        "Camera",
+        "SpriteRenderer2D",
+        "Tilemap2D",
+        "MeshRenderer3D",
+        "DirectionalLight3D",
+        "PointLight3D",
+        "SpotLight3D",
+        "WorldEnvironment",
+        "Collider2D",
+        "Collider3D",
+        "RigidBody2D",
+        "RigidBody3D",
+        "AudioSource",
+        "AudioListener",
+        "SequencerPlayer",
+    };
+}
+
 bool SceneDocument::GetEntityProperty(
     const EntityRecord& entity,
     std::string_view componentPropPath,
@@ -471,6 +768,7 @@ bool SceneDocument::GetEntityProperty(
         if (prop == "Name") { outVal = ScenePropertyValue(entity.name); return true; }
         if (prop == "UniqueName") { outVal = ScenePropertyValue(entity.uniqueName); return true; }
         if (prop == "Active") { outVal = ScenePropertyValue(entity.active); return true; }
+        if (prop == "Locked") { outVal = ScenePropertyValue(entity.locked); return true; }
         return false;
     }
     if (comp == "Transform") {
@@ -488,17 +786,136 @@ bool SceneDocument::GetEntityProperty(
         if (prop == "Scale.Z") { outVal = ScenePropertyValue(static_cast<double>(entity.localTransform.scale.z)); return true; }
         return false;
     }
+    if ((comp == "Camera" || comp == "CameraComponent") && entity.camera.has_value()) {
+        if (prop == "Projection") { outVal = ScenePropertyValue(static_cast<std::int64_t>(entity.camera->projection)); return true; }
+        if (prop == "FovDegrees" || prop == "Fov") { outVal = ScenePropertyValue(static_cast<double>(entity.camera->fovDegrees)); return true; }
+        if (prop == "OrthoHalfHeight") { outVal = ScenePropertyValue(static_cast<double>(entity.camera->orthoHalfHeight)); return true; }
+        if (prop == "NearPlane" || prop == "Near") { outVal = ScenePropertyValue(static_cast<double>(entity.camera->nearPlane)); return true; }
+        if (prop == "FarPlane" || prop == "Far") { outVal = ScenePropertyValue(static_cast<double>(entity.camera->farPlane)); return true; }
+        if (prop == "IsPrimary" || prop == "Primary") { outVal = ScenePropertyValue(entity.camera->isPrimary); return true; }
+        return false;
+    }
     if (comp == "MeshRenderer3D" && entity.mesh3D.has_value()) {
+        if (prop == "Primitive") { outVal = ScenePropertyValue(static_cast<std::int64_t>(entity.mesh3D->primitive)); return true; }
+        if (prop == "MeshPath") { outVal = ScenePropertyValue(entity.mesh3D->meshPath); return true; }
+        if (prop == "MaterialPath") { outVal = ScenePropertyValue(entity.mesh3D->materialPath); return true; }
         if (prop == "Metallic") { outVal = ScenePropertyValue(static_cast<double>(entity.mesh3D->metallic)); return true; }
         if (prop == "Roughness") { outVal = ScenePropertyValue(static_cast<double>(entity.mesh3D->roughness)); return true; }
         if (prop == "ColorR") { outVal = ScenePropertyValue(static_cast<double>(entity.mesh3D->albedo.r)); return true; }
         if (prop == "ColorG") { outVal = ScenePropertyValue(static_cast<double>(entity.mesh3D->albedo.g)); return true; }
         if (prop == "ColorB") { outVal = ScenePropertyValue(static_cast<double>(entity.mesh3D->albedo.b)); return true; }
+        if (prop == "ColorA") { outVal = ScenePropertyValue(static_cast<double>(entity.mesh3D->albedo.a)); return true; }
+        if (prop == "Unlit") { outVal = ScenePropertyValue(entity.mesh3D->unlit); return true; }
         return false;
     }
     if (comp == "SpriteRenderer2D" && entity.sprite2D.has_value()) {
+        if (prop == "TexturePath") { outVal = ScenePropertyValue(entity.sprite2D->texturePath); return true; }
         if (prop == "Size") { outVal = ScenePropertyValue(entity.sprite2D->size); return true; }
         if (prop == "SortingOrder") { outVal = ScenePropertyValue(static_cast<std::int64_t>(entity.sprite2D->sortingOrder)); return true; }
+        if (prop == "ColorR") { outVal = ScenePropertyValue(static_cast<double>(entity.sprite2D->color.r)); return true; }
+        if (prop == "ColorG") { outVal = ScenePropertyValue(static_cast<double>(entity.sprite2D->color.g)); return true; }
+        if (prop == "ColorB") { outVal = ScenePropertyValue(static_cast<double>(entity.sprite2D->color.b)); return true; }
+        if (prop == "ColorA") { outVal = ScenePropertyValue(static_cast<double>(entity.sprite2D->color.a)); return true; }
+        return false;
+    }
+    if (comp == "DirectionalLight3D" && entity.dirLight3D.has_value()) {
+        if (prop == "ColorR") { outVal = ScenePropertyValue(static_cast<double>(entity.dirLight3D->color.r)); return true; }
+        if (prop == "ColorG") { outVal = ScenePropertyValue(static_cast<double>(entity.dirLight3D->color.g)); return true; }
+        if (prop == "ColorB") { outVal = ScenePropertyValue(static_cast<double>(entity.dirLight3D->color.b)); return true; }
+        if (prop == "Intensity") { outVal = ScenePropertyValue(static_cast<double>(entity.dirLight3D->intensity)); return true; }
+        if (prop == "CastShadows") { outVal = ScenePropertyValue(entity.dirLight3D->castShadows); return true; }
+        return false;
+    }
+    if (comp == "PointLight3D" && entity.pointLight3D.has_value()) {
+        if (prop == "ColorR") { outVal = ScenePropertyValue(static_cast<double>(entity.pointLight3D->color.r)); return true; }
+        if (prop == "ColorG") { outVal = ScenePropertyValue(static_cast<double>(entity.pointLight3D->color.g)); return true; }
+        if (prop == "ColorB") { outVal = ScenePropertyValue(static_cast<double>(entity.pointLight3D->color.b)); return true; }
+        if (prop == "Intensity") { outVal = ScenePropertyValue(static_cast<double>(entity.pointLight3D->intensity)); return true; }
+        if (prop == "Range") { outVal = ScenePropertyValue(static_cast<double>(entity.pointLight3D->range)); return true; }
+        if (prop == "CastShadows") { outVal = ScenePropertyValue(entity.pointLight3D->castShadows); return true; }
+        return false;
+    }
+    if (comp == "SpotLight3D" && entity.spotLight3D.has_value()) {
+        if (prop == "ColorR") { outVal = ScenePropertyValue(static_cast<double>(entity.spotLight3D->color.r)); return true; }
+        if (prop == "ColorG") { outVal = ScenePropertyValue(static_cast<double>(entity.spotLight3D->color.g)); return true; }
+        if (prop == "ColorB") { outVal = ScenePropertyValue(static_cast<double>(entity.spotLight3D->color.b)); return true; }
+        if (prop == "Intensity") { outVal = ScenePropertyValue(static_cast<double>(entity.spotLight3D->intensity)); return true; }
+        if (prop == "Range") { outVal = ScenePropertyValue(static_cast<double>(entity.spotLight3D->range)); return true; }
+        if (prop == "InnerConeDeg") { outVal = ScenePropertyValue(static_cast<double>(entity.spotLight3D->innerConeDeg)); return true; }
+        if (prop == "OuterConeDeg") { outVal = ScenePropertyValue(static_cast<double>(entity.spotLight3D->outerConeDeg)); return true; }
+        return false;
+    }
+    if (comp == "WorldEnvironment" && entity.worldEnvironment.has_value()) {
+        if (prop == "SkyTopR") { outVal = ScenePropertyValue(static_cast<double>(entity.worldEnvironment->skyTop.r)); return true; }
+        if (prop == "SkyTopG") { outVal = ScenePropertyValue(static_cast<double>(entity.worldEnvironment->skyTop.g)); return true; }
+        if (prop == "SkyTopB") { outVal = ScenePropertyValue(static_cast<double>(entity.worldEnvironment->skyTop.b)); return true; }
+        if (prop == "SkyHorizonR") { outVal = ScenePropertyValue(static_cast<double>(entity.worldEnvironment->skyHorizon.r)); return true; }
+        if (prop == "SkyHorizonG") { outVal = ScenePropertyValue(static_cast<double>(entity.worldEnvironment->skyHorizon.g)); return true; }
+        if (prop == "SkyHorizonB") { outVal = ScenePropertyValue(static_cast<double>(entity.worldEnvironment->skyHorizon.b)); return true; }
+        if (prop == "GroundColorR") { outVal = ScenePropertyValue(static_cast<double>(entity.worldEnvironment->groundColor.r)); return true; }
+        if (prop == "GroundColorG") { outVal = ScenePropertyValue(static_cast<double>(entity.worldEnvironment->groundColor.g)); return true; }
+        if (prop == "GroundColorB") { outVal = ScenePropertyValue(static_cast<double>(entity.worldEnvironment->groundColor.b)); return true; }
+        if (prop == "FogDensity") { outVal = ScenePropertyValue(static_cast<double>(entity.worldEnvironment->fogDensity)); return true; }
+        if (prop == "FogColorR") { outVal = ScenePropertyValue(static_cast<double>(entity.worldEnvironment->fogColor.r)); return true; }
+        if (prop == "FogColorG") { outVal = ScenePropertyValue(static_cast<double>(entity.worldEnvironment->fogColor.g)); return true; }
+        if (prop == "FogColorB") { outVal = ScenePropertyValue(static_cast<double>(entity.worldEnvironment->fogColor.b)); return true; }
+        if (prop == "Exposure") { outVal = ScenePropertyValue(static_cast<double>(entity.worldEnvironment->exposure)); return true; }
+        return false;
+    }
+    if (comp == "Collider2D" && entity.collider2D.has_value()) {
+        if (prop == "HalfExtents") { outVal = ScenePropertyValue(entity.collider2D->halfExtents); return true; }
+        if (prop == "Offset") { outVal = ScenePropertyValue(entity.collider2D->offset); return true; }
+        if (prop == "IsTrigger") { outVal = ScenePropertyValue(entity.collider2D->isTrigger); return true; }
+        if (prop == "LayerMask") { outVal = ScenePropertyValue(static_cast<std::int64_t>(entity.collider2D->layerMask)); return true; }
+        return false;
+    }
+    if (comp == "Collider3D" && entity.collider3D.has_value()) {
+        if (prop == "HalfExtents") { outVal = ScenePropertyValue(entity.collider3D->halfExtents); return true; }
+        if (prop == "Offset") { outVal = ScenePropertyValue(entity.collider3D->offset); return true; }
+        if (prop == "IsTrigger") { outVal = ScenePropertyValue(entity.collider3D->isTrigger); return true; }
+        if (prop == "LayerMask") { outVal = ScenePropertyValue(static_cast<std::int64_t>(entity.collider3D->layerMask)); return true; }
+        return false;
+    }
+    if (comp == "RigidBody2D" && entity.rigidBody2D.has_value()) {
+        if (prop == "BodyType") { outVal = ScenePropertyValue(static_cast<std::int64_t>(entity.rigidBody2D->bodyType)); return true; }
+        if (prop == "Mass") { outVal = ScenePropertyValue(static_cast<double>(entity.rigidBody2D->mass)); return true; }
+        if (prop == "GravityScale") { outVal = ScenePropertyValue(static_cast<double>(entity.rigidBody2D->gravityScale)); return true; }
+        if (prop == "LinearDamping") { outVal = ScenePropertyValue(static_cast<double>(entity.rigidBody2D->linearDamping)); return true; }
+        if (prop == "Restitution") { outVal = ScenePropertyValue(static_cast<double>(entity.rigidBody2D->restitution)); return true; }
+        if (prop == "Friction") { outVal = ScenePropertyValue(static_cast<double>(entity.rigidBody2D->friction)); return true; }
+        if (prop == "FixedRotation") { outVal = ScenePropertyValue(entity.rigidBody2D->fixedRotation); return true; }
+        return false;
+    }
+    if (comp == "RigidBody3D" && entity.rigidBody3D.has_value()) {
+        if (prop == "BodyType") { outVal = ScenePropertyValue(static_cast<std::int64_t>(entity.rigidBody3D->bodyType)); return true; }
+        if (prop == "Mass") { outVal = ScenePropertyValue(static_cast<double>(entity.rigidBody3D->mass)); return true; }
+        if (prop == "GravityScale") { outVal = ScenePropertyValue(static_cast<double>(entity.rigidBody3D->gravityScale)); return true; }
+        if (prop == "LinearDamping") { outVal = ScenePropertyValue(static_cast<double>(entity.rigidBody3D->linearDamping)); return true; }
+        if (prop == "Restitution") { outVal = ScenePropertyValue(static_cast<double>(entity.rigidBody3D->restitution)); return true; }
+        if (prop == "Friction") { outVal = ScenePropertyValue(static_cast<double>(entity.rigidBody3D->friction)); return true; }
+        if (prop == "FreezeRotation") { outVal = ScenePropertyValue(entity.rigidBody3D->freezeRotation); return true; }
+        return false;
+    }
+    if (comp == "AudioSource" && entity.audioSource.has_value()) {
+        if (prop == "ClipPath") { outVal = ScenePropertyValue(entity.audioSource->clipPath); return true; }
+        if (prop == "Volume") { outVal = ScenePropertyValue(static_cast<double>(entity.audioSource->volume)); return true; }
+        if (prop == "Pitch") { outVal = ScenePropertyValue(static_cast<double>(entity.audioSource->pitch)); return true; }
+        if (prop == "Loop") { outVal = ScenePropertyValue(entity.audioSource->loop); return true; }
+        if (prop == "PlayOnStart") { outVal = ScenePropertyValue(entity.audioSource->playOnStart); return true; }
+        if (prop == "Spatial3D") { outVal = ScenePropertyValue(entity.audioSource->spatial3D); return true; }
+        if (prop == "MaxDistance") { outVal = ScenePropertyValue(static_cast<double>(entity.audioSource->maxDistance)); return true; }
+        return false;
+    }
+    if (comp == "AudioListener" && entity.audioListener.has_value()) {
+        if (prop == "Primary") { outVal = ScenePropertyValue(entity.audioListener->primary); return true; }
+        if (prop == "MasterVolume") { outVal = ScenePropertyValue(static_cast<double>(entity.audioListener->masterVolume)); return true; }
+        return false;
+    }
+    if (comp == "SequencerPlayer" && entity.sequencerPlayer.has_value()) {
+        if (prop == "ClipPath") { outVal = ScenePropertyValue(entity.sequencerPlayer->clipPath); return true; }
+        if (prop == "PlayOnStart") { outVal = ScenePropertyValue(entity.sequencerPlayer->playOnStart); return true; }
+        if (prop == "Loop") { outVal = ScenePropertyValue(entity.sequencerPlayer->loop); return true; }
+        if (prop == "Speed") { outVal = ScenePropertyValue(static_cast<double>(entity.sequencerPlayer->speed)); return true; }
         return false;
     }
     for (const auto& sc : entity.scripts) {
@@ -527,6 +944,11 @@ bool SceneDocument::SetEntityProperty(
         if (const auto* i = std::get_if<std::int64_t>(&v.data)) { out = static_cast<float>(*i); return true; }
         return false;
     };
+    auto asInt = [](const ScenePropertyValue& v, int& out) -> bool {
+        if (const auto* i = std::get_if<std::int64_t>(&v.data)) { out = static_cast<int>(*i); return true; }
+        if (const auto* d = std::get_if<double>(&v.data)) { out = static_cast<int>(*d); return true; }
+        return false;
+    };
 
     if (comp == "Entity") {
         if (prop == "Name") {
@@ -537,6 +959,9 @@ bool SceneDocument::SetEntityProperty(
         }
         if (prop == "Active") {
             if (const auto* b = std::get_if<bool>(&val.data)) { entity.active = *b; return true; }
+        }
+        if (prop == "Locked") {
+            if (const auto* b = std::get_if<bool>(&val.data)) { entity.locked = *b; return true; }
         }
         return false;
     }
@@ -562,22 +987,204 @@ bool SceneDocument::SetEntityProperty(
         if (prop == "Scale.Z" && asFloat(val, fv)) { entity.localTransform.scale.z = fv; return true; }
         return false;
     }
+    if ((comp == "Camera" || comp == "CameraComponent") && entity.camera.has_value()) {
+        float fv = 0.0f;
+        int iv = 0;
+        if (prop == "Projection" && asInt(val, iv)) { entity.camera->projection = static_cast<CameraProjectionKind>(iv); return true; }
+        if ((prop == "FovDegrees" || prop == "Fov") && asFloat(val, fv)) { entity.camera->fovDegrees = std::clamp(fv, 10.0f, 150.0f); return true; }
+        if (prop == "OrthoHalfHeight" && asFloat(val, fv)) { entity.camera->orthoHalfHeight = std::max(0.1f, fv); return true; }
+        if ((prop == "NearPlane" || prop == "Near") && asFloat(val, fv)) { entity.camera->nearPlane = std::max(0.001f, fv); return true; }
+        if ((prop == "FarPlane" || prop == "Far") && asFloat(val, fv)) { entity.camera->farPlane = std::max(1.0f, fv); return true; }
+        if (prop == "IsPrimary" || prop == "Primary") {
+            if (const auto* b = std::get_if<bool>(&val.data)) { entity.camera->isPrimary = *b; return true; }
+        }
+        return false;
+    }
     if (comp == "MeshRenderer3D" && entity.mesh3D.has_value()) {
         float fv = 0.0f;
+        int iv = 0;
+        if (prop == "Primitive" && asInt(val, iv)) { entity.mesh3D->primitive = static_cast<MeshPrimitiveKind>(iv); return true; }
+        if (prop == "MeshPath") {
+            if (const auto* s = std::get_if<std::string>(&val.data)) { entity.mesh3D->meshPath = *s; return true; }
+        }
+        if (prop == "MaterialPath") {
+            if (const auto* s = std::get_if<std::string>(&val.data)) { entity.mesh3D->materialPath = *s; return true; }
+        }
         if (prop == "Metallic" && asFloat(val, fv)) { entity.mesh3D->metallic = std::clamp(fv, 0.0f, 1.0f); return true; }
         if (prop == "Roughness" && asFloat(val, fv)) { entity.mesh3D->roughness = std::clamp(fv, 0.0f, 1.0f); return true; }
         if (prop == "ColorR" && asFloat(val, fv)) { entity.mesh3D->albedo.r = std::clamp(fv, 0.0f, 1.0f); return true; }
         if (prop == "ColorG" && asFloat(val, fv)) { entity.mesh3D->albedo.g = std::clamp(fv, 0.0f, 1.0f); return true; }
         if (prop == "ColorB" && asFloat(val, fv)) { entity.mesh3D->albedo.b = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "ColorA" && asFloat(val, fv)) { entity.mesh3D->albedo.a = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "Unlit") {
+            if (const auto* b = std::get_if<bool>(&val.data)) { entity.mesh3D->unlit = *b; return true; }
+        }
         return false;
     }
     if (comp == "SpriteRenderer2D" && entity.sprite2D.has_value()) {
+        float fv = 0.0f;
+        if (prop == "TexturePath") {
+            if (const auto* s = std::get_if<std::string>(&val.data)) { entity.sprite2D->texturePath = *s; return true; }
+        }
         if (prop == "Size") {
             if (const auto* v2 = std::get_if<FloatVec2>(&val.data)) { entity.sprite2D->size = *v2; return true; }
         }
         if (prop == "SortingOrder") {
             if (const auto* iv = std::get_if<std::int64_t>(&val.data)) { entity.sprite2D->sortingOrder = static_cast<int>(*iv); return true; }
         }
+        if (prop == "ColorR" && asFloat(val, fv)) { entity.sprite2D->color.r = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "ColorG" && asFloat(val, fv)) { entity.sprite2D->color.g = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "ColorB" && asFloat(val, fv)) { entity.sprite2D->color.b = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "ColorA" && asFloat(val, fv)) { entity.sprite2D->color.a = std::clamp(fv, 0.0f, 1.0f); return true; }
+        return false;
+    }
+    if (comp == "DirectionalLight3D" && entity.dirLight3D.has_value()) {
+        float fv = 0.0f;
+        if (prop == "ColorR" && asFloat(val, fv)) { entity.dirLight3D->color.r = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "ColorG" && asFloat(val, fv)) { entity.dirLight3D->color.g = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "ColorB" && asFloat(val, fv)) { entity.dirLight3D->color.b = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "Intensity" && asFloat(val, fv)) { entity.dirLight3D->intensity = std::max(0.0f, fv); return true; }
+        if (prop == "CastShadows") {
+            if (const auto* b = std::get_if<bool>(&val.data)) { entity.dirLight3D->castShadows = *b; return true; }
+        }
+        return false;
+    }
+    if (comp == "PointLight3D" && entity.pointLight3D.has_value()) {
+        float fv = 0.0f;
+        if (prop == "ColorR" && asFloat(val, fv)) { entity.pointLight3D->color.r = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "ColorG" && asFloat(val, fv)) { entity.pointLight3D->color.g = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "ColorB" && asFloat(val, fv)) { entity.pointLight3D->color.b = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "Intensity" && asFloat(val, fv)) { entity.pointLight3D->intensity = std::max(0.0f, fv); return true; }
+        if (prop == "Range" && asFloat(val, fv)) { entity.pointLight3D->range = std::max(0.1f, fv); return true; }
+        if (prop == "CastShadows") {
+            if (const auto* b = std::get_if<bool>(&val.data)) { entity.pointLight3D->castShadows = *b; return true; }
+        }
+        return false;
+    }
+    if (comp == "SpotLight3D" && entity.spotLight3D.has_value()) {
+        float fv = 0.0f;
+        if (prop == "ColorR" && asFloat(val, fv)) { entity.spotLight3D->color.r = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "ColorG" && asFloat(val, fv)) { entity.spotLight3D->color.g = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "ColorB" && asFloat(val, fv)) { entity.spotLight3D->color.b = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "Intensity" && asFloat(val, fv)) { entity.spotLight3D->intensity = std::max(0.0f, fv); return true; }
+        if (prop == "Range" && asFloat(val, fv)) { entity.spotLight3D->range = std::max(0.1f, fv); return true; }
+        if (prop == "InnerConeDeg" && asFloat(val, fv)) { entity.spotLight3D->innerConeDeg = std::clamp(fv, 1.0f, 89.0f); return true; }
+        if (prop == "OuterConeDeg" && asFloat(val, fv)) { entity.spotLight3D->outerConeDeg = std::clamp(fv, 1.0f, 89.5f); return true; }
+        return false;
+    }
+    if (comp == "WorldEnvironment" && entity.worldEnvironment.has_value()) {
+        float fv = 0.0f;
+        if (prop == "SkyTopR" && asFloat(val, fv)) { entity.worldEnvironment->skyTop.r = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "SkyTopG" && asFloat(val, fv)) { entity.worldEnvironment->skyTop.g = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "SkyTopB" && asFloat(val, fv)) { entity.worldEnvironment->skyTop.b = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "SkyHorizonR" && asFloat(val, fv)) { entity.worldEnvironment->skyHorizon.r = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "SkyHorizonG" && asFloat(val, fv)) { entity.worldEnvironment->skyHorizon.g = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "SkyHorizonB" && asFloat(val, fv)) { entity.worldEnvironment->skyHorizon.b = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "GroundColorR" && asFloat(val, fv)) { entity.worldEnvironment->groundColor.r = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "GroundColorG" && asFloat(val, fv)) { entity.worldEnvironment->groundColor.g = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "GroundColorB" && asFloat(val, fv)) { entity.worldEnvironment->groundColor.b = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "FogDensity" && asFloat(val, fv)) { entity.worldEnvironment->fogDensity = std::max(0.0f, fv); return true; }
+        if (prop == "FogColorR" && asFloat(val, fv)) { entity.worldEnvironment->fogColor.r = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "FogColorG" && asFloat(val, fv)) { entity.worldEnvironment->fogColor.g = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "FogColorB" && asFloat(val, fv)) { entity.worldEnvironment->fogColor.b = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "Exposure" && asFloat(val, fv)) { entity.worldEnvironment->exposure = std::clamp(fv, 0.05f, 16.0f); return true; }
+        return false;
+    }
+    if (comp == "Collider2D" && entity.collider2D.has_value()) {
+        int iv = 0;
+        if (prop == "HalfExtents") {
+            if (const auto* v2 = std::get_if<FloatVec2>(&val.data)) { entity.collider2D->halfExtents = *v2; return true; }
+        }
+        if (prop == "Offset") {
+            if (const auto* v2 = std::get_if<FloatVec2>(&val.data)) { entity.collider2D->offset = *v2; return true; }
+        }
+        if (prop == "IsTrigger") {
+            if (const auto* b = std::get_if<bool>(&val.data)) { entity.collider2D->isTrigger = *b; return true; }
+        }
+        if (prop == "LayerMask" && asInt(val, iv)) { entity.collider2D->layerMask = static_cast<std::uint32_t>(std::max(0, iv)); return true; }
+        return false;
+    }
+    if (comp == "Collider3D" && entity.collider3D.has_value()) {
+        int iv = 0;
+        if (prop == "HalfExtents") {
+            if (const auto* v3 = std::get_if<FloatVec3>(&val.data)) { entity.collider3D->halfExtents = *v3; return true; }
+        }
+        if (prop == "Offset") {
+            if (const auto* v3 = std::get_if<FloatVec3>(&val.data)) { entity.collider3D->offset = *v3; return true; }
+        }
+        if (prop == "IsTrigger") {
+            if (const auto* b = std::get_if<bool>(&val.data)) { entity.collider3D->isTrigger = *b; return true; }
+        }
+        if (prop == "LayerMask" && asInt(val, iv)) { entity.collider3D->layerMask = static_cast<std::uint32_t>(std::max(0, iv)); return true; }
+        return false;
+    }
+    if (comp == "RigidBody2D" && entity.rigidBody2D.has_value()) {
+        float fv = 0.0f;
+        int iv = 0;
+        if (prop == "BodyType" && asInt(val, iv)) { entity.rigidBody2D->bodyType = std::clamp(iv, 0, 2); return true; }
+        if (prop == "Mass" && asFloat(val, fv)) { entity.rigidBody2D->mass = std::max(0.001f, fv); return true; }
+        if (prop == "GravityScale" && asFloat(val, fv)) { entity.rigidBody2D->gravityScale = fv; return true; }
+        if (prop == "LinearDamping" && asFloat(val, fv)) { entity.rigidBody2D->linearDamping = std::max(0.0f, fv); return true; }
+        if (prop == "Restitution" && asFloat(val, fv)) { entity.rigidBody2D->restitution = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "Friction" && asFloat(val, fv)) { entity.rigidBody2D->friction = std::max(0.0f, fv); return true; }
+        if (prop == "FixedRotation") {
+            if (const auto* b = std::get_if<bool>(&val.data)) { entity.rigidBody2D->fixedRotation = *b; return true; }
+        }
+        return false;
+    }
+    if (comp == "RigidBody3D" && entity.rigidBody3D.has_value()) {
+        float fv = 0.0f;
+        int iv = 0;
+        if (prop == "BodyType" && asInt(val, iv)) { entity.rigidBody3D->bodyType = std::clamp(iv, 0, 2); return true; }
+        if (prop == "Mass" && asFloat(val, fv)) { entity.rigidBody3D->mass = std::max(0.001f, fv); return true; }
+        if (prop == "GravityScale" && asFloat(val, fv)) { entity.rigidBody3D->gravityScale = fv; return true; }
+        if (prop == "LinearDamping" && asFloat(val, fv)) { entity.rigidBody3D->linearDamping = std::max(0.0f, fv); return true; }
+        if (prop == "Restitution" && asFloat(val, fv)) { entity.rigidBody3D->restitution = std::clamp(fv, 0.0f, 1.0f); return true; }
+        if (prop == "Friction" && asFloat(val, fv)) { entity.rigidBody3D->friction = std::max(0.0f, fv); return true; }
+        if (prop == "FreezeRotation") {
+            if (const auto* b = std::get_if<bool>(&val.data)) { entity.rigidBody3D->freezeRotation = *b; return true; }
+        }
+        return false;
+    }
+    if (comp == "AudioSource" && entity.audioSource.has_value()) {
+        float fv = 0.0f;
+        if (prop == "ClipPath") {
+            if (const auto* s = std::get_if<std::string>(&val.data)) { entity.audioSource->clipPath = *s; return true; }
+        }
+        if (prop == "Volume" && asFloat(val, fv)) { entity.audioSource->volume = std::clamp(fv, 0.0f, 4.0f); return true; }
+        if (prop == "Pitch" && asFloat(val, fv)) { entity.audioSource->pitch = std::clamp(fv, 0.1f, 4.0f); return true; }
+        if (prop == "Loop") {
+            if (const auto* b = std::get_if<bool>(&val.data)) { entity.audioSource->loop = *b; return true; }
+        }
+        if (prop == "PlayOnStart") {
+            if (const auto* b = std::get_if<bool>(&val.data)) { entity.audioSource->playOnStart = *b; return true; }
+        }
+        if (prop == "Spatial3D") {
+            if (const auto* b = std::get_if<bool>(&val.data)) { entity.audioSource->spatial3D = *b; return true; }
+        }
+        if (prop == "MaxDistance" && asFloat(val, fv)) { entity.audioSource->maxDistance = std::max(0.5f, fv); return true; }
+        return false;
+    }
+    if (comp == "AudioListener" && entity.audioListener.has_value()) {
+        float fv = 0.0f;
+        if (prop == "Primary") {
+            if (const auto* b = std::get_if<bool>(&val.data)) { entity.audioListener->primary = *b; return true; }
+        }
+        if (prop == "MasterVolume" && asFloat(val, fv)) { entity.audioListener->masterVolume = std::clamp(fv, 0.0f, 4.0f); return true; }
+        return false;
+    }
+    if (comp == "SequencerPlayer" && entity.sequencerPlayer.has_value()) {
+        float fv = 0.0f;
+        if (prop == "ClipPath") {
+            if (const auto* s = std::get_if<std::string>(&val.data)) { entity.sequencerPlayer->clipPath = *s; return true; }
+        }
+        if (prop == "PlayOnStart") {
+            if (const auto* b = std::get_if<bool>(&val.data)) { entity.sequencerPlayer->playOnStart = *b; return true; }
+        }
+        if (prop == "Loop") {
+            if (const auto* b = std::get_if<bool>(&val.data)) { entity.sequencerPlayer->loop = *b; return true; }
+        }
+        if (prop == "Speed" && asFloat(val, fv)) { entity.sequencerPlayer->speed = std::clamp(fv, 0.0f, 16.0f); return true; }
         return false;
     }
     for (auto& sc : entity.scripts) {
@@ -655,7 +1262,6 @@ bool SceneDocument::ExtractSubtreeToPrefab(
     const std::uint64_t savedParentId = rootRec->parentId;
     const std::string savedName = rootRec->name;
 
-    // Collect root + all descendants in hierarchy order
     std::vector<EntityRecord> extracted;
     extracted.push_back(*rootRec);
     for (const auto& cand : entities_) {
@@ -688,7 +1294,6 @@ bool SceneDocument::ExtractSubtreeToPrefab(
         }
     }
 
-    // Replace original subtree in this SceneDocument with a clean PrefabInstance anchor
     DestroyEntitySubtree(subtreeRootId);
     EntityRecord& inst = CreateEntity(savedName, savedParentId, subtreeRootId);
     inst.localTransform = savedWorldSlot;
@@ -710,7 +1315,7 @@ std::vector<FlattenedEntity> SceneDocument::Flatten(const PrefabResolverFn& reso
                     std::uint64_t rootDocEntityOwner,
                     const std::map<std::string, ScenePropertyValue>* activeOverrides,
                     int depth) {
-        if (depth > 8) return; // Cycle guard
+        if (depth > 8) return;
         std::unordered_map<std::uint64_t, std::uint64_t> localToRuntimeId;
         for (const auto& srcEnt : doc.Entities()) {
             const bool isTopScene = (depth == 0);
@@ -722,7 +1327,6 @@ std::vector<FlattenedEntity> SceneDocument::Flatten(const PrefabResolverFn& reso
                     srcEnt.prefabInstance->prefabGuid,
                     srcEnt.prefabInstance->prefabPath);
                 if (childPrefab && !childPrefab->Entities().empty()) {
-                    // Create anchor transform node from the instance entity itself
                     FlattenedEntity anchor;
                     anchor.resolved = srcEnt;
                     anchor.resolved.id = runtimeId;
@@ -868,6 +1472,7 @@ bool SceneDocument::ParseFromText(std::string_view text, std::string* outError) 
         else if (key == "unique_name") { (void)UnescapeString(val, cur->uniqueName); }
         else if (key == "parent") { (void)ParseU64Sv(val, cur->parentId); }
         else if (key == "active") { cur->active = (val == "true" || val == "1"); }
+        else if (key == "locked") { cur->locked = (val == "true" || val == "1"); }
         else if (key == "pos") {
             const auto p = SplitCsv(val);
             double x = 0, y = 0, z = 0;
@@ -900,13 +1505,8 @@ bool SceneDocument::ParseFromText(std::string_view text, std::string* outError) 
             if (!cur->sprite2D.has_value()) cur->sprite2D.emplace();
             if (key == "sprite2d.tex_guid") { if (auto g = realscript::text::AssetGuid::parse(val)) cur->sprite2D->textureGuid = *g; }
             else if (key == "sprite2d.tex_path") { (void)UnescapeString(val, cur->sprite2D->texturePath); }
-            else if (key == "sprite2d.color") {
-                const auto p = SplitCsv(val);
-                double r = 1, g = 1, b = 1, a = 1;
-                if (p.size() >= 4u && ParseDoubleSv(p[0], r) && ParseDoubleSv(p[1], g) && ParseDoubleSv(p[2], b) && ParseDoubleSv(p[3], a)) {
-                    cur->sprite2D->color = {static_cast<float>(r), static_cast<float>(g), static_cast<float>(b), static_cast<float>(a)};
-                }
-            } else if (key == "sprite2d.size") {
+            else if (key == "sprite2d.color") { (void)ParseColorCsv(val, cur->sprite2D->color); }
+            else if (key == "sprite2d.size") {
                 const auto p = SplitCsv(val);
                 double w = 1, h = 1;
                 if (p.size() >= 2u && ParseDoubleSv(p[0], w) && ParseDoubleSv(p[1], h)) {
@@ -927,13 +1527,8 @@ bool SceneDocument::ParseFromText(std::string_view text, std::string* outError) 
                     cur->tilemap2D->height = static_cast<int>(h);
                     cur->tilemap2D->tileSize = static_cast<float>(ts);
                 }
-            } else if (key == "tilemap2d.color") {
-                const auto p = SplitCsv(val);
-                double r = 1, g = 1, b = 1, a = 1;
-                if (p.size() >= 4u && ParseDoubleSv(p[0], r) && ParseDoubleSv(p[1], g) && ParseDoubleSv(p[2], b) && ParseDoubleSv(p[3], a)) {
-                    cur->tilemap2D->tileColor = {static_cast<float>(r), static_cast<float>(g), static_cast<float>(b), static_cast<float>(a)};
-                }
-            } else if (key == "tilemap2d.cells") {
+            } else if (key == "tilemap2d.color") { (void)ParseColorCsv(val, cur->tilemap2D->tileColor); }
+            else if (key == "tilemap2d.cells") {
                 cur->tilemap2D->cells.clear();
                 if (!val.empty()) {
                     for (std::string_view cellSv : SplitCsv(val)) {
@@ -949,26 +1544,41 @@ bool SceneDocument::ParseFromText(std::string_view text, std::string* outError) 
             if (key == "mesh3d.primitive" && ParseI64Sv(val, iv)) cur->mesh3D->primitive = static_cast<MeshPrimitiveKind>(iv);
             else if (key == "mesh3d.guid") { if (auto g = realscript::text::AssetGuid::parse(val)) cur->mesh3D->meshGuid = *g; }
             else if (key == "mesh3d.path") { (void)UnescapeString(val, cur->mesh3D->meshPath); }
-            else if (key == "mesh3d.albedo") {
-                const auto p = SplitCsv(val);
-                double r = 1, g = 1, b = 1, a = 1;
-                if (p.size() >= 4u && ParseDoubleSv(p[0], r) && ParseDoubleSv(p[1], g) && ParseDoubleSv(p[2], b) && ParseDoubleSv(p[3], a)) {
-                    cur->mesh3D->albedo = {static_cast<float>(r), static_cast<float>(g), static_cast<float>(b), static_cast<float>(a)};
-                }
-            } else if (key == "mesh3d.metallic" && ParseDoubleSv(val, dv)) cur->mesh3D->metallic = static_cast<float>(dv);
+            else if (key == "mesh3d.material") { (void)UnescapeString(val, cur->mesh3D->materialPath); }
+            else if (key == "mesh3d.albedo") { (void)ParseColorCsv(val, cur->mesh3D->albedo); }
+            else if (key == "mesh3d.metallic" && ParseDoubleSv(val, dv)) cur->mesh3D->metallic = static_cast<float>(dv);
             else if (key == "mesh3d.roughness" && ParseDoubleSv(val, dv)) cur->mesh3D->roughness = static_cast<float>(dv);
             else if (key == "mesh3d.unlit") cur->mesh3D->unlit = (val == "true");
         } else if (key.rfind("light3d.", 0) == 0) {
             if (!cur->dirLight3D.has_value()) cur->dirLight3D.emplace();
             double dv = 0;
-            if (key == "light3d.color") {
-                const auto p = SplitCsv(val);
-                double r = 1, g = 1, b = 1, a = 1;
-                if (p.size() >= 4u && ParseDoubleSv(p[0], r) && ParseDoubleSv(p[1], g) && ParseDoubleSv(p[2], b) && ParseDoubleSv(p[3], a)) {
-                    cur->dirLight3D->color = {static_cast<float>(r), static_cast<float>(g), static_cast<float>(b), static_cast<float>(a)};
-                }
-            } else if (key == "light3d.intensity" && ParseDoubleSv(val, dv)) cur->dirLight3D->intensity = static_cast<float>(dv);
+            if (key == "light3d.color") { (void)ParseColorCsv(val, cur->dirLight3D->color); }
+            else if (key == "light3d.intensity" && ParseDoubleSv(val, dv)) cur->dirLight3D->intensity = static_cast<float>(dv);
             else if (key == "light3d.shadows") cur->dirLight3D->castShadows = (val == "true");
+        } else if (key.rfind("pointlight3d.", 0) == 0) {
+            if (!cur->pointLight3D.has_value()) cur->pointLight3D.emplace();
+            double dv = 0;
+            if (key == "pointlight3d.color") { (void)ParseColorCsv(val, cur->pointLight3D->color); }
+            else if (key == "pointlight3d.intensity" && ParseDoubleSv(val, dv)) cur->pointLight3D->intensity = static_cast<float>(dv);
+            else if (key == "pointlight3d.range" && ParseDoubleSv(val, dv)) cur->pointLight3D->range = static_cast<float>(dv);
+            else if (key == "pointlight3d.shadows") cur->pointLight3D->castShadows = (val == "true");
+        } else if (key.rfind("spotlight3d.", 0) == 0) {
+            if (!cur->spotLight3D.has_value()) cur->spotLight3D.emplace();
+            double dv = 0;
+            if (key == "spotlight3d.color") { (void)ParseColorCsv(val, cur->spotLight3D->color); }
+            else if (key == "spotlight3d.intensity" && ParseDoubleSv(val, dv)) cur->spotLight3D->intensity = static_cast<float>(dv);
+            else if (key == "spotlight3d.range" && ParseDoubleSv(val, dv)) cur->spotLight3D->range = static_cast<float>(dv);
+            else if (key == "spotlight3d.inner_cone" && ParseDoubleSv(val, dv)) cur->spotLight3D->innerConeDeg = static_cast<float>(dv);
+            else if (key == "spotlight3d.outer_cone" && ParseDoubleSv(val, dv)) cur->spotLight3D->outerConeDeg = static_cast<float>(dv);
+        } else if (key.rfind("worldenv.", 0) == 0) {
+            if (!cur->worldEnvironment.has_value()) cur->worldEnvironment.emplace();
+            double dv = 0;
+            if (key == "worldenv.sky_top") { (void)ParseColorCsv(val, cur->worldEnvironment->skyTop); }
+            else if (key == "worldenv.sky_horizon") { (void)ParseColorCsv(val, cur->worldEnvironment->skyHorizon); }
+            else if (key == "worldenv.ground") { (void)ParseColorCsv(val, cur->worldEnvironment->groundColor); }
+            else if (key == "worldenv.fog_density" && ParseDoubleSv(val, dv)) cur->worldEnvironment->fogDensity = static_cast<float>(dv);
+            else if (key == "worldenv.fog_color") { (void)ParseColorCsv(val, cur->worldEnvironment->fogColor); }
+            else if (key == "worldenv.exposure" && ParseDoubleSv(val, dv)) cur->worldEnvironment->exposure = static_cast<float>(dv);
         } else if (key.rfind("collider2d.", 0) == 0) {
             if (!cur->collider2D.has_value()) cur->collider2D.emplace();
             if (key == "collider2d.extents") {
@@ -1001,6 +1611,59 @@ bool SceneDocument::ParseFromText(std::string_view text, std::string* outError) 
                 }
             } else if (key == "collider3d.trigger") cur->collider3D->isTrigger = (val == "true");
             else if (key == "collider3d.layer") { std::uint64_t u = 1; if (ParseU64Sv(val, u)) cur->collider3D->layerMask = static_cast<std::uint32_t>(u); }
+        } else if (key.rfind("rb2d.", 0) == 0) {
+            if (!cur->rigidBody2D.has_value()) cur->rigidBody2D.emplace();
+            double dv = 0;
+            std::int64_t iv = 0;
+            if (key == "rb2d.type" && ParseI64Sv(val, iv)) cur->rigidBody2D->bodyType = static_cast<int>(iv);
+            else if (key == "rb2d.mass" && ParseDoubleSv(val, dv)) cur->rigidBody2D->mass = static_cast<float>(dv);
+            else if (key == "rb2d.gravity_scale" && ParseDoubleSv(val, dv)) cur->rigidBody2D->gravityScale = static_cast<float>(dv);
+            else if (key == "rb2d.linear_damping" && ParseDoubleSv(val, dv)) cur->rigidBody2D->linearDamping = static_cast<float>(dv);
+            else if (key == "rb2d.restitution" && ParseDoubleSv(val, dv)) cur->rigidBody2D->restitution = static_cast<float>(dv);
+            else if (key == "rb2d.friction" && ParseDoubleSv(val, dv)) cur->rigidBody2D->friction = static_cast<float>(dv);
+            else if (key == "rb2d.fixed_rotation") cur->rigidBody2D->fixedRotation = (val == "true");
+        } else if (key.rfind("rb3d.", 0) == 0) {
+            if (!cur->rigidBody3D.has_value()) cur->rigidBody3D.emplace();
+            double dv = 0;
+            std::int64_t iv = 0;
+            if (key == "rb3d.type" && ParseI64Sv(val, iv)) cur->rigidBody3D->bodyType = static_cast<int>(iv);
+            else if (key == "rb3d.mass" && ParseDoubleSv(val, dv)) cur->rigidBody3D->mass = static_cast<float>(dv);
+            else if (key == "rb3d.gravity_scale" && ParseDoubleSv(val, dv)) cur->rigidBody3D->gravityScale = static_cast<float>(dv);
+            else if (key == "rb3d.linear_damping" && ParseDoubleSv(val, dv)) cur->rigidBody3D->linearDamping = static_cast<float>(dv);
+            else if (key == "rb3d.restitution" && ParseDoubleSv(val, dv)) cur->rigidBody3D->restitution = static_cast<float>(dv);
+            else if (key == "rb3d.friction" && ParseDoubleSv(val, dv)) cur->rigidBody3D->friction = static_cast<float>(dv);
+            else if (key == "rb3d.freeze_rotation") cur->rigidBody3D->freezeRotation = (val == "true");
+        } else if (key.rfind("audio_src.", 0) == 0) {
+            if (!cur->audioSource.has_value()) cur->audioSource.emplace();
+            double dv = 0;
+            if (key == "audio_src.clip") { (void)UnescapeString(val, cur->audioSource->clipPath); }
+            else if (key == "audio_src.volume" && ParseDoubleSv(val, dv)) cur->audioSource->volume = static_cast<float>(dv);
+            else if (key == "audio_src.pitch" && ParseDoubleSv(val, dv)) cur->audioSource->pitch = static_cast<float>(dv);
+            else if (key == "audio_src.loop") cur->audioSource->loop = (val == "true");
+            else if (key == "audio_src.play_on_start") cur->audioSource->playOnStart = (val == "true");
+            else if (key == "audio_src.spatial3d") cur->audioSource->spatial3D = (val == "true");
+            else if (key == "audio_src.max_dist" && ParseDoubleSv(val, dv)) cur->audioSource->maxDistance = static_cast<float>(dv);
+        } else if (key.rfind("audio_listener.", 0) == 0) {
+            if (!cur->audioListener.has_value()) cur->audioListener.emplace();
+            double dv = 0;
+            if (key == "audio_listener.primary") cur->audioListener->primary = (val == "true");
+            else if (key == "audio_listener.master_volume" && ParseDoubleSv(val, dv)) cur->audioListener->masterVolume = static_cast<float>(dv);
+        } else if (key.rfind("sequencer.", 0) == 0) {
+            if (!cur->sequencerPlayer.has_value()) cur->sequencerPlayer.emplace();
+            double dv = 0;
+            if (key == "sequencer.clip") { (void)UnescapeString(val, cur->sequencerPlayer->clipPath); }
+            else if (key == "sequencer.play_on_start") cur->sequencerPlayer->playOnStart = (val == "true");
+            else if (key == "sequencer.loop") cur->sequencerPlayer->loop = (val == "true");
+            else if (key == "sequencer.speed" && ParseDoubleSv(val, dv)) cur->sequencerPlayer->speed = static_cast<float>(dv);
+        } else if (key == "signal.begin") {
+            cur->signals.emplace_back();
+        } else if (key.rfind("signal.", 0) == 0 && !cur->signals.empty()) {
+            auto& sig = cur->signals.back();
+            if (key == "signal.src_comp") { (void)UnescapeString(val, sig.sourceComponent); }
+            else if (key == "signal.name") { (void)UnescapeString(val, sig.signalName); }
+            else if (key == "signal.target_id") { (void)ParseU64Sv(val, sig.targetEntityId); }
+            else if (key == "signal.target_comp") { (void)UnescapeString(val, sig.targetComponent); }
+            else if (key == "signal.target_method") { (void)UnescapeString(val, sig.targetMethod); }
         } else if (key == "script.begin") {
             const std::size_t lastComma = val.rfind(',');
             if (lastComma != std::string_view::npos) {
@@ -1071,7 +1734,6 @@ bool SceneDocument::SaveShardedDirectory(const std::filesystem::path& dirPath, s
         }
     }
 
-    // Write manifest header
     std::ofstream manifest(dirPath / "scene.ascene", std::ios::binary);
     if (!manifest.is_open()) {
         if (outError) *outError = "Cannot write sharded scene manifest";
@@ -1079,7 +1741,6 @@ bool SceneDocument::SaveShardedDirectory(const std::filesystem::path& dirPath, s
     }
     manifest << "@aero-scene guid=" << guid_.toString() << " version=1 sharded=true name=" << EscapeString(sceneName_) << "\n";
 
-    // Group each root entity + its descendants into one deterministic .aent shard
     for (const auto& root : entities_) {
         if (root.parentId != 0) continue;
         char fname[64];

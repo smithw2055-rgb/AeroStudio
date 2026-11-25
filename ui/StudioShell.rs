@@ -100,18 +100,119 @@ public partial class StudioShell : Window {
     public StudioShellViewModel _vm;
     public StudioShellViewModel VM { get { return this._vm; } }
 
+    // Viewports & overlays
     public ViewportSurface SceneViewport;
+    public ViewportSurface GameViewport;
+    public Border GameHudOverlayHost;
+    public Border CameraPipOverlay;
+    public TextBlock CameraPipTitleText;
+    public Image CameraPipImage;
+    private Button _btnVpGrid;
+    private Button _btnVpColliders2D;
+    private Button _btnVpSpace;
+
+    // Code & XAML Editors
     public CodeEditorView CodeWorkbench;
+    public StackPanel CodeTabStrip;
+    public TextBlock CodeHoverStatusText;
     public Grid XamlSplitPane;
     public Border XamlLiveCanvasHost;
     public CodeEditorView XamlCodeWorkbench;
+    private Button _btnCodeComplete;
+    private Button _btnCodeFormat;
+    private Button _btnCodeSave;
+    private string[] _scriptTabPaths;
+    private string[] _scriptTabTitles;
+    private bool[] _scriptTabActive;
+    private string[] _stagingCompletions;
+    public int LastCompletionCount = 0;
+    private int _lastHoverLine = -1;
+    private int _lastHoverCol = -1;
+
+    // Inspector & Phase 6.2 controls
     public PropertyGrid EntityInspector;
+    public Border PrefabActionBar;
+    public TextBlock PrefabInfoText;
+    private Button _btnPrefabApply;
+    private Button _btnPrefabRevert;
+    private Button _btnPrefabOpen;
+    private Button _btnAddComponent;
+    private Button _btnAttachScript;
+    public Popup AddComponentPopup;
+    public StackPanel AddComponentList;
+    public Popup AttachScriptPopup;
+    public StackPanel AttachScriptList;
+    public Expander EnumPickersExpander;
+    public StackPanel EnumPickersPanel;
+    public Expander SignalsExpander;
+    public StackPanel SignalsPanel;
+    private string[] _availScriptTypes;
+    private bool[] _availScriptAttached;
+    private string[] _builtInCompNames;
+    private bool[] _builtInCompPresent;
+
+    // Outliner & Phase 6.1 TreeView + ContextMenu
     public NodeGraphCanvas StateMachineGraph;
+    public TreeView OutlinerTree;
     public StackPanel OutlinerList;
+    public TextBox OutlinerSearchBox;
+    public ContextMenu OutlinerContextMenu;
+    private int[] _outlinerIds;
+    private int[] _outlinerParentIds;
+    private string[] _outlinerNames;
+    private bool[] _outlinerActive;
+    private bool[] _outlinerSelected;
+    private bool[] _outlinerIsPrefab;
+    public Dictionary<int, bool> _outlinerCollapsed;
+    public string _outlinerFilterText = "";
+
+    // Assets & Phase 6.4 Content Drawer 2.0
     public StackPanel AssetListPanel;
     public TextBox AssetSearchBox;
     public TextBlock PrefabIsolationBanner;
+    public TextBlock AssetImpactBanner;
+    private string[] _assetPaths;
+    private string[] _assetKinds;
+    private bool[] _assetIsPrefab;
+    public string _assetFilterText = "";
+    public string _assetCategoryFilter = "All";
+    private Button _btnCatAll;
+    private Button _btnCatScenes;
+    private Button _btnCatPrefabs;
+    private Button _btnCatScripts;
+    private Button _btnCatXaml;
+    private Button _btnCatGraphs;
+    private Button _btnNewScript;
+    private Button _btnNewScene;
+
+    // Structured Console (Phase 5.4)
     public TextBlock ConsoleOutput;
+    public StackPanel ConsoleLogList;
+    public TextBox ConsoleSearchBox;
+    private int[] _consoleSevs;
+    private string[] _consoleSources;
+    private string[] _consoleMsgs;
+    public int _consoleSeverityFilter = -1;
+    public bool _consoleCollapse = false;
+    public string _consoleSearchText = "";
+    private Button _btnConAll;
+    private Button _btnConInfo;
+    private Button _btnConWarn;
+    private Button _btnConError;
+    private Button _btnConCollapse;
+    private Button _btnConClear;
+
+    // Quick Open & Command Palette (Phase 6.4)
+    public Popup QuickOpenPopup;
+    public TextBlock QuickOpenHeaderText;
+    public TextBox QuickOpenSearchBox;
+    public StackPanel QuickOpenResultsList;
+    private bool _quickOpenCommandOnly = false;
+    private string[] _qoMatchKinds;
+    private string[] _qoMatchPayloads;
+    private int[] _qoMatchEntityIds;
+
+    // Profiler & Sequencer
     public TextBlock ProfilerStatsText;
     public Slider ProfilerRewindSlider;
     public TextBlock SequencerStatsText;
@@ -120,19 +221,25 @@ public partial class StudioShell : Window {
     private CodeDiagnosticItem[] _cachedDiags;
     private InspectorPropertyItem[] _stagingInspector;
     private bool _viewportRightDown = false;
+    public bool _isPlayMode = false;
+    private bool _localGizmoSpace = false;
     public bool _suppressSliderEvents = false;
 
-    // Asset Browser staging & filter cache
-    private string[] _assetPaths;
-    private string[] _assetKinds;
-    private bool[] _assetIsPrefab;
-    public string _assetFilterText = "";
+    // Top Menu items
+    private MenuItem _miFile;
+    private MenuItem _miEdit;
+    private MenuItem _miEntity;
+    private MenuItem _miView;
+    private MenuItem _miBuild;
+    private MenuItem _miHelp;
 
     // Dynamic localized buttons + dock panes
     private Button _btnAddCube;
     private Button _btnAddSprite;
     private Button _btnDupEnt;
     private Button _btnDelEnt;
+    private Button _btnReparentEnt;
+    private Button _btnExtractPrefab;
     private Button _btnAssetRefresh;
     private Button _btnExitIsolation;
     private Button _btnProfCapture;
@@ -146,6 +253,7 @@ public partial class StudioShell : Window {
 
     private DockPane _paneOutliner;
     private DockPane _paneViewport;
+    private DockPane _paneGameViewport;
     private DockPane _paneScript;
     private DockPane _paneXaml;
     private DockPane _paneInspector;
@@ -164,7 +272,15 @@ public partial class StudioShell : Window {
     public string PendingValueKind = "float";
     public int PendingEditPhase = 1;
     public string PendingTextPayload = "";
+    public string PendingXamlPayload = "";
     public string PendingAssetPath = "";
+    public string PendingComponentName = "";
+    public string PendingSignalName = "";
+    public string PendingInputAction = "";
+    public int PendingCodeLine = 0;
+    public int PendingCodeCol = 0;
+    public int PendingEntityId = 0;
+    public int PendingParentEntityId = 0;
     public int PendingRewindIndex = 0;
     public float PendingSequencerTime = 0.0f;
     public string ActiveLanguageCode = "en";
@@ -179,11 +295,18 @@ public partial class StudioShell : Window {
 
     public StudioShell() {
         this._assetFilterText = "";
+        this._assetCategoryFilter = "All";
+        this._outlinerFilterText = "";
+        this._consoleSearchText = "";
         this.PendingCommand = "";
         this.PendingPropPath = "";
         this.PendingValueKind = "float";
         this.PendingTextPayload = "";
+        this.PendingXamlPayload = "";
         this.PendingAssetPath = "";
+        this.PendingComponentName = "";
+        this.PendingSignalName = "";
+        this.PendingInputAction = "";
         this.ActiveLanguageCode = "en";
 
         ToolTipService.EnsureInstalled();
@@ -195,10 +318,42 @@ public partial class StudioShell : Window {
         var self = this;
         this._cachedDiags = new CodeDiagnosticItem[0];
         this._stagingInspector = new InspectorPropertyItem[0];
+        this._stagingCompletions = new string[0];
+        this._scriptTabPaths = new string[0];
+        this._scriptTabTitles = new string[0];
+        this._scriptTabActive = new bool[0];
         this._assetPaths = new string[0];
         this._assetKinds = new string[0];
         this._assetIsPrefab = new bool[0];
+        this._outlinerIds = new int[0];
+        this._outlinerParentIds = new int[0];
+        this._outlinerNames = new string[0];
+        this._outlinerActive = new bool[0];
+        this._outlinerSelected = new bool[0];
+        this._outlinerIsPrefab = new bool[0];
+        this._outlinerCollapsed = new Dictionary<int, bool>();
+        this._consoleSevs = new int[0];
+        this._consoleSources = new string[0];
+        this._consoleMsgs = new string[0];
+        this._availScriptTypes = new string[0];
+        this._availScriptAttached = new bool[0];
+        this._builtInCompNames = new string[7];
+        this._builtInCompNames[0] = "MeshRenderer3D";
+        this._builtInCompNames[1] = "SpriteRenderer2D";
+        this._builtInCompNames[2] = "Tilemap2D";
+        this._builtInCompNames[3] = "CameraComponent";
+        this._builtInCompNames[4] = "DirectionalLight3D";
+        this._builtInCompNames[5] = "Collider2D";
+        this._builtInCompNames[6] = "Collider3D";
+        this._builtInCompPresent = new bool[7];
+        this._qoMatchKinds = new string[0];
+        this._qoMatchPayloads = new string[0];
+        this._qoMatchEntityIds = new int[0];
 
+        // 0. Build Top Menu Bar
+        this.BuildTopMenuBar();
+
+        // 1. Scene Viewport + Quick Overlay Bar + Camera PiP Indicator
         this.SceneViewport = new ViewportSurface();
         this.SceneViewport.TextureUri = "viewport://scene_main";
         this.SceneViewport.OverlayBadgeText = "3D Perspective | Edit Mode";
@@ -218,19 +373,153 @@ public partial class StudioShell : Window {
             self.OnViewportKeyDown(e);
         };
 
+        var sceneVpHost = new Grid();
+        sceneVpHost.AddChild(this.SceneViewport);
+
+        var vpOverlayBorder = new Border();
+        vpOverlayBorder.Background = new SolidColorBrush("#CC0F172A");
+        vpOverlayBorder.BorderBrush = new SolidColorBrush("#FF334155");
+        vpOverlayBorder.BorderThickness = new Thickness(1.0f);
+        vpOverlayBorder.CornerRadius = new CornerRadius(5.0f);
+        vpOverlayBorder.Padding = new Thickness(5.0f, 3.0f, 5.0f, 3.0f);
+        vpOverlayBorder.Margin = new Thickness(8.0f);
+        vpOverlayBorder.HorizontalAlignment = HorizontalAlignment.Left;
+        vpOverlayBorder.VerticalAlignment = VerticalAlignment.Bottom;
+        var vpOverlayStack = new StackPanel();
+        vpOverlayStack.Orientation = Orientation.Horizontal;
+        vpOverlayStack.Spacing = 4.0f;
+        this._btnVpGrid = this.MakeTinyButton("Grid", "Toggle Scene Viewport World Grid", "#FF2563EB", "#FFFFFFFF", "toggle_grid");
+        this._btnVpColliders2D = this.MakeTinyButton("2D Colliders", "Toggle 2D Collider Gizmo Overlays", "#FF1E293B", "#FFE2E8F0", "toggle_2d_colliders");
+        this._btnVpSpace = this.MakeTinyButton("World", "Toggle World / Local Transform Gizmo Space", "#FF1E293B", "#FFE2E8F0", "toggle_gizmo_space");
+        vpOverlayStack.AddChild(this._btnVpGrid);
+        vpOverlayStack.AddChild(this._btnVpColliders2D);
+        vpOverlayStack.AddChild(this._btnVpSpace);
+        vpOverlayBorder.Child = vpOverlayStack;
+        sceneVpHost.AddChild(vpOverlayBorder);
+
+        this.CameraPipOverlay = new Border();
+        this.CameraPipOverlay.Background = new SolidColorBrush("#EE0B1120");
+        this.CameraPipOverlay.BorderBrush = new SolidColorBrush("#FF38BDF8");
+        this.CameraPipOverlay.BorderThickness = new Thickness(1.0f);
+        this.CameraPipOverlay.CornerRadius = new CornerRadius(5.0f);
+        this.CameraPipOverlay.Padding = new Thickness(4.0f);
+        this.CameraPipOverlay.Margin = new Thickness(8.0f);
+        this.CameraPipOverlay.Width = 184.0f;
+        this.CameraPipOverlay.HorizontalAlignment = HorizontalAlignment.Right;
+        this.CameraPipOverlay.VerticalAlignment = VerticalAlignment.Bottom;
+        this.CameraPipOverlay.IsHitTestVisible = false;
+        this.CameraPipOverlay.Visibility = Visibility.Collapsed;
+        var pipStack = new StackPanel();
+        pipStack.Orientation = Orientation.Vertical;
+        pipStack.Spacing = 3.0f;
+        this.CameraPipTitleText = new TextBlock("Camera Preview");
+        this.CameraPipTitleText.FontSize = 10.5f;
+        this.CameraPipTitleText.FontWeight = "Bold";
+        this.CameraPipTitleText.Foreground = new SolidColorBrush("#FF38BDF8");
+        this.CameraPipImage = new Image();
+        this.CameraPipImage.Source = "viewport://game_main";
+        this.CameraPipImage.Stretch = Stretch.Fill;
+        this.CameraPipImage.Width = 174.0f;
+        this.CameraPipImage.Height = 98.0f;
+        pipStack.AddChild(this.CameraPipTitleText);
+        pipStack.AddChild(this.CameraPipImage);
+        this.CameraPipOverlay.Child = pipStack;
+        sceneVpHost.AddChild(this.CameraPipOverlay);
+
+        // 2. Game Viewport + Live PIE XAML HUD Overlay (Phase 6.3)
+        this.GameViewport = new ViewportSurface();
+        this.GameViewport.TextureUri = "viewport://game_main";
+        this.GameViewport.OverlayBadgeText = "Game Camera | Edit Preview";
+        this.GameViewport.KeyDown += (object s, KeyEventArgs e) => {
+            self.OnGameViewportKey(e, true);
+        };
+        this.GameViewport.KeyUp += (object s, KeyEventArgs e) => {
+            self.OnGameViewportKey(e, false);
+        };
+        var gameVpHost = new Grid();
+        gameVpHost.AddChild(this.GameViewport);
+
+        this.GameHudOverlayHost = new Border();
+        this.GameHudOverlayHost.HorizontalAlignment = HorizontalAlignment.Left;
+        this.GameHudOverlayHost.VerticalAlignment = VerticalAlignment.Top;
+        this.GameHudOverlayHost.Margin = new Thickness(12.0f);
+        this.GameHudOverlayHost.IsHitTestVisible = false;
+        this.GameHudOverlayHost.Visibility = Visibility.Collapsed;
+        gameVpHost.AddChild(this.GameHudOverlayHost);
+
+        // 3. Code Editor Workbench + Multi-Tab Strip + LSP IntelliSense & Hover Bar (Phase 5.4)
+        var codePaneHost = new Grid();
+        codePaneHost.SetRowDefinitions("28,*,22");
+
+        var codeHeaderGrid = new Grid();
+        codeHeaderGrid.SetColumnDefinitions("*,Auto");
+        codeHeaderGrid.Background = new SolidColorBrush("#FF0F172A");
+        UIElement.SetGridRow(codeHeaderGrid, 0);
+
+        this.CodeTabStrip = new StackPanel();
+        this.CodeTabStrip.Orientation = Orientation.Horizontal;
+        this.CodeTabStrip.Spacing = 4.0f;
+        this.CodeTabStrip.Margin = new Thickness(4.0f, 2.0f, 4.0f, 2.0f);
+        UIElement.SetGridColumn(this.CodeTabStrip, 0);
+
+        var codeActBar = new StackPanel();
+        codeActBar.Orientation = Orientation.Horizontal;
+        codeActBar.Spacing = 4.0f;
+        codeActBar.Margin = new Thickness(4.0f, 2.0f, 6.0f, 2.0f);
+        UIElement.SetGridColumn(codeActBar, 1);
+
+        this._btnCodeComplete = this.MakeTinyButton("Complete", "Trigger IntelliSense Completion (Ctrl+Space)", "#FF1E293B", "#FFE2E8F0", "");
+        this._btnCodeComplete.Click += (object s, RoutedEventArgs e) => { self.RequestCodeComplete(); };
+        this._btnCodeFormat = this.MakeTinyButton("Format", "Format Active Script (Shift+Alt+F)", "#FF1E293B", "#FFE2E8F0", "");
+        this._btnCodeFormat.Click += (object s, RoutedEventArgs e) => { self.RequestCodeFormat(); };
+        this._btnCodeSave = this.MakeTinyButton("Save", "Save Active Script & Hot-Reload (Ctrl+S)", "#FF0F766E", "#FFFFFFFF", "");
+        this._btnCodeSave.Click += (object s, RoutedEventArgs e) => { self.RequestSaveScript(); };
+        codeActBar.AddChild(this._btnCodeComplete);
+        codeActBar.AddChild(this._btnCodeFormat);
+        codeActBar.AddChild(this._btnCodeSave);
+
+        codeHeaderGrid.AddChild(this.CodeTabStrip);
+        codeHeaderGrid.AddChild(codeActBar);
+
         this.CodeWorkbench = new CodeEditorView();
         this.CodeWorkbench.Language = "rs";
+        UIElement.SetGridRow(this.CodeWorkbench, 1);
         this.CodeWorkbench.SaveRequested += (object s, EventArgs e) => {
             self.RequestSaveScript();
         };
+        this.CodeWorkbench.PreviewKeyDown += (object s, KeyEventArgs e) => {
+            self.OnCodeWorkbenchKeyDown(e);
+        };
+        this.CodeWorkbench.CaretMoved += (object s, EventArgs e) => {
+            self.UpdateCodeCaretStatus();
+        };
+        this.CodeWorkbench.MouseMove += (object s, MouseEventArgs e) => {
+            self.OnCodeWorkbenchMouseMove(e);
+        };
 
+        var codeStatusBorder = new Border();
+        codeStatusBorder.Background = new SolidColorBrush("#FF0B1120");
+        codeStatusBorder.BorderBrush = new SolidColorBrush("#FF1E293B");
+        codeStatusBorder.BorderThickness = new Thickness(0.0f, 1.0f, 0.0f, 0.0f);
+        codeStatusBorder.Padding = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
+        UIElement.SetGridRow(codeStatusBorder, 2);
+        this.CodeHoverStatusText = new TextBlock("Ln 1, Col 1 | LSP Ready (Ctrl+Space: Complete, Shift+Alt+F: Format)");
+        this.CodeHoverStatusText.FontSize = 11.0f;
+        this.CodeHoverStatusText.Foreground = new SolidColorBrush("#FF94A3B8");
+        this.CodeHoverStatusText.VerticalAlignment = VerticalAlignment.Center;
+        codeStatusBorder.Child = this.CodeHoverStatusText;
+
+        codePaneHost.AddChild(codeHeaderGrid);
+        codePaneHost.AddChild(this.CodeWorkbench);
+        codePaneHost.AddChild(codeStatusBorder);
+
+        // 4. Split-Screen Live XAML Designer
         this.XamlCodeWorkbench = new CodeEditorView();
         this.XamlCodeWorkbench.Language = "xaml";
         this.XamlCodeWorkbench.SaveRequested += (object s, EventArgs e) => {
-            self.EnqueueCommand("save_xaml");
+            self.RequestSaveXaml();
         };
 
-        // Split-Screen Live XAML Designer: Left Live Visual Canvas + Right Lossless XAML Source Editor
         this.XamlSplitPane = new Grid();
         this.XamlSplitPane.SetColumnDefinitions("*,*");
         this.XamlSplitPane.ColumnSpacing = 6.0f;
@@ -244,7 +533,100 @@ public partial class StudioShell : Window {
         this.XamlSplitPane.AddChild(this.XamlLiveCanvasHost);
         this.XamlSplitPane.AddChild(this.XamlCodeWorkbench);
 
+        // 5. Inspector Pane (Prefab Overrides Bar + Add Component / Attach Script + PropertyGrid + Enum/Signals Extras)
+        var inspectorHost = new Grid();
+        inspectorHost.SetRowDefinitions("Auto,Auto,*,Auto");
+
+        this.PrefabActionBar = new Border();
+        this.PrefabActionBar.Background = new SolidColorBrush("#FF1E1B4B");
+        this.PrefabActionBar.BorderBrush = new SolidColorBrush("#FF4F46E5");
+        this.PrefabActionBar.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 1.0f);
+        this.PrefabActionBar.Padding = new Thickness(6.0f, 4.0f, 6.0f, 4.0f);
+        this.PrefabActionBar.Visibility = Visibility.Collapsed;
+        UIElement.SetGridRow(this.PrefabActionBar, 0);
+        var pfStack = new StackPanel();
+        pfStack.Orientation = Orientation.Vertical;
+        pfStack.Spacing = 4.0f;
+        this.PrefabInfoText = new TextBlock("Prefab Instance (0 overrides)");
+        this.PrefabInfoText.FontSize = 11.0f;
+        this.PrefabInfoText.FontWeight = "Bold";
+        this.PrefabInfoText.Foreground = new SolidColorBrush("#FFC7D2FE");
+        var pfBtns = new StackPanel();
+        pfBtns.Orientation = Orientation.Horizontal;
+        pfBtns.Spacing = 4.0f;
+        this._btnPrefabApply = this.MakeTinyButton("Apply All", "Apply All Prefab Instance Overrides Back to Source Prefab", "#FF0F766E", "#FFFFFFFF", "prefab_apply_all");
+        this._btnPrefabRevert = this.MakeTinyButton("Revert All", "Revert All Overrides on This Prefab Instance", "#FF7F1D1D", "#FFFEE2E2", "prefab_revert_all");
+        this._btnPrefabOpen = this.MakeTinyButton("Open Prefab", "Open Source Prefab in Isolation Stage", "#FF4338CA", "#FFFFFFFF", "prefab_open_isolated");
+        pfBtns.AddChild(this._btnPrefabApply);
+        pfBtns.AddChild(this._btnPrefabRevert);
+        pfBtns.AddChild(this._btnPrefabOpen);
+        pfStack.AddChild(this.PrefabInfoText);
+        pfStack.AddChild(pfBtns);
+        this.PrefabActionBar.Child = pfStack;
+
+        var inspActionBorder = new Border();
+        inspActionBorder.Background = new SolidColorBrush("#FF0F172A");
+        inspActionBorder.BorderBrush = new SolidColorBrush("#FF1E293B");
+        inspActionBorder.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 1.0f);
+        inspActionBorder.Padding = new Thickness(6.0f, 4.0f, 6.0f, 4.0f);
+        UIElement.SetGridRow(inspActionBorder, 1);
+        var inspActBar = new StackPanel();
+        inspActBar.Orientation = Orientation.Horizontal;
+        inspActBar.Spacing = 6.0f;
+        this._btnAddComponent = this.MakeMiniButton("+ Component", "Add or Remove Built-In Engine Components", "#FF1D4ED8", "#FFFFFFFF", "");
+        this._btnAttachScript = this.MakeMiniButton("+ Script", "Attach or Detach RealScript Components", "#FF0F766E", "#FFFFFFFF", "");
+        inspActBar.AddChild(this._btnAddComponent);
+        inspActBar.AddChild(this._btnAttachScript);
+        inspActionBorder.Child = inspActBar;
+
+        // Add Component Popup
+        this.AddComponentPopup = new Popup();
+        this.AddComponentPopup.PlacementTarget = this._btnAddComponent;
+        this.AddComponentPopup.Placement = "Bottom";
+        this.AddComponentPopup.StaysOpen = false;
+        var addCompCard = new Border();
+        addCompCard.Background = new SolidColorBrush("#FF111827");
+        addCompCard.BorderBrush = new SolidColorBrush("#FF38BDF8");
+        addCompCard.BorderThickness = new Thickness(1.0f);
+        addCompCard.CornerRadius = new CornerRadius(6.0f);
+        addCompCard.Padding = new Thickness(6.0f);
+        addCompCard.MinWidth = 220.0f;
+        this.AddComponentList = new StackPanel();
+        this.AddComponentList.Orientation = Orientation.Vertical;
+        this.AddComponentList.Spacing = 4.0f;
+        addCompCard.Child = this.AddComponentList;
+        this.AddComponentPopup.Child = addCompCard;
+
+        this._btnAddComponent.Click += (object s, RoutedEventArgs e) => {
+            self.RebuildAddComponentPopup();
+            self.AddComponentPopup.IsOpen = !self.AddComponentPopup.IsOpen;
+        };
+
+        // Attach Script Popup
+        this.AttachScriptPopup = new Popup();
+        this.AttachScriptPopup.PlacementTarget = this._btnAttachScript;
+        this.AttachScriptPopup.Placement = "Bottom";
+        this.AttachScriptPopup.StaysOpen = false;
+        var attachScrCard = new Border();
+        attachScrCard.Background = new SolidColorBrush("#FF111827");
+        attachScrCard.BorderBrush = new SolidColorBrush("#FF10B981");
+        attachScrCard.BorderThickness = new Thickness(1.0f);
+        attachScrCard.CornerRadius = new CornerRadius(6.0f);
+        attachScrCard.Padding = new Thickness(6.0f);
+        attachScrCard.MinWidth = 240.0f;
+        this.AttachScriptList = new StackPanel();
+        this.AttachScriptList.Orientation = Orientation.Vertical;
+        this.AttachScriptList.Spacing = 4.0f;
+        attachScrCard.Child = this.AttachScriptList;
+        this.AttachScriptPopup.Child = attachScrCard;
+
+        this._btnAttachScript.Click += (object s, RoutedEventArgs e) => {
+            self.RebuildAttachScriptPopup();
+            self.AttachScriptPopup.IsOpen = !self.AttachScriptPopup.IsOpen;
+        };
+
         this.EntityInspector = new PropertyGrid();
+        UIElement.SetGridRow(this.EntityInspector, 2);
         this.EntityInspector.PropertyEdited += (object s, ValueEditLifecycleEventArgs e) => {
             self.OnInspectorEdited(e);
         };
@@ -255,50 +637,101 @@ public partial class StudioShell : Window {
             self.OnInspectorRevert(e);
         };
 
+        var extrasStack = new StackPanel();
+        extrasStack.Orientation = Orientation.Vertical;
+        extrasStack.Spacing = 4.0f;
+        extrasStack.Margin = new Thickness(4.0f);
+        UIElement.SetGridRow(extrasStack, 3);
+
+        this.EnumPickersExpander = new Expander();
+        this.EnumPickersExpander.SetHeader("Component & Enum Pickers");
+        this.EnumPickersExpander.IsExpanded = false;
+        this.EnumPickersExpander.Visibility = Visibility.Collapsed;
+        this.EnumPickersPanel = new StackPanel();
+        this.EnumPickersPanel.Orientation = Orientation.Vertical;
+        this.EnumPickersPanel.Spacing = 4.0f;
+        this.EnumPickersExpander.Content = this.EnumPickersPanel;
+
+        this.SignalsExpander = new Expander();
+        this.SignalsExpander.SetHeader("Signals");
+        this.SignalsExpander.IsExpanded = false;
+        this.SignalsExpander.Visibility = Visibility.Collapsed;
+        this.SignalsPanel = new StackPanel();
+        this.SignalsPanel.Orientation = Orientation.Vertical;
+        this.SignalsPanel.Spacing = 4.0f;
+        this.SignalsExpander.Content = this.SignalsPanel;
+
+        extrasStack.AddChild(this.EnumPickersExpander);
+        extrasStack.AddChild(this.SignalsExpander);
+
+        inspectorHost.AddChild(this.PrefabActionBar);
+        inspectorHost.AddChild(inspActionBorder);
+        inspectorHost.AddChild(this.EntityInspector);
+        inspectorHost.AddChild(extrasStack);
+
         this.StateMachineGraph = new NodeGraphCanvas();
 
-        // Outliner Pane (CRUD Bar + Entity List)
+        // 6. Outliner Pane (CRUD Bar + Search + Hierarchical TreeView + ContextMenu)
         var outlinerHost = new Grid();
-        outlinerHost.SetRowDefinitions("36,*");
+        outlinerHost.SetRowDefinitions("32,30,*");
         var outlinerBar = new StackPanel();
         outlinerBar.Orientation = Orientation.Horizontal;
-        outlinerBar.Spacing = 4.0f;
-        outlinerBar.Margin = new Thickness(6.0f, 4.0f, 6.0f, 4.0f);
+        outlinerBar.Spacing = 3.0f;
+        outlinerBar.Margin = new Thickness(4.0f, 3.0f, 4.0f, 3.0f);
         UIElement.SetGridRow(outlinerBar, 0);
 
-        this._btnAddCube = this.MakeMiniButton("+Cube", "Create New 3D Cube Entity", "#FF1E293B", "#FFE2E8F0", "create_cube");
-        this._btnAddSprite = this.MakeMiniButton("+Sprite", "Create New 2D Sprite Entity", "#FF1E293B", "#FFE2E8F0", "create_sprite");
-        this._btnDupEnt = this.MakeMiniButton("Dup", "Duplicate Selected Entity (Ctrl+D)", "#FF1E293B", "#FFE2E8F0", "duplicate_entity");
-        this._btnDelEnt = this.MakeMiniButton("Del", "Delete Selected Entity (Delete)", "#FF7F1D1D", "#FFFEE2E2", "delete_entity");
+        this._btnAddCube = this.MakeTinyButton("+Cube", "Create New 3D Cube Entity", "#FF1E293B", "#FFE2E8F0", "create_cube");
+        this._btnAddSprite = this.MakeTinyButton("+Sprite", "Create New 2D Sprite Entity", "#FF1E293B", "#FFE2E8F0", "create_sprite");
+        this._btnDupEnt = this.MakeTinyButton("Dup", "Duplicate Selected Entity (Ctrl+D)", "#FF1E293B", "#FFE2E8F0", "duplicate_entity");
+        this._btnDelEnt = this.MakeTinyButton("Del", "Delete Selected Entity (Delete)", "#FF7F1D1D", "#FFFEE2E2", "delete_entity");
+        this._btnReparentEnt = this.MakeTinyButton("Parent", "Reparent Selected Entities (or Unparent to Root)", "#FF1E293B", "#FFE2E8F0", "reparent_to_primary");
+        this._btnExtractPrefab = this.MakeTinyButton("Prefab", "Extract Selected Subtree into a Reusable Prefab", "#FF4338CA", "#FFFFFFFF", "extract_prefab");
         outlinerBar.AddChild(this._btnAddCube);
         outlinerBar.AddChild(this._btnAddSprite);
         outlinerBar.AddChild(this._btnDupEnt);
         outlinerBar.AddChild(this._btnDelEnt);
+        outlinerBar.AddChild(this._btnReparentEnt);
+        outlinerBar.AddChild(this._btnExtractPrefab);
+
+        this.OutlinerSearchBox = new TextBox();
+        this.OutlinerSearchBox.PlaceholderText = "Filter hierarchy...";
+        this.OutlinerSearchBox.Height = 24.0f;
+        this.OutlinerSearchBox.Margin = new Thickness(4.0f, 2.0f, 4.0f, 2.0f);
+        this.OutlinerSearchBox.Padding = new Thickness(6.0f, 2.0f, 6.0f, 2.0f);
+        this.OutlinerSearchBox.FontSize = 11.5f;
+        UIElement.SetGridRow(this.OutlinerSearchBox, 1);
+        this.OutlinerSearchBox.TextChanged += (object s, TextChangedEventArgs e) => {
+            self._outlinerFilterText = self.OutlinerSearchBox.Text == null ? "" : self.OutlinerSearchBox.Text.Trim().ToLower();
+            self.RebuildOutlinerTree();
+        };
 
         var outlinerScroll = new ScrollViewer();
-        UIElement.SetGridRow(outlinerScroll, 1);
+        UIElement.SetGridRow(outlinerScroll, 2);
+        this.OutlinerTree = new TreeView();
+        this.OutlinerTree.Margin = new Thickness(4.0f);
         this.OutlinerList = new StackPanel();
         this.OutlinerList.Orientation = Orientation.Vertical;
-        this.OutlinerList.Spacing = 4.0f;
-        this.OutlinerList.Margin = new Thickness(6.0f);
-        outlinerScroll.Content = this.OutlinerList;
+        this.BuildOutlinerContextMenu();
+        this.OutlinerTree.ContextMenu = this.OutlinerContextMenu;
+        outlinerScroll.Content = this.OutlinerTree;
         outlinerHost.AddChild(outlinerBar);
+        outlinerHost.AddChild(this.OutlinerSearchBox);
         outlinerHost.AddChild(outlinerScroll);
 
-        // Asset Browser Pane (Search + Refresh + Prefab Isolation Exit + Scrollable Asset List)
+        // 7. Asset Browser Pane (Content Drawer 2.0: Search + New + Category Tabs + Safe Delete / Refs)
         var assetHost = new Grid();
-        assetHost.SetRowDefinitions("36,*");
+        assetHost.SetRowDefinitions("32,26,*,22");
         var assetBar = new StackPanel();
         assetBar.Orientation = Orientation.Horizontal;
-        assetBar.Spacing = 6.0f;
-        assetBar.Margin = new Thickness(6.0f, 4.0f, 6.0f, 4.0f);
+        assetBar.Spacing = 5.0f;
+        assetBar.Margin = new Thickness(6.0f, 3.0f, 6.0f, 3.0f);
         UIElement.SetGridRow(assetBar, 0);
 
         this.AssetSearchBox = new TextBox();
         this.AssetSearchBox.PlaceholderText = "Filter assets...";
-        this.AssetSearchBox.Width = 180.0f;
-        this.AssetSearchBox.Height = 26.0f;
-        this.AssetSearchBox.Padding = new Thickness(6.0f, 3.0f, 6.0f, 3.0f);
+        this.AssetSearchBox.Width = 170.0f;
+        this.AssetSearchBox.Height = 24.0f;
+        this.AssetSearchBox.Padding = new Thickness(6.0f, 2.0f, 6.0f, 2.0f);
         this.AssetSearchBox.FontSize = 11.5f;
         this.AssetSearchBox.TextChanged += (object s, TextChangedEventArgs e) => {
             self._assetFilterText = self.AssetSearchBox.Text == null ? "" : self.AssetSearchBox.Text.Trim().ToLower();
@@ -306,8 +739,12 @@ public partial class StudioShell : Window {
         };
         assetBar.AddChild(this.AssetSearchBox);
 
-        this._btnAssetRefresh = this.MakeMiniButton("Refresh", "Rescan Project Assets Folder", "#FF1E293B", "#FFE2E8F0", "refresh_assets");
-        this._btnExitIsolation = this.MakeMiniButton("Exit Isolation", "Exit Prefab Isolation & Return to Active Scene", "#FF7C3AED", "#FFFFFFFF", "exit_prefab_isolation");
+        this._btnNewScript = this.MakeTinyButton("+Script", "Create New RealScript (.rs) Asset", "#FF0F766E", "#FFFFFFFF", "new_script");
+        this._btnNewScene = this.MakeTinyButton("+Scene", "Create New Scene (.ascene) Asset", "#FF1D4ED8", "#FFFFFFFF", "new_scene");
+        this._btnAssetRefresh = this.MakeTinyButton("Refresh", "Rescan Project Assets Folder", "#FF1E293B", "#FFE2E8F0", "refresh_assets");
+        this._btnExitIsolation = this.MakeTinyButton("Exit Isolation", "Exit Prefab Isolation & Return to Active Scene", "#FF7C3AED", "#FFFFFFFF", "exit_prefab_isolation");
+        assetBar.AddChild(this._btnNewScript);
+        assetBar.AddChild(this._btnNewScene);
         assetBar.AddChild(this._btnAssetRefresh);
         assetBar.AddChild(this._btnExitIsolation);
 
@@ -318,33 +755,129 @@ public partial class StudioShell : Window {
         this.PrefabIsolationBanner.VerticalAlignment = VerticalAlignment.Center;
         assetBar.AddChild(this.PrefabIsolationBanner);
 
+        var assetCatBar = new StackPanel();
+        assetCatBar.Orientation = Orientation.Horizontal;
+        assetCatBar.Spacing = 4.0f;
+        assetCatBar.Margin = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
+        UIElement.SetGridRow(assetCatBar, 1);
+        this._btnCatAll = this.MakeCategoryTabButton("All", "All");
+        this._btnCatScenes = this.MakeCategoryTabButton("Scenes", "Scene");
+        this._btnCatPrefabs = this.MakeCategoryTabButton("Prefabs", "Prefab");
+        this._btnCatScripts = this.MakeCategoryTabButton("Scripts", "Script");
+        this._btnCatXaml = this.MakeCategoryTabButton("XAML", "XAML");
+        this._btnCatGraphs = this.MakeCategoryTabButton("Graphs", "Graph");
+        assetCatBar.AddChild(this._btnCatAll);
+        assetCatBar.AddChild(this._btnCatScenes);
+        assetCatBar.AddChild(this._btnCatPrefabs);
+        assetCatBar.AddChild(this._btnCatScripts);
+        assetCatBar.AddChild(this._btnCatXaml);
+        assetCatBar.AddChild(this._btnCatGraphs);
+
         var assetScroll = new ScrollViewer();
-        UIElement.SetGridRow(assetScroll, 1);
+        UIElement.SetGridRow(assetScroll, 2);
         this.AssetListPanel = new StackPanel();
         this.AssetListPanel.Orientation = Orientation.Vertical;
         this.AssetListPanel.Spacing = 3.0f;
         this.AssetListPanel.Margin = new Thickness(6.0f);
         assetScroll.Content = this.AssetListPanel;
-        assetHost.AddChild(assetBar);
-        assetHost.AddChild(assetScroll);
 
-        // Console Pane
-        var consoleBorder = new Border();
-        consoleBorder.Background = new SolidColorBrush("#FF0B1120");
-        consoleBorder.Padding = new Thickness(8.0f);
+        var impactBorder = new Border();
+        impactBorder.Background = new SolidColorBrush("#FF0B1120");
+        impactBorder.BorderBrush = new SolidColorBrush("#FF1E293B");
+        impactBorder.BorderThickness = new Thickness(0.0f, 1.0f, 0.0f, 0.0f);
+        impactBorder.Padding = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
+        UIElement.SetGridRow(impactBorder, 3);
+        this.AssetImpactBanner = new TextBlock("Content Drawer Ready");
+        this.AssetImpactBanner.FontSize = 11.0f;
+        this.AssetImpactBanner.Foreground = new SolidColorBrush("#FF94A3B8");
+        this.AssetImpactBanner.VerticalAlignment = VerticalAlignment.Center;
+        impactBorder.Child = this.AssetImpactBanner;
+
+        assetHost.AddChild(assetBar);
+        assetHost.AddChild(assetCatBar);
+        assetHost.AddChild(assetScroll);
+        assetHost.AddChild(impactBorder);
+
+        // 8. Structured Multi-Line Console Pane (Phase 5.4 Unity-style)
+        var consoleHost = new Grid();
+        consoleHost.SetRowDefinitions("32,*,20");
+        consoleHost.Background = new SolidColorBrush("#FF0B1120");
+
+        var consoleBar = new StackPanel();
+        consoleBar.Orientation = Orientation.Horizontal;
+        consoleBar.Spacing = 4.0f;
+        consoleBar.Margin = new Thickness(6.0f, 3.0f, 6.0f, 3.0f);
+        UIElement.SetGridRow(consoleBar, 0);
+
+        this._btnConAll = this.MakeTinyButton("All (0)", "Show All Console Entries", "#FF2563EB", "#FFFFFFFF", "");
+        this._btnConAll.Click += (object s, RoutedEventArgs e) => { self.SetConsoleFilter(-1); };
+        this._btnConInfo = this.MakeTinyButton("Info (0)", "Filter Info Messages", "#FF1E293B", "#FFCBD5E1", "");
+        this._btnConInfo.Click += (object s, RoutedEventArgs e) => { self.SetConsoleFilter(0); };
+        this._btnConWarn = this.MakeTinyButton("Warn (0)", "Filter Warnings", "#FF1E293B", "#FFFBBF24", "");
+        this._btnConWarn.Click += (object s, RoutedEventArgs e) => { self.SetConsoleFilter(1); };
+        this._btnConError = this.MakeTinyButton("Error (0)", "Filter Errors", "#FF1E293B", "#FFF87171", "");
+        this._btnConError.Click += (object s, RoutedEventArgs e) => { self.SetConsoleFilter(2); };
+        this._btnConCollapse = this.MakeTinyButton("Collapse", "Collapse Identical Console Entries", "#FF1E293B", "#FFE2E8F0", "");
+        this._btnConCollapse.Click += (object s, RoutedEventArgs e) => {
+            self._consoleCollapse = !self._consoleCollapse;
+            self.RebuildConsoleRows();
+        };
+        this._btnConClear = this.MakeTinyButton("Clear", "Clear Console Log", "#FF7F1D1D", "#FFFEE2E2", "");
+        this._btnConClear.Click += (object s, RoutedEventArgs e) => {
+            self.HostClearConsole();
+            self.EnqueueCommand("console_clear");
+        };
+
+        this.ConsoleSearchBox = new TextBox();
+        this.ConsoleSearchBox.PlaceholderText = "Search console...";
+        this.ConsoleSearchBox.Width = 170.0f;
+        this.ConsoleSearchBox.Height = 22.0f;
+        this.ConsoleSearchBox.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
+        this.ConsoleSearchBox.FontSize = 11.0f;
+        this.ConsoleSearchBox.TextChanged += (object s, TextChangedEventArgs e) => {
+            self._consoleSearchText = self.ConsoleSearchBox.Text == null ? "" : self.ConsoleSearchBox.Text.Trim().ToLower();
+            self.RebuildConsoleRows();
+        };
+
+        consoleBar.AddChild(this._btnConAll);
+        consoleBar.AddChild(this._btnConInfo);
+        consoleBar.AddChild(this._btnConWarn);
+        consoleBar.AddChild(this._btnConError);
+        consoleBar.AddChild(this._btnConCollapse);
+        consoleBar.AddChild(this._btnConClear);
+        consoleBar.AddChild(this.ConsoleSearchBox);
+
+        var consoleScroll = new ScrollViewer();
+        UIElement.SetGridRow(consoleScroll, 1);
+        this.ConsoleLogList = new StackPanel();
+        this.ConsoleLogList.Orientation = Orientation.Vertical;
+        this.ConsoleLogList.Spacing = 2.0f;
+        this.ConsoleLogList.Margin = new Thickness(6.0f, 2.0f, 6.0f, 2.0f);
+        consoleScroll.Content = this.ConsoleLogList;
+
+        var consoleLatestBorder = new Border();
+        consoleLatestBorder.Background = new SolidColorBrush("#FF0F172A");
+        consoleLatestBorder.BorderBrush = new SolidColorBrush("#FF1E293B");
+        consoleLatestBorder.BorderThickness = new Thickness(0.0f, 1.0f, 0.0f, 0.0f);
+        consoleLatestBorder.Padding = new Thickness(8.0f, 1.0f, 8.0f, 1.0f);
+        UIElement.SetGridRow(consoleLatestBorder, 2);
         this.ConsoleOutput = new TextBlock();
-        this.ConsoleOutput.FontSize = 12.0f;
+        this.ConsoleOutput.FontSize = 11.0f;
         this.ConsoleOutput.Foreground = new SolidColorBrush("#FFCBD5E1");
         this.ConsoleOutput.Text = "[AeroStudio] Initialized dual-domain workbench.";
-        consoleBorder.Child = this.ConsoleOutput;
+        consoleLatestBorder.Child = this.ConsoleOutput;
 
-        // Sequencer Timeline Pane
+        consoleHost.AddChild(consoleBar);
+        consoleHost.AddChild(consoleScroll);
+        consoleHost.AddChild(consoleLatestBorder);
+
+        // 9. Sequencer Timeline Pane
         var seqHost = new Grid();
-        seqHost.SetRowDefinitions("36,28,*");
+        seqHost.SetRowDefinitions("34,26,*");
         var seqBar = new StackPanel();
         seqBar.Orientation = Orientation.Horizontal;
         seqBar.Spacing = 6.0f;
-        seqBar.Margin = new Thickness(6.0f, 4.0f, 6.0f, 4.0f);
+        seqBar.Margin = new Thickness(6.0f, 3.0f, 6.0f, 3.0f);
         UIElement.SetGridRow(seqBar, 0);
 
         this._btnSeqPlay = this.MakeMiniButton("Seq Play", "Play Sequencer Timeline", "#FF16A34A", "#FFFFFFFF", "seq_play");
@@ -382,13 +915,13 @@ public partial class StudioShell : Window {
         seqHost.AddChild(this.SequencerTimeSlider);
         seqHost.AddChild(seqStatsBorder);
 
-        // Profiler & RSBS Time-Travel Rewind Pane
+        // 10. Profiler & RSBS Time-Travel Rewind Pane
         var profilerHost = new Grid();
-        profilerHost.SetRowDefinitions("36,28,*");
+        profilerHost.SetRowDefinitions("34,26,*");
         var profBar = new StackPanel();
         profBar.Orientation = Orientation.Horizontal;
         profBar.Spacing = 6.0f;
-        profBar.Margin = new Thickness(6.0f, 4.0f, 6.0f, 4.0f);
+        profBar.Margin = new Thickness(6.0f, 3.0f, 6.0f, 3.0f);
         UIElement.SetGridRow(profBar, 0);
 
         this._btnProfCapture = this.MakeMiniButton("Capture", "Capture World State Snapshot Now", "#FF0F766E", "#FFFFFFFF", "profiler_capture");
@@ -426,14 +959,18 @@ public partial class StudioShell : Window {
         profilerHost.AddChild(this.ProfilerRewindSlider);
         profilerHost.AddChild(profilerBorder);
 
-        // Register all DockingWorkspace Panes
+        // 11. Quick Open & Command Palette Modal Popup (Phase 6.4)
+        this.BuildQuickOpenPalette();
+
+        // 12. Register all DockingWorkspace Panes
         this._paneOutliner = this.MainDock.RegisterPane("outliner", "Outliner", outlinerHost, DockZone.Left);
-        this._paneViewport = this.MainDock.RegisterPane("viewport", "Scene Viewport", this.SceneViewport, DockZone.Center);
-        this._paneScript = this.MainDock.RegisterPane("script", "Code (.rs)", this.CodeWorkbench, DockZone.Center);
+        this._paneViewport = this.MainDock.RegisterPane("viewport", "Scene Viewport", sceneVpHost, DockZone.Center);
+        this._paneGameViewport = this.MainDock.RegisterPane("game_viewport", "Game Viewport", gameVpHost, DockZone.Center);
+        this._paneScript = this.MainDock.RegisterPane("script", "Code (.rs)", codePaneHost, DockZone.Center);
         this._paneXaml = this.MainDock.RegisterPane("xaml", "XAML Split Designer", this.XamlSplitPane, DockZone.Center);
-        this._paneInspector = this.MainDock.RegisterPane("inspector", "Inspector", this.EntityInspector, DockZone.Right);
+        this._paneInspector = this.MainDock.RegisterPane("inspector", "Inspector", inspectorHost, DockZone.Right);
         this._paneAssets = this.MainDock.RegisterPane("assets", "Assets", assetHost, DockZone.Bottom);
-        this._paneConsole = this.MainDock.RegisterPane("console", "Console & Diagnostics", consoleBorder, DockZone.Bottom);
+        this._paneConsole = this.MainDock.RegisterPane("console", "Console & Diagnostics", consoleHost, DockZone.Bottom);
         this._paneGraph = this.MainDock.RegisterPane("agraph", "Visual Graph (.agraph)", this.StateMachineGraph, DockZone.Bottom);
         this._paneSequencer = this.MainDock.RegisterPane("sequencer", "Sequencer", seqHost, DockZone.Bottom);
         this._paneProfiler = this.MainDock.RegisterPane("profiler", "Profiler & Rewind", profilerHost, DockZone.Bottom);
@@ -441,7 +978,7 @@ public partial class StudioShell : Window {
         this.MainDock.ActivatePane("viewport");
         this.MainDock.ActivatePane("console");
 
-        // Toolbar Event Wiring
+        // 13. Toolbar Event Wiring
         this.BtnGizmoMove.Click += (object s, RoutedEventArgs e) => { self.EnqueueCommand("gizmo_translate"); };
         this.BtnGizmoRotate.Click += (object s, RoutedEventArgs e) => { self.EnqueueCommand("gizmo_rotate"); };
         this.BtnGizmoScale.Click += (object s, RoutedEventArgs e) => { self.EnqueueCommand("gizmo_scale"); };
@@ -469,6 +1006,11 @@ public partial class StudioShell : Window {
         this.PreviewKeyDown += (object s, KeyEventArgs e) => {
             self.OnShellPreviewKeyDown(e);
         };
+        this.KeyUp += (object s, KeyEventArgs e) => {
+            if (self._isPlayMode) {
+                self.OnGameViewportKey(e, false);
+            }
+        };
         this.RefreshLocalizedDynamicUi();
     }
 
@@ -479,14 +1021,261 @@ public partial class StudioShell : Window {
         btn.SetContent(fallbackText);
         btn.SetToolTip(fallbackTip);
         btn.FontSize = 11.5f;
-        btn.Height = 26.0f;
-        btn.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
+        btn.Height = 24.0f;
+        btn.Padding = new Thickness(7.0f, 2.0f, 7.0f, 2.0f);
         btn.HorizontalContentAlignment = HorizontalAlignment.Center;
         btn.VerticalContentAlignment = VerticalAlignment.Center;
         btn.Background = new SolidColorBrush(bgHex);
         btn.Foreground = new SolidColorBrush(fgHex);
-        btn.Click += (object s, RoutedEventArgs e) => { self.EnqueueCommand(capturedCmd); };
+        if (capturedCmd != null && capturedCmd.Length > 0) {
+            btn.Click += (object s, RoutedEventArgs e) => { self.EnqueueCommand(capturedCmd); };
+        }
         return btn;
+    }
+
+    private Button MakeTinyButton(string fallbackText, string fallbackTip, string bgHex, string fgHex, string cmd) {
+        var self = this;
+        string capturedCmd = cmd;
+        var btn = new Button();
+        btn.SetContent(fallbackText);
+        btn.SetToolTip(fallbackTip);
+        btn.FontSize = 10.5f;
+        btn.Height = 22.0f;
+        btn.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
+        btn.HorizontalContentAlignment = HorizontalAlignment.Center;
+        btn.VerticalContentAlignment = VerticalAlignment.Center;
+        btn.Background = new SolidColorBrush(bgHex);
+        btn.Foreground = new SolidColorBrush(fgHex);
+        if (capturedCmd != null && capturedCmd.Length > 0) {
+            btn.Click += (object s, RoutedEventArgs e) => { self.EnqueueCommand(capturedCmd); };
+        }
+        return btn;
+    }
+
+    private Button MakeCategoryTabButton(string label, string catKey) {
+        var self = this;
+        string capturedCat = catKey;
+        var btn = new Button();
+        btn.SetContent(label);
+        btn.FontSize = 10.5f;
+        btn.Height = 20.0f;
+        btn.Padding = new Thickness(7.0f, 1.0f, 7.0f, 1.0f);
+        btn.HorizontalContentAlignment = HorizontalAlignment.Center;
+        btn.VerticalContentAlignment = VerticalAlignment.Center;
+        btn.Background = new SolidColorBrush(catKey == "All" ? "#FF2563EB" : "#FF1E293B");
+        btn.Foreground = new SolidColorBrush("#FFE2E8F0");
+        btn.Click += (object s, RoutedEventArgs e) => {
+            self.HostSetAssetCategoryFilter(capturedCat);
+        };
+        return btn;
+    }
+
+    private MenuItem MakeMenuAction(string label, string gesture, string cmd) {
+        var self = this;
+        string capturedCmd = cmd;
+        var mi = new MenuItem(label);
+        mi.FontSize = 11.5f;
+        mi.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
+        mi.Foreground = new SolidColorBrush("#FFE2E8F0");
+        if (gesture != null && gesture.Length > 0) {
+            mi.InputGestureText = gesture;
+        }
+        if (capturedCmd != null && capturedCmd.Length > 0) {
+            mi.Click += (object s, RoutedEventArgs e) => {
+                if (capturedCmd == "save_hotreload") { self.RequestSaveScript(); }
+                else if (capturedCmd == "save_xaml") { self.RequestSaveXaml(); }
+                else if (capturedCmd == "save_all") { self.RequestSaveAll(); }
+                else if (capturedCmd == "open_quick_open") { self.HostOpenQuickOpen(false); }
+                else if (capturedCmd == "open_command_palette") { self.HostOpenQuickOpen(true); }
+                else if (capturedCmd == "code_format") { self.RequestCodeFormat(); }
+                else { self.EnqueueCommand(capturedCmd); }
+            };
+        }
+        return mi;
+    }
+
+    private MenuItem MakeTopMenu(string label) {
+        var mi = new MenuItem(label);
+        mi.FontSize = 11.5f;
+        mi.Height = 18.0f;
+        mi.Padding = new Thickness(8.0f, 1.0f, 8.0f, 1.0f);
+        mi.Foreground = new SolidColorBrush("#FFE2E8F0");
+        return mi;
+    }
+
+    private void BuildTopMenuBar() {
+        if (this.TopMenuBar == null) { return; }
+        this.TopMenuBar.ClearItems();
+        var self = this;
+
+        this._miFile = this.MakeTopMenu(this.LocText("MenuFile", "File"));
+        this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewScene", "New Scene"), "", "new_scene"));
+        this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewScript", "New Script"), "", "new_script"));
+        this._miFile.AddItem(new Separator());
+        this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveScene", "Save Scene"), "Ctrl+S", "save_scene"));
+        this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveXaml", "Save XAML"), "", "save_xaml"));
+        this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveAll", "Save All"), "Ctrl+Shift+S", "save_all"));
+        this._miFile.AddItem(new Separator());
+        this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveLayout", "Save Layout"), "", "save_layout"));
+        this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuQuickOpen", "Quick Open..."), "Ctrl+P", "open_quick_open"));
+
+        this._miEdit = this.MakeTopMenu(this.LocText("MenuEdit", "Edit"));
+        this._miEdit.AddItem(this.MakeMenuAction(this.LocText("BtnUndo", "Undo"), "Ctrl+Z", "undo"));
+        this._miEdit.AddItem(this.MakeMenuAction(this.LocText("BtnRedo", "Redo"), "Ctrl+Y", "redo"));
+        this._miEdit.AddItem(new Separator());
+        this._miEdit.AddItem(this.MakeMenuAction(this.LocText("BtnDup", "Duplicate"), "Ctrl+D", "duplicate_entity"));
+        this._miEdit.AddItem(this.MakeMenuAction(this.LocText("BtnDel", "Delete"), "Del", "delete_entity"));
+        this._miEdit.AddItem(new Separator());
+        this._miEdit.AddItem(this.MakeMenuAction(this.LocText("MenuFormatScript", "Format Script"), "Shift+Alt+F", "code_format"));
+        this._miEdit.AddItem(this.MakeMenuAction(this.LocText("MenuCommandPalette", "Command Palette..."), "Ctrl+Shift+P", "open_command_palette"));
+
+        this._miEntity = this.MakeTopMenu(this.LocText("MenuEntity", "Entity"));
+        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateEmpty", "Create Empty"), "", "create_empty"));
+        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCube", "Create 3D Cube"), "", "create_cube"));
+        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSphere", "Create 3D Sphere"), "", "create_sphere"));
+        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePlane", "Create 3D Plane"), "", "create_plane"));
+        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCamera", "Create Camera"), "", "create_camera"));
+        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateLight", "Create Directional Light"), "", "create_light"));
+        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSprite", "Create 2D Sprite"), "", "create_sprite"));
+        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateTilemap", "Create 2D Tilemap"), "", "create_tilemap"));
+        this._miEntity.AddItem(new Separator());
+        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuExtractPrefab", "Extract Subtree to Prefab"), "", "extract_prefab"));
+        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuFocusSelected", "Focus Selected"), "F", "focus_selected"));
+
+        this._miView = this.MakeTopMenu(this.LocText("MenuView", "View"));
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("BtnToggle2D3D", "3D / 2D"), "", "toggle_2d_3d"));
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuToggleGrid", "Toggle Grid"), "", "toggle_grid"));
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuToggleColliders2D", "Toggle 2D Colliders"), "", "toggle_2d_colliders"));
+        this._miView.AddItem(new Separator());
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneViewport", "Scene Viewport"), "", "focus_pane_viewport"));
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneGameViewport", "Game Viewport"), "", "focus_pane_game_viewport"));
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneScript", "Code (.rs)"), "", "focus_pane_script"));
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneXaml", "XAML Split Designer"), "", "focus_pane_xaml"));
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneConsole", "Console & Diagnostics"), "", "focus_pane_console"));
+        this._miView.AddItem(new Separator());
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuResetLayout", "Reset Dock Layout"), "", "reset_layout"));
+
+        var langSub = new MenuItem(this.LocText("MenuLanguage", "Language"));
+        langSub.FontSize = 11.5f;
+        langSub.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
+        var miEn = new MenuItem("English"); miEn.FontSize = 11.5f; miEn.Click += (object s, RoutedEventArgs e) => { self.SelectLanguageByCode("en"); self.EnqueueCommand("language_changed"); };
+        var miZh = new MenuItem("简体中文"); miZh.FontSize = 11.5f; miZh.Click += (object s, RoutedEventArgs e) => { self.SelectLanguageByCode("zh"); self.EnqueueCommand("language_changed"); };
+        var miJp = new MenuItem("日本語"); miJp.FontSize = 11.5f; miJp.Click += (object s, RoutedEventArgs e) => { self.SelectLanguageByCode("jp"); self.EnqueueCommand("language_changed"); };
+        var miAr = new MenuItem("عربي"); miAr.FontSize = 11.5f; miAr.Click += (object s, RoutedEventArgs e) => { self.SelectLanguageByCode("ar"); self.EnqueueCommand("language_changed"); };
+        langSub.AddItem(miEn);
+        langSub.AddItem(miZh);
+        langSub.AddItem(miJp);
+        langSub.AddItem(miAr);
+        this._miView.AddItem(langSub);
+
+        this._miBuild = this.MakeTopMenu(this.LocText("MenuBuild", "Build"));
+        this._miBuild.AddItem(this.MakeMenuAction(this.LocText("BtnPlay", "Play"), "F5", "toggle_play"));
+        this._miBuild.AddItem(this.MakeMenuAction(this.LocText("BtnPause", "Pause"), "", "pause"));
+        this._miBuild.AddItem(this.MakeMenuAction(this.LocText("BtnStep", "Step"), "", "step"));
+        this._miBuild.AddItem(this.MakeMenuAction(this.LocText("BtnStop", "Stop"), "", "stop"));
+        this._miBuild.AddItem(this.MakeMenuAction(this.LocText("BtnSave", "Save & HotReload"), "", "save_hotreload"));
+        this._miBuild.AddItem(new Separator());
+        this._miBuild.AddItem(this.MakeMenuAction(this.LocText("BtnExportAot", "AOT"), "", "export_aot"));
+
+        this._miHelp = this.MakeTopMenu(this.LocText("MenuHelp", "Help"));
+        this._miHelp.AddItem(this.MakeMenuAction(this.LocText("MenuCommandPalette", "Command Palette..."), "Ctrl+Shift+P", "open_command_palette"));
+        this._miHelp.AddItem(this.MakeMenuAction(this.LocText("MenuAbout", "About AeroStudio"), "", "show_about"));
+
+        this.TopMenuBar.AddItem(this._miFile);
+        this.TopMenuBar.AddItem(this._miEdit);
+        this.TopMenuBar.AddItem(this._miEntity);
+        this.TopMenuBar.AddItem(this._miView);
+        this.TopMenuBar.AddItem(this._miBuild);
+        this.TopMenuBar.AddItem(this._miHelp);
+    }
+
+    private void BuildOutlinerContextMenu() {
+        this.OutlinerContextMenu = new ContextMenu();
+        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateEmpty", "Create Empty"), "", "create_empty"));
+        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCube", "Create 3D Cube"), "", "create_cube"));
+        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSphere", "Create 3D Sphere"), "", "create_sphere"));
+        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePlane", "Create 3D Plane"), "", "create_plane"));
+        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCamera", "Create Camera"), "", "create_camera"));
+        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateLight", "Create Directional Light"), "", "create_light"));
+        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSprite", "Create 2D Sprite"), "", "create_sprite"));
+        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateTilemap", "Create 2D Tilemap"), "", "create_tilemap"));
+        this.OutlinerContextMenu.AddItem(new Separator());
+        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("BtnReparent", "Parent"), "", "reparent_to_primary"));
+        this.OutlinerContextMenu.AddItem(this.MakeMenuAction("Unparent to Root", "", "unparent_selected"));
+        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("BtnDup", "Duplicate"), "Ctrl+D", "duplicate_entity"));
+        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("BtnDel", "Delete"), "Del", "delete_entity"));
+        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuFocusSelected", "Focus Selected"), "F", "focus_selected"));
+        this.OutlinerContextMenu.AddItem(new Separator());
+        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuExtractPrefab", "Extract Subtree to Prefab"), "", "extract_prefab"));
+    }
+
+    private void BuildQuickOpenPalette() {
+        var self = this;
+        this.QuickOpenPopup = new Popup();
+        this.QuickOpenPopup.PlacementTarget = this.LayoutRoot;
+        this.QuickOpenPopup.Placement = "Bottom";
+        this.QuickOpenPopup.HorizontalOffset = 320.0f;
+        this.QuickOpenPopup.VerticalOffset = -560.0f;
+        this.QuickOpenPopup.StaysOpen = false;
+
+        var card = new Border();
+        card.Background = new SolidColorBrush("#FF0F172A");
+        card.BorderBrush = new SolidColorBrush("#FF38BDF8");
+        card.BorderThickness = new Thickness(1.5f);
+        card.CornerRadius = new CornerRadius(8.0f);
+        card.Padding = new Thickness(10.0f);
+        card.Width = 520.0f;
+
+        var layout = new Grid();
+        layout.SetRowDefinitions("24,32,260");
+        layout.RowSpacing = 6.0f;
+
+        var hdrRow = new Grid();
+        hdrRow.SetColumnDefinitions("*,Auto");
+        UIElement.SetGridRow(hdrRow, 0);
+        this.QuickOpenHeaderText = new TextBlock("Quick Open (Ctrl+P)");
+        this.QuickOpenHeaderText.FontSize = 12.0f;
+        this.QuickOpenHeaderText.FontWeight = "Bold";
+        this.QuickOpenHeaderText.Foreground = new SolidColorBrush("#FF38BDF8");
+        this.QuickOpenHeaderText.VerticalAlignment = VerticalAlignment.Center;
+        UIElement.SetGridColumn(this.QuickOpenHeaderText, 0);
+        var closeBtn = this.MakeTinyButton("X", "Close Palette (Esc)", "#FF1E293B", "#FFE2E8F0", "");
+        closeBtn.Click += (object s, RoutedEventArgs e) => { self.HostCloseQuickOpen(); };
+        UIElement.SetGridColumn(closeBtn, 1);
+        hdrRow.AddChild(this.QuickOpenHeaderText);
+        hdrRow.AddChild(closeBtn);
+
+        this.QuickOpenSearchBox = new TextBox();
+        this.QuickOpenSearchBox.PlaceholderText = "Type to search assets, entities, or >commands...";
+        this.QuickOpenSearchBox.Height = 28.0f;
+        this.QuickOpenSearchBox.FontSize = 12.5f;
+        this.QuickOpenSearchBox.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
+        UIElement.SetGridRow(this.QuickOpenSearchBox, 1);
+        this.QuickOpenSearchBox.TextChanged += (object s, TextChangedEventArgs e) => {
+            self.RebuildQuickOpenResults();
+        };
+        this.QuickOpenSearchBox.KeyDown += (object s, KeyEventArgs e) => {
+            if (e.Key == KeyCode.Enter) {
+                self.HostExecuteTopQuickOpenResult();
+                e.Handled = true;
+            } else if (e.Key == KeyCode.Escape) {
+                self.HostCloseQuickOpen();
+                e.Handled = true;
+            }
+        };
+
+        var resultsScroll = new ScrollViewer();
+        UIElement.SetGridRow(resultsScroll, 2);
+        this.QuickOpenResultsList = new StackPanel();
+        this.QuickOpenResultsList.Orientation = Orientation.Vertical;
+        this.QuickOpenResultsList.Spacing = 3.0f;
+        resultsScroll.Content = this.QuickOpenResultsList;
+
+        layout.AddChild(hdrRow);
+        layout.AddChild(this.QuickOpenSearchBox);
+        layout.AddChild(resultsScroll);
+        card.Child = layout;
+        this.QuickOpenPopup.Child = card;
     }
 
     public string LocText(string key, string fallback) {
@@ -532,10 +1321,18 @@ public partial class StudioShell : Window {
     }
 
     public void RefreshLocalizedDynamicUi() {
+        this.BuildTopMenuBar();
+        this.BuildOutlinerContextMenu();
+        if (this.OutlinerTree != null) { this.OutlinerTree.ContextMenu = this.OutlinerContextMenu; }
+
         this.ApplyLocButton(this._btnAddCube, "BtnAddCube", "+Cube", "TipAddCube", "Create New 3D Cube Entity");
         this.ApplyLocButton(this._btnAddSprite, "BtnAddSprite", "+Sprite", "TipAddSprite", "Create New 2D Sprite Entity");
         this.ApplyLocButton(this._btnDupEnt, "BtnDup", "Dup", "TipDup", "Duplicate Selected Entity (Ctrl+D)");
         this.ApplyLocButton(this._btnDelEnt, "BtnDel", "Del", "TipDel", "Delete Selected Entity (Delete)");
+        this.ApplyLocButton(this._btnReparentEnt, "BtnReparent", "Parent", "TipReparent", "Reparent Selected Entities");
+        this.ApplyLocButton(this._btnExtractPrefab, "BtnExtractPrefab", "Prefab", "TipExtractPrefab", "Extract Selected Subtree into a Reusable Prefab");
+        this.ApplyLocButton(this._btnNewScript, "BtnNewScript", "+Script", "TipNewScript", "Create New RealScript (.rs) Asset");
+        this.ApplyLocButton(this._btnNewScene, "BtnNewScene", "+Scene", "TipNewScene", "Create New Scene (.ascene) Asset");
         this.ApplyLocButton(this._btnAssetRefresh, "BtnRefresh", "Refresh", "TipRefresh", "Rescan Project Assets Folder");
         this.ApplyLocButton(this._btnExitIsolation, "BtnExitIsolation", "Exit Isolation", "TipExitIsolation", "Exit Prefab Isolation & Return to Active Scene");
         this.ApplyLocButton(this._btnProfCapture, "BtnCapture", "Capture", "TipCapture", "Capture World State Snapshot Now");
@@ -546,9 +1343,31 @@ public partial class StudioShell : Window {
         this.ApplyLocButton(this._btnSeqPause, "BtnSeqPause", "Seq Pause", "TipSeqPause", "Pause Sequencer Timeline");
         this.ApplyLocButton(this._btnSeqStop, "BtnSeqStop", "Seq Stop", "TipSeqStop", "Stop Sequencer & Rewind to Start");
         this.ApplyLocButton(this._btnSeqAddKey, "BtnSeqAddKey", "+Key Pos.X", "TipSeqAddKey", "Insert Transform Position.X Keyframe at Current Time");
+        this.ApplyLocButton(this._btnPrefabApply, "BtnApplyAll", "Apply All", "TipApplyAll", "Apply All Prefab Instance Overrides Back to Source Prefab");
+        this.ApplyLocButton(this._btnPrefabRevert, "BtnRevertAll", "Revert All", "TipRevertAll", "Revert All Overrides on This Prefab Instance");
+        this.ApplyLocButton(this._btnPrefabOpen, "BtnOpenPrefab", "Open Prefab", "TipOpenPrefab", "Open Source Prefab in Isolation Stage");
+        this.ApplyLocButton(this._btnAddComponent, "BtnAddComponent", "+ Component", "TipAddComponent", "Add or Remove Built-In Engine Components");
+        this.ApplyLocButton(this._btnAttachScript, "BtnAttachScript", "+ Script", "TipAttachScript", "Attach or Detach RealScript Components");
+        this.ApplyLocButton(this._btnCodeComplete, "BtnComplete", "Complete", "TipComplete", "Trigger IntelliSense Completion (Ctrl+Space)");
+        this.ApplyLocButton(this._btnCodeFormat, "BtnFormat", "Format", "TipFormat", "Format Active Script (Shift+Alt+F)");
+        this.ApplyLocButton(this._btnVpGrid, "BtnGrid", "Grid", "TipGrid", "Toggle Scene Viewport World Grid");
+        this.ApplyLocButton(this._btnVpColliders2D, "BtnColliders2D", "2D Colliders", "TipColliders2D", "Toggle 2D Collider Gizmo Overlays");
+        this.ApplyLocButton(this._btnVpSpace, this._localGizmoSpace ? "BtnSpaceLocal" : "BtnSpaceWorld", this._localGizmoSpace ? "Local" : "World", "TipGizmoSpace", "Toggle World / Local Transform Gizmo Space");
+        this.ApplyLocButton(this._btnConCollapse, "BtnCollapse", "Collapse", "TipCollapse", "Collapse Identical Console Entries");
+        this.ApplyLocButton(this._btnConClear, "BtnClear", "Clear", "TipClear", "Clear Console Log");
+
+        if (this._btnCatAll != null) { this._btnCatAll.SetContent(this.LocText("FilterAll", "All")); }
+        if (this._btnCatScenes != null) { this._btnCatScenes.SetContent(this.LocText("FilterScenes", "Scenes")); }
+        if (this._btnCatPrefabs != null) { this._btnCatPrefabs.SetContent(this.LocText("FilterPrefabs", "Prefabs")); }
+        if (this._btnCatScripts != null) { this._btnCatScripts.SetContent(this.LocText("FilterScripts", "Scripts")); }
+        if (this._btnCatXaml != null) { this._btnCatXaml.SetContent(this.LocText("FilterXaml", "XAML")); }
+        if (this._btnCatGraphs != null) { this._btnCatGraphs.SetContent(this.LocText("FilterGraphs", "Graphs")); }
+        if (this.EnumPickersExpander != null) { this.EnumPickersExpander.SetHeader(this.LocText("HdrComponentTools", "Component & Enum Pickers")); }
+        if (this.SignalsExpander != null) { this.SignalsExpander.SetHeader(this.LocText("HdrSignals", "Signals")); }
 
         if (this._paneOutliner != null) { this._paneOutliner.Title = this.LocText("PaneOutliner", "Outliner"); }
         if (this._paneViewport != null) { this._paneViewport.Title = this.LocText("PaneViewport", "Scene Viewport"); }
+        if (this._paneGameViewport != null) { this._paneGameViewport.Title = this.LocText("PaneGameViewport", "Game Viewport"); }
         if (this._paneScript != null) { this._paneScript.Title = this.LocText("PaneScript", "Code (.rs)"); }
         if (this._paneXaml != null) { this._paneXaml.Title = this.LocText("PaneXaml", "XAML Split Designer"); }
         if (this._paneInspector != null) { this._paneInspector.Title = this.LocText("PaneInspector", "Inspector"); }
@@ -563,6 +1382,7 @@ public partial class StudioShell : Window {
         this.RefreshDockGroupTabHeaders(DockZone.Right);
         this.RefreshDockGroupTabHeaders(DockZone.Bottom);
         this.RebuildAssetRows();
+        this.RebuildConsoleRows();
     }
 
     public void OnLanguageSwitched(bool notifyHost) {
@@ -609,6 +1429,76 @@ public partial class StudioShell : Window {
         this.EnqueueCommand("save_hotreload");
     }
 
+    public void RequestSaveXaml() {
+        this.PendingXamlPayload = this.XamlCodeWorkbench.Text;
+        this.PendingTextPayload = this.XamlCodeWorkbench.Text;
+        this.EnqueueCommand("save_xaml");
+    }
+
+    public void RequestSaveAll() {
+        this.PendingTextPayload = this.CodeWorkbench.Text;
+        this.PendingXamlPayload = this.XamlCodeWorkbench.Text;
+        this.EnqueueCommand("save_all");
+    }
+
+    public void RequestCodeComplete() {
+        this.PendingCodeLine = this.CodeWorkbench.CaretLine;
+        this.PendingCodeCol = this.CodeWorkbench.CaretColumn;
+        this.PendingTextPayload = this.CodeWorkbench.Text;
+        this.EnqueueCommand("code_complete");
+    }
+
+    public void RequestCodeFormat() {
+        this.PendingTextPayload = this.CodeWorkbench.Text;
+        this.EnqueueCommand("code_format");
+    }
+
+    public void UpdateCodeCaretStatus() {
+        if (this.CodeHoverStatusText != null && this.CodeWorkbench != null) {
+            int ln = this.CodeWorkbench.CaretLine + 1;
+            int col = this.CodeWorkbench.CaretColumn + 1;
+            this.CodeHoverStatusText.Text = "Ln " + EditorMath.IntToStr(ln) + ", Col " + EditorMath.IntToStr(col) + " | Ctrl+Space: Complete | Shift+Alt+F: Format";
+        }
+    }
+
+    public void OnCodeWorkbenchKeyDown(KeyEventArgs e) {
+        bool ctrl = KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl());
+        bool shift = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
+        bool alt = KeyModifiers.Has(e.Modifiers, KeyModifiers.Alt());
+        if (ctrl && e.Key == KeyCode.Space) {
+            this.RequestCodeComplete();
+            e.Handled = true;
+            return;
+        }
+        if (shift && alt && e.Key == KeyCode.F) {
+            this.RequestCodeFormat();
+            e.Handled = true;
+            return;
+        }
+    }
+
+    public void OnCodeWorkbenchMouseMove(MouseEventArgs e) {
+        if (this.CodeWorkbench == null || this.CodeWorkbench.LineCount() <= 0) { return; }
+        float lx = ParseUtil.IsValidHandle(this.CodeWorkbench.__nativeHandle)
+            ? Visual_ScreenToLocal(this.CodeWorkbench.__nativeHandle, e.X, e.Y, 0) : e.X;
+        float ly = ParseUtil.IsValidHandle(this.CodeWorkbench.__nativeHandle)
+            ? Visual_ScreenToLocal(this.CodeWorkbench.__nativeHandle, e.X, e.Y, 1) : e.Y;
+        if (lx < 50.0f) { return; }
+        int line = this.CodeWorkbench.ScrollFirstLine + (int)((ly - 4.0f) / 19.0f);
+        line = EditorMath.Clampi(line, 0, this.CodeWorkbench.LineCount() - 1);
+        int col = (int)((lx - 58.0f) / 7.2f);
+        if (col < 0) { col = 0; }
+        int dCol = col - this._lastHoverCol;
+        if (dCol < 0) { dCol = -dCol; }
+        if (line != this._lastHoverLine || dCol >= 3) {
+            this._lastHoverLine = line;
+            this._lastHoverCol = col;
+            this.PendingCodeLine = line;
+            this.PendingCodeCol = col;
+            this.EnqueueCommand("code_hover");
+        }
+    }
+
     public void OnViewportPointerDown(ViewportInputEventArgs e) {
         this.LastViewportClickX = e.NormalizedX;
         this.LastViewportClickY = e.NormalizedY;
@@ -648,9 +1538,38 @@ public partial class StudioShell : Window {
         this.EnqueueCommand("viewport_wheel");
     }
 
+    private string MapKeyToGameAction(KeyCode key) {
+        if (key == KeyCode.W || key == KeyCode.Up) { return "MoveUp"; }
+        if (key == KeyCode.S || key == KeyCode.Down) { return "MoveDown"; }
+        if (key == KeyCode.A || key == KeyCode.Left) { return "MoveLeft"; }
+        if (key == KeyCode.D || key == KeyCode.Right) { return "MoveRight"; }
+        if (key == KeyCode.Space) { return "Jump"; }
+        return "";
+    }
+
+    public void OnGameViewportKey(KeyEventArgs e, bool isDown) {
+        string act = this.MapKeyToGameAction(e.Key);
+        if (act.Length == 0) { return; }
+        this.PendingInputAction = act;
+        this.EnqueueCommand(isDown ? "game_input_down" : "game_input_up");
+        e.Handled = true;
+    }
+
     public void OnShellPreviewKeyDown(KeyEventArgs e) {
         bool ctrl = KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl());
         bool shift = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
+        bool alt = KeyModifiers.Has(e.Modifiers, KeyModifiers.Alt());
+
+        if (e.Key == KeyCode.Escape && this.QuickOpenPopup != null && this.QuickOpenPopup.IsOpen) {
+            this.HostCloseQuickOpen();
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == KeyCode.P) {
+            this.HostOpenQuickOpen(shift);
+            e.Handled = true;
+            return;
+        }
         if (ctrl && e.Key == KeyCode.Z) {
             this.EnqueueCommand(shift ? "redo" : "undo");
             e.Handled = true;
@@ -662,8 +1581,12 @@ public partial class StudioShell : Window {
             return;
         }
         if (ctrl && e.Key == KeyCode.S) {
-            this.PendingTextPayload = this.CodeWorkbench.Text;
-            this.EnqueueCommand("save_all");
+            this.RequestSaveAll();
+            e.Handled = true;
+            return;
+        }
+        if (shift && alt && e.Key == KeyCode.F) {
+            this.RequestCodeFormat();
             e.Handled = true;
             return;
         }
@@ -722,10 +1645,67 @@ public partial class StudioShell : Window {
 
     public void SelectEntityFromOutliner(int entityId) {
         this.SelectedEntityId = entityId;
+        this.PendingEntityId = entityId;
         this.EnqueueCommand("select_entity");
     }
 
+    public void ToggleSelectEntityFromOutliner(int entityId) {
+        this.SelectedEntityId = entityId;
+        this.PendingEntityId = entityId;
+        this.EnqueueCommand("toggle_select_entity");
+    }
+
+    // =========================================================================
+    // Dock Layout Serialization / Restore (Phase 5.4)
+    // =========================================================================
+    private string ActivePaneIdForZone(DockZone zone) {
+        DockTabGroup grp = this.MainDock.ZoneGroup(zone);
+        if (grp == null) { return ""; }
+        DockPane ap = grp.ActivePane();
+        return ap != null && ap.PaneId != null ? ap.PaneId : "";
+    }
+
+    public string HostSerializeFullLayout() {
+        string baseSpec = this.MainDock.SerializeLayout();
+        return baseSpec +
+            "|left=" + this.ActivePaneIdForZone(DockZone.Left) +
+            "|center=" + this.ActivePaneIdForZone(DockZone.Center) +
+            "|right=" + this.ActivePaneIdForZone(DockZone.Right) +
+            "|bottom=" + this.ActivePaneIdForZone(DockZone.Bottom);
+    }
+
+    public bool HostDeserializeFullLayout(string fullSpec) {
+        if (fullSpec == null || fullSpec.Length == 0) { return false; }
+        string[] parts = fullSpec.Split("|");
+        if (parts.Length == 0) { return false; }
+        bool ok = this.MainDock.DeserializeLayout(parts[0]);
+        for (int i = 1; i < parts.Length; i += 1) {
+            string seg = parts[i];
+            if (seg.StartsWith("left=")) { string id = seg.Substring(5); if (id.Length > 0) { this.MainDock.ActivatePane(id); } }
+            else if (seg.StartsWith("center=")) { string id = seg.Substring(7); if (id.Length > 0) { this.MainDock.ActivatePane(id); } }
+            else if (seg.StartsWith("right=")) { string id = seg.Substring(6); if (id.Length > 0) { this.MainDock.ActivatePane(id); } }
+            else if (seg.StartsWith("bottom=")) { string id = seg.Substring(7); if (id.Length > 0) { this.MainDock.ActivatePane(id); } }
+        }
+        return ok;
+    }
+
+    public void HostResetDockLayout() {
+        this.MainDock.LeftSplitRatio = 0.22f;
+        this.MainDock.RightSplitRatio = 0.74f;
+        this.MainDock.BottomSplitRatio = 0.72f;
+        this.MainDock.ActivatePane("outliner");
+        this.MainDock.ActivatePane("viewport");
+        this.MainDock.ActivatePane("inspector");
+        this.MainDock.ActivatePane("console");
+    }
+
+    public string HostGetActiveCenterPaneId() {
+        return this.ActivePaneIdForZone(DockZone.Center);
+    }
+
+    // =========================================================================
     // Host -> UI synchronization entry points invoked by StudioWorkbenchSession
+    // =========================================================================
     public void HostSetStatusAndMode(string statusMsg, string modeLabel, string viewportBadge) {
         this.StatusText.Text = statusMsg;
         this.ModeBadge.Text = modeLabel;
@@ -737,6 +1717,57 @@ public partial class StudioShell : Window {
         this.BtnGizmoRotate.Background = new SolidColorBrush(mode == 1 ? "#FF2563EB" : "#FF1E293B");
         this.BtnGizmoScale.Background = new SolidColorBrush(mode == 2 ? "#FF2563EB" : "#FF1E293B");
         this.BtnGizmoSnap.Background = new SolidColorBrush(snapEnabled ? "#FF0F766E" : "#FF1E293B");
+    }
+
+    public void HostSetSceneViewportOverlayState(bool gridOn, bool colliders2DOn, bool localSpace, bool showCameraPip, string camName) {
+        this._localGizmoSpace = localSpace;
+        if (this._btnVpGrid != null) {
+            this._btnVpGrid.Background = new SolidColorBrush(gridOn ? "#FF2563EB" : "#FF1E293B");
+        }
+        if (this._btnVpColliders2D != null) {
+            this._btnVpColliders2D.Background = new SolidColorBrush(colliders2DOn ? "#FF0F766E" : "#FF1E293B");
+        }
+        if (this._btnVpSpace != null) {
+            this._btnVpSpace.Background = new SolidColorBrush(localSpace ? "#FF7C3AED" : "#FF1E293B");
+            this._btnVpSpace.SetContent(this.LocText(localSpace ? "BtnSpaceLocal" : "BtnSpaceWorld", localSpace ? "Local" : "World"));
+        }
+        if (this.CameraPipOverlay != null) {
+            this.CameraPipOverlay.Visibility = showCameraPip ? Visibility.Visible : Visibility.Collapsed;
+            if (showCameraPip && this.CameraPipTitleText != null) {
+                string baseLbl = this.LocText("CameraPipTitle", "Camera Preview");
+                this.CameraPipTitleText.Text = (camName != null && camName.Length > 0) ? (baseLbl + ": " + camName) : baseLbl;
+            }
+        }
+    }
+
+    public void HostSetGameViewportState(string badgeText, bool isPlaying) {
+        this._isPlayMode = isPlaying;
+        if (this.GameViewport != null) {
+            this.GameViewport.OverlayBadgeText = badgeText == null ? "" : badgeText;
+        }
+    }
+
+    public void HostSetGameHudXaml(string xamlCode, bool visible) {
+        if (this.GameHudOverlayHost == null) { return; }
+        if (!visible || xamlCode == null || xamlCode.Length == 0) {
+            this.GameHudOverlayHost.Child = null;
+            this.GameHudOverlayHost.Visibility = Visibility.Collapsed;
+            return;
+        }
+        UIElement parsed = XamlReader.Parse(xamlCode);
+        if (parsed != null) {
+            this.GameHudOverlayHost.Child = parsed;
+            this.GameHudOverlayHost.Visibility = Visibility.Visible;
+        } else {
+            this.GameHudOverlayHost.Child = null;
+            this.GameHudOverlayHost.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    public bool GameHudOverlayActive() {
+        return this.GameHudOverlayHost != null &&
+               this.GameHudOverlayHost.Visibility == Visibility.Visible &&
+               this.GameHudOverlayHost.Child != null;
     }
 
     public void HostSetTearOffState(bool isTornOff) {
@@ -758,27 +1789,268 @@ public partial class StudioShell : Window {
     public void HostSetPendingAssetPath(string p) { this.PendingAssetPath = p == null ? "" : p; }
     public void HostSetPendingSequencerTime(float t) { this.PendingSequencerTime = t; }
     public void HostSetPendingRewindIndex(int idx) { this.PendingRewindIndex = idx; }
-
-    public void HostSetConsoleText(string text) {
-        this.ConsoleOutput.Text = text;
+    public void HostSetPendingComponentName(string c) { this.PendingComponentName = c == null ? "" : c; }
+    public void HostSetPendingCodePos(int line0, int col0) { this.PendingCodeLine = line0; this.PendingCodeCol = col0; }
+    public void HostSetPendingReparent(int entityId, int newParentId) { this.PendingEntityId = entityId; this.PendingParentEntityId = newParentId; }
+    public void HostSetPendingInputAction(string act) { this.PendingInputAction = act == null ? "" : act; }
+    public void HostSetPendingPropertyEdit(string propPath, float fv, bool bv, string txt) {
+        this.PendingPropPath = propPath == null ? "" : propPath;
+        this.PendingFloatVal = fv;
+        this.PendingBoolVal = bv;
+        this.PendingTextPayload = txt == null ? "" : txt;
     }
 
+    // =========================================================================
+    // Structured Multi-Line Console (Phase 5.4)
+    // =========================================================================
+    public void HostSetConsoleText(string text) {
+        string safe = text == null ? "" : text;
+        this.ConsoleOutput.Text = safe;
+        this.AppendConsoleInternal(0, "Studio", safe);
+    }
+
+    public void HostAddConsoleEntry(int severity, string source, string message) {
+        string src = source == null ? "Studio" : source;
+        string msg = message == null ? "" : message;
+        this.ConsoleOutput.Text = "[" + src + "] " + msg;
+        this.AppendConsoleInternal(severity, src, msg);
+    }
+
+    private void AppendConsoleInternal(int severity, string source, string message) {
+        if (this._consoleMsgs.Length >= 500) {
+            this._consoleSevs.RemoveAt(0);
+            this._consoleSources.RemoveAt(0);
+            this._consoleMsgs.RemoveAt(0);
+        }
+        this._consoleSevs.Push(severity);
+        this._consoleSources.Push(source);
+        this._consoleMsgs.Push(message);
+        this.RebuildConsoleRows();
+    }
+
+    public void HostClearConsole() {
+        this._consoleSevs = new int[0];
+        this._consoleSources = new string[0];
+        this._consoleMsgs = new string[0];
+        if (this.ConsoleOutput != null) { this.ConsoleOutput.Text = ""; }
+        this.RebuildConsoleRows();
+    }
+
+    public void SetConsoleFilter(int sevFilter) {
+        this._consoleSeverityFilter = sevFilter;
+        this.RebuildConsoleRows();
+    }
+
+    public void HostSetConsoleFilter(int sevFilter, bool collapse, string searchText) {
+        this._consoleSeverityFilter = sevFilter;
+        this._consoleCollapse = collapse;
+        this._consoleSearchText = searchText == null ? "" : searchText.Trim().ToLower();
+        if (this.ConsoleSearchBox != null) {
+            this.ConsoleSearchBox.Text = searchText == null ? "" : searchText;
+        }
+        this.RebuildConsoleRows();
+    }
+
+    public int ConsoleEntryCount() {
+        return this._consoleMsgs != null ? this._consoleMsgs.Length : 0;
+    }
+
+    public int ConsoleVisibleRowCount() {
+        return this.ConsoleLogList != null ? this.ConsoleLogList.Children().Length : 0;
+    }
+
+    public void RebuildConsoleRows() {
+        if (this.ConsoleLogList == null) { return; }
+        this.ConsoleLogList.ClearChildren();
+
+        int infoCnt = 0;
+        int warnCnt = 0;
+        int errCnt = 0;
+        for (int i = 0; i < this._consoleSevs.Length; i += 1) {
+            int sv = this._consoleSevs[i];
+            if (sv == 1) { warnCnt += 1; }
+            else if (sv >= 2) { errCnt += 1; }
+            else { infoCnt += 1; }
+        }
+        int totalCnt = this._consoleSevs.Length;
+        if (this._btnConAll != null) {
+            this._btnConAll.SetContent(this.LocText("FilterAll", "All") + " (" + EditorMath.IntToStr(totalCnt) + ")");
+            this._btnConAll.Background = new SolidColorBrush(this._consoleSeverityFilter == -1 ? "#FF2563EB" : "#FF1E293B");
+        }
+        if (this._btnConInfo != null) {
+            this._btnConInfo.SetContent(this.LocText("FilterInfo", "Info") + " (" + EditorMath.IntToStr(infoCnt) + ")");
+            this._btnConInfo.Background = new SolidColorBrush(this._consoleSeverityFilter == 0 ? "#FF0284C7" : "#FF1E293B");
+        }
+        if (this._btnConWarn != null) {
+            this._btnConWarn.SetContent(this.LocText("FilterWarn", "Warn") + " (" + EditorMath.IntToStr(warnCnt) + ")");
+            this._btnConWarn.Background = new SolidColorBrush(this._consoleSeverityFilter == 1 ? "#FFB45309" : "#FF1E293B");
+        }
+        if (this._btnConError != null) {
+            this._btnConError.SetContent(this.LocText("FilterError", "Error") + " (" + EditorMath.IntToStr(errCnt) + ")");
+            this._btnConError.Background = new SolidColorBrush(this._consoleSeverityFilter == 2 ? "#FFB91C1C" : "#FF1E293B");
+        }
+        if (this._btnConCollapse != null) {
+            this._btnConCollapse.Background = new SolidColorBrush(this._consoleCollapse ? "#FF7C3AED" : "#FF1E293B");
+        }
+
+        string q = this._consoleSearchText == null ? "" : this._consoleSearchText;
+        var seenKeyToRow = new Dictionary<string, int>();
+        var dispSev = new int[0];
+        var dispText = new string[0];
+        var dispCount = new int[0];
+
+        for (int i = 0; i < this._consoleMsgs.Length; i += 1) {
+            int sv = this._consoleSevs[i];
+            if (this._consoleSeverityFilter >= 0 && sv != this._consoleSeverityFilter) { continue; }
+            string src = this._consoleSources[i];
+            string msg = this._consoleMsgs[i];
+            string full = "[" + src + "] " + msg;
+            if (q.Length > 0 && !full.ToLower().Contains(q)) { continue; }
+
+            if (this._consoleCollapse) {
+                string key = EditorMath.IntToStr(sv) + "|" + full;
+                if (seenKeyToRow.ContainsKey(key)) {
+                    int idx = seenKeyToRow[key];
+                    dispCount[idx] = dispCount[idx] + 1;
+                    continue;
+                }
+                seenKeyToRow[key] = dispText.Length;
+            }
+            dispSev.Push(sv);
+            dispText.Push(full);
+            dispCount.Push(1);
+        }
+
+        int startIdx = dispText.Length > 120 ? (dispText.Length - 120) : 0;
+        for (int i = startIdx; i < dispText.Length; i += 1) {
+            int sv = dispSev[i];
+            string fg = sv >= 2 ? "#FFF87171" : (sv == 1 ? "#FFFBBF24" : "#FFCBD5E1");
+            string tag = sv >= 2 ? "[ERR] " : (sv == 1 ? "[WRN] " : "[INF] ");
+            string lineText = tag + dispText[i];
+            if (this._consoleCollapse && dispCount[i] > 1) {
+                lineText = lineText + "  [x" + EditorMath.IntToStr(dispCount[i]) + "]";
+            }
+            var row = new Border();
+            row.Background = new SolidColorBrush(sv >= 2 ? "#22EF4444" : (sv == 1 ? "#22F59E0B" : "#111E293B"));
+            row.Padding = new Thickness(6.0f, 2.0f, 6.0f, 2.0f);
+            row.CornerRadius = new CornerRadius(3.0f);
+            var tb = new TextBlock(lineText);
+            tb.FontSize = 11.5f;
+            tb.Foreground = new SolidColorBrush(fg);
+            row.Child = tb;
+            this.ConsoleLogList.AddChild(row);
+        }
+    }
+
+    // =========================================================================
+    // Code Editor Buffers, Multi-Tabs & IntelliSense (Phase 5.4)
+    // =========================================================================
     public void HostSetScriptBuffer(string code) {
-        this.CodeWorkbench.Text = code;
+        this.CodeWorkbench.Text = code == null ? "" : code;
+        this.UpdateCodeCaretStatus();
     }
 
     public string HostGetScriptBuffer() {
         return this.CodeWorkbench.Text;
     }
 
+    public void HostClearScriptTabs() {
+        this._scriptTabPaths = new string[0];
+        this._scriptTabTitles = new string[0];
+        this._scriptTabActive = new bool[0];
+    }
+
+    public void HostAddScriptTab(string relPath, string title, bool isActive) {
+        this._scriptTabPaths.Push(relPath == null ? "" : relPath);
+        this._scriptTabTitles.Push(title == null ? "Script.rs" : title);
+        this._scriptTabActive.Push(isActive);
+    }
+
+    public void HostCommitScriptTabs() {
+        if (this.CodeTabStrip == null) { return; }
+        this.CodeTabStrip.ClearChildren();
+        var self = this;
+        for (int i = 0; i < this._scriptTabPaths.Length; i += 1) {
+            string p = this._scriptTabPaths[i];
+            string t = this._scriptTabTitles[i];
+            bool act = this._scriptTabActive[i];
+            string capPath = p;
+
+            var tabWrap = new StackPanel();
+            tabWrap.Orientation = Orientation.Horizontal;
+            tabWrap.Spacing = 2.0f;
+
+            var tabBtn = new Button();
+            tabBtn.SetContent(t);
+            tabBtn.FontSize = 11.0f;
+            tabBtn.Height = 22.0f;
+            tabBtn.Padding = new Thickness(8.0f, 1.0f, 8.0f, 1.0f);
+            tabBtn.Background = new SolidColorBrush(act ? "#FF2563EB" : "#FF1E293B");
+            tabBtn.Foreground = new SolidColorBrush(act ? "#FFFFFFFF" : "#FFCBD5E1");
+            tabBtn.Click += (object s, RoutedEventArgs e) => {
+                self.PendingAssetPath = capPath;
+                self.EnqueueCommand("open_script_tab");
+            };
+            tabWrap.AddChild(tabBtn);
+
+            if (this._scriptTabPaths.Length > 1) {
+                var closeTab = new Button();
+                closeTab.SetContent("x");
+                closeTab.FontSize = 10.0f;
+                closeTab.Width = 18.0f;
+                closeTab.Height = 22.0f;
+                closeTab.Padding = new Thickness(0.0f);
+                closeTab.Background = new SolidColorBrush("#FF1E293B");
+                closeTab.Foreground = new SolidColorBrush("#FF94A3B8");
+                closeTab.Click += (object s, RoutedEventArgs e) => {
+                    self.PendingAssetPath = capPath;
+                    self.EnqueueCommand("close_script_tab");
+                };
+                tabWrap.AddChild(closeTab);
+            }
+            this.CodeTabStrip.AddChild(tabWrap);
+        }
+    }
+
+    public void HostBeginCodeCompletions() {
+        this._stagingCompletions = new string[0];
+    }
+
+    public void HostAddCodeCompletion(string label) {
+        if (label != null && label.Length > 0) {
+            this._stagingCompletions.Push(label);
+        }
+    }
+
+    public void HostCommitCodeCompletions() {
+        this.LastCompletionCount = this._stagingCompletions.Length;
+        if (this.CodeWorkbench != null) {
+            if (this._stagingCompletions.Length > 0) {
+                this.CodeWorkbench.ShowCompletions(this._stagingCompletions);
+            } else {
+                this.CodeWorkbench.HideCompletions();
+            }
+        }
+    }
+
+    public void HostSetCodeHoverText(string hoverText) {
+        if (this.CodeHoverStatusText != null) {
+            this.CodeHoverStatusText.Text = hoverText == null ? "" : hoverText;
+        }
+    }
+
     public void HostSetXamlBuffer(string xamlCode) {
-        this.XamlCodeWorkbench.Text = xamlCode;
+        this.XamlCodeWorkbench.Text = xamlCode == null ? "" : xamlCode;
         if (xamlCode != null && xamlCode.Length > 0) {
             UIElement parsedPreview = XamlReader.Parse(xamlCode);
             if (parsedPreview != null) {
                 this.XamlLiveCanvasHost.Child = parsedPreview;
             }
         }
+    }
+
+    public string HostGetXamlBuffer() {
+        return this.XamlCodeWorkbench != null ? this.XamlCodeWorkbench.Text : "";
     }
 
     public void HostClearDiagnostics() {
@@ -799,31 +2071,165 @@ public partial class StudioShell : Window {
         this.CodeWorkbench.SetDiagnostics(this._cachedDiags);
     }
 
+    // =========================================================================
+    // Hierarchical TreeView Outliner + Multi-Selection (Phase 6.1)
+    // =========================================================================
     public void HostClearOutliner() {
-        this.OutlinerList.ClearChildren();
+        this._outlinerIds = new int[0];
+        this._outlinerParentIds = new int[0];
+        this._outlinerNames = new string[0];
+        this._outlinerActive = new bool[0];
+        this._outlinerSelected = new bool[0];
+        this._outlinerIsPrefab = new bool[0];
+        if (this.OutlinerTree != null) { this.OutlinerTree.ClearItems(); }
+        if (this.OutlinerList != null) { this.OutlinerList.ClearChildren(); }
     }
 
     public void HostAddOutlinerEntity(int entityId, string displayName, bool isSelected) {
-        var self = this;
-        int capturedId = entityId;
-        var btn = new Button();
-        string safeName = displayName == null ? "" : displayName;
-        btn.SetContent(safeName);
-        btn.SetToolTip(safeName);
-        btn.FontSize = 12.0f;
-        btn.Height = 28.0f;
-        btn.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
-        btn.HorizontalAlignment = HorizontalAlignment.Stretch;
-        btn.HorizontalContentAlignment = HorizontalAlignment.Left;
-        btn.VerticalContentAlignment = VerticalAlignment.Center;
-        btn.Background = new SolidColorBrush(isSelected ? "#FF1D4ED8" : "#FF1E293B");
-        btn.Foreground = new SolidColorBrush("#FFF8FAFC");
-        btn.Click += (object s, RoutedEventArgs e) => {
-            self.SelectEntityFromOutliner(capturedId);
-        };
-        this.OutlinerList.AddChild(btn);
+        this.HostAddOutlinerNode(entityId, 0, displayName, true, isSelected, false);
     }
 
+    public void HostAddOutlinerNode(int entityId, int parentId, string displayName, bool isActive, bool isSelected, bool isPrefab) {
+        this._outlinerIds.Push(entityId);
+        this._outlinerParentIds.Push(parentId);
+        this._outlinerNames.Push(displayName == null ? "" : displayName);
+        this._outlinerActive.Push(isActive);
+        this._outlinerSelected.Push(isSelected);
+        this._outlinerIsPrefab.Push(isPrefab);
+    }
+
+    public void HostCommitOutliner() {
+        this.RebuildOutlinerTree();
+    }
+
+    public int OutlinerRootCount() {
+        return this.OutlinerTree != null ? this.OutlinerTree.ItemCount() : 0;
+    }
+
+    public int OutlinerTotalNodeCount() {
+        return this._outlinerIds != null ? this._outlinerIds.Length : 0;
+    }
+
+    public void RebuildOutlinerTree() {
+        if (this.OutlinerTree == null) { return; }
+        this.OutlinerTree.ClearItems();
+        var self = this;
+        string filter = this._outlinerFilterText == null ? "" : this._outlinerFilterText;
+
+        var idToItem = new Dictionary<int, TreeViewItem>();
+        var matchedIds = new Dictionary<int, bool>();
+
+        for (int i = 0; i < this._outlinerIds.Length; i += 1) {
+            int eid = this._outlinerIds[i];
+            string nm = this._outlinerNames[i];
+            if (filter.Length == 0 || nm.ToLower().Contains(filter)) {
+                matchedIds[eid] = true;
+            }
+        }
+
+        // Also keep ancestors of matched nodes when filtering
+        if (filter.Length > 0) {
+            bool changed = true;
+            int guard = 0;
+            while (changed && guard < 16) {
+                changed = false;
+                guard += 1;
+                for (int i = 0; i < this._outlinerIds.Length; i += 1) {
+                    int eid = this._outlinerIds[i];
+                    int pid = this._outlinerParentIds[i];
+                    if (matchedIds.ContainsKey(eid) && pid != 0 && !matchedIds.ContainsKey(pid)) {
+                        matchedIds[pid] = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        for (int i = 0; i < this._outlinerIds.Length; i += 1) {
+            int eid = this._outlinerIds[i];
+            if (!matchedIds.ContainsKey(eid)) { continue; }
+            string nm = this._outlinerNames[i];
+            bool act = this._outlinerActive[i];
+            bool sel = this._outlinerSelected[i];
+            bool isPf = this._outlinerIsPrefab[i];
+            int capturedId = eid;
+
+            var tvi = new TreeViewItem();
+            var hdr = new StackPanel();
+            hdr.Orientation = Orientation.Horizontal;
+            hdr.Spacing = 5.0f;
+
+            var visBtn = new Button();
+            visBtn.SetContent(act ? "O" : "-");
+            visBtn.SetToolTip(act ? "Active (Click to Hide)" : "Inactive (Click to Show)");
+            visBtn.FontSize = 10.0f;
+            visBtn.Width = 18.0f;
+            visBtn.Height = 18.0f;
+            visBtn.Padding = new Thickness(0.0f);
+            visBtn.Background = new SolidColorBrush(act ? "#FF1E293B" : "#FF0F172A");
+            visBtn.Foreground = new SolidColorBrush(act ? "#FF38BDF8" : "#FF64748B");
+            visBtn.Click += (object s, RoutedEventArgs e) => {
+                self.SelectedEntityId = capturedId;
+                self.PendingEntityId = capturedId;
+                self.EnqueueCommand("toggle_entity_active");
+            };
+
+            var lbl = new TextBlock(nm);
+            lbl.FontSize = 12.0f;
+            lbl.FontWeight = sel ? "Bold" : "Normal";
+            string fg = !act ? "#FF64748B" : (isPf ? "#FF38BDF8" : "#FFF8FAFC");
+            lbl.Foreground = new SolidColorBrush(fg);
+            lbl.VerticalAlignment = VerticalAlignment.Center;
+
+            hdr.AddChild(visBtn);
+            hdr.AddChild(lbl);
+            tvi.SetHeader(hdr);
+
+            if (sel) {
+                tvi.Background = new SolidColorBrush("#FF1D4ED8");
+            }
+            bool collapsed = this._outlinerCollapsed.ContainsKey(eid) && this._outlinerCollapsed[eid];
+            tvi.IsExpanded = !collapsed;
+            tvi.IsSelected = sel;
+
+            tvi.Expanded += (object s, RoutedEventArgs e) => {
+                self._outlinerCollapsed[capturedId] = false;
+            };
+            tvi.Collapsed += (object s, RoutedEventArgs e) => {
+                self._outlinerCollapsed[capturedId] = true;
+            };
+            tvi.PreviewMouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
+                if (KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl())) {
+                    self.ToggleSelectEntityFromOutliner(capturedId);
+                } else {
+                    self.SelectEntityFromOutliner(capturedId);
+                }
+            };
+            tvi.MouseRightButtonDown += (object s, MouseButtonEventArgs e) => {
+                self.SelectedEntityId = capturedId;
+                self.PendingEntityId = capturedId;
+                self.EnqueueCommand("select_entity");
+            };
+
+            idToItem[eid] = tvi;
+        }
+
+        for (int i = 0; i < this._outlinerIds.Length; i += 1) {
+            int eid = this._outlinerIds[i];
+            if (!idToItem.ContainsKey(eid)) { continue; }
+            int pid = this._outlinerParentIds[i];
+            TreeViewItem node = idToItem[eid];
+            if (pid != 0 && idToItem.ContainsKey(pid)) {
+                idToItem[pid].AddItem(node);
+            } else {
+                this.OutlinerTree.AddItem(node);
+            }
+        }
+    }
+
+    // =========================================================================
+    // Content Drawer 2.0 (Phase 6.4)
+    // =========================================================================
     public void HostClearAssets() {
         this._assetPaths = new string[0];
         this._assetKinds = new string[0];
@@ -846,6 +2252,24 @@ public partial class StudioShell : Window {
         }
     }
 
+    public void HostSetAssetImpactText(string msg, bool isWarning) {
+        if (this.AssetImpactBanner != null) {
+            this.AssetImpactBanner.Text = msg == null ? "" : msg;
+            this.AssetImpactBanner.Foreground = new SolidColorBrush(isWarning ? "#FFFBBF24" : "#FF38BDF8");
+        }
+    }
+
+    public void HostSetAssetCategoryFilter(string cat) {
+        this._assetCategoryFilter = (cat == null || cat.Length == 0) ? "All" : cat;
+        if (this._btnCatAll != null) { this._btnCatAll.Background = new SolidColorBrush(this._assetCategoryFilter == "All" ? "#FF2563EB" : "#FF1E293B"); }
+        if (this._btnCatScenes != null) { this._btnCatScenes.Background = new SolidColorBrush(this._assetCategoryFilter == "Scene" ? "#FF2563EB" : "#FF1E293B"); }
+        if (this._btnCatPrefabs != null) { this._btnCatPrefabs.Background = new SolidColorBrush(this._assetCategoryFilter == "Prefab" ? "#FF2563EB" : "#FF1E293B"); }
+        if (this._btnCatScripts != null) { this._btnCatScripts.Background = new SolidColorBrush(this._assetCategoryFilter == "Script" ? "#FF2563EB" : "#FF1E293B"); }
+        if (this._btnCatXaml != null) { this._btnCatXaml.Background = new SolidColorBrush(this._assetCategoryFilter == "XAML" ? "#FF2563EB" : "#FF1E293B"); }
+        if (this._btnCatGraphs != null) { this._btnCatGraphs.Background = new SolidColorBrush(this._assetCategoryFilter == "Graph" ? "#FF2563EB" : "#FF1E293B"); }
+        this.RebuildAssetRows();
+    }
+
     public int AssetRowCount() {
         return this.AssetListPanel != null ? this.AssetListPanel.Children().Length : 0;
     }
@@ -860,12 +2284,18 @@ public partial class StudioShell : Window {
         string spawnTip = this.LocText("TipSpawn", "Instantiate Prefab into Current Scene");
         string isolateLbl = this.LocText("BtnIsolate", "Isolate");
         string isolateTip = this.LocText("TipIsolate", "Edit Prefab in Isolated Stage");
+        string refsLbl = this.LocText("BtnRefs", "Refs");
+        string refsTip = this.LocText("TipRefs", "Inspect Assets Referencing This Asset");
+        string delLbl = this.LocText("BtnSafeDelete", "Safe Del");
+        string delTip = this.LocText("TipSafeDelete", "Safe Delete Asset (Blocks if Referenced)");
 
         string filter = this._assetFilterText == null ? "" : this._assetFilterText;
+        string cat = this._assetCategoryFilter == null ? "All" : this._assetCategoryFilter;
         for (int i = 0; i < this._assetPaths.Length; i += 1) {
             string p = this._assetPaths[i] == null ? "" : this._assetPaths[i];
             string k = this._assetKinds[i] == null ? "Asset" : this._assetKinds[i];
             bool isPref = this._assetIsPrefab[i];
+            if (cat != "All" && k != cat) { continue; }
             if (filter.Length > 0) {
                 if (!p.ToLower().Contains(filter) && !k.ToLower().Contains(filter)) {
                     continue;
@@ -874,22 +2304,23 @@ public partial class StudioShell : Window {
             string capturedPath = p;
             var row = new StackPanel();
             row.Orientation = Orientation.Horizontal;
-            row.Spacing = 6.0f;
+            row.Spacing = 5.0f;
 
             var tag = new TextBlock();
             tag.Text = "[" + k + "] " + p;
             tag.FontSize = 11.5f;
-            tag.Width = 280.0f;
+            tag.Width = 260.0f;
             tag.Foreground = new SolidColorBrush("#FFE2E8F0");
             tag.VerticalAlignment = VerticalAlignment.Center;
             row.AddChild(tag);
 
-            var openBtn = this.MakeAssetRowButton(openLbl, openTip, "#FF1E293B", "#FFE2E8F0", capturedPath, "open_asset");
-            row.AddChild(openBtn);
+            row.AddChild(this.MakeAssetRowButton(openLbl, openTip, "#FF1E293B", "#FFE2E8F0", capturedPath, "open_asset"));
             if (isPref) {
                 row.AddChild(this.MakeAssetRowButton(spawnLbl, spawnTip, "#FF0F766E", "#FFFFFFFF", capturedPath, "instantiate_prefab"));
                 row.AddChild(this.MakeAssetRowButton(isolateLbl, isolateTip, "#FF7C3AED", "#FFFFFFFF", capturedPath, "enter_prefab_isolation"));
             }
+            row.AddChild(this.MakeAssetRowButton(refsLbl, refsTip, "#FF334155", "#FFE2E8F0", capturedPath, "inspect_asset_refs"));
+            row.AddChild(this.MakeAssetRowButton(delLbl, delTip, "#FF7F1D1D", "#FFFEE2E2", capturedPath, "safe_delete_asset"));
             this.AssetListPanel.AddChild(row);
         }
     }
@@ -901,9 +2332,9 @@ public partial class StudioShell : Window {
         var btn = new Button();
         btn.SetContent(text);
         btn.SetToolTip(tipText);
-        btn.FontSize = 11.5f;
-        btn.Height = 24.0f;
-        btn.Padding = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
+        btn.FontSize = 11.0f;
+        btn.Height = 22.0f;
+        btn.Padding = new Thickness(7.0f, 1.0f, 7.0f, 1.0f);
         btn.HorizontalContentAlignment = HorizontalAlignment.Center;
         btn.VerticalContentAlignment = VerticalAlignment.Center;
         btn.Background = new SolidColorBrush(bgHex);
@@ -915,6 +2346,169 @@ public partial class StudioShell : Window {
         return btn;
     }
 
+    // =========================================================================
+    // Quick Open & Command Palette (Phase 6.4)
+    // =========================================================================
+    public void HostOpenQuickOpen(bool commandOnly) {
+        this._quickOpenCommandOnly = commandOnly;
+        if (this.QuickOpenHeaderText != null) {
+            this.QuickOpenHeaderText.Text = commandOnly
+                ? this.LocText("CommandPaletteTitle", "Command Palette (Ctrl+Shift+P)")
+                : this.LocText("QuickOpenTitle", "Quick Open (Ctrl+P)");
+        }
+        if (this.QuickOpenSearchBox != null) {
+            this.QuickOpenSearchBox.Text = commandOnly ? ">" : "";
+        }
+        this.RebuildQuickOpenResults();
+        if (this.QuickOpenPopup != null) {
+            this.QuickOpenPopup.IsOpen = true;
+        }
+        if (this.QuickOpenSearchBox != null) {
+            this.QuickOpenSearchBox.Focus();
+        }
+    }
+
+    public void HostCloseQuickOpen() {
+        if (this.QuickOpenPopup != null) {
+            this.QuickOpenPopup.IsOpen = false;
+        }
+    }
+
+    public bool IsQuickOpenVisible() {
+        return this.QuickOpenPopup != null && this.QuickOpenPopup.IsOpen;
+    }
+
+    public void HostSetQuickOpenQuery(string query) {
+        if (this.QuickOpenSearchBox != null) {
+            this.QuickOpenSearchBox.Text = query == null ? "" : query;
+        }
+        this.RebuildQuickOpenResults();
+    }
+
+    public int QuickOpenResultCount() {
+        return this._qoMatchKinds != null ? this._qoMatchKinds.Length : 0;
+    }
+
+    public bool HostExecuteTopQuickOpenResult() {
+        if (this._qoMatchKinds == null || this._qoMatchKinds.Length == 0) { return false; }
+        this.ExecuteQuickOpenItem(this._qoMatchKinds[0], this._qoMatchPayloads[0], this._qoMatchEntityIds[0]);
+        return true;
+    }
+
+    public void ExecuteQuickOpenItem(string kind, string payload, int entityId) {
+        this.HostCloseQuickOpen();
+        if (kind == "Asset") {
+            this.PendingAssetPath = payload;
+            this.EnqueueCommand("open_asset");
+        } else if (kind == "Entity") {
+            this.SelectEntityFromOutliner(entityId);
+        } else if (kind == "Cmd") {
+            if (payload == "save_hotreload") { this.RequestSaveScript(); }
+            else if (payload == "save_xaml") { this.RequestSaveXaml(); }
+            else if (payload == "save_all") { this.RequestSaveAll(); }
+            else if (payload == "code_format") { this.RequestCodeFormat(); }
+            else if (payload == "code_complete") { this.RequestCodeComplete(); }
+            else { this.EnqueueCommand(payload); }
+        }
+    }
+
+    private void AddQuickOpenRow(string kind, string label, string payload, int entityId, string tagColor) {
+        if (this._qoMatchKinds.Length >= 24) { return; }
+        var self = this;
+        string capKind = kind;
+        string capPayload = payload;
+        int capEid = entityId;
+        this._qoMatchKinds.Push(kind);
+        this._qoMatchPayloads.Push(payload);
+        this._qoMatchEntityIds.Push(entityId);
+
+        var btn = new Button();
+        btn.SetContent("[" + kind + "] " + label);
+        btn.FontSize = 11.5f;
+        btn.Height = 24.0f;
+        btn.Padding = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
+        btn.HorizontalAlignment = HorizontalAlignment.Stretch;
+        btn.HorizontalContentAlignment = HorizontalAlignment.Left;
+        btn.Background = new SolidColorBrush("#FF1E293B");
+        btn.Foreground = new SolidColorBrush(tagColor);
+        btn.Click += (object s, RoutedEventArgs e) => {
+            self.ExecuteQuickOpenItem(capKind, capPayload, capEid);
+        };
+        this.QuickOpenResultsList.AddChild(btn);
+    }
+
+    public void RebuildQuickOpenResults() {
+        if (this.QuickOpenResultsList == null) { return; }
+        this.QuickOpenResultsList.ClearChildren();
+        this._qoMatchKinds = new string[0];
+        this._qoMatchPayloads = new string[0];
+        this._qoMatchEntityIds = new int[0];
+
+        string raw = (this.QuickOpenSearchBox != null && this.QuickOpenSearchBox.Text != null) ? this.QuickOpenSearchBox.Text.Trim() : "";
+        bool cmdOnly = this._quickOpenCommandOnly;
+        if (raw.StartsWith(">")) {
+            cmdOnly = true;
+            raw = raw.Substring(1).Trim();
+        }
+        string q = raw.ToLower();
+
+        if (!cmdOnly) {
+            for (int i = 0; i < this._assetPaths.Length; i += 1) {
+                string p = this._assetPaths[i];
+                string k = this._assetKinds[i];
+                if (q.Length == 0 || p.ToLower().Contains(q) || k.ToLower().Contains(q)) {
+                    this.AddQuickOpenRow("Asset", p + " (" + k + ")", p, 0, "#FF38BDF8");
+                }
+            }
+            for (int i = 0; i < this._outlinerIds.Length; i += 1) {
+                string nm = this._outlinerNames[i];
+                if (q.Length == 0 || nm.ToLower().Contains(q)) {
+                    this.AddQuickOpenRow("Entity", nm, nm, this._outlinerIds[i], "#FF4ADE80");
+                }
+            }
+        }
+
+        string[] cmdIds = new string[28];
+        string[] cmdLabels = new string[28];
+        cmdIds[0] = "save_scene"; cmdLabels[0] = "File: Save Active Scene";
+        cmdIds[1] = "save_all"; cmdLabels[1] = "File: Save All (Scene + Script + XAML)";
+        cmdIds[2] = "save_xaml"; cmdLabels[2] = "File: Save Active XAML";
+        cmdIds[3] = "save_hotreload"; cmdLabels[3] = "Build: Save & Hot-Reload Script";
+        cmdIds[4] = "save_layout"; cmdLabels[4] = "View: Save Dock Layout";
+        cmdIds[5] = "reset_layout"; cmdLabels[5] = "View: Reset Dock Layout";
+        cmdIds[6] = "play"; cmdLabels[6] = "PIE: Play Scene";
+        cmdIds[7] = "stop"; cmdLabels[7] = "PIE: Stop Play Mode";
+        cmdIds[8] = "stop_keep"; cmdLabels[8] = "PIE: Stop & Keep Changes";
+        cmdIds[9] = "undo"; cmdLabels[9] = "Edit: Undo";
+        cmdIds[10] = "redo"; cmdLabels[10] = "Edit: Redo";
+        cmdIds[11] = "toggle_2d_3d"; cmdLabels[11] = "View: Toggle 3D / 2D Projection";
+        cmdIds[12] = "toggle_grid"; cmdLabels[12] = "View: Toggle World Grid";
+        cmdIds[13] = "toggle_2d_colliders"; cmdLabels[13] = "View: Toggle 2D Collider Gizmos";
+        cmdIds[14] = "create_empty"; cmdLabels[14] = "Entity: Create Empty";
+        cmdIds[15] = "create_cube"; cmdLabels[15] = "Entity: Create 3D Cube";
+        cmdIds[16] = "create_sphere"; cmdLabels[16] = "Entity: Create 3D Sphere";
+        cmdIds[17] = "create_plane"; cmdLabels[17] = "Entity: Create 3D Plane";
+        cmdIds[18] = "create_camera"; cmdLabels[18] = "Entity: Create Camera";
+        cmdIds[19] = "create_light"; cmdLabels[19] = "Entity: Create Directional Light";
+        cmdIds[20] = "create_sprite"; cmdLabels[20] = "Entity: Create 2D Sprite";
+        cmdIds[21] = "create_tilemap"; cmdLabels[21] = "Entity: Create 2D Tilemap";
+        cmdIds[22] = "extract_prefab"; cmdLabels[22] = "Prefab: Extract Subtree to Prefab";
+        cmdIds[23] = "focus_selected"; cmdLabels[23] = "Camera: Focus Selected Entity";
+        cmdIds[24] = "code_format"; cmdLabels[24] = "Code: Format Active Script";
+        cmdIds[25] = "new_script"; cmdLabels[25] = "Asset: New RealScript (.rs)";
+        cmdIds[26] = "new_scene"; cmdLabels[26] = "Asset: New Scene (.ascene)";
+        cmdIds[27] = "export_aot"; cmdLabels[27] = "Build: Export Native C++17 AOT";
+
+        for (int i = 0; i < cmdIds.Length; i += 1) {
+            if (q.Length == 0 || cmdLabels[i].ToLower().Contains(q) || cmdIds[i].Contains(q)) {
+                this.AddQuickOpenRow("Cmd", cmdLabels[i], cmdIds[i], 0, "#FFFBBF24");
+            }
+        }
+    }
+
+    // =========================================================================
+    // Profiler & Sequencer Sync
+    // =========================================================================
     public void HostSetProfilerState(string summary, int snapshotCount, int currentIndex) {
         if (this.ProfilerStatsText != null) {
             this.ProfilerStatsText.Text = summary;
@@ -941,6 +2535,175 @@ public partial class StudioShell : Window {
             this.SequencerTimeSlider.Value = clampedT;
             this._suppressSliderEvents = false;
         }
+    }
+
+    // =========================================================================
+    // Inspector Sync (Phase 6.2: Prefab Bar + Add Component + Attach Script + Enum/Signals)
+    // =========================================================================
+    public void HostSetPrefabActionBar(bool isPrefabInst, string prefabPath, int overrideCount) {
+        if (this.PrefabActionBar == null) { return; }
+        this.PrefabActionBar.Visibility = isPrefabInst ? Visibility.Visible : Visibility.Collapsed;
+        if (isPrefabInst && this.PrefabInfoText != null) {
+            string p = prefabPath == null ? "" : prefabPath;
+            this.PrefabInfoText.Text = "Prefab: " + p + " (" + EditorMath.IntToStr(overrideCount) + " overrides)";
+        }
+    }
+
+    public void HostSetBuiltInComponentPresence(bool hasMesh, bool hasSprite, bool hasTilemap, bool hasCam, bool hasLight, bool hasCol2D, bool hasCol3D) {
+        this._builtInCompPresent[0] = hasMesh;
+        this._builtInCompPresent[1] = hasSprite;
+        this._builtInCompPresent[2] = hasTilemap;
+        this._builtInCompPresent[3] = hasCam;
+        this._builtInCompPresent[4] = hasLight;
+        this._builtInCompPresent[5] = hasCol2D;
+        this._builtInCompPresent[6] = hasCol3D;
+    }
+
+    public void RebuildAddComponentPopup() {
+        if (this.AddComponentList == null) { return; }
+        this.AddComponentList.ClearChildren();
+        var self = this;
+        for (int i = 0; i < this._builtInCompNames.Length; i += 1) {
+            string cname = this._builtInCompNames[i];
+            bool present = this._builtInCompPresent[i];
+            string capName = cname;
+            string capCmd = present ? "remove_component" : "add_component";
+            var btn = new Button();
+            btn.SetContent((present ? "- Remove " : "+ Add ") + cname);
+            btn.FontSize = 11.5f;
+            btn.Height = 24.0f;
+            btn.Padding = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
+            btn.HorizontalAlignment = HorizontalAlignment.Stretch;
+            btn.HorizontalContentAlignment = HorizontalAlignment.Left;
+            btn.Background = new SolidColorBrush(present ? "#FF7F1D1D" : "#FF1E293B");
+            btn.Foreground = new SolidColorBrush("#FFF8FAFC");
+            btn.Click += (object s, RoutedEventArgs e) => {
+                self.AddComponentPopup.IsOpen = false;
+                self.PendingComponentName = capName;
+                self.EnqueueCommand(capCmd);
+            };
+            this.AddComponentList.AddChild(btn);
+        }
+    }
+
+    public void HostClearAvailableScripts() {
+        this._availScriptTypes = new string[0];
+        this._availScriptAttached = new bool[0];
+    }
+
+    public void HostAddAvailableScript(string canonicalType, bool isAttached) {
+        this._availScriptTypes.Push(canonicalType == null ? "" : canonicalType);
+        this._availScriptAttached.Push(isAttached);
+    }
+
+    public void RebuildAttachScriptPopup() {
+        if (this.AttachScriptList == null) { return; }
+        this.AttachScriptList.ClearChildren();
+        var self = this;
+        if (this._availScriptTypes.Length == 0) {
+            var emptyLbl = new TextBlock("No compiled scripts discovered");
+            emptyLbl.FontSize = 11.0f;
+            emptyLbl.Foreground = new SolidColorBrush("#FF94A3B8");
+            this.AttachScriptList.AddChild(emptyLbl);
+            return;
+        }
+        for (int i = 0; i < this._availScriptTypes.Length; i += 1) {
+            string stype = this._availScriptTypes[i];
+            bool attached = this._availScriptAttached[i];
+            string capType = stype;
+            string capCmd = attached ? "detach_script" : "attach_script";
+            var btn = new Button();
+            btn.SetContent((attached ? "- Detach " : "+ Attach ") + stype);
+            btn.FontSize = 11.5f;
+            btn.Height = 24.0f;
+            btn.Padding = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
+            btn.HorizontalAlignment = HorizontalAlignment.Stretch;
+            btn.HorizontalContentAlignment = HorizontalAlignment.Left;
+            btn.Background = new SolidColorBrush(attached ? "#FF7F1D1D" : "#FF0F766E");
+            btn.Foreground = new SolidColorBrush("#FFF8FAFC");
+            btn.Click += (object s, RoutedEventArgs e) => {
+                self.AttachScriptPopup.IsOpen = false;
+                self.PendingComponentName = capType;
+                self.EnqueueCommand(capCmd);
+            };
+            this.AttachScriptList.AddChild(btn);
+        }
+    }
+
+    public void HostClearInspectorExtras() {
+        if (this.EnumPickersPanel != null) { this.EnumPickersPanel.ClearChildren(); }
+        if (this.EnumPickersExpander != null) { this.EnumPickersExpander.Visibility = Visibility.Collapsed; }
+        if (this.SignalsPanel != null) { this.SignalsPanel.ClearChildren(); }
+        if (this.SignalsExpander != null) { this.SignalsExpander.Visibility = Visibility.Collapsed; }
+    }
+
+    public void HostAddInspectorEnumPicker(string propPath, string label, string optionsCsv, int selectedValue) {
+        if (this.EnumPickersPanel == null || optionsCsv == null || optionsCsv.Length == 0) { return; }
+        this.EnumPickersExpander.Visibility = Visibility.Visible;
+        var self = this;
+        string capPath = propPath;
+        var row = new StackPanel();
+        row.Orientation = Orientation.Horizontal;
+        row.Spacing = 4.0f;
+        var lbl = new TextBlock(label + ":");
+        lbl.FontSize = 11.0f;
+        lbl.Foreground = new SolidColorBrush("#FFCBD5E1");
+        lbl.VerticalAlignment = VerticalAlignment.Center;
+        row.AddChild(lbl);
+
+        string[] pairs = optionsCsv.Split(";");
+        for (int i = 0; i < pairs.Length; i += 1) {
+            string pair = pairs[i];
+            if (pair.Length == 0) { continue; }
+            string[] kv = pair.Split("=");
+            string optName = kv[0];
+            int optVal = kv.Length >= 2 ? EditorMath.RoundToInt(ParseUtil.ParseFloat(kv[1], (float)i)) : i;
+            int capVal = optVal;
+            var btn = new Button();
+            btn.SetContent(optName);
+            btn.FontSize = 10.5f;
+            btn.Height = 20.0f;
+            btn.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
+            btn.Background = new SolidColorBrush(optVal == selectedValue ? "#FF2563EB" : "#FF1E293B");
+            btn.Foreground = new SolidColorBrush("#FFFFFFFF");
+            btn.Click += (object s, RoutedEventArgs e) => {
+                self.PendingPropPath = capPath;
+                self.PendingFloatVal = (float)capVal;
+                self.PendingBoolVal = capVal != 0;
+                self.PendingTextPayload = optName;
+                self.EnqueueCommand("commit_prop");
+            };
+            row.AddChild(btn);
+        }
+        this.EnumPickersPanel.AddChild(row);
+    }
+
+    public void HostAddInspectorSignal(string ownerType, string signalName, string signatureSummary) {
+        if (this.SignalsPanel == null) { return; }
+        this.SignalsExpander.Visibility = Visibility.Visible;
+        var self = this;
+        string capSig = ownerType + "::" + signalName;
+        var row = new StackPanel();
+        row.Orientation = Orientation.Horizontal;
+        row.Spacing = 6.0f;
+        var lbl = new TextBlock(signalName + "(" + (signatureSummary == null ? "" : signatureSummary) + ")");
+        lbl.FontSize = 11.0f;
+        lbl.Foreground = new SolidColorBrush("#FF38BDF8");
+        lbl.VerticalAlignment = VerticalAlignment.Center;
+        var btn = new Button();
+        btn.SetContent("Connect");
+        btn.FontSize = 10.5f;
+        btn.Height = 20.0f;
+        btn.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
+        btn.Background = new SolidColorBrush("#FF334155");
+        btn.Foreground = new SolidColorBrush("#FFE2E8F0");
+        btn.Click += (object s, RoutedEventArgs e) => {
+            self.PendingSignalName = capSig;
+            self.EnqueueCommand("connect_signal");
+        };
+        row.AddChild(lbl);
+        row.AddChild(btn);
+        this.SignalsPanel.AddChild(row);
     }
 
     public void HostSetInspectorFloatItems(
@@ -991,10 +2754,30 @@ public partial class StudioShell : Window {
         this._stagingInspector.Push(item);
     }
 
+    public void HostAddInspectorFloatRange(string category, string propPath, string label, float val, float step, float minVal, float maxVal, bool ov) {
+        var item = new InspectorPropertyItem(category, propPath, label, "float");
+        item.FloatX = val;
+        item.Step = step;
+        item.MinValue = minVal;
+        item.MaxValue = maxVal;
+        item.IsOverridden = ov;
+        this._stagingInspector.Push(item);
+    }
+
     public void HostAddInspectorInt(string category, string propPath, string label, int val, bool ov) {
         var item = new InspectorPropertyItem(category, propPath, label, "int");
         item.FloatX = (float)val;
         item.Step = 1.0f;
+        item.IsOverridden = ov;
+        this._stagingInspector.Push(item);
+    }
+
+    public void HostAddInspectorIntRange(string category, string propPath, string label, int val, int minVal, int maxVal, bool ov) {
+        var item = new InspectorPropertyItem(category, propPath, label, "int");
+        item.FloatX = (float)val;
+        item.Step = 1.0f;
+        item.MinValue = (float)minVal;
+        item.MaxValue = (float)maxVal;
         item.IsOverridden = ov;
         this._stagingInspector.Push(item);
     }

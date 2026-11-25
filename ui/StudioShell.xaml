@@ -16,46 +16,50 @@
 
   <Grid x:Name="LayoutRoot" RowSpacing="0" FlowDirection="{noesis:Loc Flow}">
     <Grid.RowDefinitions>
-      <RowDefinition Height="44"/>
+      <RowDefinition Height="20"/>
+      <RowDefinition Height="32"/>
       <RowDefinition Height="*"/>
-      <RowDefinition Height="28"/>
+      <RowDefinition Height="20"/>
     </Grid.RowDefinitions>
 
-    <!-- Top Workbench Toolbar -->
-    <Border Grid.Row="0" ClipToBounds="True" Background="#FF111827" BorderBrush="#FF1E293B" BorderThickness="0,0,0,1" Padding="10,6">
+    <!-- Row 0: Top Menu Bar (20px) -->
+    <Menu x:Name="TopMenuBar" Grid.Row="0" Background="#FF0B1120" BorderBrush="#FF1E293B" BorderThickness="0,0,0,1" Padding="6,0,6,0"/>
+
+    <!-- Row 1: Top Workbench Toolbar (32px) -->
+    <Border Grid.Row="1" ClipToBounds="True" Background="#FF111827" BorderBrush="#FF1E293B" BorderThickness="0,0,0,1" Padding="8,3">
       <StackPanel Orientation="Horizontal" Spacing="4">
-        <TextBlock Text="{noesis:Loc ResourceKey=AppTitle}" FontSize="13" FontWeight="Bold" Foreground="#FF38BDF8" VerticalAlignment="Center" Margin="0,0,6,0"/>
-        <Button x:Name="BtnGizmoMove" Content="{noesis:Loc ResourceKey=BtnMove}" ToolTip="{noesis:Loc ResourceKey=TipMove}" Height="28" Padding="8,3" FontSize="12" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF2563EB" Foreground="#FFFFFFFF"/>
-        <Button x:Name="BtnGizmoRotate" Content="{noesis:Loc ResourceKey=BtnRot}" ToolTip="{noesis:Loc ResourceKey=TipRot}" Height="28" Padding="8,3" FontSize="12" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1E293B" Foreground="#FFE2E8F0"/>
-        <Button x:Name="BtnGizmoScale" Content="{noesis:Loc ResourceKey=BtnScale}" ToolTip="{noesis:Loc ResourceKey=TipScale}" Height="28" Padding="8,3" FontSize="12" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1E293B" Foreground="#FFE2E8F0"/>
-        <Button x:Name="BtnGizmoSnap" Content="{noesis:Loc ResourceKey=BtnSnap}" ToolTip="{noesis:Loc ResourceKey=TipSnap}" Height="28" Padding="8,3" FontSize="12" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1E293B" Foreground="#FFE2E8F0"/>
-        <Button x:Name="BtnUndo" Content="{noesis:Loc ResourceKey=BtnUndo}" ToolTip="{noesis:Loc ResourceKey=TipUndo}" Height="28" Padding="8,3" FontSize="12" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1E293B" Foreground="#FFE2E8F0"/>
-        <Button x:Name="BtnRedo" Content="{noesis:Loc ResourceKey=BtnRedo}" ToolTip="{noesis:Loc ResourceKey=TipRedo}" Height="28" Padding="8,3" FontSize="12" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1E293B" Foreground="#FFE2E8F0"/>
-        <Button x:Name="BtnSave" Content="{noesis:Loc ResourceKey=BtnSave}" ToolTip="{noesis:Loc ResourceKey=TipSave}" Height="28" Padding="9,3" FontSize="12" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF0F766E" Foreground="#FFFFFFFF"/>
-        <Button x:Name="BtnPlay" Content="{noesis:Loc ResourceKey=BtnPlay}" ToolTip="{noesis:Loc ResourceKey=TipPlay}" Height="28" Padding="8,3" FontSize="12" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF16A34A" Foreground="#FFFFFFFF"/>
-        <Button x:Name="BtnPause" Content="{noesis:Loc ResourceKey=BtnPause}" ToolTip="{noesis:Loc ResourceKey=TipPause}" Height="28" Padding="8,3" FontSize="12" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FFD97706" Foreground="#FFFFFFFF"/>
-        <Button x:Name="BtnStep" Content="{noesis:Loc ResourceKey=BtnStep}" ToolTip="{noesis:Loc ResourceKey=TipStep}" Height="28" Padding="8,3" FontSize="12" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF2563EB" Foreground="#FFFFFFFF"/>
-        <Button x:Name="BtnStop" Content="{noesis:Loc ResourceKey=BtnStop}" ToolTip="{noesis:Loc ResourceKey=TipStop}" Height="28" Padding="8,3" FontSize="12" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FFDC2626" Foreground="#FFFFFFFF"/>
-        <Button x:Name="BtnKeepStop" Content="{noesis:Loc ResourceKey=BtnKeepStop}" ToolTip="{noesis:Loc ResourceKey=TipKeepStop}" Height="28" Padding="8,3" FontSize="12" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF7C3AED" Foreground="#FFFFFFFF"/>
-        <Button x:Name="BtnToggle2D3D" Content="{noesis:Loc ResourceKey=BtnToggle2D3D}" ToolTip="{noesis:Loc ResourceKey=TipToggle2D3D}" Height="28" Padding="8,3" FontSize="12" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF334155" Foreground="#FFE2E8F0"/>
-        <Button x:Name="BtnTearOff" Content="{noesis:Loc ResourceKey=BtnTearOff}" ToolTip="{noesis:Loc ResourceKey=TipTearOff}" Height="28" Padding="8,3" FontSize="12" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1E293B" Foreground="#FFE2E8F0"/>
-        <Button x:Name="BtnExportAot" Content="{noesis:Loc ResourceKey=BtnExportAot}" ToolTip="{noesis:Loc ResourceKey=TipExportAot}" Height="28" Padding="8,3" FontSize="12" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1D4ED8" Foreground="#FFFFFFFF"/>
-        <ComboBox x:Name="LanguageSelector" Width="96" Height="28" Padding="8,2" FontSize="12" VerticalContentAlignment="Center"
+        <TextBlock Text="{noesis:Loc ResourceKey=AppTitle}" FontSize="12" FontWeight="Bold" Foreground="#FF38BDF8" VerticalAlignment="Center" Margin="0,0,6,0"/>
+        <Button x:Name="BtnGizmoMove" Content="{noesis:Loc ResourceKey=BtnMove}" ToolTip="{noesis:Loc ResourceKey=TipMove}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF2563EB" Foreground="#FFFFFFFF"/>
+        <Button x:Name="BtnGizmoRotate" Content="{noesis:Loc ResourceKey=BtnRot}" ToolTip="{noesis:Loc ResourceKey=TipRot}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1E293B" Foreground="#FFE2E8F0"/>
+        <Button x:Name="BtnGizmoScale" Content="{noesis:Loc ResourceKey=BtnScale}" ToolTip="{noesis:Loc ResourceKey=TipScale}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1E293B" Foreground="#FFE2E8F0"/>
+        <Button x:Name="BtnGizmoSnap" Content="{noesis:Loc ResourceKey=BtnSnap}" ToolTip="{noesis:Loc ResourceKey=TipSnap}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1E293B" Foreground="#FFE2E8F0"/>
+        <Button x:Name="BtnUndo" Content="{noesis:Loc ResourceKey=BtnUndo}" ToolTip="{noesis:Loc ResourceKey=TipUndo}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1E293B" Foreground="#FFE2E8F0"/>
+        <Button x:Name="BtnRedo" Content="{noesis:Loc ResourceKey=BtnRedo}" ToolTip="{noesis:Loc ResourceKey=TipRedo}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1E293B" Foreground="#FFE2E8F0"/>
+        <Button x:Name="BtnSave" Content="{noesis:Loc ResourceKey=BtnSave}" ToolTip="{noesis:Loc ResourceKey=TipSave}" Height="24" Padding="8,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF0F766E" Foreground="#FFFFFFFF"/>
+        <Button x:Name="BtnPlay" Content="{noesis:Loc ResourceKey=BtnPlay}" ToolTip="{noesis:Loc ResourceKey=TipPlay}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF16A34A" Foreground="#FFFFFFFF"/>
+        <Button x:Name="BtnPause" Content="{noesis:Loc ResourceKey=BtnPause}" ToolTip="{noesis:Loc ResourceKey=TipPause}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FFD97706" Foreground="#FFFFFFFF"/>
+        <Button x:Name="BtnStep" Content="{noesis:Loc ResourceKey=BtnStep}" ToolTip="{noesis:Loc ResourceKey=TipStep}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF2563EB" Foreground="#FFFFFFFF"/>
+        <Button x:Name="BtnStop" Content="{noesis:Loc ResourceKey=BtnStop}" ToolTip="{noesis:Loc ResourceKey=TipStop}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FFDC2626" Foreground="#FFFFFFFF"/>
+        <Button x:Name="BtnKeepStop" Content="{noesis:Loc ResourceKey=BtnKeepStop}" ToolTip="{noesis:Loc ResourceKey=TipKeepStop}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF7C3AED" Foreground="#FFFFFFFF"/>
+        <Button x:Name="BtnToggle2D3D" Content="{noesis:Loc ResourceKey=BtnToggle2D3D}" ToolTip="{noesis:Loc ResourceKey=TipToggle2D3D}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF334155" Foreground="#FFE2E8F0"/>
+        <Button x:Name="BtnTearOff" Content="{noesis:Loc ResourceKey=BtnTearOff}" ToolTip="{noesis:Loc ResourceKey=TipTearOff}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1E293B" Foreground="#FFE2E8F0"/>
+        <Button x:Name="BtnExportAot" Content="{noesis:Loc ResourceKey=BtnExportAot}" ToolTip="{noesis:Loc ResourceKey=TipExportAot}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1D4ED8" Foreground="#FFFFFFFF"/>
+        <ComboBox x:Name="LanguageSelector" Width="92" Height="24" Padding="6,1" FontSize="11.5" VerticalContentAlignment="Center"
                   ToolTip="{noesis:Loc ResourceKey=TipLanguage}"
                   Background="#FF1E293B" Foreground="#FFE2E8F0"
                   ItemTemplate="{DynamicResource LanguageItemTemplate}"
                   ItemsSource="{Binding Path=Languages}"
                   SelectedItem="{Binding SelectedLanguage, Mode=TwoWay}"/>
-        <TextBlock x:Name="ModeBadge" Text="{noesis:Loc ResourceKey=ModeEdit}" FontSize="11.5" FontWeight="Bold" Foreground="#FF94A3B8" VerticalAlignment="Center" Margin="6,0,0,0"/>
+        <TextBlock x:Name="ModeBadge" Text="{noesis:Loc ResourceKey=ModeEdit}" FontSize="11" FontWeight="Bold" Foreground="#FF94A3B8" VerticalAlignment="Center" Margin="6,0,0,0"/>
       </StackPanel>
     </Border>
 
-    <!-- Self-Hosted Docking Workspace -->
-    <DockingWorkspace x:Name="MainDock" Grid.Row="1"/>
+    <!-- Row 2: Self-Hosted Docking Workspace (*) -->
+    <DockingWorkspace x:Name="MainDock" Grid.Row="2"/>
 
-    <!-- Status Bar -->
-    <Border Grid.Row="2" ClipToBounds="True" Background="#FF0F172A" BorderBrush="#FF1E293B" BorderThickness="0,1,0,0" Padding="10,4">
-      <TextBlock x:Name="StatusText" Text="{noesis:Loc ResourceKey=StatusReady}" FontSize="11.5" Foreground="#FF94A3B8" VerticalAlignment="Center"/>
+    <!-- Row 3: Status Bar (20px) -->
+    <Border Grid.Row="3" ClipToBounds="True" Background="#FF0F172A" BorderBrush="#FF1E293B" BorderThickness="0,1,0,0" Padding="10,2">
+      <TextBlock x:Name="StatusText" Text="{noesis:Loc ResourceKey=StatusReady}" FontSize="11" Foreground="#FF94A3B8" VerticalAlignment="Center"/>
     </Border>
   </Grid>
 </Window>

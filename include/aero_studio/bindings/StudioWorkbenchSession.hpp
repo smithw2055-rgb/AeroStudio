@@ -18,6 +18,8 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace aero_studio {
@@ -26,6 +28,19 @@ enum class RhiBackendPreference : std::uint8_t {
     Auto = 0,
     OpenGL33 = 1,
     Software = 2,
+};
+
+enum class ConsoleSeverity : std::uint8_t {
+    Info = 0,
+    Warn = 1,
+    Error = 2,
+};
+
+struct ConsoleLogEntry {
+    ConsoleSeverity severity = ConsoleSeverity::Info;
+    std::string source;
+    std::string message;
+    std::uint64_t frame = 0u;
 };
 
 struct WorkbenchConfig {
@@ -57,10 +72,38 @@ public:
 
     // Programmatic & UI-driven actions
     void SelectEntity(std::uint64_t entityId);
+    void ToggleEntitySelection(std::uint64_t entityId);
+    void SetSelectedEntities(std::vector<std::uint64_t> entityIds);
+    [[nodiscard]] bool IsEntitySelected(std::uint64_t entityId) const noexcept;
+    [[nodiscard]] const std::vector<std::uint64_t>& SelectedEntityIds() const noexcept { return selectedEntityIds_; }
+
+    bool ReparentEntity(std::uint64_t entityId, std::uint64_t newParentId);
+    bool ExtractSelectedToPrefab(std::string_view prefabRelativePath = {});
+    bool TranslateSelectedEntities(float dx, float dy, float dz);
+
+    bool AddBuiltInComponent(std::uint64_t entityId, std::string_view componentName);
+    bool RemoveBuiltInComponent(std::uint64_t entityId, std::string_view componentName);
+    bool AttachScriptComponent(std::uint64_t entityId, std::string_view canonicalTypeName);
+    bool DetachScriptComponent(std::uint64_t entityId, std::string_view canonicalTypeName);
+
     bool SaveAndHotReloadActiveScript(const std::string& newCode, ScriptReloadStats* outStats = nullptr);
+    bool SaveActiveXaml(const std::string& newXaml, std::string* outError = nullptr);
     bool SaveActiveScene(std::string* outError = nullptr);
     bool SetLanguage(std::string_view langCode);
     bool ExecuteCommand(std::string_view cmd);
+
+    // Dock layout persistence (.aerocache/layout.cfg)
+    bool SaveDockLayout(const std::filesystem::path& explicitPath = {});
+    bool RestoreDockLayout(const std::filesystem::path& explicitPath = {});
+    [[nodiscard]] std::filesystem::path DefaultLayoutConfigPath() const;
+
+    // Structured Console API
+    void AppendConsoleLog(ConsoleSeverity severity, std::string source, std::string message);
+    void ClearConsoleLogs();
+    [[nodiscard]] const std::vector<ConsoleLogEntry>& ConsoleEntries() const noexcept { return consoleEntries_; }
+
+    // Game Viewport PIE input forwarding
+    void SetGameInputAction(std::string_view action, bool pressed);
 
     [[nodiscard]] aero::AeroAppHost& AppHost() noexcept { return appHost_; }
     [[nodiscard]] const aero::AeroAppHost& AppHost() const noexcept { return appHost_; }
@@ -76,13 +119,18 @@ public:
     [[nodiscard]] ProjectAotPackager& AotPackager() noexcept { return packager_; }
     [[nodiscard]] aero_engine::SequencerPlayer& Sequencer() noexcept { return sequencer_; }
     [[nodiscard]] aero_engine::LightRhiTarget& ViewportRhi() noexcept { return viewportRhi_; }
+    [[nodiscard]] aero_engine::LightRhiTarget& GameViewportRhi() noexcept { return gameViewportRhi_; }
     [[nodiscard]] aero_engine::ViewportCamera& Camera() noexcept { return camera_; }
+    [[nodiscard]] const aero_engine::ViewportCamera& GameCamera() const noexcept { return gameCamera_; }
     [[nodiscard]] std::uint64_t SelectedEntityId() const noexcept { return selectedEntityId_; }
     [[nodiscard]] float WindowDpiScale() noexcept { return appHost_.WindowHost().DpiScale(); }
     [[nodiscard]] aero_engine::TransformGizmoMode GizmoMode() const noexcept { return gizmoMode_; }
     void SetGizmoMode(aero_engine::TransformGizmoMode mode);
     [[nodiscard]] bool GizmoSnapEnabled() const noexcept { return gizmoSnapEnabled_; }
     void SetGizmoSnapEnabled(bool enabled);
+    [[nodiscard]] bool ShowWorldGrid() const noexcept { return drawWorldGrid_; }
+    [[nodiscard]] bool Show2DColliderGizmos() const noexcept { return draw2DColliderGizmos_; }
+    [[nodiscard]] bool IsLocalGizmoSpace() const noexcept { return localGizmoSpace_; }
     [[nodiscard]] aero_engine::GizmoAxis ActiveGizmoAxis() const noexcept { return activeGizmoAxis_; }
     [[nodiscard]] aero_engine::GizmoAxis HoveredGizmoAxis() const noexcept { return hoveredGizmoAxis_; }
     [[nodiscard]] const std::string& ActiveLanguageCode() const noexcept { return activeLanguageCode_; }
@@ -90,17 +138,40 @@ public:
     [[nodiscard]] const AotCookReport& LastAotCookReport() const noexcept { return lastAotReport_; }
     [[nodiscard]] const ScriptReloadStats& LastReloadStats() const noexcept { return lastReloadStats_; }
     [[nodiscard]] StudioCursorShape CurrentCursorShape() const noexcept { return currentCursorShape_; }
+    [[nodiscard]] const DeleteImpactReport& LastDeleteImpactReport() const noexcept { return lastDeleteImpactReport_; }
+    [[nodiscard]] const std::vector<std::string>& LastAssetReferencerPaths() const noexcept { return lastAssetReferencerPaths_; }
+    [[nodiscard]] const std::vector<std::string>& LastCodeCompletions() const noexcept { return lastCodeCompletions_; }
+    [[nodiscard]] const std::string& LastCodeHoverText() const noexcept { return lastCodeHoverText_; }
+    [[nodiscard]] const std::filesystem::path& ActiveScriptPath() const noexcept { return activeScriptPath_; }
+    [[nodiscard]] const std::filesystem::path& ActiveXamlPath() const noexcept { return activeXamlPath_; }
+    [[nodiscard]] const std::vector<std::filesystem::path>& OpenScriptTabs() const noexcept { return openScriptTabs_; }
 
 private:
     bool SyncSceneViewportSizeToLayout();
+    bool SyncGameViewportSizeToLayout();
+    void ComputePrimaryGameCamera();
     void RenderSceneViewportAndPublishTexture();
+    void RenderGameViewportAndPublishTexture();
+    void SyncGameViewportHudToUi();
     bool ProcessPendingUiMailbox();
+    void PollBackgroundAssetChanges();
+    void DrainRuntimeDiagnosticsToConsole();
+    void OpenScriptInTab(const std::filesystem::path& absPath, bool activatePane);
+    void SyncScriptTabsToUi();
+    void SyncSceneViewportOverlaysToUi();
     void HandleViewportPointerDown(float normX, float normY, int button, int modifiers);
     void HandleViewportPointerMove(float normX, float normY, int modifiers);
     void HandleViewportPointerUp(float normX, float normY, int button);
     void HandleViewportWheel(float wheelDelta);
     void FocusCameraOnSelected();
     [[nodiscard]] bool FindSelectedEntityWorldPosition(aero_engine::FloatVec3& outPos) const;
+    bool ApplyBuiltInComponentPropertyEdit(
+        std::uint64_t entityId,
+        std::string_view propPath,
+        float floatVal,
+        bool boolVal,
+        const std::string& textVal,
+        bool commitNow);
     void SyncGizmoToolbarToUi();
     void SyncOutlinerToUi();
     void SyncInspectorToUi();
@@ -115,15 +186,20 @@ private:
     WorkbenchConfig config_;
     aero::AeroAppHost appHost_;
     aero_engine::LightRhiTarget viewportRhi_;
+    aero_engine::LightRhiTarget gameViewportRhi_;
     aero_engine::WorldRenderer worldRenderer_;
     aero_engine::ViewportCamera camera_;
+    aero_engine::ViewportCamera gameCamera_;
     aero::VisualNodeId sceneViewportNodeId_{};
+    aero::VisualNodeId gameViewportNodeId_{};
 
     aero_engine::SceneDocument activeScene_;
     std::filesystem::path activeScenePath_;
     std::filesystem::path activeScriptPath_;
     std::filesystem::path activeXamlPath_;
     std::filesystem::path activeGraphPath_;
+    std::vector<std::filesystem::path> openScriptTabs_;
+    std::unordered_map<std::string, std::string> scriptBuffersByPath_;
 
     EditorTransactionBus transactionBus_;
     AssetDatabase assetDb_;
@@ -143,6 +219,9 @@ private:
 
     aero_engine::TransformGizmoMode gizmoMode_ = aero_engine::TransformGizmoMode::Translate;
     bool gizmoSnapEnabled_ = false;
+    bool drawWorldGrid_ = true;
+    bool draw2DColliderGizmos_ = false;
+    bool localGizmoSpace_ = false;
     aero_engine::GizmoAxis activeGizmoAxis_ = aero_engine::GizmoAxis::None;
     aero_engine::GizmoAxis hoveredGizmoAxis_ = aero_engine::GizmoAxis::None;
     float gizmoDragStartNormX_ = 0.0f;
@@ -151,6 +230,7 @@ private:
     float gizmoAxisScreenDirY_ = 0.0f;
     float gizmoPixelsPerUnit_ = 60.0f;
     aero_engine::FloatTransform3D gizmoStartTransform_{};
+    std::vector<std::pair<std::uint64_t, aero_engine::FloatTransform3D>> gizmoMultiStartTransforms_;
     ViewportCamDragMode camDragMode_ = ViewportCamDragMode::None;
     float lastPointerNormX_ = 0.0f;
     float lastPointerNormY_ = 0.0f;
@@ -165,9 +245,24 @@ private:
 
     std::uint64_t frameCounter_ = 0;
     std::uint64_t selectedEntityId_ = 0;
+    std::vector<std::uint64_t> selectedEntityIds_;
     std::int64_t lastHandledCommandSeq_ = 0;
     float lastObservedDpiScale_ = 1.0f;
     ScriptReloadStats lastReloadStats_{};
+
+    // Structured Console & Runtime diagnostic drain cursors
+    std::vector<ConsoleLogEntry> consoleEntries_;
+    std::size_t drainedPlayLogCount_ = 0u;
+    std::size_t drainedEditToolLogCount_ = 0u;
+    std::string lastDrainedToolTrap_;
+
+    // Phase 5.4 / 6.4 inspection state
+    DeleteImpactReport lastDeleteImpactReport_{};
+    std::vector<std::string> lastAssetReferencerPaths_;
+    std::vector<std::string> lastCodeCompletions_;
+    std::string lastCodeHoverText_;
+    std::uint32_t newAssetCounter_ = 1u;
+    bool layoutDirty_ = false;
 };
 
 } // namespace aero_studio

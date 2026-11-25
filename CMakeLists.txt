@@ -246,4 +246,22 @@ if(AEROSTUDIO_BUILD_TESTS)
             "$<TARGET_FILE_DIR:phase8_authoring_controllers_tests>"
     )
     add_test(NAME phase8_authoring_controllers_tests COMMAND phase8_authoring_controllers_tests)
+
+    # 9. Phase 9.3 Shippable Standalone /GR- Executable Packaging, Sample Plugins & CLI Modes Verification
+    add_executable(phase9_shippable_build_and_plugins_tests
+        tests/phase9_shippable_build_and_plugins_tests.cpp
+    )
+    target_link_libraries(phase9_shippable_build_and_plugins_tests PRIVATE aero_studio_core)
+    target_compile_definitions(phase9_shippable_build_and_plugins_tests PRIVATE
+        AEROSTUDIO_BUILD_DIR="${CMAKE_BINARY_DIR}"
+        REALSCRIPT_BUILD_DIR="${REALSCRIPT_BUILD_DIR}"
+        REALSCRIPT_GAMEPACK_BUILD_DIR="${REALSCRIPT_GAMEPACK_BUILD_DIR}"
+        AEROGUI2_BUILD_DIR="${AEROGUI2_BUILD_DIR}"
+        AEROSTUDIO_CLI_EXE="$<TARGET_FILE:aero_studio>"
+        AEROSTUDIO_CMAKE_EXE="${CMAKE_COMMAND}"
+    )
+    add_dependencies(phase9_shippable_build_and_plugins_tests aero_studio aero_engine)
+    aerostudio_apply_common_warnings(phase9_shippable_build_and_plugins_tests)
+    aerostudio_apply_rtti(phase9_shippable_build_and_plugins_tests)
+    add_test(NAME phase9_shippable_build_and_plugins_tests COMMAND phase9_shippable_build_and_plugins_tests)
 endif()

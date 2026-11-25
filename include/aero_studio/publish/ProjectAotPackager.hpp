@@ -134,8 +134,31 @@ struct WorkshopModExportReport {
     std::string error;
 };
 
-// Phase 4.3 + Phase 9.2: One-Click Reachability Cook, .aeropak VFS, Dead-Code MIR Pruning,
-// Truly Buildable /GR- Shippable C++17 AOT Package & Workshop Mod Exporter
+struct ShipBuildOptions {
+    std::filesystem::path aeroStudioSourceDir;
+    std::filesystem::path aeroStudioBuildDir;
+    std::filesystem::path realScriptBuildDir = "C:/Projects/RealScript/build";
+    std::filesystem::path realScriptGamePackBuildDir = "C:/Projects/RealScript-GamePack/build";
+    std::filesystem::path aeroGui2BuildDir = "C:/Projects/AeroGUI2/build";
+    std::filesystem::path cmakeExecutable;
+    std::string buildConfig = "Release";
+    bool runSmokeAfterBuild = true;
+    int smokeFrames = 2;
+};
+
+struct ShipBuildReport {
+    bool configureSucceeded = false;
+    bool buildSucceeded = false;
+    bool smokeRunSucceeded = false;
+    int exitCode = -1;
+    std::filesystem::path executablePath;
+    std::string buildLog;
+    std::string smokeOutput;
+    std::string error;
+};
+
+// Phase 4.3 + Phase 9.2/9.3: One-Click Reachability Cook, .aeropak VFS, Dead-Code MIR Pruning,
+// Truly Buildable & Verified /GR- Shippable C++17 AOT Package & Workshop Mod Exporter
 class ProjectAotPackager {
 public:
     explicit ProjectAotPackager(AssetDatabase& assetDb);
@@ -152,6 +175,11 @@ public:
         const std::filesystem::path& outputDir,
         std::string_view programName = "AeroShippableGame",
         AotExportPreset preset = AotExportPreset::ReleaseAot);
+
+    // Invokes CMake to configure, compile (/GR-), link, and optionally smoke-run an exported standalone AOT package
+    static ShipBuildReport BuildShippableExecutable(
+        const std::filesystem::path& exportedDir,
+        const ShipBuildOptions& options = {});
 
     // Exports a capability-sandboxed Workshop Mod package validated via RealScript::Extensibility ModHost
     WorkshopModExportReport ExportWorkshopModBundle(

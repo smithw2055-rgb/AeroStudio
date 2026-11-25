@@ -8,11 +8,18 @@
 #include "realscript/compiler/StandardMacros.h"
 #include "realscript/optimization/Optimizer.h"
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <queue>
 #include <set>
 #include <sstream>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <cstdio>
+#endif
 
 namespace aero_studio {
 
@@ -138,20 +145,44 @@ bool WriteFileBytes(const std::filesystem::path& p, const std::vector<std::uint8
       << "#error \"Shippable AeroStudio binary MUST be compiled with /GR- or -fno-rtti!\"\n"
       << "#endif\n\n"
       << "#include \"aot/" << safeProgramName << ".hpp\"\n"
+      << "#include \"aero_engine/render/WorldRenderer.hpp\"\n"
+      << "#include \"aero_engine/rhi/LightRhi.hpp\"\n"
       << "#include \"aero_engine/runtime/EngineWorld.hpp\"\n"
       << "#include \"aero_engine/world/SceneDocument.hpp\"\n"
       << "#include \"realscript/aot_cpp/AotRuntime.h\"\n"
-      << "#include \"realscript/game/GameBindings.h\"\n\n"
+      << "#include \"realscript/bytecode/Bytecode.h\"\n"
+      << "#include \"realscript/game/GameBindings.h\"\n"
+      << "#include \"realscript/runtime/Runtime.h\"\n\n"
       << "#include <cstdint>\n"
       << "#include <cstdio>\n"
       << "#include <cstdlib>\n"
       << "#include <cstring>\n"
       << "#include <filesystem>\n"
       << "#include <fstream>\n"
+      << "#include <memory>\n"
       << "#include <string>\n"
       << "#include <string_view>\n"
+      << "#include <unordered_map>\n"
       << "#include <vector>\n\n"
       << "namespace {\n\n"
+      << "constexpr std::uint64_t kShipFnvOffset = 1469598103934665603ULL;\n"
+      << "constexpr std::uint64_t kShipFnvPrime = 1099511628211ULL;\n\n"
+      << "std::uint64_t ComputeFnv1a(const std::uint8_t* data, std::size_t size) noexcept {\n"
+      << "    std::uint64_t h = kShipFnvOffset;\n"
+      << "    for (std::size_t i = 0; i < size; ++i) {\n"
+      << "        h ^= data[i];\n"
+      << "        h *= kShipFnvPrime;\n"
+      << "    }\n"
+      << "    return h;\n"
+      << "}\n\n"
+      << "std::string NormalizeRel(std::string_view p) {\n"
+      << "    std::string out(p);\n"
+      << "    for (char& ch : out) {\n"
+      << "        if (ch == '\\\\') ch = '/';\n"
+      << "    }\n"
+      << "    while (!out.empty() && out.front() == '/') out.erase(out.begin());\n"
+      << "    return out;\n"
+      << "}\n\n"
       << "bool ReadU32(const std::vector<std::uint8_t>& b, std::size_t& o, std::uint32_t& v) noexcept {\n"
       << "    if (o + 4u > b.size()) return false;\n"
       << "    v = static_cast<std::uint32_t>(b[o]) | (static_cast<std::uint32_t>(b[o + 1u]) << 8u) |\n"
@@ -165,80 +196,230 @@ bool WriteFileBytes(const std::filesystem::path& p, const std::vector<std::uint8
       << "    v = static_cast<std::uint64_t>(lo) | (static_cast<std::uint64_t>(hi) << 32u);\n"
       << "    return true;\n"
       << "}\n\n"
-      << "bool LoadTextFromAeroPak(const std::filesystem::path& pakPath, std::string_view targetPath, std::string& outText) {\n"
-      << "    std::ifstream in(pakPath, std::ios::binary | std::ios::ate);\n"
-      << "    if (!in.is_open()) return false;\n"
-      << "    const auto sz = in.tellg();\n"
-      << "    if (sz < 32) return false;\n"
-      << "    std::vector<std::uint8_t> buf(static_cast<std::size_t>(sz));\n"
-      << "    in.seekg(0, std::ios::beg);\n"
-      << "    in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));\n"
-      << "    std::size_t off = 0;\n"
-      << "    std::uint32_t magic = 0, ver = 0, count = 0, flags = 0;\n"
-      << "    std::uint64_t indexOff = 0, totalSz = 0;\n"
-      << "    if (!ReadU32(buf, off, magic) || !ReadU32(buf, off, ver) || !ReadU32(buf, off, count) ||\n"
-      << "        !ReadU32(buf, off, flags) || !ReadU64(buf, off, indexOff) || !ReadU64(buf, off, totalSz)) return false;\n"
-      << "    if (magic != 0x4B415041u || ver != 1u || indexOff > buf.size()) return false;\n"
-      << "    off = static_cast<std::size_t>(indexOff);\n"
-      << "    for (std::uint32_t i = 0; i < count; ++i) {\n"
-      << "        std::uint64_t gh = 0, gl = 0, dOff = 0, dSz = 0, hash = 0;\n"
-      << "        std::uint32_t pLen = 0;\n"
-      << "        if (!ReadU64(buf, off, gh) || !ReadU64(buf, off, gl) || !ReadU64(buf, off, dOff) ||\n"
-      << "            !ReadU64(buf, off, dSz) || !ReadU64(buf, off, hash) || !ReadU32(buf, off, pLen)) return false;\n"
-      << "        if (off + pLen > buf.size()) return false;\n"
-      << "        const std::string_view p(reinterpret_cast<const char*>(buf.data() + off), pLen);\n"
-      << "        off += pLen;\n"
-      << "        if (p == targetPath && dOff + dSz <= buf.size()) {\n"
-      << "            outText.assign(reinterpret_cast<const char*>(buf.data() + dOff), static_cast<std::size_t>(dSz));\n"
-      << "            return true;\n"
+      << "struct ShipPakVfs {\n"
+      << "    struct Entry {\n"
+      << "        std::string path;\n"
+      << "        realscript::text::AssetGuid guid{};\n"
+      << "        std::uint64_t dataOffset = 0;\n"
+      << "        std::uint64_t dataSize = 0;\n"
+      << "        std::uint64_t contentHash = 0;\n"
+      << "    };\n"
+      << "    std::vector<std::uint8_t> buffer;\n"
+      << "    std::vector<Entry> entries;\n"
+      << "    std::unordered_map<std::string, std::size_t> byPath;\n"
+      << "    std::unordered_map<realscript::text::AssetGuid, std::size_t> byGuid;\n"
+      << "    std::unordered_map<std::string, std::unique_ptr<aero_engine::SceneDocument>> prefabCache;\n"
+      << "    bool loaded = false;\n\n"
+      << "    bool LoadAndVerify(const std::filesystem::path& pakPath) {\n"
+      << "        std::ifstream in(pakPath, std::ios::binary | std::ios::ate);\n"
+      << "        if (!in.is_open()) return false;\n"
+      << "        const auto sz = in.tellg();\n"
+      << "        if (sz < 32) return false;\n"
+      << "        buffer.resize(static_cast<std::size_t>(sz));\n"
+      << "        in.seekg(0, std::ios::beg);\n"
+      << "        in.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()));\n"
+      << "        std::size_t off = 0;\n"
+      << "        std::uint32_t magic = 0, ver = 0, count = 0, flags = 0;\n"
+      << "        std::uint64_t indexOff = 0, totalSz = 0;\n"
+      << "        if (!ReadU32(buffer, off, magic) || !ReadU32(buffer, off, ver) || !ReadU32(buffer, off, count) ||\n"
+      << "            !ReadU32(buffer, off, flags) || !ReadU64(buffer, off, indexOff) || !ReadU64(buffer, off, totalSz)) return false;\n"
+      << "        if (magic != 0x4B415041u || ver != 1u || indexOff > buffer.size() || totalSz > buffer.size()) return false;\n"
+      << "        off = static_cast<std::size_t>(indexOff);\n"
+      << "        entries.clear();\n"
+      << "        byPath.clear();\n"
+      << "        byGuid.clear();\n"
+      << "        entries.reserve(count);\n"
+      << "        for (std::uint32_t i = 0; i < count; ++i) {\n"
+      << "            Entry e{};\n"
+      << "            std::uint32_t pLen = 0;\n"
+      << "            if (!ReadU64(buffer, off, e.guid.high) || !ReadU64(buffer, off, e.guid.low) ||\n"
+      << "                !ReadU64(buffer, off, e.dataOffset) || !ReadU64(buffer, off, e.dataSize) ||\n"
+      << "                !ReadU64(buffer, off, e.contentHash) || !ReadU32(buffer, off, pLen)) return false;\n"
+      << "            if (off + pLen > buffer.size() || e.dataOffset > buffer.size() || e.dataSize > buffer.size() - e.dataOffset) return false;\n"
+      << "            e.path.assign(reinterpret_cast<const char*>(buffer.data() + off), pLen);\n"
+      << "            off += pLen;\n"
+      << "            const std::uint64_t h = ComputeFnv1a(buffer.data() + e.dataOffset, static_cast<std::size_t>(e.dataSize));\n"
+      << "            if (h != e.contentHash) return false;\n"
+      << "            const std::size_t idx = entries.size();\n"
+      << "            byPath[NormalizeRel(e.path)] = idx;\n"
+      << "            if (e.guid.valid()) byGuid[e.guid] = idx;\n"
+      << "            entries.push_back(std::move(e));\n"
       << "        }\n"
+      << "        loaded = true;\n"
+      << "        return true;\n"
+      << "    }\n\n"
+      << "    bool ReadText(std::string_view relPath, std::string& outText) const {\n"
+      << "        const auto it = byPath.find(NormalizeRel(relPath));\n"
+      << "        if (it == byPath.end()) return false;\n"
+      << "        const auto& e = entries[it->second];\n"
+      << "        outText.assign(reinterpret_cast<const char*>(buffer.data() + e.dataOffset), static_cast<std::size_t>(e.dataSize));\n"
+      << "        return true;\n"
+      << "    }\n\n"
+      << "    bool ReadTextByGuid(realscript::text::AssetGuid guid, std::string& outPath, std::string& outText) const {\n"
+      << "        if (!guid.valid()) return false;\n"
+      << "        const auto it = byGuid.find(guid);\n"
+      << "        if (it == byGuid.end()) return false;\n"
+      << "        const auto& e = entries[it->second];\n"
+      << "        outPath = e.path;\n"
+      << "        outText.assign(reinterpret_cast<const char*>(buffer.data() + e.dataOffset), static_cast<std::size_t>(e.dataSize));\n"
+      << "        return true;\n"
+      << "    }\n\n"
+      << "    const aero_engine::SceneDocument* ResolvePrefab(const realscript::text::AssetGuid& guid, std::string_view fallbackPath) {\n"
+      << "        std::string key;\n"
+      << "        std::string txt;\n"
+      << "        if (!ReadTextByGuid(guid, key, txt)) {\n"
+      << "            key = NormalizeRel(fallbackPath);\n"
+      << "            if (key.empty() || !ReadText(key, txt)) return nullptr;\n"
+      << "        }\n"
+      << "        const auto cached = prefabCache.find(key);\n"
+      << "        if (cached != prefabCache.end()) return cached->second.get();\n"
+      << "        auto doc = std::make_unique<aero_engine::SceneDocument>();\n"
+      << "        if (!doc->ParseFromText(txt, nullptr)) return nullptr;\n"
+      << "        const aero_engine::SceneDocument* ptr = doc.get();\n"
+      << "        prefabCache[key] = std::move(doc);\n"
+      << "        return ptr;\n"
+      << "    }\n\n"
+      << "    static const aero_engine::SceneDocument* PrefabResolverThunk(\n"
+      << "        void* ud, const realscript::text::AssetGuid& guid, std::string_view fallbackPath) {\n"
+      << "        return ud ? static_cast<ShipPakVfs*>(ud)->ResolvePrefab(guid, fallbackPath) : nullptr;\n"
       << "    }\n"
-      << "    return false;\n"
+      << "};\n\n"
+      << "std::filesystem::path LocateAeroPak(const char* argv0, const std::filesystem::path& explicitPak) {\n"
+      << "    std::error_code ec;\n"
+      << "    if (!explicitPak.empty() && std::filesystem::exists(explicitPak, ec)) return explicitPak;\n"
+      << "    std::vector<std::filesystem::path> candidates;\n"
+      << "    candidates.push_back(std::filesystem::path(\"cooked_assets\") / \"game.aeropak\");\n"
+      << "    if (argv0 && argv0[0] != '\\0') {\n"
+      << "        const auto exeDir = std::filesystem::path(argv0).parent_path();\n"
+      << "        candidates.push_back(exeDir / \"cooked_assets\" / \"game.aeropak\");\n"
+      << "        candidates.push_back(exeDir.parent_path() / \"cooked_assets\" / \"game.aeropak\");\n"
+      << "        candidates.push_back(exeDir.parent_path().parent_path() / \"cooked_assets\" / \"game.aeropak\");\n"
+      << "    }\n"
+      << "    for (const auto& c : candidates) {\n"
+      << "        if (std::filesystem::exists(c, ec)) return c;\n"
+      << "    }\n"
+      << "    return std::filesystem::path(\"cooked_assets\") / \"game.aeropak\";\n"
       << "}\n\n"
       << "} // namespace\n\n"
       << "int main(int argc, char** argv) {\n"
-      << "    int frameLimit = 1;\n"
+      << "    int frameLimit = 2;\n"
+      << "    std::uint32_t renderWidth = 320u;\n"
+      << "    std::uint32_t renderHeight = 180u;\n"
+      << "    bool preferGl = false;\n"
+      << "    std::filesystem::path explicitPak;\n"
       << "    for (int i = 1; i + 1 < argc; ++i) {\n"
-      << "        if (std::string_view(argv[i]) == \"--frames\") {\n"
-      << "            frameLimit = std::atoi(argv[i + 1]);\n"
+      << "        const std::string_view arg(argv[i]);\n"
+      << "        if (arg == \"--frames\") {\n"
+      << "            frameLimit = std::atoi(argv[++i]);\n"
       << "            if (frameLimit < 1) frameLimit = 1;\n"
+      << "        } else if (arg == \"--width\") {\n"
+      << "            const int w = std::atoi(argv[++i]);\n"
+      << "            if (w >= 64) renderWidth = static_cast<std::uint32_t>(w);\n"
+      << "        } else if (arg == \"--height\") {\n"
+      << "            const int h = std::atoi(argv[++i]);\n"
+      << "            if (h >= 64) renderHeight = static_cast<std::uint32_t>(h);\n"
+      << "        } else if (arg == \"--pak\") {\n"
+      << "            explicitPak = argv[++i];\n"
+      << "        } else if (arg == \"--rhi-backend\") {\n"
+      << "            const std::string_view mode(argv[++i]);\n"
+      << "            preferGl = (mode == \"gl\" || mode == \"opengl\" || mode == \"opengl33\");\n"
       << "        }\n"
       << "    }\n\n"
       << "    // 1. Bind native C++17 AOT script program (zero compiler/JIT/RTTI footprint)\n"
       << "    const auto& descriptor = aero_aot_ship::" << safeProgramName << "Program();\n"
       << "    if (descriptor.abiMajor != realscript::aot::RuntimeAbiMajor) {\n"
-      << "        std::fprintf(stderr, \"AOT Runtime ABI mismatch\\n\");\n"
+      << "        std::fprintf(stderr, \"[AeroShip] AOT Runtime ABI mismatch\\n\");\n"
       << "        return 2;\n"
       << "    }\n\n"
-      << "    realscript::game::GameApi api;\n"
+      << "    realscript::game::GameApi api = realscript::game::createIsolatedGameApi();\n"
       << "    aero_engine::RegisterEngineScriptBindings(api);\n"
       << "    realscript::aot::Program aotProgram(descriptor);\n"
       << "    aotProgram.setBindings(api.bindings());\n"
       << "    aotProgram.setHeap(api.heap());\n\n"
-      << "    // 2. Load entry scene from cooked_assets/game.aeropak (or loose fallback)\n"
+      << "    // 2. Open & FNV-1a verify cooked_assets/game.aeropak and parse entry .ascene\n"
       << "    const std::string entryScenePath = \"" << entrySceneRelPath << "\";\n"
+      << "    const std::filesystem::path pakPath = LocateAeroPak(argc > 0 ? argv[0] : nullptr, explicitPak);\n"
+      << "    ShipPakVfs pakVfs;\n"
       << "    aero_engine::SceneDocument entryDoc;\n"
       << "    std::string sceneText;\n"
-      << "    const std::filesystem::path pakPath = std::filesystem::path(\"cooked_assets\") / \"game.aeropak\";\n"
-      << "    if (LoadTextFromAeroPak(pakPath, entryScenePath, sceneText)) {\n"
+      << "    if (pakVfs.LoadAndVerify(pakPath) && pakVfs.ReadText(entryScenePath, sceneText)) {\n"
       << "        std::string parseErr;\n"
       << "        if (!entryDoc.ParseFromText(sceneText, &parseErr)) {\n"
-      << "            std::fprintf(stderr, \"Scene parse error: %s\\n\", parseErr.c_str());\n"
+      << "            std::fprintf(stderr, \"[AeroShip] Scene parse error: %s\\n\", parseErr.c_str());\n"
       << "            return 3;\n"
       << "        }\n"
       << "    } else if (!entryScenePath.empty()) {\n"
-      << "        const auto loosePath = std::filesystem::path(\"cooked_assets\") / entryScenePath;\n"
-      << "        if (std::filesystem::exists(loosePath)) {\n"
-      << "            (void)entryDoc.LoadFromFile(loosePath, nullptr);\n"
+      << "        const auto loosePath = pakPath.parent_path() / entryScenePath;\n"
+      << "        std::error_code ec;\n"
+      << "        if (std::filesystem::exists(loosePath, ec)) {\n"
+      << "            std::string loadErr;\n"
+      << "            if (!entryDoc.LoadFromFile(loosePath, &loadErr)) {\n"
+      << "                std::fprintf(stderr, \"[AeroShip] Loose scene load error: %s\\n\", loadErr.c_str());\n"
+      << "                return 3;\n"
+      << "            }\n"
       << "        }\n"
       << "    }\n\n"
-      << "    std::printf(\"[AeroShip] Booted %s (ABI %u.%u, %u AOT functions, %zu entities, preset=%s)\\n\",\n"
+      << "    // 3. Boot zero-RTTI EngineWorld and step deterministic simulation frames\n"
+      << "    realscript::runtime::RuntimeError linkErr{};\n"
+      << "    auto linkedImage = realscript::runtime::ProgramImage::link(\n"
+      << "        std::vector<realscript::bytecode::Module>{}, linkErr, false);\n"
+      << "    if (!linkedImage.has_value()) {\n"
+      << "        std::fprintf(stderr, \"[AeroShip] ProgramImage link error: %s\\n\", linkErr.message.c_str());\n"
+      << "        return 4;\n"
+      << "    }\n"
+      << "    auto emptyImage = std::make_shared<const realscript::runtime::ProgramImage>(std::move(*linkedImage));\n"
+      << "    const auto shipGameProgram = realscript::game::GameProgram::fromProgramImage(\n"
+      << "        emptyImage, api.bindings(), {}, api.heap(), api.nativeHandles());\n"
+      << "    aero_engine::EngineWorld world;\n"
+      << "    aero_engine::PrefabResolverFn pakResolver = pakVfs.loaded\n"
+      << "        ? aero_engine::PrefabResolverFn(&ShipPakVfs::PrefabResolverThunk, &pakVfs)\n"
+      << "        : aero_engine::PrefabResolverFn{};\n"
+      << "    std::string worldErr;\n"
+      << "    if (!world.InitializeFromProgram(shipGameProgram, entryDoc, realscript::game::SceneExecutionMode::Play, pakResolver, &worldErr)) {\n"
+      << "        std::fprintf(stderr, \"[AeroShip] EngineWorld init error: %s\\n\", worldErr.c_str());\n"
+      << "        return 4;\n"
+      << "    }\n\n"
+      << "    // 4. Configure primary camera & headless LightRhiTarget (Software / OpenGL33)\n"
+      << "    aero_engine::ViewportCamera camera;\n"
+      << "    for (const auto& fe : world.LiveEntities()) {\n"
+      << "        if (fe.resolved.camera.has_value() && fe.resolved.camera->isPrimary) {\n"
+      << "            camera.projection = fe.resolved.camera->projection;\n"
+      << "            camera.fovDegrees = fe.resolved.camera->fovDegrees;\n"
+      << "            camera.orthoHalfHeight = fe.resolved.camera->orthoHalfHeight;\n"
+      << "            camera.position = fe.resolved.localTransform.position;\n"
+      << "            break;\n"
+      << "        }\n"
+      << "    }\n\n"
+      << "    aero_engine::LightRhiTarget rhi;\n"
+      << "    if (!rhi.Initialize(renderWidth, renderHeight, preferGl)) {\n"
+      << "        std::fprintf(stderr, \"[AeroShip] LightRhiTarget init failed\\n\");\n"
+      << "        return 5;\n"
+      << "    }\n"
+      << "    aero_engine::WorldRenderer renderer;\n"
+      << "    aero_engine::WorldRenderOptions renderOpts{};\n"
+      << "    renderOpts.drawWorldGrid = false;\n"
+      << "    renderOpts.drawSelectionOutline = false;\n"
+      << "    renderOpts.assetRootDir = pakPath.parent_path();\n\n"
+      << "    for (int frame = 0; frame < frameLimit; ++frame) {\n"
+      << "        world.StepPlayFrame(1.0 / 60.0);\n"
+      << "        renderOpts.elapsedTimeSec = static_cast<float>(world.ElapsedTime());\n"
+      << "        renderer.RenderFlattenedScene(rhi, world.LiveEntities(), camera, renderOpts);\n"
+      << "    }\n\n"
+      << "    std::vector<std::uint8_t> rgba;\n"
+      << "    if (!rhi.ReadbackColorRgba(rgba) || rgba.size() != static_cast<std::size_t>(renderWidth) * static_cast<std::size_t>(renderHeight) * 4u) {\n"
+      << "        std::fprintf(stderr, \"[AeroShip] Headless frame readback failed\\n\");\n"
+      << "        rhi.Shutdown();\n"
+      << "        world.Shutdown();\n"
+      << "        return 6;\n"
+      << "    }\n\n"
+      << "    std::printf(\"[AeroShip] Booted %s (ABI %u.%u, %u AOT functions, pak_entries=%zu, entities=%zu, frames=%d, rhi=%s, draws=%u, tris=%u, pixels=%zu, preset=%s)\\n\",\n"
       << "        descriptor.name ? descriptor.name : \"" << safeProgramName << "\",\n"
       << "        descriptor.abiMajor, descriptor.abiMinor, descriptor.functionCount,\n"
-      << "        entryDoc.Entities().size(), \"" << PresetName(preset) << "\");\n"
-      << "    for (int frame = 0; frame < frameLimit; ++frame) {\n"
-      << "        (void)frame;\n"
-      << "    }\n"
+      << "        pakVfs.entries.size(), world.LiveEntities().size(), frameLimit,\n"
+      << "        rhi.BackendName(), rhi.DrawCallCount(), rhi.TriangleCount(), rgba.size(),\n"
+      << "        \"" << PresetName(preset) << "\");\n"
+      << "    rhi.Shutdown();\n"
+      << "    world.Shutdown();\n"
       << "    return 0;\n"
       << "}\n";
     return s.str();
@@ -256,6 +437,9 @@ bool WriteFileBytes(const std::filesystem::path& p, const std::vector<std::uint8
        << "set(CMAKE_CXX_STANDARD 17)\n"
        << "set(CMAKE_CXX_STANDARD_REQUIRED ON)\n"
        << "set(CMAKE_CXX_EXTENSIONS OFF)\n\n"
+       << "if(MSVC)\n"
+       << "    add_link_options(/STACK:8388608)\n"
+       << "endif()\n\n"
        << "set(AEROSTUDIO_SOURCE_DIR \"\" CACHE PATH \"Path to AeroStudio source root\")\n"
        << "set(AEROSTUDIO_BUILD_DIR \"\" CACHE PATH \"Path to prebuilt AeroStudio build directory\")\n"
        << "set(REALSCRIPT_BUILD_DIR \"C:/Projects/RealScript/build\" CACHE PATH \"Path to RealScript build directory\")\n"
@@ -268,13 +452,26 @@ bool WriteFileBytes(const std::filesystem::path& p, const std::vector<std::uint8
        << "    if(NOT AEROSTUDIO_SOURCE_DIR OR NOT AEROSTUDIO_BUILD_DIR)\n"
        << "        message(FATAL_ERROR \"Pass -DAEROSTUDIO_SOURCE_DIR=... and -DAEROSTUDIO_BUILD_DIR=... when building standalone\")\n"
        << "    endif()\n"
+       << "    set(_AERO_ENGINE_LIB_RELEASE \"${AEROSTUDIO_BUILD_DIR}/Release/aero_engine.lib\")\n"
+       << "    if(NOT EXISTS \"${_AERO_ENGINE_LIB_RELEASE}\" AND EXISTS \"${AEROSTUDIO_BUILD_DIR}/aero_engine.lib\")\n"
+       << "        set(_AERO_ENGINE_LIB_RELEASE \"${AEROSTUDIO_BUILD_DIR}/aero_engine.lib\")\n"
+       << "    elseif(NOT EXISTS \"${_AERO_ENGINE_LIB_RELEASE}\" AND EXISTS \"${AEROSTUDIO_BUILD_DIR}/libaero_engine.a\")\n"
+       << "        set(_AERO_ENGINE_LIB_RELEASE \"${AEROSTUDIO_BUILD_DIR}/libaero_engine.a\")\n"
+       << "    endif()\n"
+       << "    set(_AERO_ENGINE_LIB_DEBUG \"${AEROSTUDIO_BUILD_DIR}/Debug/aero_engine.lib\")\n"
+       << "    if(NOT EXISTS \"${_AERO_ENGINE_LIB_DEBUG}\")\n"
+       << "        set(_AERO_ENGINE_LIB_DEBUG \"${_AERO_ENGINE_LIB_RELEASE}\")\n"
+       << "    endif()\n"
        << "    add_library(AeroStudio::Engine STATIC IMPORTED)\n"
        << "    set_target_properties(AeroStudio::Engine PROPERTIES\n"
+       << "        IMPORTED_CONFIGURATIONS \"RELEASE;DEBUG;RELWITHDEBINFO;MINSIZEREL\"\n"
        << "        INTERFACE_INCLUDE_DIRECTORIES \"${AEROSTUDIO_SOURCE_DIR}/include\"\n"
        << "        INTERFACE_LINK_LIBRARIES \"RealScript::GameRuntime;AeroGUI::aerogui_host\"\n"
-       << "        IMPORTED_LOCATION_RELEASE \"${AEROSTUDIO_BUILD_DIR}/Release/aero_engine.lib\"\n"
-       << "        IMPORTED_LOCATION_DEBUG \"${AEROSTUDIO_BUILD_DIR}/Debug/aero_engine.lib\"\n"
-       << "        IMPORTED_LOCATION \"${AEROSTUDIO_BUILD_DIR}/Release/aero_engine.lib\"\n"
+       << "        IMPORTED_LOCATION_RELEASE \"${_AERO_ENGINE_LIB_RELEASE}\"\n"
+       << "        IMPORTED_LOCATION_DEBUG \"${_AERO_ENGINE_LIB_DEBUG}\"\n"
+       << "        IMPORTED_LOCATION_RELWITHDEBINFO \"${_AERO_ENGINE_LIB_RELEASE}\"\n"
+       << "        IMPORTED_LOCATION_MINSIZEREL \"${_AERO_ENGINE_LIB_RELEASE}\"\n"
+       << "        IMPORTED_LOCATION \"${_AERO_ENGINE_LIB_RELEASE}\"\n"
        << "    )\n"
        << "    if(WIN32)\n"
        << "        set_property(TARGET AeroStudio::Engine APPEND PROPERTY INTERFACE_LINK_LIBRARIES opengl32 gdi32 user32)\n"
@@ -293,7 +490,7 @@ bool WriteFileBytes(const std::filesystem::path& p, const std::vector<std::uint8
        << "    AERO_SHIP_PRESET_" << (preset == AotExportPreset::Debug ? "DEBUG" : (preset == AotExportPreset::Profile ? "PROFILE" : "RELEASE_AOT")) << "=1\n"
        << ")\n"
        << "if(MSVC)\n"
-       << "    target_compile_options(" << safeProgramName << " PRIVATE /GR- /utf-8 /W4 /wd4100 /wd4324 /wd4458 /permissive-";
+       << "    target_compile_options(" << safeProgramName << " PRIVATE /GR- /bigobj /utf-8 /W4 /wd4100 /wd4324 /wd4458 /permissive-";
     if (preset == AotExportPreset::Debug) {
         cm << " /Od /Zi";
     } else if (preset == AotExportPreset::Profile) {
@@ -313,8 +510,149 @@ bool WriteFileBytes(const std::filesystem::path& p, const std::vector<std::uint8
         cm << " -O3";
     }
     cm << ")\n"
+       << "endif()\n\n"
+       << "if(EXISTS \"${CMAKE_CURRENT_SOURCE_DIR}/cooked_assets\")\n"
+       << "    add_custom_command(TARGET " << safeProgramName << " POST_BUILD\n"
+       << "        COMMAND \"${CMAKE_COMMAND}\" -E copy_directory\n"
+       << "            \"${CMAKE_CURRENT_SOURCE_DIR}/cooked_assets\"\n"
+       << "            \"$<TARGET_FILE_DIR:" << safeProgramName << ">/cooked_assets\"\n"
+       << "        COMMENT \"Staging cooked_assets/game.aeropak next to " << safeProgramName << "\"\n"
+       << "    )\n"
        << "endif()\n";
     return cm.str();
+}
+
+[[nodiscard]] std::filesystem::path DetectCmakeExecutable(const std::filesystem::path& explicitPath) {
+    std::error_code ec;
+    if (!explicitPath.empty() && std::filesystem::exists(explicitPath, ec)) {
+        return explicitPath;
+    }
+#ifdef _WIN32
+    const char* candidates[] = {
+        "C:/Program Files/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe",
+        "C:/Program Files/Microsoft Visual Studio/2022/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe",
+        "C:/Program Files/Microsoft Visual Studio/2022/BuildTools/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe",
+        "C:/Program Files/CMake/bin/cmake.exe",
+    };
+    for (const char* c : candidates) {
+        if (std::filesystem::exists(c, ec)) {
+            return std::filesystem::path(c);
+        }
+    }
+    return std::filesystem::path("cmake.exe");
+#else
+    return std::filesystem::path("cmake");
+#endif
+}
+
+[[nodiscard]] std::string QuoteCmdArg(std::string_view arg) {
+    std::string out;
+    out.reserve(arg.size() + 2u);
+    out.push_back('"');
+    for (char c : arg) {
+        if (c == '"') out += "\\\"";
+        else out.push_back(c);
+    }
+    out.push_back('"');
+    return out;
+}
+
+bool RunCapturedProcess(
+    const std::filesystem::path& workingDir,
+    const std::vector<std::string>& args,
+    std::string& outCombinedLog,
+    int& outExitCode) {
+    outCombinedLog.clear();
+    outExitCode = -1;
+    if (args.empty()) return false;
+
+    std::string cmdLine;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (i > 0u) cmdLine.push_back(' ');
+        cmdLine += QuoteCmdArg(args[i]);
+    }
+
+#ifdef _WIN32
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE readPipe = nullptr;
+    HANDLE writePipe = nullptr;
+    if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) {
+        outCombinedLog = "CreatePipe failed";
+        return false;
+    }
+    SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = writePipe;
+    si.hStdError = writePipe;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+
+    PROCESS_INFORMATION pi{};
+    std::vector<char> mutableCmd(cmdLine.begin(), cmdLine.end());
+    mutableCmd.push_back('\0');
+    const std::string cwdStr = workingDir.string();
+    const BOOL ok = CreateProcessA(
+        nullptr,
+        mutableCmd.data(),
+        nullptr,
+        nullptr,
+        TRUE,
+        CREATE_NO_WINDOW,
+        nullptr,
+        cwdStr.empty() ? nullptr : cwdStr.c_str(),
+        &si,
+        &pi);
+    CloseHandle(writePipe);
+    if (!ok) {
+        CloseHandle(readPipe);
+        outCombinedLog = "CreateProcessA failed for: " + cmdLine;
+        return false;
+    }
+
+    char buf[4096];
+    DWORD bytesRead = 0;
+    while (ReadFile(readPipe, buf, sizeof(buf), &bytesRead, nullptr) && bytesRead > 0) {
+        outCombinedLog.append(buf, bytesRead);
+    }
+    WaitForSingleObject(pi.hProcess, 180000);
+    DWORD exitCode = 1;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CloseHandle(readPipe);
+    outExitCode = static_cast<int>(exitCode);
+    return true;
+#else
+    const std::string fullCmd = (workingDir.empty() ? "" : ("cd " + QuoteCmdArg(workingDir.string()) + " && ")) + cmdLine + " 2>&1";
+    FILE* pipe = popen(fullCmd.c_str(), "r");
+    if (!pipe) {
+        outCombinedLog = "popen failed for: " + cmdLine;
+        return false;
+    }
+    char buf[4096];
+    while (std::fgets(buf, sizeof(buf), pipe) != nullptr) {
+        outCombinedLog += buf;
+    }
+    outExitCode = pclose(pipe);
+    return true;
+#endif
+}
+
+[[nodiscard]] std::string ExtractProjectNameFromShipCmake(const std::filesystem::path& cmakePath) {
+    const std::string txt = ReadFileStr(cmakePath);
+    const std::size_t pos = txt.find("project(");
+    if (pos == std::string::npos) return {};
+    const std::size_t start = pos + 8u;
+    std::size_t end = start;
+    while (end < txt.size() && txt[end] != ' ' && txt[end] != ')' && txt[end] != '\r' && txt[end] != '\n') {
+        ++end;
+    }
+    return txt.substr(start, end - start);
 }
 
 } // namespace
@@ -577,9 +915,13 @@ std::vector<AssetRecord> ProjectAotPackager::ComputeReachableAssets(
         q.push(entrySceneGuid);
     }
 
-    // Scripts, XAML UI views, and visual graphs are part of the active code/material bundle
+    // Scripts, XAML UI views, visual graphs, materials, and animation clips are part of the active project bundle
     for (const auto& rec : allAssets) {
-        if (rec.kind == AssetKind::RealScript || rec.kind == AssetKind::Xaml || rec.kind == AssetKind::StateGraph) {
+        if (rec.kind == AssetKind::RealScript ||
+            rec.kind == AssetKind::Xaml ||
+            rec.kind == AssetKind::StateGraph ||
+            rec.kind == AssetKind::Material ||
+            rec.kind == AssetKind::Sequencer) {
             if (visited.insert(rec.guid).second) {
                 q.push(rec.guid);
             }
@@ -674,6 +1016,14 @@ AotCookReport ProjectAotPackager::CookAndExportNativeAot(
         }
     }
 
+    // Also cook project.aeroproj if present at project root
+    const std::filesystem::path projectManifest = assetDb_.ProjectRoot() / "project.aeroproj";
+    if (!assetDb_.ProjectRoot().empty() && std::filesystem::exists(projectManifest, ec)) {
+        const std::filesystem::path dstProj = outputDir / "cooked_assets" / "project.aeroproj";
+        std::filesystem::copy_file(projectManifest, dstProj, std::filesystem::copy_options::overwrite_existing, ec);
+        (void)pak.AddFile("project.aeroproj", realscript::text::AssetGuid::fromAssetPath("project.aeroproj"), projectManifest, nullptr);
+    }
+
     (void)WriteFileStr(outputDir / "cooked_assets" / "cook_manifest.txt", cookManifest);
     pak.AddTextEntry("cook_manifest.txt", {}, cookManifest);
 
@@ -750,16 +1100,144 @@ AotCookReport ProjectAotPackager::CookAndExportNativeAot(
         return report;
     }
 
-    // Generate complete buildable zero-RTTI main_ship.cpp + CMakeLists.ship.txt
+    // Generate complete buildable zero-RTTI main_ship.cpp + CMakeLists.ship.txt (and CMakeLists.txt for direct `cmake -S`)
     report.generatedMainShipPath = outputDir / "main_ship.cpp";
     report.generatedCmakePath = outputDir / "CMakeLists.ship.txt";
+    const std::string shipCmakeText = GenerateShipCmake(safeProgramName, preset);
     if (!WriteFileStr(report.generatedMainShipPath, GenerateShipMainCpp(safeProgramName, entrySceneRelPath, preset)) ||
-        !WriteFileStr(report.generatedCmakePath, GenerateShipCmake(safeProgramName, preset))) {
+        !WriteFileStr(report.generatedCmakePath, shipCmakeText) ||
+        !WriteFileStr(outputDir / "CMakeLists.txt", shipCmakeText)) {
         report.diagnostics.push_back("Failed to write main_ship.cpp or CMakeLists.ship.txt");
         return report;
     }
 
     report.succeeded = true;
+    return report;
+}
+
+ShipBuildReport ProjectAotPackager::BuildShippableExecutable(
+    const std::filesystem::path& exportedDir,
+    const ShipBuildOptions& options) {
+    ShipBuildReport report{};
+    std::error_code ec;
+    if (!std::filesystem::is_directory(exportedDir, ec)) {
+        report.error = "Exported directory does not exist: " + exportedDir.string();
+        return report;
+    }
+
+    const std::filesystem::path shipCmake = exportedDir / "CMakeLists.ship.txt";
+    const std::filesystem::path rootCmake = exportedDir / "CMakeLists.txt";
+    if (!std::filesystem::exists(rootCmake, ec)) {
+        if (!std::filesystem::exists(shipCmake, ec)) {
+            report.error = "Neither CMakeLists.txt nor CMakeLists.ship.txt found in " + exportedDir.string();
+            return report;
+        }
+        std::filesystem::copy_file(shipCmake, rootCmake, std::filesystem::copy_options::overwrite_existing, ec);
+    }
+
+    const std::string targetName = ExtractProjectNameFromShipCmake(rootCmake);
+    const std::filesystem::path cmakeExe = DetectCmakeExecutable(options.cmakeExecutable);
+    const std::filesystem::path buildDir = exportedDir / "ship_build";
+    const std::string buildCfg = options.buildConfig.empty() ? "Release" : options.buildConfig;
+
+    std::filesystem::path studioSrc = options.aeroStudioSourceDir;
+    if (studioSrc.empty()) {
+        studioSrc = std::filesystem::path(AEROSTUDIO_ROOT_DIR);
+    }
+    std::filesystem::path studioBuild = options.aeroStudioBuildDir;
+    if (studioBuild.empty()) {
+        studioBuild = studioSrc / "build";
+    }
+
+    // 1. Configure standalone /GR- CMake project
+    std::vector<std::string> configureArgs = {
+        cmakeExe.string(),
+        "-S", exportedDir.generic_string(),
+        "-B", buildDir.generic_string(),
+        "-DAEROSTUDIO_SOURCE_DIR=" + studioSrc.generic_string(),
+        "-DAEROSTUDIO_BUILD_DIR=" + studioBuild.generic_string(),
+        "-DREALSCRIPT_BUILD_DIR=" + options.realScriptBuildDir.generic_string(),
+        "-DREALSCRIPT_GAMEPACK_BUILD_DIR=" + options.realScriptGamePackBuildDir.generic_string(),
+        "-DAEROGUI2_BUILD_DIR=" + options.aeroGui2BuildDir.generic_string(),
+    };
+    std::string cfgLog;
+    int cfgExit = -1;
+    if (!RunCapturedProcess(exportedDir, configureArgs, cfgLog, cfgExit)) {
+        report.buildLog = cfgLog;
+        report.error = "Failed to invoke CMake configure: " + cfgLog;
+        return report;
+    }
+    report.buildLog += "=== CONFIGURE ===\n" + cfgLog + "\n";
+    report.exitCode = cfgExit;
+    if (cfgExit != 0) {
+        report.error = "CMake configure failed with exit code " + std::to_string(cfgExit);
+        return report;
+    }
+    report.configureSucceeded = true;
+
+    // 2. Compile & link zero-RTTI executable
+    std::vector<std::string> buildArgs = {
+        cmakeExe.string(),
+        "--build", buildDir.generic_string(),
+        "--config", buildCfg,
+        "--parallel", "4",
+    };
+    std::string bldLog;
+    int bldExit = -1;
+    if (!RunCapturedProcess(exportedDir, buildArgs, bldLog, bldExit)) {
+        report.buildLog += bldLog;
+        report.error = "Failed to invoke CMake build: " + bldLog;
+        return report;
+    }
+    report.buildLog += "=== BUILD ===\n" + bldLog + "\n";
+    report.exitCode = bldExit;
+    if (bldExit != 0) {
+        report.error = "CMake build failed with exit code " + std::to_string(bldExit);
+        return report;
+    }
+    report.buildSucceeded = true;
+
+    // Locate built executable
+#ifdef _WIN32
+    const std::string exeSuffix = ".exe";
+#else
+    const std::string exeSuffix;
+#endif
+    std::vector<std::filesystem::path> exeCandidates;
+    if (!targetName.empty()) {
+        exeCandidates.push_back(buildDir / buildCfg / (targetName + exeSuffix));
+        exeCandidates.push_back(buildDir / (targetName + exeSuffix));
+    }
+    for (const auto& cand : exeCandidates) {
+        if (std::filesystem::exists(cand, ec)) {
+            report.executablePath = cand;
+            break;
+        }
+    }
+    if (report.executablePath.empty()) {
+        report.error = "Built shippable executable not found in " + buildDir.string();
+        return report;
+    }
+
+    // 3. Optional standalone smoke execution
+    if (options.runSmokeAfterBuild) {
+        const int frames = options.smokeFrames > 0 ? options.smokeFrames : 2;
+        std::vector<std::string> runArgs = {
+            report.executablePath.string(),
+            "--frames", std::to_string(frames),
+            "--rhi-backend", "software",
+        };
+        int runExit = -1;
+        if (!RunCapturedProcess(exportedDir, runArgs, report.smokeOutput, runExit)) {
+            report.error = "Failed to launch built shippable executable";
+            return report;
+        }
+        report.exitCode = runExit;
+        report.smokeRunSucceeded = (runExit == 0);
+        if (!report.smokeRunSucceeded) {
+            report.error = "Shippable executable exited with code " + std::to_string(runExit);
+        }
+    }
     return report;
 }
 

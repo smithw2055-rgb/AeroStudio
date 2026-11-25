@@ -96,6 +96,10 @@ add_library(aero_studio_core STATIC
     src/editor/debug/ScriptDebuggerSession.cpp
     src/editor/project/ProjectManager.cpp
     src/editor/plugins/EditorPluginRegistry.cpp
+    src/editor/editors/VisualGraphEditorController.cpp
+    src/editor/editors/SequencerEditorController.cpp
+    src/editor/editors/TilemapAndSpriteTool.cpp
+    src/editor/editors/XamlDesignerController.cpp
     src/editor/bindings/StudioWorkbenchSession.cpp
 )
 add_library(AeroStudio::EditorCore ALIAS aero_studio_core)
@@ -225,4 +229,21 @@ if(AEROSTUDIO_BUILD_TESTS)
     aerostudio_apply_common_warnings(phase6_to_phase9_services_tests)
     aerostudio_apply_rtti(phase6_to_phase9_services_tests)
     add_test(NAME phase6_to_phase9_services_tests COMMAND phase6_to_phase9_services_tests)
+
+    # 8. Phase 8 & 7.3 Interactive Authoring Controllers Verification
+    #    (VisualGraphEditorController FSM/BT/ShaderGraph + PIE debug + Shader Preview,
+    #     SequencerEditorController DopeSheet/Bezier/Auto-Key, TilemapBrush + SpriteSheetSlicer,
+    #     XamlDesignerController 2.0 hit-test/adorner/resize/palette)
+    add_executable(phase8_authoring_controllers_tests
+        tests/phase8_authoring_controllers_tests.cpp
+    )
+    target_link_libraries(phase8_authoring_controllers_tests PRIVATE aero_studio_core)
+    aerostudio_apply_common_warnings(phase8_authoring_controllers_tests)
+    aerostudio_apply_rtti(phase8_authoring_controllers_tests)
+    add_custom_command(TARGET phase8_authoring_controllers_tests POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:AeroGUI::aerogui_stdlib>"
+            "$<TARGET_FILE_DIR:phase8_authoring_controllers_tests>"
+    )
+    add_test(NAME phase8_authoring_controllers_tests COMMAND phase8_authoring_controllers_tests)
 endif()

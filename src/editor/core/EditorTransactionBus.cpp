@@ -77,8 +77,9 @@ bool SetScenePropertyCommand::TryMergeWith(const IEditorCommand& newerCmd) {
 CreateEntityCommand::CreateEntityCommand(
     aero_engine::SceneDocument& doc,
     std::string name,
-    std::uint64_t parentId)
-    : doc_(doc), name_(std::move(name)), parentId_(parentId) {}
+    std::uint64_t parentId,
+    std::optional<aero_engine::EntityRecord> templateRecord)
+    : doc_(doc), name_(std::move(name)), parentId_(parentId), templateRecord_(std::move(templateRecord)) {}
 
 bool CreateEntityCommand::Execute() {
     if (hasSnapshot_) {
@@ -89,6 +90,15 @@ bool CreateEntityCommand::Execute() {
     }
     auto& rec = doc_.CreateEntity(name_, parentId_);
     createdId_ = rec.id;
+    if (templateRecord_.has_value()) {
+        rec = *templateRecord_;
+        rec.id = createdId_;
+        rec.name = name_;
+        rec.parentId = parentId_;
+        if (!rec.uniqueName.empty() && doc_.FindByUniqueName(rec.uniqueName) != &rec) {
+            rec.uniqueName.clear();
+        }
+    }
     snapshot_ = rec;
     hasSnapshot_ = true;
     return true;

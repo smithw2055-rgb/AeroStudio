@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -58,7 +59,8 @@ public:
     CreateEntityCommand(
         aero_engine::SceneDocument& doc,
         std::string name,
-        std::uint64_t parentId = 0);
+        std::uint64_t parentId = 0,
+        std::optional<aero_engine::EntityRecord> templateRecord = std::nullopt);
 
     bool Execute() override;
     void Undo() override;
@@ -70,6 +72,7 @@ private:
     std::string name_;
     std::uint64_t parentId_ = 0;
     std::uint64_t createdId_ = 0;
+    std::optional<aero_engine::EntityRecord> templateRecord_;
     aero_engine::EntityRecord snapshot_{};
     bool hasSnapshot_ = false;
 };

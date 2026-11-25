@@ -1,4 +1,5 @@
 #include "aero_studio/profiler/FrameProfilerAndRewind.hpp"
+#include "realscript/game/GameProductization.h"
 
 #include <cstdio>
 
@@ -55,14 +56,26 @@ bool FrameProfilerAndRewind::CaptureWorldSnapshot(
 
     std::vector<std::uint8_t> encoded = realscript::game::encodeSceneBinary(*sceneRt, err, policy);
     if (encoded.empty() || !err.message.empty()) {
-        if (outError) *outError = "RSBS snapshot encode failed: " + err.message;
+        realscript::runtime::RuntimeError textErr{};
+        std::string textSnap = realscript::game::serializeSceneText(*sceneRt, textErr, nullptr, policy);
+        if (!textSnap.empty() && textErr.message.empty()) {
+            if (snapshots_.size() >= maxCapacity_) {
+                snapshots_.erase(snapshots_.begin());
+            }
+            snapshots_.push_back(TimeTravelSnapshot{tickNumber, timestampSeconds, {}, true, std::move(textSnap)});
+            return true;
+        }
+        if (outError) {
+            *outError = "RSBS snapshot encode failed: " + err.message +
+                        " | SceneText fallback failed: " + textErr.message;
+        }
         return false;
     }
 
     if (snapshots_.size() >= maxCapacity_) {
         snapshots_.erase(snapshots_.begin());
     }
-    snapshots_.push_back(TimeTravelSnapshot{tickNumber, timestampSeconds, std::move(encoded)});
+    snapshots_.push_back(TimeTravelSnapshot{tickNumber, timestampSeconds, std::move(encoded), false, {}});
     return true;
 }
 
@@ -85,7 +98,11 @@ bool FrameProfilerAndRewind::RewindWorldToSnapshotIndex(
     policy.allowStrings = true;
     policy.allowDoubles = true;
 
-    if (!realscript::game::decodeSceneBinary(*sceneRt, snapshots_[snapshotIndex].rsbsBytes, err, policy)) {
+    const auto& snap = snapshots_[snapshotIndex];
+    const bool ok = snap.isTextFallback
+        ? realscript::game::deserializeSceneText(*sceneRt, snap.sceneTextFallback, err, nullptr, policy)
+        : realscript::game::decodeSceneBinary(*sceneRt, snap.rsbsBytes, err, policy);
+    if (!ok) {
         if (outError) *outError = "RSBS snapshot decode failed: " + err.message;
         return false;
     }

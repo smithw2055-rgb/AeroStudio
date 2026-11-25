@@ -1,5 +1,6 @@
 build/
 build-*/
+build_aot/
 out/
 .vs/
 .vscode/

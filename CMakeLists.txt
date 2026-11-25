@@ -86,6 +86,7 @@ add_library(aero_studio_core STATIC
     src/editor/pie/PieSessionController.cpp
     src/editor/lang/LanguageWorkbenchBridge.cpp
     src/editor/window/TearOffWindowManager.cpp
+    src/editor/window/StudioCursorManager.cpp
     src/editor/profiler/FrameProfilerAndRewind.cpp
     src/editor/publish/ProjectAotPackager.cpp
     src/editor/bindings/StudioWorkbenchSession.cpp
@@ -119,6 +120,9 @@ aerostudio_apply_rtti(aero_studio_core)
 add_executable(aero_studio
     apps/aero_studio/main.cpp
 )
+if(WIN32 AND MSVC)
+    target_sources(aero_studio PRIVATE apps/aero_studio/aero_studio.manifest)
+endif()
 target_link_libraries(aero_studio PRIVATE aero_studio_core)
 aerostudio_apply_common_warnings(aero_studio)
 aerostudio_apply_rtti(aero_studio)

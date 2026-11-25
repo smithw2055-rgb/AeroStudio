@@ -1,6 +1,7 @@
 #include "aero_studio/bindings/StudioWorkbenchSession.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -17,6 +18,29 @@ int main(int argc, char** argv) {
             cfg.preferSoftwareRasterizer = true;
         } else if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) {
             projectDir = argv[++i];
+        } else if (std::strcmp(argv[i], "--dpi-scale") == 0 && i + 1 < argc) {
+            char* endPtr = nullptr;
+            const float parsed = std::strtof(argv[++i], &endPtr);
+            if (endPtr != nullptr && *endPtr == '\0' && parsed > 0.0f) {
+                cfg.enableHighDpi = true;
+                cfg.dpiScale = parsed;
+            }
+        } else if (std::strcmp(argv[i], "--no-high-dpi") == 0) {
+            cfg.enableHighDpi = false;
+            cfg.dpiScale = 1.0f;
+        } else if (std::strcmp(argv[i], "--lang") == 0 && i + 1 < argc) {
+            cfg.initialLanguage = argv[++i];
+        } else if (std::strcmp(argv[i], "--rhi-backend") == 0 && i + 1 < argc) {
+            const char* mode = argv[++i];
+            if (std::strcmp(mode, "gl") == 0 || std::strcmp(mode, "opengl") == 0 || std::strcmp(mode, "opengl33") == 0) {
+                cfg.rhiBackend = aero_studio::RhiBackendPreference::OpenGL33;
+                cfg.preferSoftwareRasterizer = false;
+            } else if (std::strcmp(mode, "software") == 0 || std::strcmp(mode, "sw") == 0) {
+                cfg.rhiBackend = aero_studio::RhiBackendPreference::Software;
+                cfg.preferSoftwareRasterizer = true;
+            } else {
+                cfg.rhiBackend = aero_studio::RhiBackendPreference::Auto;
+            }
         }
     }
 
@@ -41,9 +65,12 @@ int main(int argc, char** argv) {
             return 1;
         }
         std::printf(
-            "[AeroStudio] Headless smoke OK (%ux%u, project=%s, entities=%zu)\n",
+            "[AeroStudio] Headless smoke OK (%ux%u, dpi=%.0f%%, lang=%s, rhi=%s, project=%s, entities=%zu)\n",
             cfg.windowWidth,
             cfg.windowHeight,
+            studio.WindowDpiScale() * 100.0f,
+            studio.ActiveLanguageCode().c_str(),
+            studio.ViewportRhi().BackendName(),
             projectDir.filename().string().c_str(),
             studio.ActiveScene().Entities().size());
         return 0;

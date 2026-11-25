@@ -42,10 +42,108 @@ void ViewportCamera::Zoom(float deltaUnits) noexcept {
 }
 
 void ViewportCamera::Pan(float dxUnits, float dyUnits) noexcept {
-    position.x += dxUnits;
-    target.x += dxUnits;
-    position.y += dyUnits;
-    target.y += dyUnits;
+    if (projection == CameraProjectionKind::Orthographic2D) {
+        position.x += dxUnits;
+        target.x += dxUnits;
+        position.y += dyUnits;
+        target.y += dyUnits;
+        return;
+    }
+    float fx = target.x - position.x;
+    float fy = target.y - position.y;
+    float fz = target.z - position.z;
+    const float flen = std::sqrt(fx * fx + fy * fy + fz * fz);
+    if (flen > 1e-4f) {
+        fx /= flen; fy /= flen; fz /= flen;
+    } else {
+        fx = 0.0f; fy = 0.0f; fz = -1.0f;
+    }
+    // right = normalize(cross(forward, worldUp))
+    float rx = -fz;
+    float ry = 0.0f;
+    float rz = fx;
+    const float rlen = std::sqrt(rx * rx + rz * rz);
+    if (rlen > 1e-4f) {
+        rx /= rlen; rz /= rlen;
+    } else {
+        rx = 1.0f; rz = 0.0f;
+    }
+    // up = cross(right, forward)
+    const float ux = ry * fz - rz * fy;
+    const float uy = rz * fx - rx * fz;
+    const float uz = rx * fy - ry * fx;
+
+    const float mx = rx * dxUnits + ux * dyUnits;
+    const float my = ry * dxUnits + uy * dyUnits;
+    const float mz = rz * dxUnits + uz * dyUnits;
+    position.x += mx;
+    position.y += my;
+    position.z += mz;
+    target.x += mx;
+    target.y += my;
+    target.z += mz;
+}
+
+void ViewportCamera::FocusOn(const FloatVec3& worldCenter, float radius) noexcept {
+    const float safeRadius = std::max(0.25f, radius);
+    if (projection == CameraProjectionKind::Orthographic2D) {
+        position.x = worldCenter.x;
+        position.y = worldCenter.y;
+        target.x = worldCenter.x;
+        target.y = worldCenter.y;
+        orthoHalfHeight = std::clamp(safeRadius * 2.0f, 1.5f, 60.0f);
+        return;
+    }
+    float dx = position.x - target.x;
+    float dy = position.y - target.y;
+    float dz = position.z - target.z;
+    const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (len > 1e-4f) {
+        dx /= len; dy /= len; dz /= len;
+    } else {
+        dx = 0.0f; dy = 0.4f; dz = 0.9165f;
+    }
+    const float dist = std::clamp(safeRadius * 3.2f, 2.5f, 80.0f);
+    target = worldCenter;
+    position.x = target.x + dx * dist;
+    position.y = target.y + dy * dist;
+    position.z = target.z + dz * dist;
+}
+
+void ViewportCamera::FlyMove(float forwardUnits, float rightUnits, float upUnits) noexcept {
+    if (projection == CameraProjectionKind::Orthographic2D) {
+        position.x += rightUnits;
+        target.x += rightUnits;
+        position.y += upUnits + forwardUnits;
+        target.y += upUnits + forwardUnits;
+        return;
+    }
+    float fx = target.x - position.x;
+    float fy = target.y - position.y;
+    float fz = target.z - position.z;
+    const float flen = std::sqrt(fx * fx + fy * fy + fz * fz);
+    if (flen > 1e-4f) {
+        fx /= flen; fy /= flen; fz /= flen;
+    } else {
+        fx = 0.0f; fy = 0.0f; fz = -1.0f;
+    }
+    float rx = -fz;
+    float rz = fx;
+    const float rlen = std::sqrt(rx * rx + rz * rz);
+    if (rlen > 1e-4f) {
+        rx /= rlen; rz /= rlen;
+    } else {
+        rx = 1.0f; rz = 0.0f;
+    }
+    const float mx = fx * forwardUnits + rx * rightUnits;
+    const float my = fy * forwardUnits + upUnits;
+    const float mz = fz * forwardUnits + rz * rightUnits;
+    position.x += mx;
+    position.y += my;
+    position.z += mz;
+    target.x += mx;
+    target.y += my;
+    target.z += mz;
 }
 
 FloatMat4 ViewportCamera::ViewMatrix() const noexcept {
@@ -328,11 +426,80 @@ void WorldRenderer::RenderFlattenedScene(
 
             const FloatMat4 wm = worldMatrixOf(i);
             const Float4 origin = wm.TransformVec4(0.0f, 0.0f, 0.0f, 1.0f);
-            // RGB XYZ Gizmo Axes rendered in overlay depth-free pass
-            const float gizmoLen = 1.35f;
-            target.DrawLine3D(origin.x, origin.y, origin.z, origin.x + gizmoLen, origin.y, origin.z, viewProj, 0.96f, 0.26f, 0.28f, 1.0f, false);
-            target.DrawLine3D(origin.x, origin.y, origin.z, origin.x, origin.y + gizmoLen, origin.z, viewProj, 0.24f, 0.88f, 0.42f, 1.0f, false);
-            target.DrawLine3D(origin.x, origin.y, origin.z, origin.x, origin.y, origin.z + gizmoLen, viewProj, 0.24f, 0.58f, 0.98f, 1.0f, false);
+            const FloatVec3 originPos{origin.x, origin.y, origin.z};
+            const float gizmoLen = ComputeGizmoWorldLength(originPos, camera);
+            const bool is2D = (camera.projection == CameraProjectionKind::Orthographic2D);
+
+            auto axisColor = [&](GizmoAxis ax, float& r, float& g, float& b) {
+                if (options.activeGizmoAxis == ax || options.hoveredGizmoAxis == ax) {
+                    r = 1.0f; g = 0.92f; b = 0.22f;
+                    return;
+                }
+                if (ax == GizmoAxis::X) { r = 0.96f; g = 0.26f; b = 0.28f; }
+                else if (ax == GizmoAxis::Y) { r = 0.24f; g = 0.88f; b = 0.42f; }
+                else { r = 0.24f; g = 0.58f; b = 0.98f; }
+            };
+
+            if (options.gizmoMode == TransformGizmoMode::Rotate) {
+                constexpr int kRingSegs = 16;
+                constexpr float kTwoPi = 6.28318530718f;
+                const float ringRadius = gizmoLen * 0.85f;
+                auto drawRing = [&](GizmoAxis ax) {
+                    float cr = 1.0f, cg = 1.0f, cb = 1.0f;
+                    axisColor(ax, cr, cg, cb);
+                    for (int s = 0; s < kRingSegs; ++s) {
+                        const float a0 = kTwoPi * static_cast<float>(s) / static_cast<float>(kRingSegs);
+                        const float a1 = kTwoPi * static_cast<float>(s + 1) / static_cast<float>(kRingSegs);
+                        const float c0 = std::cos(a0) * ringRadius, s0 = std::sin(a0) * ringRadius;
+                        const float c1 = std::cos(a1) * ringRadius, s1 = std::sin(a1) * ringRadius;
+                        FloatVec3 p0{}, p1{};
+                        if (ax == GizmoAxis::X) {
+                            p0 = {origin.x, origin.y + c0, origin.z + s0};
+                            p1 = {origin.x, origin.y + c1, origin.z + s1};
+                        } else if (ax == GizmoAxis::Y) {
+                            p0 = {origin.x + c0, origin.y, origin.z + s0};
+                            p1 = {origin.x + c1, origin.y, origin.z + s1};
+                        } else {
+                            p0 = {origin.x + c0, origin.y + s0, origin.z};
+                            p1 = {origin.x + c1, origin.y + s1, origin.z};
+                        }
+                        target.DrawLine3D(p0.x, p0.y, p0.z, p1.x, p1.y, p1.z, viewProj, cr, cg, cb, 1.0f, false);
+                    }
+                };
+                if (!is2D) {
+                    drawRing(GizmoAxis::X);
+                    drawRing(GizmoAxis::Y);
+                }
+                drawRing(GizmoAxis::Z);
+            } else {
+                const float tipSize = gizmoLen * 0.14f;
+                auto drawAxisHandle = [&](GizmoAxis ax, float dx, float dy, float dz, float p1x, float p1y, float p1z, float p2x, float p2y, float p2z) {
+                    float cr = 1.0f, cg = 1.0f, cb = 1.0f;
+                    axisColor(ax, cr, cg, cb);
+                    const float tx = origin.x + dx * gizmoLen;
+                    const float ty = origin.y + dy * gizmoLen;
+                    const float tz = origin.z + dz * gizmoLen;
+                    target.DrawLine3D(origin.x, origin.y, origin.z, tx, ty, tz, viewProj, cr, cg, cb, 1.0f, false);
+                    if (options.gizmoMode == TransformGizmoMode::Translate) {
+                        const float bx = tx - dx * tipSize * 1.4f;
+                        const float by = ty - dy * tipSize * 1.4f;
+                        const float bz = tz - dz * tipSize * 1.4f;
+                        target.DrawLine3D(tx, ty, tz, bx + p1x * tipSize * 0.7f, by + p1y * tipSize * 0.7f, bz + p1z * tipSize * 0.7f, viewProj, cr, cg, cb, 1.0f, false);
+                        target.DrawLine3D(tx, ty, tz, bx - p1x * tipSize * 0.7f, by - p1y * tipSize * 0.7f, bz - p1z * tipSize * 0.7f, viewProj, cr, cg, cb, 1.0f, false);
+                        target.DrawLine3D(tx, ty, tz, bx + p2x * tipSize * 0.7f, by + p2y * tipSize * 0.7f, bz + p2z * tipSize * 0.7f, viewProj, cr, cg, cb, 1.0f, false);
+                        target.DrawLine3D(tx, ty, tz, bx - p2x * tipSize * 0.7f, by - p2y * tipSize * 0.7f, bz - p2z * tipSize * 0.7f, viewProj, cr, cg, cb, 1.0f, false);
+                    } else {
+                        // Scale box/diamond cap
+                        target.DrawLine3D(tx - p1x * tipSize, ty - p1y * tipSize, tz - p1z * tipSize, tx + p1x * tipSize, ty + p1y * tipSize, tz + p1z * tipSize, viewProj, cr, cg, cb, 1.0f, false);
+                        target.DrawLine3D(tx - p2x * tipSize, ty - p2y * tipSize, tz - p2z * tipSize, tx + p2x * tipSize, ty + p2y * tipSize, tz + p2z * tipSize, viewProj, cr, cg, cb, 1.0f, false);
+                    }
+                };
+                drawAxisHandle(GizmoAxis::X, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+                drawAxisHandle(GizmoAxis::Y, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+                if (!is2D) {
+                    drawAxisHandle(GizmoAxis::Z, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+                }
+            }
 
             // Selection bounding box
             const float h = 0.54f;
@@ -376,6 +543,123 @@ bool WorldRenderer::ProjectWorldToScreen(
     outScreenX = (ndcX * 0.5f + 0.5f) * static_cast<float>(viewportWidth);
     outScreenY = (0.5f - ndcY * 0.5f) * static_cast<float>(viewportHeight);
     return true;
+}
+
+float WorldRenderer::ComputeGizmoWorldLength(
+    const FloatVec3& worldPos,
+    const ViewportCamera& camera) noexcept {
+    if (camera.projection == CameraProjectionKind::Orthographic2D) {
+        return std::clamp(camera.orthoHalfHeight * 0.28f, 0.5f, 5.0f);
+    }
+    const float dx = camera.position.x - worldPos.x;
+    const float dy = camera.position.y - worldPos.y;
+    const float dz = camera.position.z - worldPos.z;
+    const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    return std::clamp(dist * 0.16f, 0.6f, 6.0f);
+}
+
+GizmoAxis WorldRenderer::HitTestTransformGizmo(
+    const FloatVec3& entityWorldPos,
+    const ViewportCamera& camera,
+    std::uint32_t viewportWidth,
+    std::uint32_t viewportHeight,
+    float normX,
+    float normY,
+    TransformGizmoMode mode,
+    float hitRadiusPx) const noexcept {
+    if (viewportWidth == 0 || viewportHeight == 0) {
+        return GizmoAxis::None;
+    }
+    const float mx = std::clamp(normX, 0.0f, 1.0f) * static_cast<float>(viewportWidth);
+    const float my = std::clamp(normY, 0.0f, 1.0f) * static_cast<float>(viewportHeight);
+    const float gizmoLen = ComputeGizmoWorldLength(entityWorldPos, camera);
+    const bool is2D = (camera.projection == CameraProjectionKind::Orthographic2D);
+
+    auto distPointToSeg = [](float px, float py, float ax, float ay, float bx, float by) noexcept -> float {
+        const float vx = bx - ax;
+        const float vy = by - ay;
+        const float lenSq = vx * vx + vy * vy;
+        if (lenSq <= 1e-5f) {
+            const float dx = px - ax;
+            const float dy = py - ay;
+            return std::sqrt(dx * dx + dy * dy);
+        }
+        const float t = std::clamp(((px - ax) * vx + (py - ay) * vy) / lenSq, 0.0f, 1.0f);
+        const float cx = ax + t * vx;
+        const float cy = ay + t * vy;
+        const float dx = px - cx;
+        const float dy = py - cy;
+        return std::sqrt(dx * dx + dy * dy);
+    };
+
+    GizmoAxis bestAxis = GizmoAxis::None;
+    float bestDist = hitRadiusPx;
+
+    if (mode == TransformGizmoMode::Rotate) {
+        constexpr int kRingSegs = 16;
+        constexpr float kTwoPi = 6.28318530718f;
+        const float ringRadius = gizmoLen * 0.85f;
+        auto testRing = [&](GizmoAxis ax) {
+            for (int s = 0; s < kRingSegs; ++s) {
+                const float a0 = kTwoPi * static_cast<float>(s) / static_cast<float>(kRingSegs);
+                const float a1 = kTwoPi * static_cast<float>(s + 1) / static_cast<float>(kRingSegs);
+                const float c0 = std::cos(a0) * ringRadius, s0 = std::sin(a0) * ringRadius;
+                const float c1 = std::cos(a1) * ringRadius, s1 = std::sin(a1) * ringRadius;
+                FloatVec3 p0{}, p1{};
+                if (ax == GizmoAxis::X) {
+                    p0 = {entityWorldPos.x, entityWorldPos.y + c0, entityWorldPos.z + s0};
+                    p1 = {entityWorldPos.x, entityWorldPos.y + c1, entityWorldPos.z + s1};
+                } else if (ax == GizmoAxis::Y) {
+                    p0 = {entityWorldPos.x + c0, entityWorldPos.y, entityWorldPos.z + s0};
+                    p1 = {entityWorldPos.x + c1, entityWorldPos.y, entityWorldPos.z + s1};
+                } else {
+                    p0 = {entityWorldPos.x + c0, entityWorldPos.y + s0, entityWorldPos.z};
+                    p1 = {entityWorldPos.x + c1, entityWorldPos.y + s1, entityWorldPos.z};
+                }
+                float sx0 = 0.0f, sy0 = 0.0f, sx1 = 0.0f, sy1 = 0.0f;
+                if (ProjectWorldToScreen(p0, camera, viewportWidth, viewportHeight, sx0, sy0) &&
+                    ProjectWorldToScreen(p1, camera, viewportWidth, viewportHeight, sx1, sy1)) {
+                    const float d = distPointToSeg(mx, my, sx0, sy0, sx1, sy1);
+                    if (d <= bestDist) {
+                        bestDist = d;
+                        bestAxis = ax;
+                    }
+                }
+            }
+        };
+        if (!is2D) {
+            testRing(GizmoAxis::X);
+            testRing(GizmoAxis::Y);
+        }
+        testRing(GizmoAxis::Z);
+        return bestAxis;
+    }
+
+    float ox = 0.0f, oy = 0.0f;
+    if (!ProjectWorldToScreen(entityWorldPos, camera, viewportWidth, viewportHeight, ox, oy)) {
+        return GizmoAxis::None;
+    }
+    auto testAxis = [&](GizmoAxis ax, float dx, float dy, float dz) {
+        const FloatVec3 tip{
+            entityWorldPos.x + dx * gizmoLen,
+            entityWorldPos.y + dy * gizmoLen,
+            entityWorldPos.z + dz * gizmoLen};
+        float tx = 0.0f, ty = 0.0f;
+        if (!ProjectWorldToScreen(tip, camera, viewportWidth, viewportHeight, tx, ty)) {
+            return;
+        }
+        const float d = distPointToSeg(mx, my, ox, oy, tx, ty);
+        if (d <= bestDist) {
+            bestDist = d;
+            bestAxis = ax;
+        }
+    };
+    testAxis(GizmoAxis::X, 1.0f, 0.0f, 0.0f);
+    testAxis(GizmoAxis::Y, 0.0f, 1.0f, 0.0f);
+    if (!is2D) {
+        testAxis(GizmoAxis::Z, 0.0f, 0.0f, 1.0f);
+    }
+    return bestAxis;
 }
 
 } // namespace aero_engine

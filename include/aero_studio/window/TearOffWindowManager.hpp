@@ -1,6 +1,7 @@
 #pragma once
 
 #include "aero/app/AeroAppHost.hpp"
+#include "aero_studio/window/StudioCursorManager.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -17,7 +18,10 @@ struct TearOffWindowEntry {
     std::string title;
     std::uint32_t width = 800u;
     std::uint32_t height = 560u;
+    void* win32Hdc = nullptr;
+    void* win32Hglrc = nullptr;
     std::unique_ptr<aero::AeroAppHost> windowHost;
+    StudioCursorManager cursorManager;
 };
 
 // Manages secondary independent AeroAppHost windows torn off from the main DockingWorkspace (Phase 3.3)
@@ -26,7 +30,9 @@ public:
     TearOffWindowManager(
         std::filesystem::path stdlibDllPath,
         std::filesystem::path cacheDir,
-        bool headlessMode = true);
+        bool headlessMode = true,
+        bool enableHighDpi = true,
+        float dpiScale = 0.0f);
     ~TearOffWindowManager();
 
     bool TearOffCodePane(
@@ -49,6 +55,8 @@ public:
         std::string* outError = nullptr);
 
     void StepAllTearOffWindows(float dtSeconds = 0.016f);
+    [[nodiscard]] std::vector<std::string> CollectCloseRequestedPaneIds() const;
+    [[nodiscard]] aero::AeroAppHost* FindWindowHost(std::string_view paneId) noexcept;
     [[nodiscard]] bool RenderTearOffWindowHeadless(
         std::string_view paneId,
         std::vector<std::uint8_t>& outRgba);
@@ -58,12 +66,15 @@ public:
 
     [[nodiscard]] std::size_t ActiveWindowCount() const noexcept { return windows_.size(); }
     [[nodiscard]] bool IsPaneTornOff(std::string_view paneId) const noexcept;
+    [[nodiscard]] float WindowDpiScale(std::string_view paneId) const noexcept;
 
 private:
     std::filesystem::path stdlibDllPath_;
     std::filesystem::path cacheDir_;
     bool headless_ = true;
-    std::unordered_map<std::string, TearOffWindowEntry> windows_;
+    bool enableHighDpi_ = true;
+    float dpiScale_ = 0.0f;
+    std::unordered_map<std::string, std::unique_ptr<TearOffWindowEntry>> windows_;
 };
 
 } // namespace aero_studio

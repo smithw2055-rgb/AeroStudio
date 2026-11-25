@@ -1,0 +1,95 @@
+<ResourceDictionary
+  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  xmlns:sys="clr-namespace:System;assembly=mscorlib">
+
+  <FlowDirection x:Key="Flow">RightToLeft</FlowDirection>
+
+  <sys:String x:Key="AppTitle">AERO STUDIO</sys:String>
+  <sys:String x:Key="BtnMove">تحريك</sys:String>
+  <sys:String x:Key="BtnRot">تدوير</sys:String>
+  <sys:String x:Key="BtnScale">تحجيم</sys:String>
+  <sys:String x:Key="BtnSnap">التقاط</sys:String>
+  <sys:String x:Key="BtnUndo">تراجع</sys:String>
+  <sys:String x:Key="BtnRedo">إعادة</sys:String>
+  <sys:String x:Key="BtnSave">حفظ وتحديث</sys:String>
+  <sys:String x:Key="BtnPlay">تشغيل</sys:String>
+  <sys:String x:Key="BtnPause">إيقاف مؤقت</sys:String>
+  <sys:String x:Key="BtnStep">خطوة</sys:String>
+  <sys:String x:Key="BtnStop">إيقاف</sys:String>
+  <sys:String x:Key="BtnKeepStop">حفظ وإيقاف</sys:String>
+  <sys:String x:Key="BtnToggle2D3D">3D / 2D</sys:String>
+  <sys:String x:Key="BtnTearOff">فصل</sys:String>
+  <sys:String x:Key="BtnRedock">إرجاع</sys:String>
+  <sys:String x:Key="BtnExportAot">تصدير AOT</sys:String>
+
+  <sys:String x:Key="PaneOutliner">الهيكل</sys:String>
+  <sys:String x:Key="PaneViewport">منفذ العرض</sys:String>
+  <sys:String x:Key="PaneScript">البرمجة (.rs)</sys:String>
+  <sys:String x:Key="PaneXaml">مصمم XAML</sys:String>
+  <sys:String x:Key="PaneInspector">الفاحص</sys:String>
+  <sys:String x:Key="PaneAssets">الأصول</sys:String>
+  <sys:String x:Key="PaneConsole">وحدة التحكم</sys:String>
+  <sys:String x:Key="PaneGraph">الرسم البياني</sys:String>
+  <sys:String x:Key="PaneSequencer">المسلسل الزمني</sys:String>
+  <sys:String x:Key="PaneProfiler">المحلل والرجوع</sys:String>
+
+  <sys:String x:Key="BtnAddCube">+مكعب</sys:String>
+  <sys:String x:Key="BtnAddSprite">+كائن 2D</sys:String>
+  <sys:String x:Key="BtnDup">نسخ</sys:String>
+  <sys:String x:Key="BtnDel">حذف</sys:String>
+  <sys:String x:Key="BtnRefresh">تحديث</sys:String>
+  <sys:String x:Key="BtnExitIsolation">إنهاء العزل</sys:String>
+  <sys:String x:Key="BtnOpen">فتح</sys:String>
+  <sys:String x:Key="BtnSpawn">+إضافة</sys:String>
+  <sys:String x:Key="BtnIsolate">عزل</sys:String>
+  <sys:String x:Key="BtnCapture">التقاط</sys:String>
+  <sys:String x:Key="BtnRewindPrev">&lt;&lt; رجوع</sys:String>
+  <sys:String x:Key="BtnRewindLatest">الأحدث</sys:String>
+  <sys:String x:Key="BtnClear">مسح</sys:String>
+  <sys:String x:Key="BtnSeqPlay">تشغيل</sys:String>
+  <sys:String x:Key="BtnSeqPause">إيقاف</sys:String>
+  <sys:String x:Key="BtnSeqStop">بداية</sys:String>
+  <sys:String x:Key="BtnSeqAddKey">+مفتاح X</sys:String>
+
+  <sys:String x:Key="ModeEdit">وضع التحرير</sys:String>
+  <sys:String x:Key="ModePlaying">قيد التشغيل</sys:String>
+  <sys:String x:Key="ModePaused">متوقف مؤقتاً</sys:String>
+  <sys:String x:Key="StatusReady">جاهز | AeroEngine + AeroGUI2</sys:String>
+
+  <sys:String x:Key="TipMove">أداة التحريك (W)</sys:String>
+  <sys:String x:Key="TipRot">أداة التدوير (E)</sys:String>
+  <sys:String x:Key="TipScale">أداة التحجيم (R)</sys:String>
+  <sys:String x:Key="TipSnap">تبديل الالتقاط بالشبكة والزاوية (G)</sys:String>
+  <sys:String x:Key="TipUndo">تراجع عن الإجراء الأخير (Ctrl+Z)</sys:String>
+  <sys:String x:Key="TipRedo">إعادة الإجراء (Ctrl+Y)</sys:String>
+  <sys:String x:Key="TipSave">حفظ النص وإعادة التحميل الفوري (Ctrl+S)</sys:String>
+  <sys:String x:Key="TipPlay">بدء وضع التشغيل في ذاكرة معزولة (F5)</sys:String>
+  <sys:String x:Key="TipPause">إيقاف مؤقت / استئناف التشغيل</sys:String>
+  <sys:String x:Key="TipStep">تقديم إطار تشغيل واحد</sys:String>
+  <sys:String x:Key="TipStop">إيقاف التشغيل وتجاهل التغييرات</sys:String>
+  <sys:String x:Key="TipKeepStop">إيقاف التشغيل والاحتفاظ بالتعديلات كحركة تراجع واحدة</sys:String>
+  <sys:String x:Key="TipToggle2D3D">التبديل بين العرض المنظوري 3D والعمودي 2D</sys:String>
+  <sys:String x:Key="TipTearOff">فصل محرر الشيفرة في نافذة مستقلة</sys:String>
+  <sys:String x:Key="TipRedock">إرجاع محرر الشيفرة إلى المساحة الرئيسية</sys:String>
+  <sys:String x:Key="TipExportAot">تجهيز الأصول وتصدير حزمة C++17 AOT</sys:String>
+  <sys:String x:Key="TipLanguage">تبديل لغة الواجهة (EN / 中文 / 日本語 / عربي)</sys:String>
+
+  <sys:String x:Key="TipAddCube">إنشاء كيان مكعب ثلاثي الأبعاد جديد</sys:String>
+  <sys:String x:Key="TipAddSprite">إنشاء كيان 2D جديد</sys:String>
+  <sys:String x:Key="TipDup">نسخ الكيان المحدد (Ctrl+D)</sys:String>
+  <sys:String x:Key="TipDel">حذف الكيان المحدد (Delete)</sys:String>
+  <sys:String x:Key="TipRefresh">إعادة فحص مجلد الأصول</sys:String>
+  <sys:String x:Key="TipExitIsolation">إنهاء عزل القالب والعودة للمشهد</sys:String>
+  <sys:String x:Key="TipOpen">فتح الأصل في المحرر المناسب</sys:String>
+  <sys:String x:Key="TipSpawn">إضافة نسخة من القالب للمشهد</sys:String>
+  <sys:String x:Key="TipIsolate">تحرير القالب في مساحة معزولة</sys:String>
+  <sys:String x:Key="TipCapture">التقاط لقطة لحالة العالم الآن</sys:String>
+  <sys:String x:Key="TipRewindPrev">الرجوع إلى اللقطة السابقة</sys:String>
+  <sys:String x:Key="TipRewindLatest">الانتقال إلى أحدث لقطة</sys:String>
+  <sys:String x:Key="TipClear">مسح كافة لقطات الرجوع</sys:String>
+  <sys:String x:Key="TipSeqPlay">تشغيل المسلسل الزمني</sys:String>
+  <sys:String x:Key="TipSeqPause">إيقاف المسلسل مؤقتاً</sys:String>
+  <sys:String x:Key="TipSeqStop">إيقاف والعودة لبداية المسلسل</sys:String>
+  <sys:String x:Key="TipSeqAddKey">إضافة إطار مفتاحي Pos.X للكيان المحدد</sys:String>
+</ResourceDictionary>

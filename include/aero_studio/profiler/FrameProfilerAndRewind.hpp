@@ -26,6 +26,8 @@ struct TimeTravelSnapshot {
     std::uint64_t tickNumber = 0;
     double timestampSeconds = 0.0;
     std::vector<std::uint8_t> rsbsBytes; // Deterministic RealScript-GamePack RSBS binary scene snapshot
+    bool isTextFallback = false;
+    std::string sceneTextFallback;
 };
 
 // Phase 4.2: Built-in Frame Profiler + RSBS Deterministic Time-Travel Rewind Scrubber

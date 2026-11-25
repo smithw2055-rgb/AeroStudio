@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace aero_engine {
@@ -80,7 +81,7 @@ struct RhiDirectionalLight {
 
 class LightRhiTarget {
 public:
-    LightRhiTarget() = default;
+    LightRhiTarget();
     ~LightRhiTarget() noexcept;
     LightRhiTarget(const LightRhiTarget&) = delete;
     LightRhiTarget& operator=(const LightRhiTarget&) = delete;
@@ -118,6 +119,7 @@ public:
     void EndFrame();
 
     [[nodiscard]] LightRhiBackendKind BackendKind() const noexcept { return backend_; }
+    [[nodiscard]] const char* BackendName() const noexcept;
     [[nodiscard]] std::uint32_t Width() const noexcept { return width_; }
     [[nodiscard]] std::uint32_t Height() const noexcept { return height_; }
     [[nodiscard]] std::uint32_t GlColorTextureId() const noexcept { return glColorTex_; }
@@ -126,22 +128,46 @@ public:
     }
 
     [[nodiscard]] const std::vector<std::uint8_t>& ColorPixels() const noexcept { return colorRgba_; }
+    [[nodiscard]] bool ReadbackColorRgba(std::vector<std::uint8_t>& outRgba) const;
     [[nodiscard]] const std::vector<std::uint64_t>& EntityIds() const noexcept { return entityIds_; }
     [[nodiscard]] std::uint64_t PickEntityAt(std::uint32_t x, std::uint32_t y) const noexcept;
     [[nodiscard]] std::uint32_t DrawCallCount() const noexcept { return drawCalls_; }
     [[nodiscard]] std::uint32_t TriangleCount() const noexcept { return triangles_; }
 
 private:
+    struct GlPipelineState;
+
     bool TryInitOpenGlFbo();
+    bool TryResizeOpenGlAttachments(std::uint32_t newWidth, std::uint32_t newHeight);
     void DestroyOpenGlFbo() noexcept;
-    void UploadSoftwareBufferToGlTexture();
+    void BeginGlFrame(
+        float clearTopR, float clearTopG, float clearTopB,
+        float clearBottomR, float clearBottomG, float clearBottomB);
+    void DrawGlIndexedTriangles(
+        const RhiVertex* vertices,
+        std::size_t vertexCount,
+        const std::uint32_t* indices,
+        std::size_t indexCount,
+        const FloatMat4& modelMatrix,
+        const FloatMat4& viewProjMatrix,
+        const RhiMaterial& material,
+        const RhiDirectionalLight& light,
+        float cameraPosX,
+        float cameraPosY,
+        float cameraPosZ,
+        std::uint64_t entityId);
+    void FlushGlLineBatches();
+    void EndGlFrame();
+    [[nodiscard]] std::uint64_t PickEntityAtGl(std::uint32_t x, std::uint32_t y) const noexcept;
 
     LightRhiBackendKind backend_ = LightRhiBackendKind::Software;
     std::uint32_t width_ = 0;
     std::uint32_t height_ = 0;
     std::uint32_t glFbo_ = 0;
     std::uint32_t glColorTex_ = 0;
+    std::uint32_t glPickTex_ = 0;
     std::uint32_t glDepthRbo_ = 0;
+    std::unique_ptr<GlPipelineState> gl_;
 
     std::vector<std::uint8_t> colorRgba_;
     std::vector<float> depthBuffer_;

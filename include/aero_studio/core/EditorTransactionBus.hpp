@@ -13,6 +13,38 @@
 
 namespace aero_studio {
 
+// Deterministic multi-entity selection set with primary focus, toggle, and range selection.
+class SelectionSet {
+public:
+    void SelectSingle(std::uint64_t entityId);
+    void Add(std::uint64_t entityId);
+    bool Remove(std::uint64_t entityId);
+    bool Toggle(std::uint64_t entityId);
+    void SelectRange(
+        std::uint64_t anchorId,
+        std::uint64_t targetId,
+        const std::vector<std::uint64_t>& visibleOrder,
+        bool additive = false);
+    void SetPrimary(std::uint64_t entityId);
+    void Clear() noexcept;
+
+    [[nodiscard]] std::uint64_t Primary() const noexcept { return primaryId_; }
+    [[nodiscard]] bool Contains(std::uint64_t entityId) const noexcept;
+    [[nodiscard]] bool Empty() const noexcept { return selectedIds_.empty(); }
+    [[nodiscard]] std::size_t Count() const noexcept { return selectedIds_.size(); }
+
+    // Deterministic iteration in selection order, plus sorted ascending view
+    [[nodiscard]] const std::vector<std::uint64_t>& Ids() const noexcept { return selectedIds_; }
+    [[nodiscard]] std::vector<std::uint64_t> SortedIds() const;
+
+    [[nodiscard]] std::vector<std::uint64_t>::const_iterator begin() const noexcept { return selectedIds_.begin(); }
+    [[nodiscard]] std::vector<std::uint64_t>::const_iterator end() const noexcept { return selectedIds_.end(); }
+
+private:
+    std::vector<std::uint64_t> selectedIds_;
+    std::uint64_t primaryId_ = 0;
+};
+
 class IEditorCommand {
 public:
     virtual ~IEditorCommand() = default;
@@ -89,6 +121,184 @@ private:
     aero_engine::SceneDocument& doc_;
     std::uint64_t rootEntityId_ = 0;
     std::vector<aero_engine::EntityRecord> fullSceneBefore_;
+};
+
+class ReparentEntityCommand final : public IEditorCommand {
+public:
+    ReparentEntityCommand(
+        aero_engine::SceneDocument& doc,
+        std::uint64_t entityId,
+        std::uint64_t newParentId);
+
+    bool Execute() override;
+    void Undo() override;
+    [[nodiscard]] std::string Description() const override { return "Reparent Entity"; }
+
+private:
+    aero_engine::SceneDocument& doc_;
+    std::uint64_t entityId_ = 0;
+    std::uint64_t oldParentId_ = 0;
+    std::uint64_t newParentId_ = 0;
+    bool capturedOld_ = false;
+};
+
+class AttachScriptCommand final : public IEditorCommand {
+public:
+    AttachScriptCommand(
+        aero_engine::SceneDocument& doc,
+        std::uint64_t entityId,
+        aero_engine::ScriptComponentData scriptData);
+    AttachScriptCommand(
+        aero_engine::SceneDocument& doc,
+        std::uint64_t entityId,
+        std::string canonicalTypeName);
+
+    bool Execute() override;
+    void Undo() override;
+    [[nodiscard]] std::string Description() const override { return "Attach Script " + scriptData_.canonicalTypeName; }
+
+private:
+    aero_engine::SceneDocument& doc_;
+    std::uint64_t entityId_ = 0;
+    aero_engine::ScriptComponentData scriptData_{};
+    bool attached_ = false;
+};
+
+class DetachScriptCommand final : public IEditorCommand {
+public:
+    DetachScriptCommand(
+        aero_engine::SceneDocument& doc,
+        std::uint64_t entityId,
+        std::string canonicalTypeName);
+
+    bool Execute() override;
+    void Undo() override;
+    [[nodiscard]] std::string Description() const override { return "Detach Script " + canonicalTypeName_; }
+
+private:
+    aero_engine::SceneDocument& doc_;
+    std::uint64_t entityId_ = 0;
+    std::string canonicalTypeName_;
+    aero_engine::ScriptComponentData removedScript_{};
+    std::size_t removedIndex_ = 0;
+    bool capturedRemoved_ = false;
+};
+
+struct TileCellDelta {
+    int x = 0;
+    int y = 0;
+    int oldTile = 0;
+    int newTile = 0;
+};
+
+class TilemapPaintCommand final : public IEditorCommand {
+public:
+    TilemapPaintCommand(
+        aero_engine::SceneDocument& doc,
+        std::uint64_t entityId,
+        std::vector<TileCellDelta> cellDeltas,
+        std::string mergeKey = {});
+
+    // Convenience helper to paint (x, y, newTile) while automatically capturing oldTile on Execute().
+    [[nodiscard]] static std::unique_ptr<TilemapPaintCommand> FromTargetCells(
+        aero_engine::SceneDocument& doc,
+        std::uint64_t entityId,
+        const std::vector<TileCellDelta>& targetCells,
+        std::string mergeKey = {});
+
+    bool Execute() override;
+    void Undo() override;
+    [[nodiscard]] std::string Description() const override { return "Paint Tilemap"; }
+    [[nodiscard]] std::string MergeKey() const override { return mergeKey_; }
+    bool TryMergeWith(const IEditorCommand& newerCmd) override;
+    [[nodiscard]] const std::vector<TileCellDelta>& Deltas() const noexcept { return deltas_; }
+
+private:
+    aero_engine::SceneDocument& doc_;
+    std::uint64_t entityId_ = 0;
+    std::vector<TileCellDelta> deltas_;
+    bool capturedOld_ = false;
+    std::string mergeKey_;
+};
+
+class MultiEntityPropertyCommand final : public IEditorCommand {
+public:
+    MultiEntityPropertyCommand(
+        aero_engine::SceneDocument& doc,
+        std::vector<std::uint64_t> entityIds,
+        std::string componentPropPath,
+        aero_engine::ScenePropertyValue newValue,
+        std::string mergeKey = {});
+
+    bool Execute() override;
+    void Undo() override;
+    [[nodiscard]] std::string Description() const override;
+    [[nodiscard]] std::string MergeKey() const override { return mergeKey_; }
+    bool TryMergeWith(const IEditorCommand& newerCmd) override;
+
+private:
+    struct Entry {
+        std::uint64_t entityId = 0;
+        aero_engine::ScenePropertyValue oldValue{};
+        bool captured = false;
+    };
+
+    aero_engine::SceneDocument& doc_;
+    std::vector<std::uint64_t> entityIds_;
+    std::vector<Entry> entries_;
+    std::string path_;
+    aero_engine::ScenePropertyValue newValue_{};
+    bool capturedOld_ = false;
+    std::string mergeKey_;
+};
+
+enum class BuiltInComponentKind : std::uint8_t {
+    Camera = 0,
+    Sprite2D = 1,
+    Tilemap2D = 2,
+    Mesh3D = 3,
+    DirLight3D = 4,
+    Collider2D = 5,
+    Collider3D = 6,
+};
+
+class ToggleBuiltInComponentCommand final : public IEditorCommand {
+public:
+    ToggleBuiltInComponentCommand(
+        aero_engine::SceneDocument& doc,
+        std::uint64_t entityId,
+        BuiltInComponentKind kind,
+        bool addComponent);
+
+    bool Execute() override;
+    void Undo() override;
+    [[nodiscard]] std::string Description() const override;
+
+    void SetInitialCamera(aero_engine::CameraComponent value) { cameraSnapshot_ = std::move(value); hasCustomInitial_ = true; }
+    void SetInitialSprite2D(aero_engine::SpriteRenderer2D value) { spriteSnapshot_ = std::move(value); hasCustomInitial_ = true; }
+    void SetInitialTilemap2D(aero_engine::Tilemap2D value) { tilemapSnapshot_ = std::move(value); hasCustomInitial_ = true; }
+    void SetInitialMesh3D(aero_engine::MeshRenderer3D value) { meshSnapshot_ = std::move(value); hasCustomInitial_ = true; }
+    void SetInitialDirLight3D(aero_engine::DirectionalLight3D value) { lightSnapshot_ = std::move(value); hasCustomInitial_ = true; }
+    void SetInitialCollider2D(aero_engine::Collider2DData value) { col2dSnapshot_ = std::move(value); hasCustomInitial_ = true; }
+    void SetInitialCollider3D(aero_engine::Collider3DData value) { col3dSnapshot_ = std::move(value); hasCustomInitial_ = true; }
+
+private:
+    [[nodiscard]] static const char* KindName(BuiltInComponentKind kind) noexcept;
+
+    aero_engine::SceneDocument& doc_;
+    std::uint64_t entityId_ = 0;
+    BuiltInComponentKind kind_ = BuiltInComponentKind::Mesh3D;
+    bool addComponent_ = true;
+    bool hasCustomInitial_ = false;
+    bool hasSnapshot_ = false;
+
+    std::optional<aero_engine::CameraComponent> cameraSnapshot_;
+    std::optional<aero_engine::SpriteRenderer2D> spriteSnapshot_;
+    std::optional<aero_engine::Tilemap2D> tilemapSnapshot_;
+    std::optional<aero_engine::MeshRenderer3D> meshSnapshot_;
+    std::optional<aero_engine::DirectionalLight3D> lightSnapshot_;
+    std::optional<aero_engine::Collider2DData> col2dSnapshot_;
+    std::optional<aero_engine::Collider3DData> col3dSnapshot_;
 };
 
 class BatchCompositeCommand final : public IEditorCommand {

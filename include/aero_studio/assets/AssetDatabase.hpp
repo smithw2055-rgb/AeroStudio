@@ -28,6 +28,9 @@ enum class AssetKind : std::uint8_t {
     MeshGltf = 6,    // .glb / .gltf
     Audio = 7,       // .wav
     Data = 8,        // .adata
+    Material = 9,    // .amat
+    Sequencer = 10,  // .aseq
+    Folder = 11,     // Directory (for CreateNewAsset)
 };
 
 struct AssetRecord {
@@ -37,6 +40,20 @@ struct AssetRecord {
     std::filesystem::path absolutePath;
     std::int64_t lastWriteTicks = 0;
     std::set<realscript::text::AssetGuid> outgoingDeps;
+};
+
+struct AssetReferenceNode {
+    realscript::text::AssetGuid guid{};
+    std::string relativePath;
+    AssetKind kind = AssetKind::Unknown;
+};
+
+struct AssetReferenceReport {
+    realscript::text::AssetGuid targetGuid{};
+    std::string targetPath;
+    AssetKind targetKind = AssetKind::Unknown;
+    std::vector<AssetReferenceNode> outgoingDeps;
+    std::vector<AssetReferenceNode> incomingReferencers;
 };
 
 struct DeleteImpactReport {
@@ -55,12 +72,25 @@ public:
     bool OpenProjectRoot(const std::filesystem::path& projectRoot, std::string* outError = nullptr);
     std::size_t ScanWorkspace(std::vector<realscript::text::AssetGuid>* outModifiedAssets = nullptr);
 
-    // Background async OS directory watcher + .aerocache thumbnail/bake pipeline (Phase 2.2)
+    // Asset CRUD (AssetDatabase 2.0): creates GUID-stamped starter .ascene/.rs/.agraph/.aseq/.amat/.xaml/.adata or folder
+    bool CreateNewAsset(
+        AssetKind kind,
+        std::string_view relPath,
+        std::string_view templateName = {},
+        realscript::text::AssetGuid* outGuid = nullptr,
+        std::string* outErr = nullptr);
+
+    // Background async OS directory watcher + .aerocache/thumbs/<guid>.rgba 64x64 thumbnail cache
     void StartBackgroundWatcher();
     void StopBackgroundWatcher() noexcept;
     [[nodiscard]] bool IsWatcherRunning() const noexcept { return watcherRunning_.load(); }
     std::vector<realscript::text::AssetGuid> ConsumeBackgroundChangedAssets();
     bool BakeAssetThumbnailToCache(realscript::text::AssetGuid guid, std::filesystem::path* outCacheFile = nullptr);
+    bool LoadThumbnailRgba(
+        realscript::text::AssetGuid guid,
+        std::uint32_t& outW,
+        std::uint32_t& outH,
+        std::vector<std::uint8_t>& outRgba) const;
 
     // Prefab Isolation Mode stack (Phase 2.1: edit nested .ascene in isolation, then save & return to main scene)
     bool EnterPrefabIsolation(
@@ -85,8 +115,9 @@ public:
     [[nodiscard]] std::vector<AssetRecord> AllAssets() const;
     [[nodiscard]] std::vector<AssetRecord> AssetsOfKind(AssetKind kind) const;
 
-    // Bidirectional Reference Graph & Delete Impact Analysis
+    // Bidirectional Reference Graph, Reference Viewer & Delete Impact Analysis
     [[nodiscard]] std::vector<realscript::text::AssetGuid> GetReferencers(realscript::text::AssetGuid targetGuid) const;
+    [[nodiscard]] AssetReferenceReport GetAssetReferenceReport(realscript::text::AssetGuid guid) const;
     [[nodiscard]] DeleteImpactReport AnalyzeDeleteImpact(realscript::text::AssetGuid targetGuid) const;
 
     // Cached Prefab / SceneDocument lookup for SceneDocument::Flatten & EngineWorld

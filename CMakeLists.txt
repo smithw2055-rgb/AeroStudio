@@ -93,6 +93,9 @@ add_library(aero_studio_core STATIC
     src/editor/window/StudioCursorManager.cpp
     src/editor/profiler/FrameProfilerAndRewind.cpp
     src/editor/publish/ProjectAotPackager.cpp
+    src/editor/debug/ScriptDebuggerSession.cpp
+    src/editor/project/ProjectManager.cpp
+    src/editor/plugins/EditorPluginRegistry.cpp
     src/editor/bindings/StudioWorkbenchSession.cpp
 )
 add_library(AeroStudio::EditorCore ALIAS aero_studio_core)
@@ -211,4 +214,15 @@ if(AEROSTUDIO_BUILD_TESTS)
     aerostudio_apply_common_warnings(engine_runtime_physics_audio_tests)
     aerostudio_apply_no_rtti(engine_runtime_physics_audio_tests)
     add_test(NAME engine_runtime_physics_audio_tests COMMAND engine_runtime_physics_audio_tests)
+
+    # 7. Phase 6-9 Editor Core Services Verification (Rich Undo/SelectionSet, AssetDatabase 2.0,
+    #    ScriptDebuggerSession + DAP/LSP, ProjectManager + Git/OFPA, RSBS Snapshot Diff,
+    #    .aeropak + Shippable /GR- AOT Packager, Self-Hosted EditorPluginRegistry)
+    add_executable(phase6_to_phase9_services_tests
+        tests/phase6_to_phase9_services_tests.cpp
+    )
+    target_link_libraries(phase6_to_phase9_services_tests PRIVATE aero_studio_core)
+    aerostudio_apply_common_warnings(phase6_to_phase9_services_tests)
+    aerostudio_apply_rtti(phase6_to_phase9_services_tests)
+    add_test(NAME phase6_to_phase9_services_tests COMMAND phase6_to_phase9_services_tests)
 endif()

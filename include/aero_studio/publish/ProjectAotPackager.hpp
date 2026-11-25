@@ -7,21 +7,113 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace aero_studio {
 
+enum class AotExportPreset : std::uint8_t {
+    Debug = 0,
+    Profile = 1,
+    ReleaseAot = 2,
+};
+
+struct AeroPakEntryMeta {
+    std::string virtualPath;
+    realscript::text::AssetGuid guid{};
+    std::uint64_t dataOffset = 0;
+    std::uint64_t dataSize = 0;
+    std::uint64_t contentHash = 0;
+};
+
+// Deterministic virtual filesystem pack builder (.aeropak)
+class AeroPakArchive {
+public:
+    static constexpr std::uint32_t kMagic = 0x4B415041u; // "APAK"
+    static constexpr std::uint32_t kVersion = 1u;
+
+    void AddEntry(
+        std::string virtualPath,
+        realscript::text::AssetGuid guid,
+        std::vector<std::uint8_t> bytes);
+    void AddTextEntry(
+        std::string virtualPath,
+        realscript::text::AssetGuid guid,
+        std::string_view text);
+    bool AddFile(
+        std::string virtualPath,
+        realscript::text::AssetGuid guid,
+        const std::filesystem::path& diskFile,
+        std::string* outError = nullptr);
+
+    [[nodiscard]] std::size_t EntryCount() const noexcept { return entries_.size(); }
+    [[nodiscard]] std::vector<std::uint8_t> SerializeToBytes() const;
+    bool WriteToFile(const std::filesystem::path& pakPath, std::string* outError = nullptr) const;
+
+private:
+    struct StagedEntry {
+        realscript::text::AssetGuid guid{};
+        std::vector<std::uint8_t> bytes;
+    };
+    std::map<std::string, StagedEntry> entries_;
+};
+
+// Zero-copy deterministic reader for .aeropak archives
+class AeroPakReader {
+public:
+    struct ByteSpan {
+        const std::uint8_t* data = nullptr;
+        std::size_t size = 0;
+
+        [[nodiscard]] bool empty() const noexcept { return data == nullptr || size == 0u; }
+        [[nodiscard]] std::string_view asStringView() const noexcept {
+            return data ? std::string_view(reinterpret_cast<const char*>(data), size) : std::string_view{};
+        }
+    };
+
+    bool OpenFile(const std::filesystem::path& pakPath, std::string* outError = nullptr);
+    bool OpenBuffer(std::vector<std::uint8_t> buffer, std::string* outError = nullptr);
+    void Close() noexcept;
+
+    [[nodiscard]] bool IsOpen() const noexcept { return open_; }
+    [[nodiscard]] std::size_t EntryCount() const noexcept { return entries_.size(); }
+    [[nodiscard]] const std::vector<AeroPakEntryMeta>& Entries() const noexcept { return entries_; }
+    [[nodiscard]] const AeroPakEntryMeta* FindMeta(std::string_view virtualPath) const noexcept;
+    [[nodiscard]] const AeroPakEntryMeta* FindMetaByGuid(realscript::text::AssetGuid guid) const noexcept;
+
+    [[nodiscard]] std::optional<ByteSpan> ReadView(std::string_view virtualPath) const noexcept;
+    [[nodiscard]] std::optional<ByteSpan> ReadViewByGuid(realscript::text::AssetGuid guid) const noexcept;
+    [[nodiscard]] bool VerifyIntegrity(std::string* outError = nullptr) const;
+
+private:
+    bool ParseBuffer(std::string* outError);
+
+    bool open_ = false;
+    std::vector<std::uint8_t> buffer_;
+    std::vector<AeroPakEntryMeta> entries_;
+    std::unordered_map<std::string, std::size_t> pathIndex_;
+    std::unordered_map<realscript::text::AssetGuid, std::size_t> guidIndex_;
+};
+
 struct AotCookReport {
     bool succeeded = false;
+    AotExportPreset preset = AotExportPreset::ReleaseAot;
     std::size_t reachableAssetCount = 0;
     std::size_t prunedDeadAssetCount = 0;
     std::size_t prunedMirFunctions = 0;
     std::size_t cookedShadersCount = 0;
+    std::size_t pakEntryCount = 0;
     std::uint64_t aotContentHash = 0;
     std::filesystem::path generatedHeaderPath;
     std::filesystem::path generatedSourcePath;
     std::filesystem::path generatedManifestPath;
+    std::filesystem::path generatedPakPath;
+    std::filesystem::path generatedMainShipPath;
+    std::filesystem::path generatedCmakePath;
     std::vector<std::string> diagnostics;
 };
 
@@ -42,7 +134,8 @@ struct WorkshopModExportReport {
     std::string error;
 };
 
-// Phase 4.3: One-Click Reachability Cook, Dead-Code MIR Pruning, Native C++17 AOT & Workshop Mod Exporter
+// Phase 4.3 + Phase 9.2: One-Click Reachability Cook, .aeropak VFS, Dead-Code MIR Pruning,
+// Truly Buildable /GR- Shippable C++17 AOT Package & Workshop Mod Exporter
 class ProjectAotPackager {
 public:
     explicit ProjectAotPackager(AssetDatabase& assetDb);
@@ -52,11 +145,13 @@ public:
         realscript::text::AssetGuid entrySceneGuid,
         std::size_t* outPrunedCount = nullptr) const;
 
-    // Cooks reachable assets, prunes unreachable MIR functions, and emits zero-RTTI C++17 AOT package
+    // Cooks reachable assets into loose dir + game.aeropak, prunes unreachable MIR,
+    // and emits a buildable zero-RTTI C++17 AOT standalone executable recipe!
     AotCookReport CookAndExportNativeAot(
         realscript::text::AssetGuid entrySceneGuid,
         const std::filesystem::path& outputDir,
-        std::string_view programName = "AeroShippableGame");
+        std::string_view programName = "AeroShippableGame",
+        AotExportPreset preset = AotExportPreset::ReleaseAot);
 
     // Exports a capability-sandboxed Workshop Mod package validated via RealScript::Extensibility ModHost
     WorkshopModExportReport ExportWorkshopModBundle(

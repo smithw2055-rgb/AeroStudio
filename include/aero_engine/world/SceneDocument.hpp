@@ -264,6 +264,13 @@ public:
         std::uint64_t instanceEntityId,
         SceneDocument& targetPrefabDoc);
 
+    // Extracts an entity subtree from this scene into a standalone reusable .ascene Prefab document
+    // and replaces the subtree in-place with a PrefabInstance pointing to the new Prefab!
+    bool ExtractSubtreeToPrefab(
+        std::uint64_t subtreeRootId,
+        std::string_view prefabRelativePath,
+        SceneDocument& outPrefabDoc);
+
     [[nodiscard]] std::vector<FlattenedEntity> Flatten(const PrefabResolverFn& resolver = nullptr) const;
     [[nodiscard]] FloatMat4 ComputeWorldMatrix(std::uint64_t entityId) const noexcept;
 

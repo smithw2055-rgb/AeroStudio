@@ -6,11 +6,14 @@ import Aero.Native;
 public partial class StudioShell : Window {
     public ViewportSurface SceneViewport;
     public CodeEditorView CodeWorkbench;
+    public Grid XamlSplitPane;
+    public Border XamlLiveCanvasHost;
     public CodeEditorView XamlCodeWorkbench;
     public PropertyGrid EntityInspector;
     public NodeGraphCanvas StateMachineGraph;
     public StackPanel OutlinerList;
     public TextBlock ConsoleOutput;
+    public TextBlock ProfilerStatsText;
     private CodeDiagnosticItem[] _cachedDiags;
 
     // C++ <-> Aero.UI Host Command Mailbox
@@ -47,6 +50,20 @@ public partial class StudioShell : Window {
             self.EnqueueCommand("save_xaml");
         };
 
+        // Split-Screen Live XAML Designer: Left Live Visual Canvas + Right Lossless XAML Source Editor
+        this.XamlSplitPane = new Grid();
+        this.XamlSplitPane.SetColumnDefinitions("*,*");
+        this.XamlSplitPane.ColumnSpacing = 6.0f;
+        this.XamlLiveCanvasHost = new Border();
+        this.XamlLiveCanvasHost.Background = new SolidColorBrush("#FF0F172A");
+        this.XamlLiveCanvasHost.BorderBrush = new SolidColorBrush("#FF334155");
+        this.XamlLiveCanvasHost.BorderThickness = new Thickness(1.0f);
+        this.XamlLiveCanvasHost.Padding = new Thickness(12.0f);
+        UIElement.SetGridColumn(this.XamlLiveCanvasHost, 0);
+        UIElement.SetGridColumn(this.XamlCodeWorkbench, 1);
+        this.XamlSplitPane.AddChild(this.XamlLiveCanvasHost);
+        this.XamlSplitPane.AddChild(this.XamlCodeWorkbench);
+
         this.EntityInspector = new PropertyGrid();
         this.EntityInspector.PropertyCommitted += (object s, ValueEditLifecycleEventArgs e) => {
             self.OnInspectorCommitted(e);
@@ -73,13 +90,23 @@ public partial class StudioShell : Window {
         this.ConsoleOutput.Text = "[AeroStudio] Initialized dual-domain workbench.";
         consoleBorder.Child = this.ConsoleOutput;
 
+        var profilerBorder = new Border();
+        profilerBorder.Background = new SolidColorBrush("#FF0B1120");
+        profilerBorder.Padding = new Thickness(8.0f);
+        this.ProfilerStatsText = new TextBlock();
+        this.ProfilerStatsText.FontSize = 12.0f;
+        this.ProfilerStatsText.Foreground = new SolidColorBrush("#FF38BDF8");
+        this.ProfilerStatsText.Text = "Frame Profiler & RSBS Time-Travel Rewind Ring Ready";
+        profilerBorder.Child = this.ProfilerStatsText;
+
         this.MainDock.RegisterPane("outliner", "Outliner", outlinerScroll, DockZone.Left);
         this.MainDock.RegisterPane("viewport", "Scene Viewport", this.SceneViewport, DockZone.Center);
         this.MainDock.RegisterPane("script", "Code (.rs)", this.CodeWorkbench, DockZone.Center);
-        this.MainDock.RegisterPane("xaml", "XAML Designer", this.XamlCodeWorkbench, DockZone.Center);
+        this.MainDock.RegisterPane("xaml", "XAML Split Designer", this.XamlSplitPane, DockZone.Center);
         this.MainDock.RegisterPane("inspector", "Inspector", this.EntityInspector, DockZone.Right);
         this.MainDock.RegisterPane("console", "Console & Diagnostics", consoleBorder, DockZone.Bottom);
-        this.MainDock.RegisterPane("agraph", "State Graph (.agraph)", this.StateMachineGraph, DockZone.Bottom);
+        this.MainDock.RegisterPane("agraph", "Visual Graph (.agraph)", this.StateMachineGraph, DockZone.Bottom);
+        this.MainDock.RegisterPane("profiler", "Profiler & Rewind", profilerBorder, DockZone.Bottom);
         this.MainDock.ActivatePane("viewport");
 
         this.BtnUndo.Click += (object s, RoutedEventArgs e) => { self.EnqueueCommand("undo"); };
@@ -147,6 +174,12 @@ public partial class StudioShell : Window {
 
     public void HostSetXamlBuffer(string xamlCode) {
         this.XamlCodeWorkbench.Text = xamlCode;
+        if (xamlCode != null && xamlCode.Length > 0) {
+            UIElement parsedPreview = XamlReader.Parse(xamlCode);
+            if (parsedPreview != null) {
+                this.XamlLiveCanvasHost.Child = parsedPreview;
+            }
+        }
     }
 
     public void HostClearDiagnostics() {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "aero/app/AeroAppHost.hpp"
+#include "aero_engine/anim/Sequencer.hpp"
 #include "aero_engine/render/WorldRenderer.hpp"
 #include "aero_engine/rhi/LightRhi.hpp"
 #include "aero_engine/world/SceneDocument.hpp"
@@ -8,6 +9,9 @@
 #include "aero_studio/core/EditorTransactionBus.hpp"
 #include "aero_studio/lang/LanguageWorkbenchBridge.hpp"
 #include "aero_studio/pie/PieSessionController.hpp"
+#include "aero_studio/profiler/FrameProfilerAndRewind.hpp"
+#include "aero_studio/publish/ProjectAotPackager.hpp"
+#include "aero_studio/window/TearOffWindowManager.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -53,6 +57,10 @@ public:
     [[nodiscard]] PieSessionController& Pie() noexcept { return *pie_; }
     [[nodiscard]] LanguageWorkbenchBridge& Language() noexcept { return langBridge_; }
     [[nodiscard]] XamlSplitDesignerSession& XamlDesigner() noexcept { return xamlDesigner_; }
+    [[nodiscard]] FrameProfilerAndRewind& Profiler() noexcept { return profiler_; }
+    [[nodiscard]] TearOffWindowManager& TearOffManager() noexcept { return tearOff_; }
+    [[nodiscard]] ProjectAotPackager& AotPackager() noexcept { return packager_; }
+    [[nodiscard]] aero_engine::SequencerPlayer& Sequencer() noexcept { return sequencer_; }
     [[nodiscard]] aero_engine::LightRhiTarget& ViewportRhi() noexcept { return viewportRhi_; }
     [[nodiscard]] aero_engine::ViewportCamera& Camera() noexcept { return camera_; }
     [[nodiscard]] std::uint64_t SelectedEntityId() const noexcept { return selectedEntityId_; }
@@ -83,7 +91,12 @@ private:
     std::unique_ptr<PieSessionController> pie_;
     LanguageWorkbenchBridge langBridge_;
     XamlSplitDesignerSession xamlDesigner_;
+    FrameProfilerAndRewind profiler_;
+    TearOffWindowManager tearOff_;
+    ProjectAotPackager packager_;
+    aero_engine::SequencerPlayer sequencer_;
 
+    std::uint64_t frameCounter_ = 0;
     std::uint64_t selectedEntityId_ = 0;
     std::int64_t lastHandledCommandSeq_ = 0;
     ScriptReloadStats lastReloadStats_{};

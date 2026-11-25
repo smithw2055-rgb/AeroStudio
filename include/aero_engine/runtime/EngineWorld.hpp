@@ -40,6 +40,7 @@ public:
     void Shutdown() noexcept;
 
     void StepPlayFrame(double deltaTime);
+    void SyncFromRestoredSnapshot();
 
     // Executes [ExecuteInEditMode] tool callbacks with a strict per-frame instruction budget
     bool StepEditorTools(

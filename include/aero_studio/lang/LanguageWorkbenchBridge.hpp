@@ -45,6 +45,67 @@ struct StateGraphDocument {
     [[nodiscard]] std::string EmitRealScriptCode() const;
 };
 
+// Domain 2: Behavior Tree (.agraph domain="bt") -> .g.rs
+enum class BtNodeKind : std::uint8_t {
+    Selector = 0,
+    Sequence = 1,
+    Condition = 2,
+    Action = 3,
+};
+
+struct BehaviorTreeNodeSpec {
+    std::string id;
+    BtNodeKind kind = BtNodeKind::Sequence;
+    std::string hookName; // Condition / Action method or key
+    std::vector<std::string> childIds;
+    float x = 40.0f;
+    float y = 40.0f;
+};
+
+struct BehaviorTreeDocument {
+    realscript::text::AssetGuid guid{};
+    std::string moduleName = "Game.AI";
+    std::string className = "GeneratedBehaviorTree";
+    std::string rootNodeId = "root";
+    std::vector<BehaviorTreeNodeSpec> nodes;
+
+    [[nodiscard]] std::string SerializeToText() const;
+    [[nodiscard]] bool ParseFromText(std::string_view text, std::string* outError = nullptr);
+    [[nodiscard]] std::string EmitRealScriptCode() const;
+};
+
+// Domain 3: PBR Material Shader Graph (.agraph domain="shader") -> GLSL 330 Fragment Shader
+enum class ShaderNodeOp : std::uint8_t {
+    UvCoord = 0,
+    TimeScalar = 1,
+    ColorConst = 2,
+    FloatConst = 3,
+    Multiply = 4,
+    Add = 5,
+    Lerp = 6,
+    Fresnel = 7,
+    PbrMaster = 8,
+};
+
+struct ShaderNodeSpec {
+    std::string id;
+    ShaderNodeOp op = ShaderNodeOp::ColorConst;
+    float values[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    std::string inputA;
+    std::string inputB;
+    std::string inputT;
+};
+
+struct ShaderGraphDocument {
+    realscript::text::AssetGuid guid{};
+    std::string materialName = "CustomPbrSurface";
+    std::vector<ShaderNodeSpec> nodes;
+
+    [[nodiscard]] std::string SerializeToText() const;
+    [[nodiscard]] bool ParseFromText(std::string_view text, std::string* outError = nullptr);
+    [[nodiscard]] std::string EmitGlslFragmentShader() const;
+};
+
 // ============================================================================
 // 2. Bidirectional Lossless XAML Split Designer Session
 // ============================================================================

@@ -170,6 +170,252 @@ std::string StateGraphDocument::EmitRealScriptCode() const {
     return rs;
 }
 
+std::string BehaviorTreeDocument::SerializeToText() const {
+    const auto g = guid.valid() ? guid : realscript::text::AssetGuid::fromCanonicalName("bt", moduleName + "." + className);
+    std::string out = "@aero-graph guid=" + g.toString() +
+                      " domain=\"bt\" module=\"" + moduleName + "\" class=\"" + className +
+                      "\" root=\"" + rootNodeId + "\"\n\n";
+    for (const auto& n : nodes) {
+        const char* kStr = "Sequence";
+        if (n.kind == BtNodeKind::Selector) kStr = "Selector";
+        else if (n.kind == BtNodeKind::Condition) kStr = "Condition";
+        else if (n.kind == BtNodeKind::Action) kStr = "Action";
+        out += "bt_node id=\"" + n.id + "\" kind=\"" + kStr + "\" hook=\"" + n.hookName + "\" children=\"";
+        for (std::size_t i = 0; i < n.childIds.size(); ++i) {
+            if (i > 0) out.push_back(',');
+            out += n.childIds[i];
+        }
+        out += "\"\n";
+    }
+    return out;
+}
+
+bool BehaviorTreeDocument::ParseFromText(std::string_view text, std::string* outError) {
+    nodes.clear();
+    bool sawHeader = false;
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        const std::size_t nl = text.find('\n', pos);
+        std::string_view line = nl == std::string_view::npos ? text.substr(pos) : text.substr(pos, nl - pos);
+        pos = nl == std::string_view::npos ? text.size() + 1u : nl + 1u;
+        line = TrimSv(line);
+        if (line.empty() || line.front() == '#') continue;
+        if (line.rfind("@aero-graph", 0) == 0) {
+            sawHeader = true;
+            const std::string m = ExtractAttr(line, "module");
+            if (!m.empty()) moduleName = m;
+            const std::string c = ExtractAttr(line, "class");
+            if (!c.empty()) className = c;
+            const std::string r = ExtractAttr(line, "root");
+            if (!r.empty()) rootNodeId = r;
+            continue;
+        }
+        if (line.rfind("bt_node ", 0) == 0) {
+            BehaviorTreeNodeSpec spec{};
+            spec.id = ExtractAttr(line, "id");
+            const std::string k = ExtractAttr(line, "kind");
+            if (k == "Selector") spec.kind = BtNodeKind::Selector;
+            else if (k == "Condition") spec.kind = BtNodeKind::Condition;
+            else if (k == "Action") spec.kind = BtNodeKind::Action;
+            else spec.kind = BtNodeKind::Sequence;
+            spec.hookName = ExtractAttr(line, "hook");
+            const std::string ch = ExtractAttr(line, "children");
+            if (!ch.empty()) {
+                std::size_t s = 0;
+                while (s <= ch.size()) {
+                    const std::size_t cm = ch.find(',', s);
+                    const std::string item = cm == std::string::npos ? ch.substr(s) : ch.substr(s, cm - s);
+                    if (!item.empty()) spec.childIds.push_back(item);
+                    if (cm == std::string::npos) break;
+                    s = cm + 1u;
+                }
+            }
+            if (!spec.id.empty()) nodes.push_back(std::move(spec));
+        }
+    }
+    if (!sawHeader || nodes.empty()) {
+        if (outError) *outError = "Invalid BehaviorTree .agraph";
+        return false;
+    }
+    return true;
+}
+
+std::string BehaviorTreeDocument::EmitRealScriptCode() const {
+    // Status codes: 0 = Failure, 1 = Success, 2 = Running
+    std::string rs = "// AUTO-GENERATED BEHAVIOR TREE FROM .agraph BY AEROSTUDIO\n";
+    rs += "module " + moduleName + ";\n\n";
+    rs += "public class " + className + " {\n";
+    rs += "    public string LastAction = \"\";\n";
+    rs += "    public bool BlackboardFlag = false;\n\n";
+    rs += "    public string GetLastAction() {\n";
+    rs += "        return this.LastAction;\n";
+    rs += "    }\n\n";
+    rs += "    public int TickTree() {\n";
+    rs += "        return this.Eval_" + rootNodeId + "();\n";
+    rs += "    }\n\n";
+    for (const auto& n : nodes) {
+        rs += "    private int Eval_" + n.id + "() {\n";
+        if (n.kind == BtNodeKind::Selector) {
+            for (const auto& c : n.childIds) {
+                rs += "        int r_" + c + " = this.Eval_" + c + "();\n";
+                rs += "        if (r_" + c + " != 0) { return r_" + c + "; }\n";
+            }
+            rs += "        return 0;\n";
+        } else if (n.kind == BtNodeKind::Sequence) {
+            for (const auto& c : n.childIds) {
+                rs += "        int r_" + c + " = this.Eval_" + c + "();\n";
+                rs += "        if (r_" + c + " != 1) { return r_" + c + "; }\n";
+            }
+            rs += "        return 1;\n";
+        } else if (n.kind == BtNodeKind::Condition) {
+            rs += "        return this.BlackboardFlag ? 1 : 0;\n";
+        } else {
+            rs += "        this.LastAction = \"" + n.hookName + "\";\n";
+            rs += "        return 1;\n";
+        }
+        rs += "    }\n\n";
+    }
+    rs += "}\n";
+    return rs;
+}
+
+std::string ShaderGraphDocument::SerializeToText() const {
+    const auto g = guid.valid() ? guid : realscript::text::AssetGuid::fromCanonicalName("shader", materialName);
+    std::string out = "@aero-graph guid=" + g.toString() + " domain=\"shader\" material=\"" + materialName + "\"\n\n";
+    for (const auto& n : nodes) {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "shader_node id=\"%s\" op=%d val=%.4f,%.4f,%.4f,%.4f",
+                      n.id.c_str(), static_cast<int>(n.op), n.values[0], n.values[1], n.values[2], n.values[3]);
+        out += buf;
+        if (!n.inputA.empty()) out += " inA=\"" + n.inputA + "\"";
+        if (!n.inputB.empty()) out += " inB=\"" + n.inputB + "\"";
+        if (!n.inputT.empty()) out += " inT=\"" + n.inputT + "\"";
+        out.push_back('\n');
+    }
+    return out;
+}
+
+bool ShaderGraphDocument::ParseFromText(std::string_view text, std::string* outError) {
+    nodes.clear();
+    bool sawHdr = false;
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        const std::size_t nl = text.find('\n', pos);
+        std::string_view line = nl == std::string_view::npos ? text.substr(pos) : text.substr(pos, nl - pos);
+        pos = nl == std::string_view::npos ? text.size() + 1u : nl + 1u;
+        line = TrimSv(line);
+        if (line.empty() || line.front() == '#') continue;
+        if (line.rfind("@aero-graph", 0) == 0) {
+            sawHdr = true;
+            const std::string m = ExtractAttr(line, "material");
+            if (!m.empty()) materialName = m;
+            continue;
+        }
+        if (line.rfind("shader_node ", 0) == 0) {
+            ShaderNodeSpec sn{};
+            sn.id = ExtractAttr(line, "id");
+            sn.inputA = ExtractAttr(line, "inA");
+            sn.inputB = ExtractAttr(line, "inB");
+            sn.inputT = ExtractAttr(line, "inT");
+            const std::size_t opPos = line.find("op=");
+            if (opPos != std::string_view::npos) {
+                sn.op = static_cast<ShaderNodeOp>(std::atoi(std::string(line.substr(opPos + 3u, 2u)).c_str()));
+            }
+            const std::size_t vp = line.find("val=");
+            if (vp != std::string_view::npos) {
+                std::string_view rest = line.substr(vp + 4u);
+                const std::size_t sp = rest.find(' ');
+                if (sp != std::string_view::npos) rest = rest.substr(0, sp);
+                int idx = 0;
+                std::size_t cs = 0;
+                while (cs <= rest.size() && idx < 4) {
+                    const std::size_t cm = rest.find(',', cs);
+                    const std::string part = std::string(cm == std::string::npos ? rest.substr(cs) : rest.substr(cs, cm - cs));
+                    sn.values[idx++] = static_cast<float>(std::atof(part.c_str()));
+                    if (cm == std::string::npos) break;
+                    cs = cm + 1u;
+                }
+            }
+            if (!sn.id.empty()) nodes.push_back(std::move(sn));
+        }
+    }
+    if (!sawHdr || nodes.empty()) {
+        if (outError) *outError = "Invalid ShaderGraph .agraph";
+        return false;
+    }
+    return true;
+}
+
+std::string ShaderGraphDocument::EmitGlslFragmentShader() const {
+    std::string glsl =
+        "#version 330 core\n"
+        "// AUTO-GENERATED PBR SHADER FROM .agraph (" + materialName + ")\n"
+        "in vec2 vUv;\n"
+        "in vec3 vWorldNormal;\n"
+        "in vec3 vViewDir;\n"
+        "uniform float uTime;\n"
+        "uniform vec3 uSunDir;\n"
+        "out vec4 FragColor;\n\n"
+        "void main() {\n";
+
+    std::string albedoVar = "vec3(0.8, 0.8, 0.8)";
+    std::string roughVar = "vec3(0.5)";
+    for (const auto& n : nodes) {
+        char line[256];
+        switch (n.op) {
+            case ShaderNodeOp::UvCoord:
+                std::snprintf(line, sizeof(line), "    vec3 n_%s = vec3(vUv, 0.0);\n", n.id.c_str());
+                glsl += line;
+                break;
+            case ShaderNodeOp::TimeScalar:
+                std::snprintf(line, sizeof(line), "    vec3 n_%s = vec3(uTime);\n", n.id.c_str());
+                glsl += line;
+                break;
+            case ShaderNodeOp::ColorConst:
+                std::snprintf(line, sizeof(line), "    vec3 n_%s = vec3(%.4f, %.4f, %.4f);\n",
+                              n.id.c_str(), n.values[0], n.values[1], n.values[2]);
+                glsl += line;
+                break;
+            case ShaderNodeOp::FloatConst:
+                std::snprintf(line, sizeof(line), "    vec3 n_%s = vec3(%.4f);\n", n.id.c_str(), n.values[0]);
+                glsl += line;
+                break;
+            case ShaderNodeOp::Multiply:
+                std::snprintf(line, sizeof(line), "    vec3 n_%s = n_%s * n_%s;\n",
+                              n.id.c_str(), n.inputA.c_str(), n.inputB.c_str());
+                glsl += line;
+                break;
+            case ShaderNodeOp::Add:
+                std::snprintf(line, sizeof(line), "    vec3 n_%s = n_%s + n_%s;\n",
+                              n.id.c_str(), n.inputA.c_str(), n.inputB.c_str());
+                glsl += line;
+                break;
+            case ShaderNodeOp::Lerp:
+                std::snprintf(line, sizeof(line), "    vec3 n_%s = mix(n_%s, n_%s, clamp(n_%s.x, 0.0, 1.0));\n",
+                              n.id.c_str(), n.inputA.c_str(), n.inputB.c_str(), n.inputT.c_str());
+                glsl += line;
+                break;
+            case ShaderNodeOp::Fresnel:
+                std::snprintf(line, sizeof(line),
+                              "    vec3 n_%s = vec3(pow(1.0 - max(dot(normalize(vWorldNormal), normalize(vViewDir)), 0.0), %.4f));\n",
+                              n.id.c_str(), n.values[0] > 0.0f ? n.values[0] : 4.0f);
+                glsl += line;
+                break;
+            case ShaderNodeOp::PbrMaster:
+                if (!n.inputA.empty()) albedoVar = "n_" + n.inputA;
+                if (!n.inputB.empty()) roughVar = "n_" + n.inputB;
+                break;
+        }
+    }
+
+    glsl += "    vec3 N = normalize(vWorldNormal);\n";
+    glsl += "    float ndl = max(dot(N, normalize(-uSunDir)), 0.15);\n";
+    glsl += "    vec3 lit = (" + albedoVar + ") * ndl * (1.15 - 0.25 * (" + roughVar + ").x);\n";
+    glsl += "    FragColor = vec4(lit, 1.0);\n";
+    glsl += "}\n";
+    return glsl;
+}
+
 XamlSplitDesignerSession::XamlSplitDesignerSession(EditorTransactionBus& transactionBus)
     : transactionBus_(transactionBus) {}
 

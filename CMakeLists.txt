@@ -58,6 +58,7 @@ add_library(aero_engine STATIC
     src/engine/world/SceneDocument.cpp
     src/engine/render/WorldRenderer.cpp
     src/engine/runtime/EngineWorld.cpp
+    src/engine/anim/Sequencer.cpp
 )
 add_library(AeroStudio::Engine ALIAS aero_engine)
 target_include_directories(aero_engine
@@ -84,6 +85,9 @@ add_library(aero_studio_core STATIC
     src/editor/assets/AssetDatabase.cpp
     src/editor/pie/PieSessionController.cpp
     src/editor/lang/LanguageWorkbenchBridge.cpp
+    src/editor/window/TearOffWindowManager.cpp
+    src/editor/profiler/FrameProfilerAndRewind.cpp
+    src/editor/publish/ProjectAotPackager.cpp
     src/editor/bindings/StudioWorkbenchSession.cpp
 )
 add_library(AeroStudio::EditorCore ALIAS aero_studio_core)
@@ -96,6 +100,8 @@ target_link_libraries(aero_studio_core
         aero_engine
         RealScript::GameSdk
         RealScript::Tooling
+        RealScript::Extensibility
+        RealScript::AotSupport
         AeroGUI::aerogui_app
         AeroGUI::aerogui_compiler
 )
@@ -173,4 +179,19 @@ if(AEROSTUDIO_BUILD_TESTS)
             "$<TARGET_FILE_DIR:studio_e2e_headless_tests>"
     )
     add_test(NAME studio_e2e_headless_tests COMMAND studio_e2e_headless_tests)
+
+    # 5. Phase 2-4 Advanced Subsystems Verification (Prefab Extract/Isolation, Async Watcher,
+    #    BT & PBR GLSL Graphs, Sequencer, Multi-Window TearOff, RSBS Time-Travel Profiler, C++17 AOT & Mod Packager)
+    add_executable(phase2_to_phase4_systems_tests
+        tests/phase2_to_phase4_systems_tests.cpp
+    )
+    target_link_libraries(phase2_to_phase4_systems_tests PRIVATE aero_studio_core)
+    aerostudio_apply_common_warnings(phase2_to_phase4_systems_tests)
+    aerostudio_apply_rtti(phase2_to_phase4_systems_tests)
+    add_custom_command(TARGET phase2_to_phase4_systems_tests POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:AeroGUI::aerogui_stdlib>"
+            "$<TARGET_FILE_DIR:phase2_to_phase4_systems_tests>"
+    )
+    add_test(NAME phase2_to_phase4_systems_tests COMMAND phase2_to_phase4_systems_tests)
 endif()

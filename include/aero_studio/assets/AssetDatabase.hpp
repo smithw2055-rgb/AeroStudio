@@ -3,13 +3,16 @@
 #include "aero_engine/world/SceneDocument.hpp"
 #include "realscript/text/AssetGuid.h"
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -47,9 +50,29 @@ struct DeleteImpactReport {
 class AssetDatabase {
 public:
     AssetDatabase() = default;
+    ~AssetDatabase();
 
     bool OpenProjectRoot(const std::filesystem::path& projectRoot, std::string* outError = nullptr);
     std::size_t ScanWorkspace(std::vector<realscript::text::AssetGuid>* outModifiedAssets = nullptr);
+
+    // Background async OS directory watcher + .aerocache thumbnail/bake pipeline (Phase 2.2)
+    void StartBackgroundWatcher();
+    void StopBackgroundWatcher() noexcept;
+    [[nodiscard]] bool IsWatcherRunning() const noexcept { return watcherRunning_.load(); }
+    std::vector<realscript::text::AssetGuid> ConsumeBackgroundChangedAssets();
+    bool BakeAssetThumbnailToCache(realscript::text::AssetGuid guid, std::filesystem::path* outCacheFile = nullptr);
+
+    // Prefab Isolation Mode stack (Phase 2.1: edit nested .ascene in isolation, then save & return to main scene)
+    bool EnterPrefabIsolation(
+        aero_engine::SceneDocument& activeEditorDoc,
+        realscript::text::AssetGuid prefabGuid,
+        std::string* outError = nullptr);
+    bool ExitPrefabIsolation(
+        aero_engine::SceneDocument& activeEditorDoc,
+        bool savePrefabChanges = true,
+        std::string* outError = nullptr);
+    [[nodiscard]] bool IsInPrefabIsolation() const noexcept { return isolationActive_; }
+    [[nodiscard]] realscript::text::AssetGuid IsolatedPrefabGuid() const noexcept { return isolatedPrefabGuid_; }
 
     // Moves/renames an asset (and its .import sidecar if binary) while preserving its 128-bit AssetGuid!
     bool MoveAsset(
@@ -86,6 +109,17 @@ private:
     std::unordered_map<std::string, realscript::text::AssetGuid> pathToGuid_;
     std::unordered_map<realscript::text::AssetGuid, std::set<realscript::text::AssetGuid>> reverseRefs_;
     std::unordered_map<realscript::text::AssetGuid, std::unique_ptr<aero_engine::SceneDocument>> sceneCache_;
+
+    // Background OS watcher & .aerocache state
+    std::atomic<bool> watcherRunning_{false};
+    std::thread watcherThread_;
+    std::mutex watcherMutex_;
+    std::vector<realscript::text::AssetGuid> pendingWatcherChanges_;
+
+    // Prefab Isolation Mode snapshot
+    bool isolationActive_ = false;
+    realscript::text::AssetGuid isolatedPrefabGuid_{};
+    std::string savedMainSceneText_;
 };
 
 } // namespace aero_studio

@@ -1,5 +1,6 @@
 #include "aero_studio/bindings/StudioWorkbenchSession.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -37,13 +38,37 @@ aero::AeroAppHostConfig BuildHostConfig(const WorkbenchConfig& cfg) {
     return hc;
 }
 
+[[nodiscard]] bool ReadHostStringMember(
+    const aero::AeroAppHost& host,
+    aero::ObjectRef obj,
+    std::string_view memberName,
+    std::string& outStr) {
+    aero::UnifiedValue v{};
+    if (!host.ReadScriptMember(obj, memberName, v)) return false;
+    if (const auto* sp = std::get_if<std::string>(&v)) {
+        outStr = *sp;
+        return true;
+    }
+    if (const auto* ref = std::get_if<aero::rs_rt::ObjectRef>(&v);
+        ref && ref->valid() && ref->kind == aero::rs_rt::ObjectKind::String) {
+        if (const auto sv = host.Domains().stringViewAcrossDomains(*ref)) {
+            outStr.assign(sv->data(), sv->size());
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 StudioWorkbenchSession::StudioWorkbenchSession(const WorkbenchConfig& config)
     : config_(config),
       appHost_(BuildHostConfig(config)),
       pie_(std::make_unique<PieSessionController>(activeScene_, transactionBus_, assetDb_)),
-      xamlDesigner_(transactionBus_) {
+      xamlDesigner_(transactionBus_),
+      profiler_(600u),
+      tearOff_(config.stdlibDllPath, config.studioRootDir / ".aerocache", config.headless),
+      packager_(assetDb_) {
     realscript::game::GameApi stubApi;
     aero_engine::RegisterEngineScriptBindings(stubApi);
     langBridge_.InjectEngineAmbientStubs(stubApi);
@@ -328,11 +353,8 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         return true;
     }
     if (cmd == "save_hotreload" && rootObj.valid()) {
-        aero::UnifiedValue payloadVal{};
         std::string code;
-        if (appHost_.ReadScriptMember(rootObj, "PendingTextPayload", payloadVal)) {
-            if (const auto* sp = std::get_if<std::string>(&payloadVal)) code = *sp;
-        }
+        (void)ReadHostStringMember(appHost_, rootObj, "PendingTextPayload", code);
         return SaveAndHotReloadActiveScript(code, nullptr);
     }
     if (cmd == "viewport_pick" && rootObj.valid()) {
@@ -364,12 +386,10 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         return false;
     }
     if (cmd == "commit_prop" && rootObj.valid() && selectedEntityId_ != 0) {
-        aero::UnifiedValue pathVal{}, fVal{};
+        aero::UnifiedValue fVal{};
         std::string propPath;
         float fv = 0.0f;
-        if (appHost_.ReadScriptMember(rootObj, "PendingPropPath", pathVal)) {
-            if (const auto* sp = std::get_if<std::string>(&pathVal)) propPath = *sp;
-        }
+        (void)ReadHostStringMember(appHost_, rootObj, "PendingPropPath", propPath);
         if (appHost_.ReadScriptMember(rootObj, "PendingFloatVal", fVal)) {
             double d = 0.0;
             if (!fVal.tryGetFloat(fv) && fVal.tryGetDouble(d)) fv = static_cast<float>(d);
@@ -401,12 +421,8 @@ void StudioWorkbenchSession::ProcessPendingUiMailbox() {
     if (seq == lastHandledCommandSeq_) return;
     lastHandledCommandSeq_ = seq;
 
-    aero::UnifiedValue cmdVal{};
     std::string cmd;
-    if (appHost_.ReadScriptMember(rootObj, "PendingCommand", cmdVal)) {
-        if (const auto* sp = std::get_if<std::string>(&cmdVal)) cmd = *sp;
-    }
-    if (!cmd.empty()) {
+    if (ReadHostStringMember(appHost_, rootObj, "PendingCommand", cmd) && !cmd.empty()) {
         (void)ExecuteCommand(cmd);
     }
 }
@@ -549,10 +565,28 @@ void StudioWorkbenchSession::SyncStatusBarToUi() {
 }
 
 void StudioWorkbenchSession::StepFrame(float dtSeconds) {
+    ++frameCounter_;
+    const auto t0 = std::chrono::steady_clock::now();
     ProcessPendingUiMailbox();
     pie_->TickFrame(static_cast<double>(dtSeconds));
+    sequencer_.Advance(static_cast<double>(dtSeconds), pie_->IsInPlaySession() ? nullptr : &activeScene_, pie_->ActivePlayWorld());
+    const auto t1 = std::chrono::steady_clock::now();
+
     RenderSceneViewportAndPublishTexture();
+    const auto t2 = std::chrono::steady_clock::now();
+
     appHost_.StepFrame(dtSeconds, true);
+    tearOff_.StepAllTearOffWindows(dtSeconds);
+    const auto t3 = std::chrono::steady_clock::now();
+
+    FrameProfileSample prof{};
+    prof.frameNumber = frameCounter_;
+    prof.cpuSimMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    prof.cpuWorldRenderMs = std::chrono::duration<double, std::milli>(t2 - t1).count();
+    prof.cpuUiRenderMs = std::chrono::duration<double, std::milli>(t3 - t2).count();
+    prof.rhiDrawCalls = viewportRhi_.DrawCallCount();
+    prof.rhiTriangles = viewportRhi_.TriangleCount();
+    profiler_.RecordFrameProfile(prof);
 }
 
 std::uint64_t StudioWorkbenchSession::RunDesktopLoop(std::uint64_t maxFrames) {

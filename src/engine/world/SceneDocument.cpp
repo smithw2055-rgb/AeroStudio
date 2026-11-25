@@ -644,6 +644,61 @@ bool SceneDocument::ApplyOverridesToPrefab(
     return allApplied;
 }
 
+bool SceneDocument::ExtractSubtreeToPrefab(
+    std::uint64_t subtreeRootId,
+    std::string_view prefabRelativePath,
+    SceneDocument& outPrefabDoc) {
+    const EntityRecord* rootRec = FindEntity(subtreeRootId);
+    if (!rootRec) return false;
+
+    const FloatTransform3D savedWorldSlot = rootRec->localTransform;
+    const std::uint64_t savedParentId = rootRec->parentId;
+    const std::string savedName = rootRec->name;
+
+    // Collect root + all descendants in hierarchy order
+    std::vector<EntityRecord> extracted;
+    extracted.push_back(*rootRec);
+    for (const auto& cand : entities_) {
+        if (cand.id != subtreeRootId && IsAncestorOf(subtreeRootId, cand.id)) {
+            extracted.push_back(cand);
+        }
+    }
+
+    outPrefabDoc = SceneDocument{};
+    outPrefabDoc.SetSceneName(savedName + "Prefab");
+    outPrefabDoc.SetGuid(realscript::text::AssetGuid::fromAssetPath(prefabRelativePath));
+
+    std::unordered_map<std::uint64_t, std::uint64_t> oldToPrefabLocalId;
+    std::uint64_t nextLocal = 1;
+    for (const auto& src : extracted) {
+        oldToPrefabLocalId[src.id] = nextLocal++;
+    }
+
+    for (const auto& src : extracted) {
+        const std::uint64_t localId = oldToPrefabLocalId[src.id];
+        const std::uint64_t localParent = (src.id == subtreeRootId)
+            ? 0u
+            : (oldToPrefabLocalId.count(src.parentId) ? oldToPrefabLocalId[src.parentId] : 0u);
+        EntityRecord& dst = outPrefabDoc.CreateEntity(src.name, localParent, localId);
+        dst = src;
+        dst.id = localId;
+        dst.parentId = localParent;
+        if (src.id == subtreeRootId) {
+            dst.localTransform.position = {0.0f, 0.0f, 0.0f};
+        }
+    }
+
+    // Replace original subtree in this SceneDocument with a clean PrefabInstance anchor
+    DestroyEntitySubtree(subtreeRootId);
+    EntityRecord& inst = CreateEntity(savedName, savedParentId, subtreeRootId);
+    inst.localTransform = savedWorldSlot;
+    PrefabInstanceData pf{};
+    pf.prefabGuid = outPrefabDoc.Guid();
+    pf.prefabPath = std::string(prefabRelativePath);
+    inst.prefabInstance = std::move(pf);
+    return true;
+}
+
 std::vector<FlattenedEntity> SceneDocument::Flatten(const PrefabResolverFn& resolver) const {
     std::vector<FlattenedEntity> result;
     result.reserve(entities_.size() * 2u);

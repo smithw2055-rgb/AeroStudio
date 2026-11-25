@@ -2,8 +2,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <fstream>
 #include <sstream>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace aero_studio {
 
@@ -67,6 +72,7 @@ bool AssetDatabase::IsTextHeaderEmbeddedKind(AssetKind kind) noexcept {
 }
 
 bool AssetDatabase::OpenProjectRoot(const std::filesystem::path& projectRoot, std::string* outError) {
+    StopBackgroundWatcher();
     std::error_code ec;
     if (!std::filesystem::exists(projectRoot, ec)) {
         std::filesystem::create_directories(projectRoot, ec);
@@ -368,6 +374,175 @@ aero_engine::PrefabResolverFn AssetDatabase::MakePrefabResolver() {
         return nullptr;
     };
     return aero_engine::PrefabResolver(thunk, this);
+}
+
+AssetDatabase::~AssetDatabase() {
+    StopBackgroundWatcher();
+}
+
+void AssetDatabase::StartBackgroundWatcher() {
+    if (watcherRunning_.exchange(true) || projectRoot_.empty()) {
+        return;
+    }
+    watcherThread_ = std::thread([this]() {
+#ifdef _WIN32
+        HANDLE dirHandle = CreateFileW(
+            projectRoot_.wstring().c_str(),
+            FILE_LIST_DIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+            nullptr);
+        OVERLAPPED ov{};
+        ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        alignas(DWORD) char notifyBuf[4096];
+
+        while (watcherRunning_.load()) {
+            if (dirHandle != INVALID_HANDLE_VALUE && ov.hEvent != nullptr) {
+                ResetEvent(ov.hEvent);
+                DWORD bytesRet = 0;
+                const BOOL queued = ReadDirectoryChangesW(
+                    dirHandle,
+                    notifyBuf,
+                    sizeof(notifyBuf),
+                    TRUE,
+                    FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE,
+                    &bytesRet,
+                    &ov,
+                    nullptr);
+                if (queued) {
+                    const DWORD waitRes = WaitForSingleObject(ov.hEvent, 120);
+                    if (waitRes == WAIT_OBJECT_0 && watcherRunning_.load()) {
+                        std::lock_guard<std::mutex> lk(watcherMutex_);
+                        std::vector<realscript::text::AssetGuid> mods;
+                        ScanWorkspace(&mods);
+                        for (const auto& g : mods) {
+                            pendingWatcherChanges_.push_back(g);
+                        }
+                    }
+                } else {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+                }
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            }
+        }
+        if (ov.hEvent != nullptr) {
+            CancelIo(dirHandle);
+            CloseHandle(ov.hEvent);
+        }
+        if (dirHandle != INVALID_HANDLE_VALUE) {
+            CloseHandle(dirHandle);
+        }
+#else
+        while (watcherRunning_.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            std::lock_guard<std::mutex> lk(watcherMutex_);
+            std::vector<realscript::text::AssetGuid> mods;
+            ScanWorkspace(&mods);
+            for (const auto& g : mods) pendingWatcherChanges_.push_back(g);
+        }
+#endif
+    });
+}
+
+void AssetDatabase::StopBackgroundWatcher() noexcept {
+    if (!watcherRunning_.exchange(false)) return;
+    if (watcherThread_.joinable()) {
+        watcherThread_.join();
+    }
+}
+
+std::vector<realscript::text::AssetGuid> AssetDatabase::ConsumeBackgroundChangedAssets() {
+    std::lock_guard<std::mutex> lk(watcherMutex_);
+    std::vector<realscript::text::AssetGuid> out = std::move(pendingWatcherChanges_);
+    pendingWatcherChanges_.clear();
+    return out;
+}
+
+bool AssetDatabase::BakeAssetThumbnailToCache(
+    realscript::text::AssetGuid guid,
+    std::filesystem::path* outCacheFile) {
+    const AssetRecord* rec = FindByGuid(guid);
+    if (!rec || projectRoot_.empty()) return false;
+
+    const std::filesystem::path cacheDir = projectRoot_ / ".aerocache" / "thumbnails";
+    std::error_code ec;
+    std::filesystem::create_directories(cacheDir, ec);
+    const std::filesystem::path thumbFile = cacheDir / (guid.toString() + ".rgba32");
+
+    // Generate deterministic 32x32 RGBA thumbnail preview keyed by AssetKind + GUID
+    std::vector<std::uint8_t> headerAndPixels(16u + 32u * 32u * 4u, 0u);
+    const std::uint32_t magic = 0x4D485441u; // "ATHM"
+    const std::uint32_t dim = 32u;
+    std::memcpy(headerAndPixels.data() + 0u, &magic, 4u);
+    std::memcpy(headerAndPixels.data() + 4u, &dim, 4u);
+    std::memcpy(headerAndPixels.data() + 8u, &dim, 4u);
+
+    const std::uint8_t accentR = static_cast<std::uint8_t>(40u + ((guid.high >> 8u) & 0x9Fu));
+    const std::uint8_t accentG = static_cast<std::uint8_t>(60u + ((guid.low >> 16u) & 0x9Fu));
+    const std::uint8_t accentB = (rec->kind == AssetKind::Scene) ? 240u : 180u;
+
+    for (std::uint32_t y = 0; y < 32u; ++y) {
+        for (std::uint32_t x = 0; x < 32u; ++x) {
+            const std::size_t off = 16u + (y * 32u + x) * 4u;
+            const bool border = (x == 0 || x == 31 || y == 0 || y == 31);
+            headerAndPixels[off + 0u] = border ? 255u : accentR;
+            headerAndPixels[off + 1u] = border ? 255u : accentG;
+            headerAndPixels[off + 2u] = border ? 255u : accentB;
+            headerAndPixels[off + 3u] = 255u;
+        }
+    }
+
+    std::ofstream out(thumbFile, std::ios::binary);
+    if (!out.is_open()) return false;
+    out.write(reinterpret_cast<const char*>(headerAndPixels.data()), static_cast<std::streamsize>(headerAndPixels.size()));
+    if (outCacheFile) *outCacheFile = thumbFile;
+    return out.good();
+}
+
+bool AssetDatabase::EnterPrefabIsolation(
+    aero_engine::SceneDocument& activeEditorDoc,
+    realscript::text::AssetGuid prefabGuid,
+    std::string* outError) {
+    if (isolationActive_) {
+        if (outError) *outError = "Already in Prefab Isolation Mode";
+        return false;
+    }
+    const AssetRecord* pfRec = FindByGuid(prefabGuid);
+    if (!pfRec || pfRec->kind != AssetKind::Scene) {
+        if (outError) *outError = "Target prefab asset not found";
+        return false;
+    }
+    savedMainSceneText_ = activeEditorDoc.SerializeToText();
+    if (!activeEditorDoc.LoadFromFile(pfRec->absolutePath, outError)) {
+        savedMainSceneText_.clear();
+        return false;
+    }
+    isolationActive_ = true;
+    isolatedPrefabGuid_ = prefabGuid;
+    return true;
+}
+
+bool AssetDatabase::ExitPrefabIsolation(
+    aero_engine::SceneDocument& activeEditorDoc,
+    bool savePrefabChanges,
+    std::string* outError) {
+    if (!isolationActive_) return false;
+    if (savePrefabChanges) {
+        if (const AssetRecord* pfRec = FindByGuid(isolatedPrefabGuid_)) {
+            if (!activeEditorDoc.SaveToFile(pfRec->absolutePath, outError)) {
+                return false;
+            }
+            InvalidateSceneCache(isolatedPrefabGuid_);
+        }
+    }
+    const bool restored = activeEditorDoc.ParseFromText(savedMainSceneText_, outError);
+    savedMainSceneText_.clear();
+    isolationActive_ = false;
+    isolatedPrefabGuid_ = {};
+    return restored;
 }
 
 } // namespace aero_studio

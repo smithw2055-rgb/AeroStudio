@@ -232,6 +232,24 @@ void EngineWorld::StepPlayFrame(double deltaTime) {
     SyncRuntimeTransformsToLiveEntities();
 }
 
+void EngineWorld::SyncFromRestoredSnapshot() {
+    if (!sceneRuntime_) return;
+    const auto reids = sceneRuntime_->entities();
+    if (reids.size() == liveEntities_.size()) {
+        docOrFlatIdToRuntime_.clear();
+        runtimeToLiveIndex_.clear();
+        for (std::size_t i = 0; i < reids.size(); ++i) {
+            const auto reid = reids[i];
+            runtimeToLiveIndex_[reid] = i;
+            docOrFlatIdToRuntime_[liveEntities_[i].resolved.id] = reid;
+            if (liveEntities_[i].documentEntityId != 0 && liveEntities_[i].prefabSubEntityId == 0) {
+                docOrFlatIdToRuntime_[liveEntities_[i].documentEntityId] = reid;
+            }
+        }
+    }
+    SyncRuntimeTransformsToLiveEntities();
+}
+
 bool EngineWorld::StepEditorTools(
     double deltaTime,
     const realscript::game::ScriptMetadataRegistry& metadata,

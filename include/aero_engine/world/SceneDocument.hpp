@@ -133,12 +133,37 @@ struct MeshRenderer3D {
     float metallic = 0.15f;
     float roughness = 0.50f;
     bool unlit = false;
+    std::string materialPath;
 };
 
 struct DirectionalLight3D {
     FloatColor color{1.0f, 0.98f, 0.92f, 1.0f};
     float intensity = 1.2f;
     bool castShadows = true;
+};
+
+struct PointLight3D {
+    FloatColor color{1.0f, 0.95f, 0.85f, 1.0f};
+    float intensity = 2.0f;
+    float range = 12.0f;
+    bool castShadows = false;
+};
+
+struct SpotLight3D {
+    FloatColor color{1.0f, 0.98f, 0.92f, 1.0f};
+    float intensity = 3.0f;
+    float range = 16.0f;
+    float innerConeDeg = 20.0f;
+    float outerConeDeg = 35.0f;
+};
+
+struct WorldEnvironment {
+    FloatColor skyTop{0.08f, 0.14f, 0.26f, 1.0f};
+    FloatColor skyHorizon{0.22f, 0.30f, 0.42f, 1.0f};
+    FloatColor groundColor{0.10f, 0.11f, 0.13f, 1.0f};
+    float fogDensity = 0.0f;
+    FloatColor fogColor{0.20f, 0.27f, 0.38f, 1.0f};
+    float exposure = 1.0f;
 };
 
 struct Collider2DData {
@@ -153,6 +178,56 @@ struct Collider3DData {
     FloatVec3 offset{0.0f, 0.0f, 0.0f};
     bool isTrigger = false;
     std::uint32_t layerMask = 1u;
+};
+
+struct RigidBody2DData {
+    int bodyType = 1; // 0=Static, 1=Dynamic, 2=Kinematic
+    float mass = 1.0f;
+    float gravityScale = 1.0f;
+    float linearDamping = 0.05f;
+    float restitution = 0.2f;
+    float friction = 0.5f;
+    bool fixedRotation = false;
+};
+
+struct RigidBody3DData {
+    int bodyType = 1; // 0=Static, 1=Dynamic, 2=Kinematic
+    float mass = 1.0f;
+    float gravityScale = 1.0f;
+    float linearDamping = 0.05f;
+    float restitution = 0.2f;
+    float friction = 0.5f;
+    bool freezeRotation = false;
+};
+
+struct AudioSourceData {
+    std::string clipPath;
+    float volume = 1.0f;
+    float pitch = 1.0f;
+    bool loop = false;
+    bool playOnStart = false;
+    bool spatial3D = true;
+    float maxDistance = 25.0f;
+};
+
+struct AudioListenerData {
+    bool primary = true;
+    float masterVolume = 1.0f;
+};
+
+struct SignalConnectionData {
+    std::string sourceComponent;
+    std::string signalName;
+    std::uint64_t targetEntityId = 0;
+    std::string targetComponent;
+    std::string targetMethod;
+};
+
+struct SequencerPlayerData {
+    std::string clipPath;
+    bool playOnStart = false;
+    bool loop = true;
+    float speed = 1.0f;
 };
 
 struct ScriptComponentData {
@@ -174,6 +249,7 @@ struct EntityRecord {
     std::string uniqueName; // Optional Godot-style %UniqueName
     std::uint64_t parentId = 0;
     bool active = true;
+    bool locked = false;
     FloatTransform3D localTransform{};
 
     std::optional<CameraComponent> camera;
@@ -181,8 +257,17 @@ struct EntityRecord {
     std::optional<Tilemap2D> tilemap2D;
     std::optional<MeshRenderer3D> mesh3D;
     std::optional<DirectionalLight3D> dirLight3D;
+    std::optional<PointLight3D> pointLight3D;
+    std::optional<SpotLight3D> spotLight3D;
+    std::optional<WorldEnvironment> worldEnvironment;
     std::optional<Collider2DData> collider2D;
     std::optional<Collider3DData> collider3D;
+    std::optional<RigidBody2DData> rigidBody2D;
+    std::optional<RigidBody3DData> rigidBody3D;
+    std::optional<AudioSourceData> audioSource;
+    std::optional<AudioListenerData> audioListener;
+    std::optional<SequencerPlayerData> sequencerPlayer;
+    std::vector<SignalConnectionData> signals;
     std::vector<ScriptComponentData> scripts;
     std::optional<PrefabInstanceData> prefabInstance;
 };
@@ -244,6 +329,13 @@ public:
         EntityRecord& entity,
         std::string_view componentPropPath,
         const ScenePropertyValue& val);
+
+    // Built-in component management for Editor Inspector (+Add / -Remove Component)
+    // Returns true if component was added/removed; false if unknown or already present/absent.
+    static bool AddComponentByName(EntityRecord& entity, std::string_view componentName);
+    static bool RemoveComponentByName(EntityRecord& entity, std::string_view componentName);
+    [[nodiscard]] static bool HasComponentByName(const EntityRecord& entity, std::string_view componentName) noexcept;
+    [[nodiscard]] static std::vector<std::string_view> BuiltInComponentNames();
 
     // Nested .ascene Prefab Instancing & Override Management
     EntityRecord& InstantiatePrefab(

@@ -1021,28 +1021,44 @@ void TestSceneDocumentExtendedComponentsAndHelpers() {
 
 void TestWorldRendererGizmosShadingModesAndHitTesting() {
     aero_engine::SceneDocument doc;
-    auto& e1 = doc.CreateEntity("CubeA");
-    e1.localTransform.position = {-1.5f, 0.5f, 0.0f};
-    e1.mesh3D.emplace();
-    e1.mesh3D->albedo = {0.9f, 0.2f, 0.2f, 1.0f};
-    e1.collider3D.emplace();
+    std::uint64_t e1Id = 0u;
+    aero_engine::FloatVec3 e1Pos{-1.5f, 0.5f, 0.0f};
+    {
+        auto& e1 = doc.CreateEntity("CubeA");
+        e1.localTransform.position = e1Pos;
+        e1.mesh3D.emplace();
+        e1.mesh3D->albedo = {0.9f, 0.2f, 0.2f, 1.0f};
+        e1.collider3D.emplace();
+        e1Id = e1.id;
+    }
 
-    auto& e2 = doc.CreateEntity("CubeB");
-    e2.localTransform.position = {1.5f, 0.5f, 0.0f};
-    e2.mesh3D.emplace();
-    e2.mesh3D->albedo = {0.2f, 0.4f, 0.9f, 1.0f};
+    std::uint64_t e2Id = 0u;
+    aero_engine::FloatVec3 e2Pos{1.5f, 0.5f, 0.0f};
+    {
+        auto& e2 = doc.CreateEntity("CubeB");
+        e2.localTransform.position = e2Pos;
+        e2.mesh3D.emplace();
+        e2.mesh3D->albedo = {0.2f, 0.4f, 0.9f, 1.0f};
+        e2Id = e2.id;
+    }
 
-    auto& camEnt = doc.CreateEntity("SceneCam");
-    camEnt.localTransform.position = {0.0f, 1.0f, 3.0f};
-    camEnt.camera.emplace();
+    {
+        auto& camEnt = doc.CreateEntity("SceneCam");
+        camEnt.localTransform.position = {0.0f, 1.0f, 3.0f};
+        camEnt.camera.emplace();
+    }
 
-    auto& ptEnt = doc.CreateEntity("PointL");
-    ptEnt.localTransform.position = {0.0f, 2.5f, 0.0f};
-    ptEnt.pointLight3D.emplace();
+    {
+        auto& ptEnt = doc.CreateEntity("PointL");
+        ptEnt.localTransform.position = {0.0f, 2.5f, 0.0f};
+        ptEnt.pointLight3D.emplace();
+    }
 
-    auto& spEnt = doc.CreateEntity("SpotL");
-    spEnt.localTransform.position = {2.0f, 3.0f, 0.0f};
-    spEnt.spotLight3D.emplace();
+    {
+        auto& spEnt = doc.CreateEntity("SpotL");
+        spEnt.localTransform.position = {2.0f, 3.0f, 0.0f};
+        spEnt.spotLight3D.emplace();
+    }
 
     aero_engine::ViewportCamera cam{};
     cam.position = {0.0f, 3.0f, 7.0f};
@@ -1066,14 +1082,14 @@ void TestWorldRendererGizmosShadingModesAndHitTesting() {
         opts.drawCameraGizmos = true;
         opts.drawLightGizmos = true;
         opts.gizmoLocalSpace = true;
-        opts.selectedEntityIds = {e1.id, e2.id};
+        opts.selectedEntityIds = {e1Id, e2Id};
         renderer.RenderDocument(swRhi, doc, cam, opts);
         CHECK(swRhi.DrawCallCount() >= 2u);
 
         if (mode == aero_engine::RhiShadingMode::EntityIdDebug) {
             float sx1 = 0, sy1 = 0, sx2 = 0, sy2 = 0;
-            CHECK(renderer.ProjectWorldToScreen(e1.localTransform.position, cam, 240u, 180u, sx1, sy1));
-            CHECK(renderer.ProjectWorldToScreen(e2.localTransform.position, cam, 240u, 180u, sx2, sy2));
+            CHECK(renderer.ProjectWorldToScreen(e1Pos, cam, 240u, 180u, sx1, sy1));
+            CHECK(renderer.ProjectWorldToScreen(e2Pos, cam, 240u, 180u, sx2, sy2));
             const auto& px = swRhi.ColorPixels();
             const std::size_t o1 = (static_cast<std::size_t>(sy1) * 240u + static_cast<std::size_t>(sx1)) * 4u;
             const std::size_t o2 = (static_cast<std::size_t>(sy2) * 240u + static_cast<std::size_t>(sx2)) * 4u;

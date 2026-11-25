@@ -39,6 +39,46 @@ struct ScopedActiveWorld {
     return std::string(raw);
 }
 
+[[nodiscard]] RigidBodyType ToRigidBodyType(int bodyType) noexcept {
+    if (bodyType == 0) return RigidBodyType::Static;
+    if (bodyType == 2) return RigidBodyType::Kinematic;
+    return RigidBodyType::Dynamic;
+}
+
+[[nodiscard]] AudioVec3 RotateAudioVecByQuat(float qx, float qy, float qz, float qw, AudioVec3 v) noexcept {
+    const float lenSq = qx * qx + qy * qy + qz * qz + qw * qw;
+    if (lenSq < 1e-8f) {
+        return v;
+    }
+    const float invLen = 1.0f / std::sqrt(lenSq);
+    qx *= invLen;
+    qy *= invLen;
+    qz *= invLen;
+    qw *= invLen;
+    const float tx = 2.0f * (qy * v.z - qz * v.y);
+    const float ty = 2.0f * (qz * v.x - qx * v.z);
+    const float tz = 2.0f * (qx * v.y - qy * v.x);
+    return AudioVec3{
+        v.x + qw * tx + (qy * tz - qz * ty),
+        v.y + qw * ty + (qz * tx - qx * tz),
+        v.z + qw * tz + (qx * ty - qy * tx)
+    };
+}
+
+void ApplyListenerWorldTransform(AudioEngine& audio, const realscript::game::Transform3D& tr) noexcept {
+    const AudioVec3 pos{
+        static_cast<float>(FixedToDouble(tr.position.x)),
+        static_cast<float>(FixedToDouble(tr.position.y)),
+        static_cast<float>(FixedToDouble(tr.position.z))};
+    const float qx = static_cast<float>(FixedToDouble(tr.rotation.x));
+    const float qy = static_cast<float>(FixedToDouble(tr.rotation.y));
+    const float qz = static_cast<float>(FixedToDouble(tr.rotation.z));
+    const float qw = static_cast<float>(FixedToDouble(tr.rotation.w));
+    const AudioVec3 forward = RotateAudioVecByQuat(qx, qy, qz, qw, AudioVec3{0.0f, 0.0f, -1.0f});
+    const AudioVec3 up = RotateAudioVecByQuat(qx, qy, qz, qw, AudioVec3{0.0f, 1.0f, 0.0f});
+    audio.SetListenerTransform(pos, forward, up);
+}
+
 } // namespace
 
 // ============================================================================
@@ -688,6 +728,7 @@ void EngineWorld::Shutdown() noexcept {
     uniqueNameToExternalId_.clear();
     pendingDestroyedExternalIds_.clear();
     audioSources_.clear();
+    audioListenerEntityId_ = 0u;
     dynamicSignals_.clear();
     prevSolidContacts2D_.clear();
     prevSolidContacts3D_.clear();
@@ -815,17 +856,70 @@ bool EngineWorld::InitializeFromProgram(
         sceneRuntime_->setSaveGameSlot(k, v);
     }
 
-    // Second pass: parent hierarchy & attach script components + initial field values
+    // Second pass: parent hierarchy, rigidbodies, audio listener & attach script components + initial field values
     ScopedActiveWorld activeScope(this, 0.0);
     for (std::size_t i = 0; i < liveEntities_.size(); ++i) {
         const EntityRecord& e = liveEntities_[i].resolved;
         const auto reid = flatIdToReId[e.id];
+        const std::uint64_t canonicalExtId = ExternalIdForRuntime(reid);
         if (e.parentId != 0) {
             const auto pIt = flatIdToReId.find(e.parentId);
             if (pIt != flatIdToReId.end()) {
                 sceneRuntime_->setParent(reid, pIt->second);
                 sceneRuntime_->setLocalTransform(reid, e.localTransform.ToDeterministic());
             }
+        }
+        if (e.rigidBody2D.has_value()) {
+            RigidBodySpec2D spec{};
+            spec.bodyType = ToRigidBodyType(e.rigidBody2D->bodyType);
+            spec.mass = static_cast<double>(e.rigidBody2D->mass);
+            spec.gravityScale = static_cast<double>(e.rigidBody2D->gravityScale);
+            spec.linearDamping = static_cast<double>(e.rigidBody2D->linearDamping);
+            spec.restitution = static_cast<double>(e.rigidBody2D->restitution);
+            spec.friction = static_cast<double>(e.rigidBody2D->friction);
+            spec.active = e.active;
+            if (e.collider2D.has_value()) {
+                spec.halfExtents = {
+                    static_cast<double>(e.collider2D->halfExtents.x),
+                    static_cast<double>(e.collider2D->halfExtents.y)};
+                spec.offset = {
+                    static_cast<double>(e.collider2D->offset.x),
+                    static_cast<double>(e.collider2D->offset.y)};
+                spec.isTrigger = e.collider2D->isTrigger;
+                spec.layer = e.collider2D->layerMask;
+                spec.mask = 0xFFFFFFFFu;
+            }
+            (void)RegisterRigidBody2D(canonicalExtId, spec, /*useEntityTransform=*/true);
+        }
+        if (e.rigidBody3D.has_value()) {
+            RigidBodySpec3D spec{};
+            spec.bodyType = ToRigidBodyType(e.rigidBody3D->bodyType);
+            spec.mass = static_cast<double>(e.rigidBody3D->mass);
+            spec.gravityScale = static_cast<double>(e.rigidBody3D->gravityScale);
+            spec.linearDamping = static_cast<double>(e.rigidBody3D->linearDamping);
+            spec.restitution = static_cast<double>(e.rigidBody3D->restitution);
+            spec.friction = static_cast<double>(e.rigidBody3D->friction);
+            spec.active = e.active;
+            if (e.collider3D.has_value()) {
+                spec.halfExtents = {
+                    static_cast<double>(e.collider3D->halfExtents.x),
+                    static_cast<double>(e.collider3D->halfExtents.y),
+                    static_cast<double>(e.collider3D->halfExtents.z)};
+                spec.offset = {
+                    static_cast<double>(e.collider3D->offset.x),
+                    static_cast<double>(e.collider3D->offset.y),
+                    static_cast<double>(e.collider3D->offset.z)};
+                spec.isTrigger = e.collider3D->isTrigger;
+                spec.layer = e.collider3D->layerMask;
+                spec.mask = 0xFFFFFFFFu;
+            }
+            (void)RegisterRigidBody3D(canonicalExtId, spec, /*useEntityTransform=*/true);
+        }
+        if (e.audioListener.has_value() && e.active &&
+            (e.audioListener->primary || audioListenerEntityId_ == 0u)) {
+            audioListenerEntityId_ = canonicalExtId;
+            ApplyListenerWorldTransform(audioEngine_, sceneRuntime_->getWorldTransform(reid));
+            audioEngine_.SetBusVolume(AudioBus::Master, e.audioListener->masterVolume);
         }
         for (const auto& sc : e.scripts) {
             if (sc.canonicalTypeName.empty()) continue;
@@ -842,6 +936,37 @@ bool EngineWorld::InitializeFromProgram(
                     }
                 }
             }
+        }
+    }
+
+    // Third pass: register audio sources & scene signals (after hierarchy, listener, and all script components exist)
+    for (std::size_t i = 0; i < liveEntities_.size(); ++i) {
+        const EntityRecord& e = liveEntities_[i].resolved;
+        const auto reid = flatIdToReId[e.id];
+        const std::uint64_t canonicalExtId = ExternalIdForRuntime(reid);
+        if (e.audioSource.has_value() && !e.audioSource->clipPath.empty()) {
+            AudioSourceBinding src{};
+            src.clipPath = e.audioSource->clipPath;
+            src.volume = e.audioSource->volume;
+            src.pitch = e.audioSource->pitch;
+            src.maxDistance = e.audioSource->maxDistance;
+            src.loop = e.audioSource->loop;
+            src.spatial3D = e.audioSource->spatial3D;
+            src.playOnStart = e.active && e.audioSource->playOnStart;
+            src.bus = AudioBus::SFX;
+            (void)RegisterAudioSource(canonicalExtId, src);
+        }
+        for (const auto& sig : e.signals) {
+            if (sig.signalName.empty() || sig.targetEntityId == 0u || sig.targetMethod.empty()) {
+                continue;
+            }
+            (void)ConnectSceneSignal(
+                canonicalExtId,
+                sig.sourceComponent,
+                sig.signalName,
+                sig.targetEntityId,
+                sig.targetComponent,
+                sig.targetMethod);
         }
     }
 
@@ -1108,6 +1233,12 @@ void EngineWorld::DispatchSolidPhysicsCallbacks() {
 
 void EngineWorld::SyncAudioSourcesAndListener() {
     if (!sceneRuntime_) return;
+    if (audioListenerEntityId_ != 0u) {
+        const auto listenerReid = LookupRuntimeEntity(audioListenerEntityId_);
+        if (listenerReid != 0 && sceneRuntime_->isEntityAlive(listenerReid)) {
+            ApplyListenerWorldTransform(audioEngine_, sceneRuntime_->getWorldTransform(listenerReid));
+        }
+    }
     for (auto& [extId, src] : audioSources_) {
         if (src.activeVoice == 0u || !src.spatial3D) continue;
         if (!audioEngine_.IsVoicePlaying(src.activeVoice)) {

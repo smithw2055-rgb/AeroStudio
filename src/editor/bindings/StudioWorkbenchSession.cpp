@@ -102,42 +102,6 @@ aero::AeroAppHostConfig BuildHostConfig(const WorkbenchConfig& cfg) {
     return {};
 }
 
-class ReparentEntityCommand final : public IEditorCommand {
-public:
-    ReparentEntityCommand(
-        aero_engine::SceneDocument& doc,
-        std::uint64_t entityId,
-        std::uint64_t newParentId)
-        : doc_(doc), entityId_(entityId), newParentId_(newParentId) {}
-
-    bool Execute() override {
-        const auto* ent = doc_.FindEntity(entityId_);
-        if (!ent) return false;
-        if (!capturedOld_) {
-            oldParentId_ = ent->parentId;
-            capturedOld_ = true;
-        }
-        return doc_.ReparentEntity(entityId_, newParentId_);
-    }
-
-    void Undo() override {
-        if (capturedOld_) {
-            (void)doc_.ReparentEntity(entityId_, oldParentId_);
-        }
-    }
-
-    [[nodiscard]] std::string Description() const override {
-        return "Reparent Entity " + std::to_string(entityId_);
-    }
-
-private:
-    aero_engine::SceneDocument& doc_;
-    std::uint64_t entityId_ = 0u;
-    std::uint64_t oldParentId_ = 0u;
-    std::uint64_t newParentId_ = 0u;
-    bool capturedOld_ = false;
-};
-
 class EntityRecordSnapshotCommand final : public IEditorCommand {
 public:
     EntityRecordSnapshotCommand(

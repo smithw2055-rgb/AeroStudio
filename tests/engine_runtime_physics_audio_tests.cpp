@@ -945,6 +945,192 @@ void TestRealScriptVmGameplayBindings() {
     CHECK(world.PhysicsStateHash() == physHash);
 }
 
+void TestSceneDocumentAutoWiringInEngineWorld() {
+    using namespace aero_engine;
+    using realscript::semantic::PrimitiveType;
+
+    // 1. Minimal verified RealScript bytecode module with Game::AutoSignalReceiver::OnPing()
+    realscript::game::GameApi api = realscript::game::createIsolatedGameApi();
+    aero_engine::RegisterEngineScriptBindings(api);
+    CHECK(api.valid());
+
+    BytecodeBuilder b("Game");
+    realscript::semantic::FieldSymbol cntField{};
+    cntField.index = 0u;
+    cntField.name = "PingCount";
+    cntField.type = PrimitiveType::Int;
+    realscript::semantic::TypeSymbol recvType{};
+    recvType.moduleName = "Game";
+    recvType.name = "AutoSignalReceiver";
+    recvType.kind = realscript::semantic::TypeKind::Class;
+    recvType.id = realscript::semantic::stableTypeId("Game::AutoSignalReceiver");
+    recvType.fields = {cntField};
+    b.mod.types.push_back(recvType);
+
+    {
+        FnEmitter em(
+            b.nextSymId++,
+            "AutoSignalReceiver.OnPing",
+            PrimitiveType::Void,
+            {PrimitiveType::Object},
+            {recvType.id});
+        const auto rThis = em.LoadParam(0u, PrimitiveType::Object, recvType.id);
+        const auto rCur = em.LoadField(rThis, 0u, 0u, PrimitiveType::Int);
+        const auto rOne = em.ConstInt(1);
+        const auto rNext = em.AllocReg(PrimitiveType::Int);
+        realscript::bytecode::Instruction addIns{};
+        addIns.opcode = realscript::bytecode::Opcode::AddInt;
+        addIns.result = rNext;
+        addIns.operands = {rCur, rOne};
+        em.blk.instructions.push_back(addIns);
+        em.StoreField(rThis, 0u, 0u, rNext);
+        b.mod.functions.push_back(em.FinishVoid());
+    }
+
+    realscript::runtime::RuntimeError linkErr{};
+    auto linked = realscript::runtime::ProgramImage::link({b.mod}, linkErr, /*verifyModules=*/true);
+    CHECK(linked.has_value());
+    if (!linked.has_value()) return;
+    auto progImg = std::make_shared<const realscript::runtime::ProgramImage>(std::move(*linked));
+    const auto gameProgram = realscript::game::GameProgram::fromProgramImage(
+        progImg, api.bindings(), {}, api.heap(), api.nativeHandles());
+
+    // 2. Author SceneDocument with rhi-renderer's extended components and round-trip via .ascene text
+    SceneDocument doc;
+    doc.SetSceneName("Wave1IntegratedWiringScene");
+
+    std::uint64_t listenerId = 0u;
+    {
+        auto& listener = doc.CreateEntity("MainListener");
+        listener.localTransform.position = {1.0f, 2.0f, 3.0f};
+        AudioListenerData al{};
+        al.primary = true;
+        al.masterVolume = 0.65f;
+        listener.audioListener = al;
+        listenerId = listener.id;
+    }
+
+    std::uint64_t floorId = 0u;
+    {
+        auto& floor = doc.CreateEntity("Floor3D");
+        floor.localTransform.position = {0.0f, 0.0f, 0.0f};
+        Collider3DData c{};
+        c.halfExtents = {10.0f, 0.5f, 10.0f};
+        floor.collider3D = c;
+        RigidBody3DData rb{};
+        rb.bodyType = 0; // Static
+        floor.rigidBody3D = rb;
+        floorId = floor.id;
+    }
+
+    std::uint64_t crateId = 0u;
+    {
+        auto& crate = doc.CreateEntity("Crate3D");
+        crate.localTransform.position = {0.0f, 5.0f, 0.0f};
+        Collider3DData c{};
+        c.halfExtents = {0.5f, 0.5f, 0.5f};
+        crate.collider3D = c;
+        RigidBody3DData rb{};
+        rb.bodyType = 1; // Dynamic
+        rb.mass = 2.0f;
+        rb.gravityScale = 1.0f;
+        rb.restitution = 0.3f;
+        crate.rigidBody3D = rb;
+
+        AudioSourceData as{};
+        as.clipPath = "tone:440:0.6";
+        as.volume = 0.75f;
+        as.loop = true;
+        as.playOnStart = true;
+        as.spatial3D = true;
+        as.maxDistance = 30.0f;
+        crate.audioSource = as;
+        crateId = crate.id;
+    }
+
+    std::uint64_t box2dId = 0u;
+    {
+        auto& box2d = doc.CreateEntity("Box2D");
+        box2d.localTransform.position = {3.0f, 6.0f, 0.0f};
+        Collider2DData c{};
+        c.halfExtents = {0.5f, 0.5f};
+        box2d.collider2D = c;
+        RigidBody2DData rb{};
+        rb.bodyType = 1; // Dynamic
+        rb.mass = 1.5f;
+        rb.gravityScale = 1.0f;
+        box2d.rigidBody2D = rb;
+        box2dId = box2d.id;
+    }
+
+    std::uint64_t receiverId = 0u;
+    {
+        auto& receiver = doc.CreateEntity("SignalTarget");
+        receiver.scripts.push_back(ScriptComponentData{"Game::AutoSignalReceiver", true, {}});
+        receiverId = receiver.id;
+    }
+
+    std::uint64_t emitterId = 0u;
+    {
+        auto& emitter = doc.CreateEntity("SignalEmitter");
+        SignalConnectionData sc{};
+        sc.sourceComponent = "";
+        sc.signalName = "Ping";
+        sc.targetEntityId = receiverId;
+        sc.targetComponent = "Game::AutoSignalReceiver";
+        sc.targetMethod = "OnPing";
+        emitter.signals.push_back(sc);
+        emitterId = emitter.id;
+    }
+
+    // Round-trip through .ascene serialization to verify full SceneDocument -> EngineWorld contract
+    const std::string asceneText = doc.SerializeToText();
+    SceneDocument parsedDoc;
+    std::string parseErr;
+    CHECK(parsedDoc.ParseFromText(asceneText, &parseErr));
+    CHECK(parseErr.empty());
+
+    EngineWorld world;
+    std::string initErr;
+    CHECK(world.InitializeFromProgram(gameProgram, parsedDoc, realscript::game::SceneExecutionMode::Play, nullptr, &initErr));
+    CHECK(initErr.empty());
+
+    // Verify AudioListenerData auto-wiring (position + master volume)
+    CHECK(std::fabs(world.Audio().GetBusVolume(AudioBus::Master) - 0.65f) < 1e-4f);
+    CHECK(std::fabs(world.Audio().Listener().position.x - 1.0f) < 1e-2f);
+    CHECK(std::fabs(world.Audio().Listener().position.y - 2.0f) < 1e-2f);
+    CHECK(std::fabs(world.Audio().Listener().position.z - 3.0f) < 1e-2f);
+
+    // Verify AudioSourceData auto-wiring (playOnStart spawned active voice)
+    CHECK(world.Audio().ActiveVoiceCount() >= 1u);
+
+    // Verify RigidBody3DData & RigidBody2DData auto-wiring
+    const auto* floorBody = world.Physics().FindBody3D(floorId);
+    const auto* crateBody = world.Physics().FindBody3D(crateId);
+    const auto* box2dBody = world.Physics().FindBody2D(box2dId);
+    CHECK(floorBody != nullptr && floorBody->bodyType == RigidBodyType::Static);
+    CHECK(crateBody != nullptr && crateBody->bodyType == RigidBodyType::Dynamic && std::fabs(crateBody->mass - 2.0) < 1e-4);
+    CHECK(box2dBody != nullptr && box2dBody->bodyType == RigidBodyType::Dynamic && std::fabs(box2dBody->mass - 1.5) < 1e-4);
+
+    // Move listener entity and step 30 play frames -> verify physics gravity & dynamic listener sync
+    CHECK(world.SetLiveTransformProperty(listenerId, "Position.X", ScenePropertyValue(4.0)));
+    for (int f = 0; f < 30; ++f) {
+        world.StepPlayFrame(1.0 / 60.0);
+    }
+    CHECK(std::fabs(world.Audio().Listener().position.x - 4.0f) < 0.05f);
+    const auto* crateAfter = world.Physics().FindBody3D(crateId);
+    const auto* box2dAfter = world.Physics().FindBody2D(box2dId);
+    CHECK(crateAfter != nullptr && crateAfter->position.y < 4.5);
+    CHECK(box2dAfter != nullptr && box2dAfter->position.y < 5.5);
+
+    // Verify SignalConnectionData auto-wiring -> invoking Game::AutoSignalReceiver::OnPing
+    CHECK(world.EmitSceneSignal(emitterId, "Ping") == 1u);
+    ScenePropertyValue pingVal{};
+    CHECK(world.ReadLiveScriptProperty(receiverId, "Game::AutoSignalReceiver", "PingCount", pingVal));
+    const auto* pingPtr = std::get_if<std::int64_t>(&pingVal.data);
+    CHECK(pingPtr != nullptr && *pingPtr == 1);
+}
+
 } // namespace
 
 int main() {
@@ -953,6 +1139,7 @@ int main() {
     TestWavLoaderSpatial3DAndAudioBuses();
     TestInputMapActionsAxesAndEdges();
     TestRealScriptVmGameplayBindings();
+    TestSceneDocumentAutoWiringInEngineWorld();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "engine_runtime_physics_audio_tests FAILED (%d failures)\n", gFailures);

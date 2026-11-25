@@ -371,6 +371,7 @@ private:
     };
 
     std::unordered_map<std::uint64_t, AudioSourceBinding> audioSources_;
+    std::uint64_t audioListenerEntityId_ = 0u;
     std::vector<DynamicSignalConnection> dynamicSignals_;
     std::unordered_map<std::string, std::string> saveSlots_;
     std::set<std::pair<std::uint64_t, std::uint64_t>> prevSolidContacts2D_;

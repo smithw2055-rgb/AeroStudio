@@ -1341,6 +1341,589 @@ void TestPhase54AndPhase6WorkbenchWorkflow() {
     std::filesystem::remove_all(tmp2D, ec);
 }
 
+void TestPhase7To9WorkbenchVisualsDebuggerHubAndPlugins() {
+    std::error_code ec;
+    const auto src3D = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples" / "3d_physics_playground";
+    const auto src2D = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples" / "2d_platformer";
+    const auto tmp3D = std::filesystem::temp_directory_path(ec) / "aerostudio_phase7_9_e2e_3d";
+    const auto tmp2D = std::filesystem::temp_directory_path(ec) / "aerostudio_phase7_9_e2e_2d";
+    const auto tmpHub = std::filesystem::temp_directory_path(ec) / "aerostudio_phase7_9_hub_action3d";
+    std::filesystem::remove_all(tmp3D, ec);
+    std::filesystem::remove_all(tmp2D, ec);
+    std::filesystem::remove_all(tmpHub, ec);
+    std::filesystem::copy(src3D, tmp3D, std::filesystem::copy_options::recursive, ec);
+    std::filesystem::copy(src2D, tmp2D, std::filesystem::copy_options::recursive, ec);
+
+    aero_studio::WorkbenchConfig cfg{};
+    cfg.windowWidth = 1440u;
+    cfg.windowHeight = 860u;
+    cfg.sceneViewportWidth = 640u;
+    cfg.sceneViewportHeight = 400u;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+
+    {
+        aero_studio::StudioWorkbenchSession studio(cfg);
+        std::string err;
+        CHECK(studio.InitializeUI(&err));
+        if (!err.empty()) {
+            std::fprintf(stderr, "Phase7-9 InitializeUI error: %s\n", err.c_str());
+            return;
+        }
+        CHECK(studio.OpenProject(tmp3D, &err));
+        CHECK(err.empty());
+        studio.StepFrame(1.0f / 60.0f);
+
+        const aero::ObjectRef rootObj = studio.AppHost().RootScriptObject();
+        CHECK(rootObj.valid());
+
+        auto callInt = [&](std::string_view method) -> std::int64_t {
+            aero::UnifiedValue rv{};
+            if (!studio.AppHost().InvokeScriptMethod(rootObj, method, {}, &rv)) return -1;
+            std::int64_t v = -1;
+            (void)rv.tryGetInt64(v);
+            return v;
+        };
+        auto callBool = [&](std::string_view method) -> bool {
+            aero::UnifiedValue rv{};
+            if (!studio.AppHost().InvokeScriptMethod(rootObj, method, {}, &rv)) return false;
+            bool b = false;
+            (void)rv.tryGetBool(b);
+            return b;
+        };
+        auto readIntMember = [&](aero::ObjectRef obj, std::string_view member) -> std::int64_t {
+            aero::UnifiedValue v{};
+            if (!studio.AppHost().ReadScriptMember(obj, member, v)) return -1;
+            std::int64_t out = -1;
+            (void)v.tryGetInt64(out);
+            return out;
+        };
+
+        // Locate SceneViewport UI layout rect for pointer hit-testing
+        aero::VisualNodeId vpNode{};
+        aero::UnifiedValue vpObjVal{};
+        if (studio.AppHost().ReadScriptMember(rootObj, "SceneViewport", vpObjVal)) {
+            if (const auto* vr = std::get_if<aero::ObjectRef>(&vpObjVal)) {
+                aero::UnifiedValue nhVal{};
+                aero::NativeHandle nh{};
+                if (studio.AppHost().ReadScriptMember(*vr, "__nativeHandle", nhVal) && nhVal.tryGetNativeHandle(nh)) {
+                    vpNode = studio.AppHost().World().ResolveHandle(nh);
+                }
+            }
+        }
+        CHECK(vpNode.IsValid());
+        const auto* vpNodePtr = studio.AppHost().World().GetNode(vpNode);
+        CHECK(vpNodePtr != nullptr);
+        const float vpX = vpNodePtr ? vpNodePtr->layout.layoutRect.x : 0.0f;
+        const float vpY = vpNodePtr ? vpNodePtr->layout.layoutRect.y : 0.0f;
+        const float vpW = vpNodePtr ? vpNodePtr->layout.layoutRect.width : 640.0f;
+        const float vpH = vpNodePtr ? vpNodePtr->layout.layoutRect.height : 400.0f;
+
+        // ---------------------------------------------------------------------
+        // 1. Phase 7.1-7.3: ShadingMode switching, Gizmo overlays, Local/Plane/Center drag & Orientation Cube
+        // ---------------------------------------------------------------------
+        studio.SelectEntity(4u); // HeroSphere
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(studio.ShadingMode() == aero_engine::RhiShadingMode::Lit);
+        const auto litPixels = studio.ViewportRhi().ColorPixels();
+
+        CHECK(studio.ExecuteCommand("shading_unlit"));
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(studio.ShadingMode() == aero_engine::RhiShadingMode::Unlit);
+
+        CHECK(studio.ExecuteCommand("shading_wireframe"));
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(studio.ShadingMode() == aero_engine::RhiShadingMode::Wireframe);
+
+        CHECK(studio.ExecuteCommand("shading_normals"));
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(studio.ShadingMode() == aero_engine::RhiShadingMode::Normals);
+        const auto normalPixels = studio.ViewportRhi().ColorPixels();
+        CHECK(normalPixels != litPixels);
+
+        CHECK(studio.ExecuteCommand("shading_entity_id"));
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(studio.ShadingMode() == aero_engine::RhiShadingMode::EntityIdDebug);
+        const auto entityIdPixels = studio.ViewportRhi().ColorPixels();
+        CHECK(entityIdPixels != litPixels && entityIdPixels != normalPixels);
+
+        CHECK(studio.ExecuteCommand("shading_cycle"));
+        CHECK(studio.ShadingMode() == aero_engine::RhiShadingMode::Lit);
+
+        // Gizmo overlay toggles (Colliders, Cameras, Lights) + Local/World space
+        CHECK(!studio.ShowColliderGizmos());
+        CHECK(studio.ExecuteCommand("toggle_collider_gizmos"));
+        CHECK(studio.ShowColliderGizmos());
+        CHECK(studio.ExecuteCommand("toggle_camera_gizmos"));
+        CHECK(studio.ShowCameraGizmos());
+        CHECK(studio.ExecuteCommand("toggle_light_gizmos"));
+        CHECK(studio.ShowLightGizmos());
+
+        CHECK(!studio.IsLocalGizmoSpace());
+        CHECK(studio.ExecuteCommand("toggle_gizmo_space"));
+        CHECK(studio.IsLocalGizmoSpace());
+
+        // Local Translate + XY Plane drag handle on HeroSphere (id=4)
+        CHECK(studio.ExecuteCommand("gizmo_translate"));
+        aero_engine::WorldRenderer helperRenderer;
+        const auto startHeroPos = studio.ActiveScene().FindEntity(4u)->localTransform.position;
+        const float gizLen = aero_engine::WorldRenderer::ComputeGizmoWorldLength(startHeroPos, studio.Camera());
+        const aero_engine::FloatVec3 xyPlanePoint{
+            startHeroPos.x + gizLen * 0.25f,
+            startHeroPos.y + gizLen * 0.25f,
+            startHeroPos.z};
+        float pxScreen = 0.0f, pyScreen = 0.0f;
+        CHECK(helperRenderer.ProjectWorldToScreen(
+            xyPlanePoint, studio.Camera(),
+            studio.ViewportRhi().Width(), studio.ViewportRhi().Height(),
+            pxScreen, pyScreen));
+        const float uiPx = vpX + (pxScreen / static_cast<float>(studio.ViewportRhi().Width())) * vpW;
+        const float uiPy = vpY + (pyScreen / static_cast<float>(studio.ViewportRhi().Height())) * vpH;
+        studio.AppHost().InjectPointerButton(uiPx, uiPy, aero::PointerButton::Left, true);
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(studio.ActiveGizmoAxis() == aero_engine::GizmoAxis::XY ||
+              studio.ActiveGizmoAxis() != aero_engine::GizmoAxis::None);
+        studio.AppHost().InjectPointerMove(uiPx + 35.0f, uiPy - 25.0f);
+        studio.StepFrame(1.0f / 60.0f);
+        studio.AppHost().InjectPointerButton(uiPx + 35.0f, uiPy - 25.0f, aero::PointerButton::Left, false);
+        studio.StepFrame(1.0f / 60.0f);
+        const auto afterPlanePos = studio.ActiveScene().FindEntity(4u)->localTransform.position;
+        const float planeMovedDist = std::sqrt(
+            (afterPlanePos.x - startHeroPos.x) * (afterPlanePos.x - startHeroPos.x) +
+            (afterPlanePos.y - startHeroPos.y) * (afterPlanePos.y - startHeroPos.y) +
+            (afterPlanePos.z - startHeroPos.z) * (afterPlanePos.z - startHeroPos.z));
+        CHECK(planeMovedDist > 0.05f);
+        CHECK(studio.ExecuteCommand("undo"));
+        CHECK(std::fabs(studio.ActiveScene().FindEntity(4u)->localTransform.position.x - startHeroPos.x) < 1e-3f);
+
+        // Center uniform scale handle drag
+        CHECK(studio.ExecuteCommand("gizmo_scale"));
+        float cxScreen = 0.0f, cyScreen = 0.0f;
+        CHECK(helperRenderer.ProjectWorldToScreen(
+            startHeroPos, studio.Camera(),
+            studio.ViewportRhi().Width(), studio.ViewportRhi().Height(),
+            cxScreen, cyScreen));
+        const float uiCx = vpX + (cxScreen / static_cast<float>(studio.ViewportRhi().Width())) * vpW;
+        const float uiCy = vpY + (cyScreen / static_cast<float>(studio.ViewportRhi().Height())) * vpH;
+        studio.AppHost().InjectPointerButton(uiCx, uiCy, aero::PointerButton::Left, true);
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(studio.ActiveGizmoAxis() == aero_engine::GizmoAxis::Center);
+        studio.AppHost().InjectPointerMove(uiCx + 45.0f, uiCy);
+        studio.StepFrame(1.0f / 60.0f);
+        studio.AppHost().InjectPointerButton(uiCx + 45.0f, uiCy, aero::PointerButton::Left, false);
+        studio.StepFrame(1.0f / 60.0f);
+        const auto scaledVec = studio.ActiveScene().FindEntity(4u)->localTransform.scale;
+        CHECK(scaledVec.x > 1.05f && std::fabs(scaledVec.x - scaledVec.y) < 1e-3f && std::fabs(scaledVec.y - scaledVec.z) < 1e-3f);
+        CHECK(studio.ExecuteCommand("undo"));
+        CHECK(studio.ExecuteCommand("gizmo_translate"));
+
+        // Top-right 3D Orientation Cube pointer click snap
+        CHECK(studio.ShowOrientationCube());
+        const auto camPosBeforeCube = studio.Camera().position;
+        const float rhiW = static_cast<float>(studio.ViewportRhi().Width());
+        const float rhiH = static_cast<float>(studio.ViewportRhi().Height());
+        const float cubeCenterRhiX = rhiW - 14.0f - 38.0f;
+        const float cubeCenterRhiY = 14.0f + 38.0f;
+        const float uiCubeX = vpX + (cubeCenterRhiX / rhiW) * vpW;
+        const float uiCubeY = vpY + (cubeCenterRhiY / rhiH) * vpH;
+        studio.AppHost().InjectPointerButton(uiCubeX, uiCubeY, aero::PointerButton::Left, true);
+        studio.StepFrame(1.0f / 60.0f);
+        studio.AppHost().InjectPointerButton(uiCubeX, uiCubeY, aero::PointerButton::Left, false);
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(studio.LastSnappedOrientationFace() != aero_engine::OrientationCubeFace::None);
+        const float camSnapDelta = std::sqrt(
+            (studio.Camera().position.x - camPosBeforeCube.x) * (studio.Camera().position.x - camPosBeforeCube.x) +
+            (studio.Camera().position.y - camPosBeforeCube.y) * (studio.Camera().position.y - camPosBeforeCube.y) +
+            (studio.Camera().position.z - camPosBeforeCube.z) * (studio.Camera().position.z - camPosBeforeCube.z));
+        CHECK(camSnapDelta > 0.1f);
+        studio.SnapCameraToOrientationFace(aero_engine::OrientationCubeFace::PosY);
+        CHECK(studio.LastSnappedOrientationFace() == aero_engine::OrientationCubeFace::PosY);
+        CHECK(studio.Camera().position.y > studio.Camera().target.y + 1.0f);
+
+        // ---------------------------------------------------------------------
+        // 2. Phase 7.2: ALL Extended SceneDocument Components (+Add / Edit / -Remove)
+        // ---------------------------------------------------------------------
+        CHECK(studio.ExecuteCommand("create_empty"));
+        const std::uint64_t compEntId = studio.SelectedEntityId();
+        CHECK(studio.AddBuiltInComponent(compEntId, "PointLight3D"));
+        CHECK(studio.AddBuiltInComponent(compEntId, "SpotLight3D"));
+        CHECK(studio.AddBuiltInComponent(compEntId, "WorldEnvironment"));
+        CHECK(studio.AddBuiltInComponent(compEntId, "RigidBody2D"));
+        CHECK(studio.AddBuiltInComponent(compEntId, "RigidBody3D"));
+        CHECK(studio.AddBuiltInComponent(compEntId, "AudioSource"));
+        CHECK(studio.AddBuiltInComponent(compEntId, "AudioListener"));
+        CHECK(studio.AddBuiltInComponent(compEntId, "SequencerPlayer"));
+        CHECK(studio.AddBuiltInComponent(compEntId, "MeshRenderer3D"));
+
+        const auto* compEnt = studio.ActiveScene().FindEntity(compEntId);
+        CHECK(compEnt != nullptr);
+        CHECK(compEnt->pointLight3D.has_value());
+        CHECK(compEnt->spotLight3D.has_value());
+        CHECK(compEnt->worldEnvironment.has_value());
+        CHECK(compEnt->rigidBody2D.has_value());
+        CHECK(compEnt->rigidBody3D.has_value());
+        CHECK(compEnt->audioSource.has_value());
+        CHECK(compEnt->audioListener.has_value());
+        CHECK(compEnt->sequencerPlayer.has_value());
+        CHECK(compEnt->mesh3D.has_value());
+
+        auto commitProp = [&](std::string_view path, float fv, bool bv, std::string_view tv) {
+            CHECK(studio.AppHost().InvokeScriptMethod(
+                rootObj, "HostSetPendingPropertyEdit",
+                {aero::UnifiedValue{aero::StringValue{path}},
+                 aero::UnifiedValue{aero::FloatValue{fv}},
+                 aero::UnifiedValue{bv},
+                 aero::UnifiedValue{aero::StringValue{tv}}}));
+            CHECK(studio.ExecuteCommand("commit_prop"));
+        };
+        commitProp("PointLight3D/Intensity", 4.5f, false, "");
+        commitProp("RigidBody3D/Mass", 12.5f, false, "");
+        commitProp("AudioSource/Volume", 0.65f, false, "");
+        commitProp("WorldEnvironment/Exposure", 1.75f, false, "");
+        commitProp("MeshRenderer3D/MaterialPath", 0.0f, false, "materials/Gold.amat");
+        commitProp("Entity/Locked", 0.0f, true, "");
+
+        compEnt = studio.ActiveScene().FindEntity(compEntId);
+        CHECK(std::fabs(compEnt->pointLight3D->intensity - 4.5f) < 1e-3f);
+        CHECK(std::fabs(compEnt->rigidBody3D->mass - 12.5f) < 1e-3f);
+        CHECK(std::fabs(compEnt->audioSource->volume - 0.65f) < 1e-3f);
+        CHECK(std::fabs(compEnt->worldEnvironment->exposure - 1.75f) < 1e-3f);
+        CHECK(compEnt->mesh3D->materialPath == "materials/Gold.amat");
+        CHECK(compEnt->locked);
+        commitProp("Entity/Locked", 0.0f, false, "");
+
+        CHECK(studio.RemoveBuiltInComponent(compEntId, "SpotLight3D"));
+        CHECK(!studio.ActiveScene().FindEntity(compEntId)->spotLight3D.has_value());
+        CHECK(studio.RemoveBuiltInComponent(compEntId, "AudioListener"));
+        CHECK(!studio.ActiveScene().FindEntity(compEntId)->audioListener.has_value());
+
+        // ---------------------------------------------------------------------
+        // 3. Content Drawer 2.0: +Material (.amat), +Sequencer (.aseq), Thumbnails & Git/VCS status
+        // ---------------------------------------------------------------------
+        CHECK(studio.ExecuteCommand("new_material"));
+        CHECK(studio.ExecuteCommand("new_sequencer"));
+        std::string newMatRel, newSeqRel;
+        for (const auto& rec : studio.Assets().AllAssets()) {
+            if (rec.kind == aero_studio::AssetKind::Material) newMatRel = rec.relativePath;
+            if (rec.kind == aero_studio::AssetKind::Sequencer) newSeqRel = rec.relativePath;
+        }
+        CHECK(!newMatRel.empty() && std::filesystem::exists(tmp3D / newMatRel));
+        CHECK(!newSeqRel.empty() && std::filesystem::exists(tmp3D / newSeqRel));
+        CHECK(studio.BakedThumbnailCount() >= 2u);
+        if (const auto* matRec = studio.Assets().FindByRelativePath(newMatRel)) {
+            std::uint32_t tw = 0, th = 0;
+            std::vector<std::uint8_t> thumbRgba;
+            CHECK(studio.Assets().LoadThumbnailRgba(matRec->guid, tw, th, thumbRgba));
+            CHECK(tw == 64u && th == 64u && thumbRgba.size() == 64u * 64u * 4u);
+        } else {
+            CHECK(false);
+        }
+
+        // Reference viewer report on CratePrefab.ascene
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingAssetPath",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"prefabs/CratePrefab.ascene"}}}}));
+        CHECK(studio.ExecuteCommand("inspect_asset_refs"));
+        CHECK(!studio.LastAssetReferenceReport().incomingReferencers.empty());
+
+        // Git/VCS badge tracking detects newly created/modified assets in session
+        CHECK(studio.LastGitStatus().StatusFor(newMatRel) != aero_studio::VcsFileStatus::Clean);
+
+        // ---------------------------------------------------------------------
+        // 4. Phase 8.3: Integrated Script Debugger (Breakpoints, Stop, CallStack, Watch, DAP :0)
+        // ---------------------------------------------------------------------
+        CHECK(studio.ExecuteCommand("focus_pane_debugger"));
+        studio.StepFrame(1.0f / 60.0f);
+
+        // Toggle breakpoint on line 19 of CrateMover.rs via CodeWorkbench UI -> BreakpointsChanged -> dbg_sync_breakpoints
+        aero::UnifiedValue codeObjVal{};
+        CHECK(studio.AppHost().ReadScriptMember(rootObj, "CodeWorkbench", codeObjVal));
+        const auto* codeRef = std::get_if<aero::ObjectRef>(&codeObjVal);
+        CHECK(codeRef != nullptr && codeRef->valid());
+        if (codeRef && codeRef->valid()) {
+            CHECK(studio.AppHost().InvokeScriptMethod(
+                *codeRef, "ToggleBreakpoint", {aero::UnifiedValue{static_cast<std::int64_t>(19)}}));
+        }
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(!studio.Debugger().BreakpointsForFile(studio.ActiveScriptPath().generic_string()).empty());
+
+        // Set watch expression before PIE hits breakpoint on line 19 (OnUpdate)
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingWatchExpr",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"dt"}}}}));
+
+        CHECK(studio.ExecuteCommand("play"));
+        studio.StepFrame(0.05f);
+        CHECK(studio.DebuggerStopCount() >= 1u);
+        CHECK(studio.ActiveDebugExecutionLine() == 19u);
+        CHECK(!studio.Debugger().CallStack().empty());
+        CHECK(studio.Pie().Mode() == aero_studio::EditorSessionMode::Paused);
+        if (codeRef && codeRef->valid()) {
+            CHECK(readIntMember(*codeRef, "ActiveExecutionLine") == 19);
+        }
+        CHECK(studio.ExecuteCommand("dbg_eval_watch"));
+        CHECK(!studio.LastWatchResult().empty());
+
+        // Clear breakpoint via CodeWorkbench and resume cleanly
+        if (codeRef && codeRef->valid()) {
+            CHECK(studio.AppHost().InvokeScriptMethod(
+                *codeRef, "ToggleBreakpoint", {aero::UnifiedValue{static_cast<std::int64_t>(19)}}));
+        }
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(studio.Debugger().BreakpointsForFile(studio.ActiveScriptPath().generic_string()).empty());
+        CHECK(studio.ExecuteCommand("dbg_continue"));
+        CHECK(studio.Pie().Mode() == aero_studio::EditorSessionMode::Playing);
+
+        // DAP Server Start / Stop on ephemeral port 0
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingDapPort",
+            {aero::UnifiedValue{static_cast<std::int64_t>(0)}}));
+        CHECK(studio.ExecuteCommand("dbg_start_dap"));
+        CHECK(studio.Debugger().IsDapServerRunning());
+        CHECK(studio.Debugger().DapBoundPort() > 0u);
+        CHECK(studio.ExecuteCommand("dbg_stop_dap"));
+        CHECK(!studio.Debugger().IsDapServerRunning());
+
+        // ---------------------------------------------------------------------
+        // 5. Phase 9.1: Graphical Profiler Chart + RSBS Snapshot Diff (A -> Current)
+        // ---------------------------------------------------------------------
+        CHECK(studio.ExecuteCommand("profiler_clear"));
+        CHECK(studio.ExecuteCommand("profiler_capture")); // baseline snapshot 0
+        for (int f = 0; f < 10; ++f) {
+            studio.StepFrame(0.05f);
+        }
+        CHECK(studio.ExecuteCommand("profiler_capture")); // later snapshot after HeroSphere moved & Ticks incremented!
+        CHECK(studio.Profiler().SnapshotCount() >= 2u);
+        CHECK(studio.Profiler().ComputeStatsSummary(60u).sampleCount > 0u);
+
+        // Activate profiler pane & render headless to confirm CustomDrawElement bar chart draws!
+        CHECK(studio.ExecuteCommand("focus_pane_profiler"));
+        studio.StepFrame(1.0f / 60.0f);
+        std::vector<std::uint8_t> profPixels;
+        CHECK(studio.AppHost().RenderHeadlessRgba(cfg.windowWidth, cfg.windowHeight, profPixels));
+        CHECK(readIntMember(rootObj, "ProfilerChartDrawCount") > 0);
+
+        // Set Baseline A = snapshot 0, jump to latest, compute Diff A -> Current
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingRewindIndex",
+            {aero::UnifiedValue{static_cast<std::int64_t>(0)}}));
+        CHECK(studio.ExecuteCommand("profiler_rewind_index"));
+        CHECK(studio.ExecuteCommand("profiler_set_baseline_a"));
+        CHECK(studio.DiffBaselineSnapshotIndex() == 0u);
+        CHECK(studio.ExecuteCommand("profiler_rewind_latest"));
+        CHECK(studio.ExecuteCommand("profiler_diff_a_to_current"));
+        CHECK(studio.LastSnapshotDiff().succeeded);
+        CHECK(!studio.LastSnapshotDiff().entityDiffs.empty());
+        bool sawHeroPosDelta = false;
+        bool sawTicksDelta = false;
+        for (const auto& ed : studio.LastSnapshotDiff().entityDiffs) {
+            for (const auto& fd : ed.changedFields) {
+                if (fd.path.find("Position.X") != std::string::npos) sawHeroPosDelta = true;
+                if (fd.path.find("Ticks") != std::string::npos) sawTicksDelta = true;
+            }
+        }
+        CHECK(sawHeroPosDelta);
+        CHECK(sawTicksDelta);
+        CHECK(studio.ExecuteCommand("stop"));
+
+        // ---------------------------------------------------------------------
+        // 6. Phase 7.3 + 7.1: GameViewport InputMap Key Routing (D + Space) & 2D Sprite Corner Drag
+        // ---------------------------------------------------------------------
+        CHECK(studio.OpenProject(tmp2D, &err));
+        CHECK(err.empty());
+        studio.StepFrame(1.0f / 60.0f);
+
+        // 2D Sprite corner handle drag on Player2D (id=3)
+        studio.SelectEntity(3u);
+        studio.StepFrame(1.0f / 60.0f);
+        const auto* spriteEnt = studio.ActiveScene().FindEntity(3u);
+        CHECK(spriteEnt != nullptr && spriteEnt->sprite2D.has_value());
+        const float origSpriteW = spriteEnt->sprite2D->size.x;
+        const float origSpriteH = spriteEnt->sprite2D->size.y;
+        const aero_engine::FloatVec3 cornerTR{
+            spriteEnt->localTransform.position.x + origSpriteW * 0.5f,
+            spriteEnt->localTransform.position.y + origSpriteH * 0.5f,
+            0.0f};
+        float c2x = 0.0f, c2y = 0.0f;
+        CHECK(helperRenderer.ProjectWorldToScreen(
+            cornerTR, studio.Camera(),
+            studio.ViewportRhi().Width(), studio.ViewportRhi().Height(),
+            c2x, c2y));
+        const float uiC2x = vpX + (c2x / static_cast<float>(studio.ViewportRhi().Width())) * vpW;
+        const float uiC2y = vpY + (c2y / static_cast<float>(studio.ViewportRhi().Height())) * vpH;
+        studio.AppHost().InjectPointerButton(uiC2x, uiC2y, aero::PointerButton::Left, true);
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(studio.ActiveGizmoAxis() == aero_engine::GizmoAxis::CornerTR);
+        studio.AppHost().InjectPointerMove(uiC2x + 30.0f, uiC2y - 25.0f);
+        studio.StepFrame(1.0f / 60.0f);
+        studio.AppHost().InjectPointerButton(uiC2x + 30.0f, uiC2y - 25.0f, aero::PointerButton::Left, false);
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(studio.ActiveScene().FindEntity(3u)->sprite2D->size.x > origSpriteW + 0.05f);
+        CHECK(studio.ExecuteCommand("undo"));
+
+        // GameViewport FeedKeyState InputMap routing (Aero KeyCode D=18, Space=3)
+        CHECK(studio.ExecuteCommand("play"));
+        studio.StepFrame(1.0f / 60.0f);
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingInputKey",
+            {aero::UnifiedValue{static_cast<std::int64_t>(18)}})); // KeyCode.D
+        CHECK(studio.ExecuteCommand("game_input_down"));
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingInputKey",
+            {aero::UnifiedValue{static_cast<std::int64_t>(3)}})); // KeyCode.Space
+        CHECK(studio.ExecuteCommand("game_input_down"));
+        studio.StepFrame(0.05f);
+        CHECK(studio.Pie().ActivePlayWorld() != nullptr);
+        if (const auto* pw = studio.Pie().ActivePlayWorld()) {
+            CHECK(pw->GetInputAxis2D("Move").x > 0.5f);
+            CHECK(pw->IsInputActionPressed("Jump"));
+        }
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingInputKey",
+            {aero::UnifiedValue{static_cast<std::int64_t>(18)}}));
+        CHECK(studio.ExecuteCommand("game_input_up"));
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingInputKey",
+            {aero::UnifiedValue{static_cast<std::int64_t>(3)}}));
+        CHECK(studio.ExecuteCommand("game_input_up"));
+        CHECK(studio.ExecuteCommand("stop"));
+
+        // ---------------------------------------------------------------------
+        // 7. Phase 9.2: Project Hub Template Creation + .aeroproj Settings + Text-OFPA Shards
+        // ---------------------------------------------------------------------
+        CHECK(studio.ExecuteCommand("open_project_hub"));
+        CHECK(callBool("IsProjectHubVisible"));
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingNewProject",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"HubActionDemo"}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{tmpHub.generic_string()}}}}));
+        CHECK(studio.ExecuteCommand("hub_create_action3d"));
+        CHECK(!callBool("IsProjectHubVisible"));
+        CHECK(studio.ProjectSettingsFilePath().extension() == ".aeroproj");
+        CHECK(std::filesystem::exists(studio.ProjectSettingsFilePath()));
+        CHECK(!studio.ProjectHub().RecentProjects().empty());
+
+        CHECK(studio.ExecuteCommand("open_project_settings"));
+        CHECK(callBool("IsProjectSettingsVisible"));
+        const std::string curStartup = studio.Settings().startupScenePath;
+        CHECK(studio.AppHost().InvokeScriptMethod(
+            rootObj, "HostSetPendingProjectSettings",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"HubActionDemo"}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{curStartup}}},
+             aero::UnifiedValue{true}})); // enable Text-OFPA Shards!
+        CHECK(studio.ExecuteCommand("save_project_settings"));
+        CHECK(!callBool("IsProjectSettingsVisible"));
+        CHECK(studio.Settings().useTextOfpaShards);
+
+        aero_studio::ProjectSettings reloadedProjCfg;
+        CHECK(reloadedProjCfg.LoadFromFile(studio.ProjectSettingsFilePath(), &err));
+        CHECK(reloadedProjCfg.useTextOfpaShards);
+
+        CHECK(studio.ExecuteCommand("save_scene"));
+        const auto ofpaDir = studio.OfpaSceneDirPath();
+        CHECK(std::filesystem::exists(ofpaDir / "scene.ascene"));
+        CHECK(std::filesystem::exists(ofpaDir / "entities"));
+        bool hasAentShard = false;
+        for (const auto& entry : std::filesystem::directory_iterator(ofpaDir / "entities", ec)) {
+            if (entry.path().extension() == ".aent") {
+                hasAentShard = true;
+                break;
+            }
+        }
+        CHECK(hasAentShard);
+
+        // ---------------------------------------------------------------------
+        // 8. Phase 9.3: Self-Hosted Editor Plugins ([MenuItem] + Sandboxed Execution + Trap)
+        // ---------------------------------------------------------------------
+        std::filesystem::create_directories(tmpHub / "plugins", ec);
+        {
+            std::ofstream pout(tmpHub / "plugins" / "TestStudioPlugin.rs", std::ios::binary);
+            pout << R"RS(// @aero-asset guid=99999999-1111-4000-8000-000000000001
+module TestPlugins;
+import Aero.Editor;
+
+public class WorkbenchToolsPlugin {
+    [MenuItem(path = "Tools/SnapGrid", shortcut = "Ctrl+Shift+G", priority = 10)]
+    public static int SnapGrid() {
+        Log("Plugin SnapGrid executed cleanly");
+        return 42;
+    }
+
+    [MenuItem(path = "Tools/RunawayLoop", priority = 99)]
+    public static void RunawayLoop() {
+        int i = 0;
+        while (true) {
+            i = i + 1;
+        }
+    }
+}
+)RS";
+        }
+        CHECK(studio.ExecuteCommand("plugin_rescan"));
+        CHECK(studio.Plugins().MenuItems().size() >= 2u);
+        CHECK(callInt("PluginMenuItemCount") >= 2);
+
+        CHECK(studio.ExecuteCommand("plugin_run:Tools/SnapGrid"));
+        CHECK(studio.LastPluginResult().succeeded);
+        CHECK(!studio.LastPluginResult().budgetExceeded);
+        CHECK(studio.LastPluginResult().returnValueText == "42");
+        bool sawPluginConsoleLog = false;
+        for (const auto& ce : studio.ConsoleEntries()) {
+            if (ce.source == "Plugin" && ce.message.find("Plugin SnapGrid executed cleanly") != std::string::npos) {
+                sawPluginConsoleLog = true;
+                break;
+            }
+        }
+        CHECK(sawPluginConsoleLog);
+
+        // Runaway infinite loop plugin MUST trap via instruction budget without crashing editor!
+        CHECK(!studio.ExecuteCommand("plugin_run:Tools/RunawayLoop"));
+        CHECK(studio.LastPluginResult().budgetExceeded);
+        bool sawPluginTrapLog = false;
+        for (const auto& ce : studio.ConsoleEntries()) {
+            if (ce.source == "PluginTrap") {
+                sawPluginTrapLog = true;
+                break;
+            }
+        }
+        CHECK(sawPluginTrapLog);
+
+        // ---------------------------------------------------------------------
+        // 9. Localization 100% Key Parity Across All 4 Language-{en,zh,jp,ar}.xaml Files
+        // ---------------------------------------------------------------------
+        auto extractKeys = [](const std::filesystem::path& p) -> std::unordered_set<std::string> {
+            std::unordered_set<std::string> keys;
+            std::ifstream in(p, std::ios::binary);
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            const std::string text = ss.str();
+            const std::string needle = "x:Key=\"";
+            std::size_t pos = 0;
+            while ((pos = text.find(needle, pos)) != std::string::npos) {
+                pos += needle.size();
+                const std::size_t end = text.find('"', pos);
+                if (end == std::string::npos) break;
+                keys.insert(text.substr(pos, end - pos));
+                pos = end + 1;
+            }
+            return keys;
+        };
+        const auto uiDir = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "ui";
+        const auto enKeys = extractKeys(uiDir / "Language-en.xaml");
+        const auto zhKeys = extractKeys(uiDir / "Language-zh.xaml");
+        const auto jpKeys = extractKeys(uiDir / "Language-jp.xaml");
+        const auto arKeys = extractKeys(uiDir / "Language-ar.xaml");
+        CHECK(enKeys.size() >= 210u);
+        CHECK(enKeys == zhKeys);
+        CHECK(enKeys == jpKeys);
+        CHECK(enKeys == arKeys);
+    }
+
+    std::filesystem::remove_all(tmp3D, ec);
+    std::filesystem::remove_all(tmp2D, ec);
+    std::filesystem::remove_all(tmpHub, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1349,6 +1932,7 @@ int main() {
     TestPhase5ViewportCameraGizmosOutlinerAndFullInspector();
     TestLocalizationAndPhase53WorkbenchPanels();
     TestPhase54AndPhase6WorkbenchWorkflow();
+    TestPhase7To9WorkbenchVisualsDebuggerHubAndPlugins();
 
     if (gFailures != 0) {
         std::fprintf(stderr, "studio_e2e_headless_tests FAILED (%d failures)\n", gFailures);

@@ -174,4 +174,61 @@
   <sys:String x:Key="TipGrid">ワールドグリッド表示切替</sys:String>
   <sys:String x:Key="TipColliders2D">2Dコライダーギズモ表示切替</sys:String>
   <sys:String x:Key="TipGizmoSpace">ワールド / ローカル座標系切替</sys:String>
+
+  <!-- Phase 7-9: Rendering, Gizmos, Debugger, Profiler Diff, Project Hub & Plugins -->
+  <sys:String x:Key="MenuProjectHub">プロジェクトハブ...</sys:String>
+  <sys:String x:Key="MenuProjectSettings">プロジェクト設定...</sys:String>
+  <sys:String x:Key="MenuNewMaterial">新規マテリアル (.amat)</sys:String>
+  <sys:String x:Key="MenuNewSequencer">新規シーケンサー (.aseq)</sys:String>
+  <sys:String x:Key="MenuCreatePointLight">ポイントライト作成</sys:String>
+  <sys:String x:Key="MenuCreateSpotLight">スポットライト作成</sys:String>
+  <sys:String x:Key="MenuCreateWorldEnv">ワールド環境作成</sys:String>
+  <sys:String x:Key="MenuCreateAudioSource">オーディオソース作成</sys:String>
+  <sys:String x:Key="MenuShadingMode">シェーディング</sys:String>
+  <sys:String x:Key="MenuToggleCollidersAll">全コライダー切替</sys:String>
+  <sys:String x:Key="MenuToggleCameraGizmos">カメラギズモ切替</sys:String>
+  <sys:String x:Key="MenuToggleLightGizmos">ライトギズモ切替</sys:String>
+  <sys:String x:Key="MenuTools">ツール</sys:String>
+  <sys:String x:Key="MenuPlugins">プラグイン</sys:String>
+  <sys:String x:Key="MenuRescanPlugins">プラグイン再スキャン</sys:String>
+  <sys:String x:Key="MenuNoPlugins">(プラグイン未読み込み)</sys:String>
+
+  <sys:String x:Key="ShadeLit">ライティング</sys:String>
+  <sys:String x:Key="ShadeUnlit">アンリット</sys:String>
+  <sys:String x:Key="ShadeWireframe">ワイヤー</sys:String>
+  <sys:String x:Key="ShadeNormals">法線</sys:String>
+  <sys:String x:Key="ShadeEntityId">エンティティID</sys:String>
+
+  <sys:String x:Key="PaneDebugger">デバッガ</sys:String>
+
+  <sys:String x:Key="BtnNewMaterial">+マテリアル</sys:String>
+  <sys:String x:Key="BtnNewSequencer">+シーケンス</sys:String>
+  <sys:String x:Key="BtnSetBaselineA">基準A設定</sys:String>
+  <sys:String x:Key="BtnDiffSnapshots">差分 A -&gt; 現在</sys:String>
+  <sys:String x:Key="BtnDbgContinue">続行</sys:String>
+  <sys:String x:Key="BtnDbgPause">中断</sys:String>
+  <sys:String x:Key="BtnDbgStepOver">ステップオーバー</sys:String>
+  <sys:String x:Key="BtnDbgStepInto">ステップイン</sys:String>
+  <sys:String x:Key="BtnDbgStepOut">ステップアウト</sys:String>
+  <sys:String x:Key="BtnDbgEval">評価</sys:String>
+  <sys:String x:Key="BtnCollidersAll">コライダー</sys:String>
+  <sys:String x:Key="BtnCamGizmos">カメラ</sys:String>
+  <sys:String x:Key="BtnLightGizmos">ライト</sys:String>
+
+  <sys:String x:Key="FilterMaterials">マテリアル</sys:String>
+  <sys:String x:Key="FilterSeqs">シーケンス</sys:String>
+
+  <sys:String x:Key="TipNewMaterial">新しいマテリアル (.amat) アセットを作成</sys:String>
+  <sys:String x:Key="TipNewSequencer">新しいシーケンサークリップ (.aseq) を作成</sys:String>
+  <sys:String x:Key="TipSetBaselineA">現在の RSBS スナップショットを差分基準 A に固定</sys:String>
+  <sys:String x:Key="TipDiffSnapshots">基準スナップショット A と現在スナップショットの差分を表示</sys:String>
+  <sys:String x:Key="TipDbgContinue">スクリプト実行を再開</sys:String>
+  <sys:String x:Key="TipDbgPause">スクリプト実行を一時停止</sys:String>
+  <sys:String x:Key="TipDbgStepOver">次の行へステップオーバー</sys:String>
+  <sys:String x:Key="TipDbgStepInto">関数呼び出しへステップイン</sys:String>
+  <sys:String x:Key="TipDbgStepOut">現在のフレームからステップアウト</sys:String>
+  <sys:String x:Key="TipDbgEval">ウォッチ式を評価</sys:String>
+  <sys:String x:Key="TipCollidersAll">2D・3D コライダー枠の表示切替</sys:String>
+  <sys:String x:Key="TipCamGizmos">カメラフラスタムギズモの表示切替</sys:String>
+  <sys:String x:Key="TipLightGizmos">ライト範囲・方向ギズモの表示切替</sys:String>
 </ResourceDictionary>

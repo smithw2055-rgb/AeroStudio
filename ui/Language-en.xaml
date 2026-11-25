@@ -174,4 +174,61 @@
   <sys:String x:Key="TipGrid">Toggle Scene Viewport World Grid</sys:String>
   <sys:String x:Key="TipColliders2D">Toggle 2D Collider Gizmo Overlays</sys:String>
   <sys:String x:Key="TipGizmoSpace">Toggle World / Local Transform Gizmo Space</sys:String>
+
+  <!-- Phase 7-9: Rendering, Gizmos, Debugger, Profiler Diff, Project Hub & Plugins -->
+  <sys:String x:Key="MenuProjectHub">Project Hub...</sys:String>
+  <sys:String x:Key="MenuProjectSettings">Project Settings...</sys:String>
+  <sys:String x:Key="MenuNewMaterial">New Material (.amat)</sys:String>
+  <sys:String x:Key="MenuNewSequencer">New Sequencer (.aseq)</sys:String>
+  <sys:String x:Key="MenuCreatePointLight">Create Point Light</sys:String>
+  <sys:String x:Key="MenuCreateSpotLight">Create Spot Light</sys:String>
+  <sys:String x:Key="MenuCreateWorldEnv">Create World Environment</sys:String>
+  <sys:String x:Key="MenuCreateAudioSource">Create Audio Source</sys:String>
+  <sys:String x:Key="MenuShadingMode">Shading Mode</sys:String>
+  <sys:String x:Key="MenuToggleCollidersAll">Toggle All Colliders</sys:String>
+  <sys:String x:Key="MenuToggleCameraGizmos">Toggle Camera Gizmos</sys:String>
+  <sys:String x:Key="MenuToggleLightGizmos">Toggle Light Gizmos</sys:String>
+  <sys:String x:Key="MenuTools">Tools</sys:String>
+  <sys:String x:Key="MenuPlugins">Plugins</sys:String>
+  <sys:String x:Key="MenuRescanPlugins">Rescan Editor Plugins</sys:String>
+  <sys:String x:Key="MenuNoPlugins">(No Editor Plugins Loaded)</sys:String>
+
+  <sys:String x:Key="ShadeLit">Lit</sys:String>
+  <sys:String x:Key="ShadeUnlit">Unlit</sys:String>
+  <sys:String x:Key="ShadeWireframe">Wireframe</sys:String>
+  <sys:String x:Key="ShadeNormals">Normals</sys:String>
+  <sys:String x:Key="ShadeEntityId">Entity ID</sys:String>
+
+  <sys:String x:Key="PaneDebugger">Debugger</sys:String>
+
+  <sys:String x:Key="BtnNewMaterial">+Mat</sys:String>
+  <sys:String x:Key="BtnNewSequencer">+Seq</sys:String>
+  <sys:String x:Key="BtnSetBaselineA">Set Baseline A</sys:String>
+  <sys:String x:Key="BtnDiffSnapshots">Diff A -&gt; Cur</sys:String>
+  <sys:String x:Key="BtnDbgContinue">Continue</sys:String>
+  <sys:String x:Key="BtnDbgPause">Pause</sys:String>
+  <sys:String x:Key="BtnDbgStepOver">Step Over</sys:String>
+  <sys:String x:Key="BtnDbgStepInto">Step Into</sys:String>
+  <sys:String x:Key="BtnDbgStepOut">Step Out</sys:String>
+  <sys:String x:Key="BtnDbgEval">Evaluate</sys:String>
+  <sys:String x:Key="BtnCollidersAll">Colliders</sys:String>
+  <sys:String x:Key="BtnCamGizmos">Cams</sys:String>
+  <sys:String x:Key="BtnLightGizmos">Lights</sys:String>
+
+  <sys:String x:Key="FilterMaterials">Materials</sys:String>
+  <sys:String x:Key="FilterSeqs">Seqs</sys:String>
+
+  <sys:String x:Key="TipNewMaterial">Create New Material (.amat) Asset</sys:String>
+  <sys:String x:Key="TipNewSequencer">Create New Sequencer Clip (.aseq) Asset</sys:String>
+  <sys:String x:Key="TipSetBaselineA">Pin Current RSBS Snapshot as Diff Baseline A</sys:String>
+  <sys:String x:Key="TipDiffSnapshots">Compare RSBS Snapshot A Against Current Snapshot</sys:String>
+  <sys:String x:Key="TipDbgContinue">Resume Script Execution</sys:String>
+  <sys:String x:Key="TipDbgPause">Break / Pause Execution</sys:String>
+  <sys:String x:Key="TipDbgStepOver">Step Over Next Line</sys:String>
+  <sys:String x:Key="TipDbgStepInto">Step Into Function Call</sys:String>
+  <sys:String x:Key="TipDbgStepOut">Step Out of Current Frame</sys:String>
+  <sys:String x:Key="TipDbgEval">Evaluate Watch Expression</sys:String>
+  <sys:String x:Key="TipCollidersAll">Toggle 2D &amp; 3D Collider Wireframes</sys:String>
+  <sys:String x:Key="TipCamGizmos">Toggle Camera Frustum Gizmos</sys:String>
+  <sys:String x:Key="TipLightGizmos">Toggle Light Radius &amp; Direction Gizmos</sys:String>
 </ResourceDictionary>

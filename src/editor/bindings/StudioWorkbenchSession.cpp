@@ -165,6 +165,76 @@ private:
     return s;
 }
 
+[[nodiscard]] const char* ShadingModeLabel(aero_engine::RhiShadingMode mode) noexcept {
+    switch (mode) {
+        case aero_engine::RhiShadingMode::Lit: return "Lit";
+        case aero_engine::RhiShadingMode::Unlit: return "Unlit";
+        case aero_engine::RhiShadingMode::Wireframe: return "Wireframe";
+        case aero_engine::RhiShadingMode::Normals: return "Normals";
+        case aero_engine::RhiShadingMode::EntityIdDebug: return "EntityID";
+    }
+    return "Lit";
+}
+
+[[nodiscard]] const char* VcsBadgeForStatus(VcsFileStatus st) noexcept {
+    switch (st) {
+        case VcsFileStatus::Modified: return "[M]";
+        case VcsFileStatus::Added: return "[A]";
+        case VcsFileStatus::Untracked: return "[?]";
+        case VcsFileStatus::Conflict: return "[!]";
+        case VcsFileStatus::Clean: default: return "";
+    }
+}
+
+[[nodiscard]] std::uint32_t KeyNameToInputKey(std::string_view keyName) noexcept {
+    if (keyName.empty()) return 0u;
+    if (keyName.size() == 1u) {
+        const char ch = keyName[0];
+        if (ch >= 'a' && ch <= 'z') return static_cast<std::uint32_t>(ch - 'a' + 'A');
+        if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) return static_cast<std::uint32_t>(ch);
+    }
+    if (keyName == "Space" || keyName == "space") return aero_engine::InputKey::Space;
+    if (keyName == "Enter" || keyName == "Return") return aero_engine::InputKey::Enter;
+    if (keyName == "Tab") return aero_engine::InputKey::Tab;
+    if (keyName == "Escape" || keyName == "Esc") return aero_engine::InputKey::Escape;
+    if (keyName == "Left" || keyName == "ArrowLeft") return aero_engine::InputKey::Left;
+    if (keyName == "Right" || keyName == "ArrowRight") return aero_engine::InputKey::Right;
+    if (keyName == "Up" || keyName == "ArrowUp") return aero_engine::InputKey::Up;
+    if (keyName == "Down" || keyName == "ArrowDown") return aero_engine::InputKey::Down;
+    if (keyName == "Shift") return aero_engine::InputKey::Shift;
+    if (keyName == "Ctrl" || keyName == "Control") return aero_engine::InputKey::Ctrl;
+    if (keyName == "Alt") return aero_engine::InputKey::Alt;
+    return 0u;
+}
+
+[[nodiscard]] aero_engine::FloatVec3 NormalizeBasisVec(float x, float y, float z, aero_engine::FloatVec3 fallback) noexcept {
+    const float len = std::sqrt(x * x + y * y + z * z);
+    if (len > 1e-5f) {
+        return {x / len, y / len, z / len};
+    }
+    return fallback;
+}
+
+void ExtractOrthonormalBasisFromMat(
+    const aero_engine::FloatMat4& mat,
+    aero_engine::FloatVec3& outX,
+    aero_engine::FloatVec3& outY,
+    aero_engine::FloatVec3& outZ) noexcept {
+    outX = NormalizeBasisVec(mat.m[0], mat.m[4], mat.m[8], {1.0f, 0.0f, 0.0f});
+    outY = NormalizeBasisVec(mat.m[1], mat.m[5], mat.m[9], {0.0f, 1.0f, 0.0f});
+    outZ = NormalizeBasisVec(mat.m[2], mat.m[6], mat.m[10], {0.0f, 0.0f, 1.0f});
+}
+
+[[nodiscard]] bool SourceMentionsEditorModule(std::string_view code) noexcept {
+    return code.find("import Aero.Editor") != std::string_view::npos;
+}
+
+[[nodiscard]] bool SourceMentionsPluginAttribute(std::string_view code) noexcept {
+    return code.find("[MenuItem") != std::string_view::npos ||
+           code.find("[CustomEditor") != std::string_view::npos ||
+           code.find("[EditorPane") != std::string_view::npos;
+}
+
 } // namespace
 
 StudioWorkbenchSession::StudioWorkbenchSession(const WorkbenchConfig& config)
@@ -174,13 +244,16 @@ StudioWorkbenchSession::StudioWorkbenchSession(const WorkbenchConfig& config)
       xamlDesigner_(transactionBus_),
       profiler_(600u),
       tearOff_(config.stdlibDllPath, config.studioRootDir / ".aerocache", config.headless, config.enableHighDpi, config.dpiScale),
-      packager_(assetDb_) {
+      packager_(assetDb_),
+      projectHub_(config.studioRootDir / ".aerocache" / "hub") {
     realscript::game::GameApi stubApi;
     aero_engine::RegisterEngineScriptBindings(stubApi);
     langBridge_.InjectEngineAmbientStubs(stubApi);
 }
 
 StudioWorkbenchSession::~StudioWorkbenchSession() {
+    debugger_.StopDapServer();
+    debugger_.DetachFromScriptRuntime();
     if (!config_.headless || layoutDirty_) {
         if (!assetDb_.ProjectRoot().empty() && appHost_.RootScriptObject().valid()) {
             (void)SaveDockLayout();
@@ -274,7 +347,12 @@ bool StudioWorkbenchSession::InitializeUI(std::string* outError) {
     }
 
     AppendConsoleLog(ConsoleSeverity::Info, "AeroStudio", "Initialized dual-domain workbench.");
+    SyncProjectHubToUi();
+    SyncProjectSettingsToUi();
+    SyncPluginsToUi();
+    SyncDebuggerToUi();
     SyncSceneViewportOverlaysToUi();
+    SyncOrientationCubeToUi();
     RenderSceneViewportAndPublishTexture();
     RenderGameViewportAndPublishTexture();
     appHost_.StepFrame(0.016f, true);
@@ -294,16 +372,36 @@ std::vector<realscript::compiler::SourceFile> StudioWorkbenchSession::GatherProj
         }
     }
 
-    // 2. Gather all .rs gameplay/tool scripts in project
+    // 2. Gather gameplay/tool .rs scripts in project (exclude editor-only plugins importing Aero.Editor)
     for (const auto& rsRec : assetDb_.AssetsOfKind(AssetKind::RealScript)) {
+        std::string code = ReadFileUtf8(rsRec.absolutePath);
+        if (SourceMentionsEditorModule(code)) {
+            continue;
+        }
         sources.push_back(realscript::compiler::SourceFile{
             rsRec.absolutePath.generic_string(),
-            ReadFileUtf8(rsRec.absolutePath)});
+            std::move(code)});
     }
     return sources;
 }
 
+std::vector<realscript::compiler::SourceFile> StudioWorkbenchSession::GatherPluginSources() {
+    std::vector<realscript::compiler::SourceFile> pluginSources;
+    for (const auto& rsRec : assetDb_.AssetsOfKind(AssetKind::RealScript)) {
+        std::string code = ReadFileUtf8(rsRec.absolutePath);
+        if (SourceMentionsPluginAttribute(code) || SourceMentionsEditorModule(code) ||
+            rsRec.relativePath.find("plugin") != std::string::npos) {
+            pluginSources.push_back(realscript::compiler::SourceFile{
+                rsRec.absolutePath.generic_string(),
+                std::move(code)});
+        }
+    }
+    return pluginSources;
+}
+
 bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir, std::string* outError) {
+    debugger_.StopDapServer();
+    debugger_.DetachFromScriptRuntime();
     assetDb_.StopBackgroundWatcher();
     if (!assetDb_.OpenProjectRoot(projectDir, outError)) {
         return false;
@@ -320,14 +418,61 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
     drainedEditToolLogCount_ = 0u;
     lastDrainedToolTrap_.clear();
     layoutDirty_ = false;
+    activeDebugExecutionLine_ = 0u;
+    activeDebugSourcePath_.clear();
+    lastDebugCallStack_.clear();
+    lastDebugLocals_.clear();
+    lastWatchResult_.clear();
+    debuggerWatchError_ = false;
+    diffBaselineSnapshotIndex_ = 0u;
+    lastSnapshotDiff_ = {};
+    sessionModifiedRelPaths_.clear();
 
-    // Open primary scene (.ascene) — prefer scenes/ folder over prefabs/
+    // Load project.aeroproj (or first *.aeroproj) if present
+    projectSettings_ = ProjectSettings{};
+    projectSettingsPath_.clear();
+    {
+        std::error_code ec;
+        const std::filesystem::path defaultProj = assetDb_.ProjectRoot() / "project.aeroproj";
+        if (std::filesystem::exists(defaultProj, ec)) {
+            projectSettingsPath_ = defaultProj;
+        } else {
+            for (const auto& entry : std::filesystem::directory_iterator(assetDb_.ProjectRoot(), ec)) {
+                if (entry.is_regular_file(ec) && entry.path().extension() == ".aeroproj") {
+                    projectSettingsPath_ = entry.path();
+                    break;
+                }
+            }
+        }
+        if (!projectSettingsPath_.empty()) {
+            (void)projectSettings_.LoadFromFile(projectSettingsPath_, nullptr);
+        } else {
+            projectSettingsPath_ = defaultProj;
+            projectSettings_.projectName = assetDb_.ProjectRoot().filename().string();
+            if (projectSettings_.projectName.empty()) projectSettings_.projectName = "UntitledProject";
+            projectSettings_.inputActions = {
+                {"MoveUp", {"W", "Up"}, {}, "Move", 1.0f},
+                {"MoveDown", {"S", "Down"}, {}, "Move", -1.0f},
+                {"MoveLeft", {"A", "Left"}, {}, "Move", -1.0f},
+                {"MoveRight", {"D", "Right"}, {}, "Move", 1.0f},
+                {"Jump", {"Space"}, {}, "", 1.0f},
+                {"Fire", {"Enter", "F"}, {"Left"}, "", 1.0f},
+            };
+        }
+    }
+
+    // Open primary scene (.ascene) — prefer projectSettings_.startupScenePath, then scenes/ folder over prefabs/
     const auto scenes = assetDb_.AssetsOfKind(AssetKind::Scene);
     const AssetRecord* chosenScene = nullptr;
-    for (const auto& s : scenes) {
-        if (s.relativePath.find("prefab") == std::string::npos) {
-            chosenScene = &s;
-            break;
+    if (!projectSettings_.startupScenePath.empty()) {
+        chosenScene = assetDb_.FindByRelativePath(projectSettings_.startupScenePath);
+    }
+    if (!chosenScene) {
+        for (const auto& s : scenes) {
+            if (s.relativePath.find("prefab") == std::string::npos) {
+                chosenScene = &s;
+                break;
+            }
         }
     }
     if (!chosenScene && !scenes.empty()) {
@@ -335,7 +480,14 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
     }
     if (chosenScene) {
         activeScenePath_ = chosenScene->absolutePath;
-        if (!activeScene_.LoadFromFile(activeScenePath_, outError)) {
+        projectSettings_.startupScenePath = chosenScene->relativePath;
+        std::error_code ec;
+        const std::filesystem::path ofpaDir = OfpaSceneDirPath();
+        if (projectSettings_.useTextOfpaShards && std::filesystem::exists(ofpaDir / "scene.ascene", ec)) {
+            if (!activeScene_.LoadShardedDirectory(ofpaDir, outError)) {
+                return false;
+            }
+        } else if (!activeScene_.LoadFromFile(activeScenePath_, outError)) {
             return false;
         }
     }
@@ -350,10 +502,27 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
             break;
         }
     }
+    projectSettings_.defaultRenderMode =
+        (camera_.projection == aero_engine::CameraProjectionKind::Orthographic2D) ? "2D" : "3D";
 
     if (!activeScene_.Entities().empty()) {
         selectedEntityId_ = activeScene_.Entities().front().id;
         selectedEntityIds_ = {selectedEntityId_};
+    }
+
+    // Record recent project in ProjectHubService
+    projectHub_.RecordRecentProject(projectSettings_.projectName, assetDb_.ProjectRoot(), projectSettingsPath_);
+
+    // Capture filesystem baseline & scan Git/OFPA status badges
+    fsTimestampBaseline_ = GitStatusScanner::CaptureFilesystemTimestamps(assetDb_.ProjectRoot());
+    RefreshGitStatus();
+
+    // Bake 64x64 RGBA asset thumbnails into .aerocache/thumbs/<guid>.rgba
+    bakedThumbnailCount_ = 0u;
+    for (const auto& rec : assetDb_.AllAssets()) {
+        if (assetDb_.BakeAssetThumbnailToCache(rec.guid, nullptr)) {
+            ++bakedThumbnailCount_;
+        }
     }
 
     // Compile all .agraph + .rs scripts
@@ -364,6 +533,8 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
             AppendConsoleLog(ConsoleSeverity::Error, "Compile", d);
         }
     }
+    RefreshDebugProgramBinding();
+    ScanAndLoadEditorPlugins();
 
     const aero::ObjectRef rootObj = appHost_.RootScriptObject();
 
@@ -433,8 +604,13 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
     SyncAssetBrowserToUi();
     SyncProfilerToUi();
     SyncSequencerToUi();
+    SyncDebuggerToUi();
+    SyncProjectHubToUi();
+    SyncProjectSettingsToUi();
+    SyncPluginsToUi();
     SyncGizmoToolbarToUi();
     SyncSceneViewportOverlaysToUi();
+    SyncOrientationCubeToUi();
     SyncGameViewportHudToUi();
     SyncStatusBarToUi();
     RenderSceneViewportAndPublishTexture();
@@ -555,6 +731,8 @@ void StudioWorkbenchSession::PollBackgroundAssetChanges() {
             lastReloadStats_.succeeded
                 ? ("Auto hot-reloaded scripts (" + std::to_string(lastReloadStats_.updatedInstances) + " instances)")
                 : "Auto hot-reload failed on disk change");
+        RefreshDebugProgramBinding();
+        ScanAndLoadEditorPlugins();
         SyncInspectorToUi();
     }
 
@@ -633,6 +811,7 @@ void StudioWorkbenchSession::OpenScriptInTab(const std::filesystem::path& absPat
         }
     }
     SyncScriptTabsToUi();
+    SyncCodeBreakpointsToUi();
 }
 
 void StudioWorkbenchSession::SyncScriptTabsToUi() {
@@ -810,33 +989,14 @@ bool StudioWorkbenchSession::AddBuiltInComponent(std::uint64_t entityId, std::st
     const auto* ent = activeScene_.FindEntity(entityId);
     if (!ent) return false;
     aero_engine::EntityRecord next = *ent;
-    if (componentName == "MeshRenderer3D") {
-        if (next.mesh3D.has_value()) return false;
-        next.mesh3D = aero_engine::MeshRenderer3D{};
-    } else if (componentName == "SpriteRenderer2D") {
-        if (next.sprite2D.has_value()) return false;
-        next.sprite2D = aero_engine::SpriteRenderer2D{};
-    } else if (componentName == "Tilemap2D") {
-        if (next.tilemap2D.has_value()) return false;
-        aero_engine::Tilemap2D tm{};
-        tm.cells.assign(static_cast<std::size_t>(tm.width * tm.height), 1);
-        next.tilemap2D = std::move(tm);
-    } else if (componentName == "CameraComponent") {
-        if (next.camera.has_value()) return false;
-        aero_engine::CameraComponent cam{};
-        cam.isPrimary = false;
-        next.camera = cam;
-    } else if (componentName == "DirectionalLight3D") {
-        if (next.dirLight3D.has_value()) return false;
-        next.dirLight3D = aero_engine::DirectionalLight3D{};
-    } else if (componentName == "Collider2D") {
-        if (next.collider2D.has_value()) return false;
-        next.collider2D = aero_engine::Collider2DData{};
-    } else if (componentName == "Collider3D") {
-        if (next.collider3D.has_value()) return false;
-        next.collider3D = aero_engine::Collider3DData{};
-    } else {
+    if (!aero_engine::SceneDocument::AddComponentByName(next, componentName)) {
         return false;
+    }
+    if (componentName == "Tilemap2D" && next.tilemap2D.has_value()) {
+        next.tilemap2D->cells.assign(
+            static_cast<std::size_t>(next.tilemap2D->width * next.tilemap2D->height), 1);
+    } else if ((componentName == "Camera" || componentName == "CameraComponent") && next.camera.has_value()) {
+        next.camera->isPrimary = false;
     }
 
     const bool ok = transactionBus_.Commit(std::make_unique<EntityRecordSnapshotCommand>(
@@ -855,28 +1015,7 @@ bool StudioWorkbenchSession::RemoveBuiltInComponent(std::uint64_t entityId, std:
     const auto* ent = activeScene_.FindEntity(entityId);
     if (!ent) return false;
     aero_engine::EntityRecord next = *ent;
-    if (componentName == "MeshRenderer3D") {
-        if (!next.mesh3D.has_value()) return false;
-        next.mesh3D.reset();
-    } else if (componentName == "SpriteRenderer2D") {
-        if (!next.sprite2D.has_value()) return false;
-        next.sprite2D.reset();
-    } else if (componentName == "Tilemap2D") {
-        if (!next.tilemap2D.has_value()) return false;
-        next.tilemap2D.reset();
-    } else if (componentName == "CameraComponent") {
-        if (!next.camera.has_value()) return false;
-        next.camera.reset();
-    } else if (componentName == "DirectionalLight3D") {
-        if (!next.dirLight3D.has_value()) return false;
-        next.dirLight3D.reset();
-    } else if (componentName == "Collider2D") {
-        if (!next.collider2D.has_value()) return false;
-        next.collider2D.reset();
-    } else if (componentName == "Collider3D") {
-        if (!next.collider3D.has_value()) return false;
-        next.collider3D.reset();
-    } else {
+    if (!aero_engine::SceneDocument::RemoveComponentByName(next, componentName)) {
         return false;
     }
 
@@ -956,6 +1095,11 @@ bool StudioWorkbenchSession::SaveAndHotReloadActiveScript(
     if (!activeScriptPath_.empty()) {
         (void)WriteFileUtf8(activeScriptPath_, newCode);
         scriptBuffersByPath_[activeScriptPath_.generic_string()] = newCode;
+        if (!assetDb_.ProjectRoot().empty()) {
+            std::error_code ec;
+            const auto rel = std::filesystem::relative(activeScriptPath_, assetDb_.ProjectRoot(), ec);
+            if (!ec) sessionModifiedRelPaths_.insert(rel.generic_string());
+        }
         (void)assetDb_.ScanWorkspace();
     }
 
@@ -994,6 +1138,10 @@ bool StudioWorkbenchSession::SaveAndHotReloadActiveScript(
         : ("[HotReload Failed] " + (lastReloadStats_.diagnostics.empty() ? std::string("compile error") : lastReloadStats_.diagnostics.front()));
     AppendConsoleLog(lastReloadStats_.succeeded ? ConsoleSeverity::Info : ConsoleSeverity::Error, "HotReload", msg);
 
+    RefreshDebugProgramBinding();
+    ScanAndLoadEditorPlugins();
+    RefreshGitStatus();
+    SyncAssetBrowserToUi();
     SyncInspectorToUi();
     SyncStatusBarToUi();
     return lastReloadStats_.succeeded;
@@ -1009,6 +1157,11 @@ bool StudioWorkbenchSession::SaveActiveXaml(const std::string& newXaml, std::str
     if (wasWatching) assetDb_.StopBackgroundWatcher();
     const bool written = WriteFileUtf8(activeXamlPath_, newXaml);
     if (written) {
+        if (!assetDb_.ProjectRoot().empty()) {
+            std::error_code ec;
+            const auto rel = std::filesystem::relative(activeXamlPath_, assetDb_.ProjectRoot(), ec);
+            if (!ec) sessionModifiedRelPaths_.insert(rel.generic_string());
+        }
         (void)assetDb_.ScanWorkspace();
     }
     if (wasWatching) assetDb_.StartBackgroundWatcher();
@@ -1029,6 +1182,8 @@ bool StudioWorkbenchSession::SaveActiveXaml(const std::string& newXaml, std::str
             {aero::UnifiedValue{aero::StringValue{std::string_view{newXaml}}}});
     }
 
+    RefreshGitStatus();
+    SyncAssetBrowserToUi();
     SyncGameViewportHudToUi();
     AppendConsoleLog(
         parsedOk ? ConsoleSeverity::Info : ConsoleSeverity::Warn,
@@ -1040,6 +1195,63 @@ bool StudioWorkbenchSession::SaveActiveXaml(const std::string& newXaml, std::str
     return true;
 }
 
+std::filesystem::path StudioWorkbenchSession::ProjectSettingsFilePath() const {
+    if (!projectSettingsPath_.empty()) return projectSettingsPath_;
+    if (!assetDb_.ProjectRoot().empty()) return assetDb_.ProjectRoot() / "project.aeroproj";
+    return {};
+}
+
+std::filesystem::path StudioWorkbenchSession::OfpaSceneDirPath() const {
+    if (activeScenePath_.empty()) return {};
+    return activeScenePath_.parent_path() / (activeScenePath_.stem().string() + "_ofpa");
+}
+
+bool StudioWorkbenchSession::SaveProjectSettings(std::string* outError) {
+    const std::filesystem::path target = ProjectSettingsFilePath();
+    if (target.empty()) {
+        if (outError) *outError = "No open project directory for project.aeroproj";
+        return false;
+    }
+    projectSettingsPath_ = target;
+    const bool wasWatching = assetDb_.IsWatcherRunning();
+    if (wasWatching) assetDb_.StopBackgroundWatcher();
+    const bool ok = projectSettings_.SaveToFile(target, outError);
+    if (wasWatching) assetDb_.StartBackgroundWatcher();
+    if (ok) {
+        AppendConsoleLog(ConsoleSeverity::Info, "ProjectSettings",
+            "Saved " + target.filename().string() +
+            (projectSettings_.useTextOfpaShards ? " (Text-OFPA Shards ON)" : " (Monolithic .ascene)"));
+        SyncProjectSettingsToUi();
+        SyncStatusBarToUi();
+    }
+    return ok;
+}
+
+bool StudioWorkbenchSession::CreateProjectFromTemplateAndOpen(
+    const std::filesystem::path& destDir,
+    std::string_view name,
+    TemplateKind kind,
+    std::string* outError) {
+    std::filesystem::path createdProjPath;
+    if (!projectHub_.CreateProjectFromTemplate(destDir, name, kind, &createdProjPath, outError)) {
+        return false;
+    }
+    return OpenProject(destDir, outError);
+}
+
+void StudioWorkbenchSession::RefreshGitStatus() {
+    if (assetDb_.ProjectRoot().empty()) {
+        lastGitStatus_ = {};
+        return;
+    }
+    lastGitStatus_ = gitScanner_.ScanDirectory(assetDb_.ProjectRoot(), &fsTimestampBaseline_);
+    for (const auto& rel : sessionModifiedRelPaths_) {
+        if (lastGitStatus_.StatusFor(rel) == VcsFileStatus::Clean) {
+            lastGitStatus_.statusByRelativePath[rel] = VcsFileStatus::Modified;
+        }
+    }
+}
+
 bool StudioWorkbenchSession::SaveActiveScene(std::string* outError) {
     if (activeScenePath_.empty()) {
         if (outError) *outError = "No active scene path";
@@ -1047,14 +1259,27 @@ bool StudioWorkbenchSession::SaveActiveScene(std::string* outError) {
     }
     const bool wasWatching = assetDb_.IsWatcherRunning();
     if (wasWatching) assetDb_.StopBackgroundWatcher();
-    const bool ok = activeScene_.SaveToFile(activeScenePath_, outError);
+    bool ok = activeScene_.SaveToFile(activeScenePath_, outError);
+    if (ok && projectSettings_.useTextOfpaShards) {
+        const std::filesystem::path ofpaDir = OfpaSceneDirPath();
+        ok = activeScene_.SaveShardedDirectory(ofpaDir, outError);
+    }
     if (ok) {
+        if (!assetDb_.ProjectRoot().empty()) {
+            std::error_code ec;
+            const auto rel = std::filesystem::relative(activeScenePath_, assetDb_.ProjectRoot(), ec);
+            if (!ec) sessionModifiedRelPaths_.insert(rel.generic_string());
+        }
         (void)assetDb_.ScanWorkspace();
     }
     if (wasWatching) assetDb_.StartBackgroundWatcher();
 
     if (ok) {
-        AppendConsoleLog(ConsoleSeverity::Info, "Scene", "[Saved] " + activeScenePath_.filename().string());
+        RefreshGitStatus();
+        SyncAssetBrowserToUi();
+        AppendConsoleLog(ConsoleSeverity::Info, "Scene",
+            std::string(projectSettings_.useTextOfpaShards ? "[Saved OFPA] " : "[Saved] ") +
+            activeScenePath_.filename().string());
         SyncStatusBarToUi();
     }
     return ok;
@@ -1114,6 +1339,53 @@ void StudioWorkbenchSession::SetGameInputAction(std::string_view action, bool pr
     pie_->ActivePlayWorld()->SetInputAction(std::string(action), pressed);
 }
 
+void StudioWorkbenchSession::SetGameInputKey(std::uint16_t aeroKeyCode, bool pressed) {
+    if (!pie_->IsInPlaySession() || !pie_->ActivePlayWorld() || aeroKeyCode == 0u) return;
+    const std::uint32_t mapped = aero_engine::InputMap::FromAeroKeyCode(aeroKeyCode);
+    pie_->ActivePlayWorld()->FeedKeyState(mapped, pressed);
+}
+
+void StudioWorkbenchSession::SetShadingMode(aero_engine::RhiShadingMode mode) {
+    shadingMode_ = mode;
+    SyncSceneViewportOverlaysToUi();
+    SyncStatusBarToUi();
+}
+
+void StudioWorkbenchSession::SnapCameraToOrientationFace(aero_engine::OrientationCubeFace face) {
+    if (face == aero_engine::OrientationCubeFace::None) return;
+    const float dx = camera_.position.x - camera_.target.x;
+    const float dy = camera_.position.y - camera_.target.y;
+    const float dz = camera_.position.z - camera_.target.z;
+    const float dist = std::max(2.0f, std::sqrt(dx * dx + dy * dy + dz * dz));
+
+    camera_.projection = aero_engine::CameraProjectionKind::Perspective3D;
+    switch (face) {
+        case aero_engine::OrientationCubeFace::PosX:
+            camera_.position = {camera_.target.x + dist, camera_.target.y, camera_.target.z};
+            break;
+        case aero_engine::OrientationCubeFace::NegX:
+            camera_.position = {camera_.target.x - dist, camera_.target.y, camera_.target.z};
+            break;
+        case aero_engine::OrientationCubeFace::PosY:
+            camera_.position = {camera_.target.x, camera_.target.y + dist, camera_.target.z + 0.002f * dist};
+            break;
+        case aero_engine::OrientationCubeFace::NegY:
+            camera_.position = {camera_.target.x, camera_.target.y - dist, camera_.target.z + 0.002f * dist};
+            break;
+        case aero_engine::OrientationCubeFace::PosZ:
+            camera_.position = {camera_.target.x, camera_.target.y, camera_.target.z + dist};
+            break;
+        case aero_engine::OrientationCubeFace::NegZ:
+            camera_.position = {camera_.target.x, camera_.target.y, camera_.target.z - dist};
+            break;
+        case aero_engine::OrientationCubeFace::None:
+            return;
+    }
+    lastSnappedOrientationFace_ = face;
+    SyncOrientationCubeToUi();
+    SyncStatusBarToUi();
+}
+
 bool StudioWorkbenchSession::SetLanguage(std::string_view langCode) {
     const aero::ObjectRef rootObj = appHost_.RootScriptObject();
     if (!rootObj.valid()) return false;
@@ -1157,18 +1429,25 @@ void StudioWorkbenchSession::SetGizmoSnapEnabled(bool enabled) {
 }
 
 bool StudioWorkbenchSession::FindSelectedEntityWorldPosition(aero_engine::FloatVec3& outPos) const {
+    aero_engine::FloatMat4 wm{};
+    return FindSelectedEntityWorldMatrix(wm, outPos);
+}
+
+bool StudioWorkbenchSession::FindSelectedEntityWorldMatrix(
+    aero_engine::FloatMat4& outWorldMat,
+    aero_engine::FloatVec3& outPos) const {
     if (selectedEntityId_ == 0) return false;
     const auto entities = pie_->CurrentViewportEntities();
     for (const auto& fe : entities) {
         const std::uint64_t docId = fe.documentEntityId != 0 ? fe.documentEntityId : fe.resolved.id;
         if (docId == selectedEntityId_) {
             if (fe.prefabSubEntityId == 0 && !pie_->IsInPlaySession()) {
-                const aero_engine::FloatMat4 wm = activeScene_.ComputeWorldMatrix(selectedEntityId_);
-                const aero_engine::Float4 o = wm.TransformVec4(0.0f, 0.0f, 0.0f, 1.0f);
-                outPos = {o.x, o.y, o.z};
+                outWorldMat = activeScene_.ComputeWorldMatrix(selectedEntityId_);
             } else {
-                outPos = fe.resolved.localTransform.position;
+                outWorldMat = fe.resolved.localTransform.ToMatrix();
             }
+            const aero_engine::Float4 o = outWorldMat.TransformVec4(0.0f, 0.0f, 0.0f, 1.0f);
+            outPos = {o.x, o.y, o.z};
             return true;
         }
     }
@@ -1179,6 +1458,7 @@ void StudioWorkbenchSession::FocusCameraOnSelected() {
     aero_engine::FloatVec3 center{0.0f, 0.0f, 0.0f};
     if (FindSelectedEntityWorldPosition(center)) {
         camera_.FocusOn(center, 2.0f);
+        SyncOrientationCubeToUi();
         SyncStatusBarToUi();
     }
 }
@@ -1203,18 +1483,59 @@ void StudioWorkbenchSession::HandleViewportPointerDown(float normX, float normY,
     }
 
     if (button == 0) {
-        aero_engine::FloatVec3 worldPos{};
-        if (FindSelectedEntityWorldPosition(worldPos)) {
-            const float hitRadiusPx = 14.0f * std::clamp(appHost_.WindowHost().DpiScale(), 1.0f, 2.0f);
-            const aero_engine::GizmoAxis hitAx = worldRenderer_.HitTestTransformGizmo(
-                worldPos,
+        // 1. Top-right 3D Orientation Cube hit-test & camera snap
+        if (drawOrientationCube_ && camera_.projection == aero_engine::CameraProjectionKind::Perspective3D) {
+            const aero_engine::OrientationCubeFace cubeFace = worldRenderer_.HitTestOrientationCube(
                 camera_,
                 viewportRhi_.Width(),
                 viewportRhi_.Height(),
                 normX,
-                normY,
-                gizmoMode_,
-                hitRadiusPx);
+                normY);
+            if (cubeFace != aero_engine::OrientationCubeFace::None) {
+                SnapCameraToOrientationFace(cubeFace);
+                return;
+            }
+        }
+
+        aero_engine::FloatMat4 worldMat{};
+        aero_engine::FloatVec3 worldPos{};
+        if (FindSelectedEntityWorldMatrix(worldMat, worldPos)) {
+            const float hitRadiusPx = 14.0f * std::clamp(appHost_.WindowHost().DpiScale(), 1.0f, 2.0f);
+            aero_engine::GizmoAxis hitAx = aero_engine::GizmoAxis::None;
+
+            // 2. 2D Sprite corner resize handles when editing a SpriteRenderer2D in Ortho 2D mode
+            if (camera_.projection == aero_engine::CameraProjectionKind::Orthographic2D) {
+                if (const auto* ent = activeScene_.FindEntity(selectedEntityId_); ent && ent->sprite2D.has_value()) {
+                    hitAx = worldRenderer_.HitTestSpriteCornerHandles(
+                        worldMat,
+                        ent->sprite2D->size,
+                        camera_,
+                        viewportRhi_.Width(),
+                        viewportRhi_.Height(),
+                        normX,
+                        normY,
+                        hitRadiusPx);
+                    if (hitAx != aero_engine::GizmoAxis::None) {
+                        gizmoStartSpriteSize_ = ent->sprite2D->size;
+                    }
+                }
+            }
+
+            // 3. Transform Gizmo (World/Local axes, XY/XZ/YZ plane handles, Center uniform scale)
+            if (hitAx == aero_engine::GizmoAxis::None) {
+                hitAx = worldRenderer_.HitTestTransformGizmo(
+                    worldPos,
+                    camera_,
+                    viewportRhi_.Width(),
+                    viewportRhi_.Height(),
+                    normX,
+                    normY,
+                    gizmoMode_,
+                    hitRadiusPx,
+                    localGizmoSpace_ ? &worldMat : nullptr,
+                    true);
+            }
+
             if (hitAx != aero_engine::GizmoAxis::None) {
                 activeGizmoAxis_ = hitAx;
                 gizmoDragStartNormX_ = normX;
@@ -1230,26 +1551,45 @@ void StudioWorkbenchSession::HandleViewportPointerDown(float normX, float normY,
                         gizmoMultiStartTransforms_.emplace_back(docId, fe.resolved.localTransform);
                     }
                 }
-                aero_engine::FloatVec3 axisEnd = worldPos;
-                if (hitAx == aero_engine::GizmoAxis::X) axisEnd.x += 1.0f;
-                else if (hitAx == aero_engine::GizmoAxis::Y) axisEnd.y += 1.0f;
-                else axisEnd.z += 1.0f;
 
-                float sx0 = 0.0f, sy0 = 0.0f, sx1 = 0.0f, sy1 = 0.0f;
-                if (worldRenderer_.ProjectWorldToScreen(worldPos, camera_, viewportRhi_.Width(), viewportRhi_.Height(), sx0, sy0) &&
-                    worldRenderer_.ProjectWorldToScreen(axisEnd, camera_, viewportRhi_.Width(), viewportRhi_.Height(), sx1, sy1)) {
-                    const float dx = sx1 - sx0;
-                    const float dy = sy1 - sy0;
-                    const float len = std::sqrt(dx * dx + dy * dy);
-                    if (len >= 4.0f) {
-                        gizmoAxisScreenDirX_ = dx / len;
-                        gizmoAxisScreenDirY_ = dy / len;
-                        gizmoPixelsPerUnit_ = std::max(12.0f, len);
-                    } else {
-                        gizmoAxisScreenDirX_ = 1.0f;
-                        gizmoAxisScreenDirY_ = 0.0f;
-                        gizmoPixelsPerUnit_ = 60.0f;
+                if (localGizmoSpace_) {
+                    ExtractOrthonormalBasisFromMat(worldMat, gizmoBasisX_, gizmoBasisY_, gizmoBasisZ_);
+                } else {
+                    gizmoBasisX_ = {1.0f, 0.0f, 0.0f};
+                    gizmoBasisY_ = {0.0f, 1.0f, 0.0f};
+                    gizmoBasisZ_ = {0.0f, 0.0f, 1.0f};
+                }
+
+                float sx0 = 0.0f, sy0 = 0.0f;
+                const bool okOrigin = worldRenderer_.ProjectWorldToScreen(
+                    worldPos, camera_, viewportRhi_.Width(), viewportRhi_.Height(), sx0, sy0);
+
+                auto projectBasisAxis = [&](const aero_engine::FloatVec3& dir, aero_engine::FloatVec2 fallback) {
+                    float sx1 = 0.0f, sy1 = 0.0f;
+                    if (okOrigin && worldRenderer_.ProjectWorldToScreen(
+                            {worldPos.x + dir.x, worldPos.y + dir.y, worldPos.z + dir.z},
+                            camera_, viewportRhi_.Width(), viewportRhi_.Height(), sx1, sy1)) {
+                        const float dx = sx1 - sx0;
+                        const float dy = sy1 - sy0;
+                        if (std::sqrt(dx * dx + dy * dy) >= 4.0f) {
+                            return aero_engine::FloatVec2{dx, dy};
+                        }
                     }
+                    return fallback;
+                };
+                gizmoScreenAxisX_ = projectBasisAxis(gizmoBasisX_, {60.0f, 0.0f});
+                gizmoScreenAxisY_ = projectBasisAxis(gizmoBasisY_, {0.0f, -60.0f});
+                gizmoScreenAxisZ_ = projectBasisAxis(gizmoBasisZ_, {42.0f, 42.0f});
+
+                aero_engine::FloatVec2 primaryScr = gizmoScreenAxisX_;
+                if (hitAx == aero_engine::GizmoAxis::Y) primaryScr = gizmoScreenAxisY_;
+                else if (hitAx == aero_engine::GizmoAxis::Z) primaryScr = gizmoScreenAxisZ_;
+
+                const float len = std::sqrt(primaryScr.x * primaryScr.x + primaryScr.y * primaryScr.y);
+                if (len >= 4.0f) {
+                    gizmoAxisScreenDirX_ = primaryScr.x / len;
+                    gizmoAxisScreenDirY_ = primaryScr.y / len;
+                    gizmoPixelsPerUnit_ = std::max(12.0f, len);
                 } else {
                     gizmoAxisScreenDirX_ = 1.0f;
                     gizmoAxisScreenDirY_ = 0.0f;
@@ -1282,20 +1622,198 @@ void StudioWorkbenchSession::HandleViewportPointerMove(float normX, float normY,
         const float totalDyPx = (normY - gizmoDragStartNormY_) * vpH;
         const float projPx = totalDxPx * gizmoAxisScreenDirX_ + totalDyPx * gizmoAxisScreenDirY_;
 
+        // A. 2D Sprite Corner Resize Handles
+        if (activeGizmoAxis_ == aero_engine::GizmoAxis::CornerTL ||
+            activeGizmoAxis_ == aero_engine::GizmoAxis::CornerTR ||
+            activeGizmoAxis_ == aero_engine::GizmoAxis::CornerBL ||
+            activeGizmoAxis_ == aero_engine::GizmoAxis::CornerBR) {
+            const float signX = (activeGizmoAxis_ == aero_engine::GizmoAxis::CornerTR ||
+                                 activeGizmoAxis_ == aero_engine::GizmoAxis::CornerBR) ? 1.0f : -1.0f;
+            const float signY = (activeGizmoAxis_ == aero_engine::GizmoAxis::CornerTL ||
+                                 activeGizmoAxis_ == aero_engine::GizmoAxis::CornerTR) ? -1.0f : 1.0f;
+            const float worldPerPx = (camera_.projection == aero_engine::CameraProjectionKind::Orthographic2D)
+                ? ((2.0f * camera_.orthoHalfHeight) / vpH)
+                : (1.0f / gizmoPixelsPerUnit_);
+            float nextW = std::max(0.1f, gizmoStartSpriteSize_.x + signX * totalDxPx * worldPerPx * 2.0f);
+            float nextH = std::max(0.1f, gizmoStartSpriteSize_.y + signY * totalDyPx * worldPerPx * 2.0f);
+            if (gizmoSnapEnabled_) {
+                nextW = std::max(0.25f, std::round(nextW / 0.25f) * 0.25f);
+                nextH = std::max(0.25f, std::round(nextH / 0.25f) * 0.25f);
+            }
+            (void)pie_->ModifyPropertyInActiveDomain(
+                selectedEntityId_, 0u, "SpriteRenderer2D/Size",
+                aero_engine::ScenePropertyValue(aero_engine::FloatVec2{nextW, nextH}),
+                "gizmo_sprite_corner");
+            SyncInspectorToUi();
+            lastPointerNormX_ = normX;
+            lastPointerNormY_ = normY;
+            return;
+        }
+
+        // B. Center Uniform Scale / Free Camera-Plane Move
+        if (activeGizmoAxis_ == aero_engine::GizmoAxis::Center) {
+            if (gizmoMode_ == aero_engine::TransformGizmoMode::Scale) {
+                float factor = std::max(0.05f, 1.0f + (totalDxPx - totalDyPx) * 0.01f);
+                if (gizmoSnapEnabled_) {
+                    factor = std::max(0.25f, std::round(factor / 0.25f) * 0.25f);
+                }
+                const aero_engine::FloatVec3 nextScale{
+                    std::max(0.05f, gizmoStartTransform_.scale.x * factor),
+                    std::max(0.05f, gizmoStartTransform_.scale.y * factor),
+                    std::max(0.05f, gizmoStartTransform_.scale.z * factor)};
+                (void)pie_->ModifyPropertyInActiveDomain(
+                    selectedEntityId_, 0u, "Transform/Scale",
+                    aero_engine::ScenePropertyValue(nextScale),
+                    "gizmo_center_scale");
+            } else {
+                const float du = totalDxPx / std::max(12.0f, gizmoPixelsPerUnit_);
+                const float dv = -totalDyPx / std::max(12.0f, gizmoPixelsPerUnit_);
+                aero_engine::FloatVec3 delta{
+                    gizmoBasisX_.x * du + gizmoBasisY_.x * dv,
+                    gizmoBasisX_.y * du + gizmoBasisY_.y * dv,
+                    gizmoBasisX_.z * du + gizmoBasisY_.z * dv};
+                if (gizmoSnapEnabled_) {
+                    delta.x = std::round(delta.x / 0.5f) * 0.5f;
+                    delta.y = std::round(delta.y / 0.5f) * 0.5f;
+                    delta.z = std::round(delta.z / 0.5f) * 0.5f;
+                }
+                const aero_engine::FloatVec3 nextPos{
+                    gizmoStartTransform_.position.x + delta.x,
+                    gizmoStartTransform_.position.y + delta.y,
+                    gizmoStartTransform_.position.z + delta.z};
+                (void)pie_->ModifyPropertyInActiveDomain(
+                    selectedEntityId_, 0u, "Transform/Position",
+                    aero_engine::ScenePropertyValue(nextPos),
+                    "gizmo_center_pos");
+            }
+            SyncInspectorToUi();
+            lastPointerNormX_ = normX;
+            lastPointerNormY_ = normY;
+            return;
+        }
+
+        // C. Plane Drag Handles (XY / XZ / YZ)
+        if (activeGizmoAxis_ == aero_engine::GizmoAxis::XY ||
+            activeGizmoAxis_ == aero_engine::GizmoAxis::XZ ||
+            activeGizmoAxis_ == aero_engine::GizmoAxis::YZ) {
+            const aero_engine::FloatVec3& uAxis =
+                (activeGizmoAxis_ == aero_engine::GizmoAxis::YZ) ? gizmoBasisY_ : gizmoBasisX_;
+            const aero_engine::FloatVec3& vAxis =
+                (activeGizmoAxis_ == aero_engine::GizmoAxis::XY) ? gizmoBasisY_ : gizmoBasisZ_;
+            const aero_engine::FloatVec2& su =
+                (activeGizmoAxis_ == aero_engine::GizmoAxis::YZ) ? gizmoScreenAxisY_ : gizmoScreenAxisX_;
+            const aero_engine::FloatVec2& sv =
+                (activeGizmoAxis_ == aero_engine::GizmoAxis::XY) ? gizmoScreenAxisY_ : gizmoScreenAxisZ_;
+
+            float du = 0.0f;
+            float dv = 0.0f;
+            const float det = su.x * sv.y - su.y * sv.x;
+            if (std::fabs(det) > 16.0f) {
+                du = (totalDxPx * sv.y - totalDyPx * sv.x) / det;
+                dv = (su.x * totalDyPx - su.y * totalDxPx) / det;
+            } else {
+                const float uLenSq = std::max(144.0f, su.x * su.x + su.y * su.y);
+                const float vLenSq = std::max(144.0f, sv.x * sv.x + sv.y * sv.y);
+                du = (totalDxPx * su.x + totalDyPx * su.y) / uLenSq;
+                dv = (totalDxPx * sv.x + totalDyPx * sv.y) / vLenSq;
+            }
+
+            if (gizmoMode_ == aero_engine::TransformGizmoMode::Scale) {
+                if (gizmoSnapEnabled_) {
+                    du = std::round(du / 0.25f) * 0.25f;
+                    dv = std::round(dv / 0.25f) * 0.25f;
+                }
+                aero_engine::FloatVec3 nextScale = gizmoStartTransform_.scale;
+                if (activeGizmoAxis_ == aero_engine::GizmoAxis::XY) {
+                    nextScale.x = std::max(0.05f, nextScale.x + du);
+                    nextScale.y = std::max(0.05f, nextScale.y + dv);
+                } else if (activeGizmoAxis_ == aero_engine::GizmoAxis::XZ) {
+                    nextScale.x = std::max(0.05f, nextScale.x + du);
+                    nextScale.z = std::max(0.05f, nextScale.z + dv);
+                } else {
+                    nextScale.y = std::max(0.05f, nextScale.y + du);
+                    nextScale.z = std::max(0.05f, nextScale.z + dv);
+                }
+                (void)pie_->ModifyPropertyInActiveDomain(
+                    selectedEntityId_, 0u, "Transform/Scale",
+                    aero_engine::ScenePropertyValue(nextScale),
+                    "gizmo_plane_scale");
+            } else {
+                if (gizmoSnapEnabled_) {
+                    du = std::round(du / 0.5f) * 0.5f;
+                    dv = std::round(dv / 0.5f) * 0.5f;
+                }
+                const aero_engine::FloatVec3 delta{
+                    uAxis.x * du + vAxis.x * dv,
+                    uAxis.y * du + vAxis.y * dv,
+                    uAxis.z * du + vAxis.z * dv};
+                if (selectedEntityIds_.size() > 1u && !pie_->IsInPlaySession()) {
+                    for (const auto& [eid, startTr] : gizmoMultiStartTransforms_) {
+                        if (auto* ent = activeScene_.FindEntity(eid)) {
+                            ent->localTransform = startTr;
+                            ent->localTransform.position.x += delta.x;
+                            ent->localTransform.position.y += delta.y;
+                            ent->localTransform.position.z += delta.z;
+                        }
+                    }
+                } else {
+                    const aero_engine::FloatVec3 nextPos{
+                        gizmoStartTransform_.position.x + delta.x,
+                        gizmoStartTransform_.position.y + delta.y,
+                        gizmoStartTransform_.position.z + delta.z};
+                    (void)pie_->ModifyPropertyInActiveDomain(
+                        selectedEntityId_, 0u, "Transform/Position",
+                        aero_engine::ScenePropertyValue(nextPos),
+                        "gizmo_plane_pos");
+                }
+            }
+            SyncInspectorToUi();
+            lastPointerNormX_ = normX;
+            lastPointerNormY_ = normY;
+            return;
+        }
+
+        // D. Multi-select single-axis translation
         if (gizmoMode_ == aero_engine::TransformGizmoMode::Translate &&
             selectedEntityIds_.size() > 1u && !pie_->IsInPlaySession()) {
             float delta = projPx / gizmoPixelsPerUnit_;
             if (gizmoSnapEnabled_) {
                 delta = std::round(delta / 0.5f) * 0.5f;
             }
+            const aero_engine::FloatVec3& dir =
+                (activeGizmoAxis_ == aero_engine::GizmoAxis::X) ? gizmoBasisX_
+                : ((activeGizmoAxis_ == aero_engine::GizmoAxis::Y) ? gizmoBasisY_ : gizmoBasisZ_);
             for (const auto& [eid, startTr] : gizmoMultiStartTransforms_) {
                 if (auto* ent = activeScene_.FindEntity(eid)) {
                     ent->localTransform = startTr;
-                    if (activeGizmoAxis_ == aero_engine::GizmoAxis::X) ent->localTransform.position.x += delta;
-                    else if (activeGizmoAxis_ == aero_engine::GizmoAxis::Y) ent->localTransform.position.y += delta;
-                    else ent->localTransform.position.z += delta;
+                    ent->localTransform.position.x += dir.x * delta;
+                    ent->localTransform.position.y += dir.y * delta;
+                    ent->localTransform.position.z += dir.z * delta;
                 }
             }
+            SyncInspectorToUi();
+            lastPointerNormX_ = normX;
+            lastPointerNormY_ = normY;
+            return;
+        }
+
+        // E. Local-space single-axis translation (moves along entity's rotated basis vector)
+        if (gizmoMode_ == aero_engine::TransformGizmoMode::Translate && localGizmoSpace_) {
+            float delta = projPx / gizmoPixelsPerUnit_;
+            if (gizmoSnapEnabled_) {
+                delta = std::round(delta / 0.5f) * 0.5f;
+            }
+            const aero_engine::FloatVec3& dir =
+                (activeGizmoAxis_ == aero_engine::GizmoAxis::X) ? gizmoBasisX_
+                : ((activeGizmoAxis_ == aero_engine::GizmoAxis::Y) ? gizmoBasisY_ : gizmoBasisZ_);
+            const aero_engine::FloatVec3 nextPos{
+                gizmoStartTransform_.position.x + dir.x * delta,
+                gizmoStartTransform_.position.y + dir.y * delta,
+                gizmoStartTransform_.position.z + dir.z * delta};
+            (void)pie_->ModifyPropertyInActiveDomain(
+                selectedEntityId_, 0u, "Transform/Position",
+                aero_engine::ScenePropertyValue(nextPos),
+                "gizmo_local_pos");
             SyncInspectorToUi();
             lastPointerNormX_ = normX;
             lastPointerNormY_ = normY;
@@ -1357,6 +1875,7 @@ void StudioWorkbenchSession::HandleViewportPointerMove(float normX, float normY,
 
         if (camDragMode_ == ViewportCamDragMode::Orbit) {
             camera_.Orbit(-dxPx * 0.35f, dyPx * 0.35f);
+            SyncOrientationCubeToUi();
         } else {
             float panScale = 0.015f;
             if (camera_.projection == aero_engine::CameraProjectionKind::Orthographic2D) {
@@ -1375,18 +1894,31 @@ void StudioWorkbenchSession::HandleViewportPointerMove(float normX, float normY,
 
     lastPointerNormX_ = normX;
     lastPointerNormY_ = normY;
+    aero_engine::FloatMat4 worldMat{};
     aero_engine::FloatVec3 worldPos{};
-    if (FindSelectedEntityWorldPosition(worldPos)) {
+    if (FindSelectedEntityWorldMatrix(worldMat, worldPos)) {
         const float hitRadiusPx = 14.0f * std::clamp(appHost_.WindowHost().DpiScale(), 1.0f, 2.0f);
-        hoveredGizmoAxis_ = worldRenderer_.HitTestTransformGizmo(
-            worldPos,
-            camera_,
-            viewportRhi_.Width(),
-            viewportRhi_.Height(),
-            normX,
-            normY,
-            gizmoMode_,
-            hitRadiusPx);
+        hoveredGizmoAxis_ = aero_engine::GizmoAxis::None;
+        if (camera_.projection == aero_engine::CameraProjectionKind::Orthographic2D) {
+            if (const auto* ent = activeScene_.FindEntity(selectedEntityId_); ent && ent->sprite2D.has_value()) {
+                hoveredGizmoAxis_ = worldRenderer_.HitTestSpriteCornerHandles(
+                    worldMat, ent->sprite2D->size, camera_,
+                    viewportRhi_.Width(), viewportRhi_.Height(), normX, normY, hitRadiusPx);
+            }
+        }
+        if (hoveredGizmoAxis_ == aero_engine::GizmoAxis::None) {
+            hoveredGizmoAxis_ = worldRenderer_.HitTestTransformGizmo(
+                worldPos,
+                camera_,
+                viewportRhi_.Width(),
+                viewportRhi_.Height(),
+                normX,
+                normY,
+                gizmoMode_,
+                hitRadiusPx,
+                localGizmoSpace_ ? &worldMat : nullptr,
+                true);
+        }
     } else {
         hoveredGizmoAxis_ = aero_engine::GizmoAxis::None;
     }
@@ -1456,25 +1988,30 @@ bool StudioWorkbenchSession::ApplyBuiltInComponentPropertyEdit(
     aero_engine::EntityRecord next = *ent;
     bool handled = false;
 
-    if (comp == "CameraComponent" && next.camera.has_value()) {
+    if (comp == "Entity") {
+        if (prop == "Locked") {
+            next.locked = boolVal;
+            handled = true;
+        }
+    } else if ((comp == "CameraComponent" || comp == "Camera") && next.camera.has_value()) {
         auto& c = *next.camera;
         if (prop == "Projection") {
             const int v = std::clamp(static_cast<int>(std::lround(floatVal)), 0, 1);
             c.projection = static_cast<aero_engine::CameraProjectionKind>(v);
             handled = true;
-        } else if (prop == "FOV") {
+        } else if (prop == "FOV" || prop == "FovDegrees" || prop == "Fov") {
             c.fovDegrees = std::clamp(floatVal, 10.0f, 160.0f);
             handled = true;
         } else if (prop == "OrthoHalfHeight") {
             c.orthoHalfHeight = std::clamp(floatVal, 0.25f, 200.0f);
             handled = true;
-        } else if (prop == "Near") {
+        } else if (prop == "Near" || prop == "NearPlane") {
             c.nearPlane = std::clamp(floatVal, 0.005f, 100.0f);
             handled = true;
-        } else if (prop == "Far") {
+        } else if (prop == "Far" || prop == "FarPlane") {
             c.farPlane = std::clamp(floatVal, 1.0f, 10000.0f);
             handled = true;
-        } else if (prop == "Primary") {
+        } else if (prop == "Primary" || prop == "IsPrimary") {
             c.isPrimary = boolVal;
             handled = true;
         }
@@ -1485,6 +2022,39 @@ bool StudioWorkbenchSession::ApplyBuiltInComponentPropertyEdit(
         else if (prop == "ColorB") { l.color.b = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
         else if (prop == "Intensity") { l.intensity = std::clamp(floatVal, 0.0f, 20.0f); handled = true; }
         else if (prop == "CastShadows") { l.castShadows = boolVal; handled = true; }
+    } else if (comp == "PointLight3D" && next.pointLight3D.has_value()) {
+        auto& l = *next.pointLight3D;
+        if (prop == "ColorR") { l.color.r = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "ColorG") { l.color.g = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "ColorB") { l.color.b = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "Intensity") { l.intensity = std::clamp(floatVal, 0.0f, 50.0f); handled = true; }
+        else if (prop == "Range") { l.range = std::clamp(floatVal, 0.1f, 500.0f); handled = true; }
+        else if (prop == "CastShadows") { l.castShadows = boolVal; handled = true; }
+    } else if (comp == "SpotLight3D" && next.spotLight3D.has_value()) {
+        auto& l = *next.spotLight3D;
+        if (prop == "ColorR") { l.color.r = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "ColorG") { l.color.g = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "ColorB") { l.color.b = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "Intensity") { l.intensity = std::clamp(floatVal, 0.0f, 50.0f); handled = true; }
+        else if (prop == "Range") { l.range = std::clamp(floatVal, 0.1f, 500.0f); handled = true; }
+        else if (prop == "InnerConeDeg") { l.innerConeDeg = std::clamp(floatVal, 1.0f, 89.0f); handled = true; }
+        else if (prop == "OuterConeDeg") { l.outerConeDeg = std::clamp(floatVal, 1.0f, 89.5f); handled = true; }
+    } else if (comp == "WorldEnvironment" && next.worldEnvironment.has_value()) {
+        auto& env = *next.worldEnvironment;
+        if (prop == "SkyTopR") { env.skyTop.r = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "SkyTopG") { env.skyTop.g = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "SkyTopB") { env.skyTop.b = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "SkyHorizonR") { env.skyHorizon.r = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "SkyHorizonG") { env.skyHorizon.g = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "SkyHorizonB") { env.skyHorizon.b = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "GroundColorR") { env.groundColor.r = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "GroundColorG") { env.groundColor.g = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "GroundColorB") { env.groundColor.b = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "FogDensity") { env.fogDensity = std::clamp(floatVal, 0.0f, 5.0f); handled = true; }
+        else if (prop == "FogColorR") { env.fogColor.r = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "FogColorG") { env.fogColor.g = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "FogColorB") { env.fogColor.b = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "Exposure") { env.exposure = std::clamp(floatVal, 0.05f, 16.0f); handled = true; }
     } else if (comp == "MeshRenderer3D" && next.mesh3D.has_value()) {
         auto& m = *next.mesh3D;
         if (prop == "Primitive") {
@@ -1493,6 +2063,9 @@ bool StudioWorkbenchSession::ApplyBuiltInComponentPropertyEdit(
             handled = true;
         } else if (prop == "MeshPath") {
             m.meshPath = textVal;
+            handled = true;
+        } else if (prop == "MaterialPath") {
+            m.materialPath = textVal;
             handled = true;
         } else if (prop == "Unlit") {
             m.unlit = boolVal;
@@ -1529,8 +2102,8 @@ bool StudioWorkbenchSession::ApplyBuiltInComponentPropertyEdit(
         else if (prop == "ExtentsY") { c.halfExtents.y = std::max(0.05f, floatVal); handled = true; }
         else if (prop == "OffsetX") { c.offset.x = floatVal; handled = true; }
         else if (prop == "OffsetY") { c.offset.y = floatVal; handled = true; }
-        else if (prop == "Trigger") { c.isTrigger = boolVal; handled = true; }
-        else if (prop == "Layer") { c.layerMask = static_cast<std::uint32_t>(std::max(0L, std::lround(floatVal))); handled = true; }
+        else if (prop == "Trigger" || prop == "IsTrigger") { c.isTrigger = boolVal; handled = true; }
+        else if (prop == "Layer" || prop == "LayerMask") { c.layerMask = static_cast<std::uint32_t>(std::max(0L, std::lround(floatVal))); handled = true; }
     } else if (comp == "Collider3D" && next.collider3D.has_value()) {
         auto& c = *next.collider3D;
         if (prop == "ExtentsX") { c.halfExtents.x = std::max(0.05f, floatVal); handled = true; }
@@ -1539,8 +2112,45 @@ bool StudioWorkbenchSession::ApplyBuiltInComponentPropertyEdit(
         else if (prop == "OffsetX") { c.offset.x = floatVal; handled = true; }
         else if (prop == "OffsetY") { c.offset.y = floatVal; handled = true; }
         else if (prop == "OffsetZ") { c.offset.z = floatVal; handled = true; }
-        else if (prop == "Trigger") { c.isTrigger = boolVal; handled = true; }
-        else if (prop == "Layer") { c.layerMask = static_cast<std::uint32_t>(std::max(0L, std::lround(floatVal))); handled = true; }
+        else if (prop == "Trigger" || prop == "IsTrigger") { c.isTrigger = boolVal; handled = true; }
+        else if (prop == "Layer" || prop == "LayerMask") { c.layerMask = static_cast<std::uint32_t>(std::max(0L, std::lround(floatVal))); handled = true; }
+    } else if (comp == "RigidBody2D" && next.rigidBody2D.has_value()) {
+        auto& rb = *next.rigidBody2D;
+        if (prop == "BodyType") { rb.bodyType = std::clamp(static_cast<int>(std::lround(floatVal)), 0, 2); handled = true; }
+        else if (prop == "Mass") { rb.mass = std::max(0.001f, floatVal); handled = true; }
+        else if (prop == "GravityScale") { rb.gravityScale = floatVal; handled = true; }
+        else if (prop == "LinearDamping") { rb.linearDamping = std::max(0.0f, floatVal); handled = true; }
+        else if (prop == "Restitution") { rb.restitution = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "Friction") { rb.friction = std::max(0.0f, floatVal); handled = true; }
+        else if (prop == "FixedRotation") { rb.fixedRotation = boolVal; handled = true; }
+    } else if (comp == "RigidBody3D" && next.rigidBody3D.has_value()) {
+        auto& rb = *next.rigidBody3D;
+        if (prop == "BodyType") { rb.bodyType = std::clamp(static_cast<int>(std::lround(floatVal)), 0, 2); handled = true; }
+        else if (prop == "Mass") { rb.mass = std::max(0.001f, floatVal); handled = true; }
+        else if (prop == "GravityScale") { rb.gravityScale = floatVal; handled = true; }
+        else if (prop == "LinearDamping") { rb.linearDamping = std::max(0.0f, floatVal); handled = true; }
+        else if (prop == "Restitution") { rb.restitution = std::clamp(floatVal, 0.0f, 1.0f); handled = true; }
+        else if (prop == "Friction") { rb.friction = std::max(0.0f, floatVal); handled = true; }
+        else if (prop == "FreezeRotation") { rb.freezeRotation = boolVal; handled = true; }
+    } else if (comp == "AudioSource" && next.audioSource.has_value()) {
+        auto& as = *next.audioSource;
+        if (prop == "ClipPath") { as.clipPath = textVal; handled = true; }
+        else if (prop == "Volume") { as.volume = std::clamp(floatVal, 0.0f, 4.0f); handled = true; }
+        else if (prop == "Pitch") { as.pitch = std::clamp(floatVal, 0.1f, 4.0f); handled = true; }
+        else if (prop == "Loop") { as.loop = boolVal; handled = true; }
+        else if (prop == "PlayOnStart") { as.playOnStart = boolVal; handled = true; }
+        else if (prop == "Spatial3D") { as.spatial3D = boolVal; handled = true; }
+        else if (prop == "MaxDistance") { as.maxDistance = std::max(0.5f, floatVal); handled = true; }
+    } else if (comp == "AudioListener" && next.audioListener.has_value()) {
+        auto& al = *next.audioListener;
+        if (prop == "Primary") { al.primary = boolVal; handled = true; }
+        else if (prop == "MasterVolume") { al.masterVolume = std::clamp(floatVal, 0.0f, 4.0f); handled = true; }
+    } else if (comp == "SequencerPlayer" && next.sequencerPlayer.has_value()) {
+        auto& sp = *next.sequencerPlayer;
+        if (prop == "ClipPath") { sp.clipPath = textVal; handled = true; }
+        else if (prop == "PlayOnStart") { sp.playOnStart = boolVal; handled = true; }
+        else if (prop == "Loop") { sp.loop = boolVal; handled = true; }
+        else if (prop == "Speed") { sp.speed = std::clamp(floatVal, 0.0f, 16.0f); handled = true; }
     }
 
     if (!handled) return false;
@@ -1586,8 +2196,12 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         drainedPlayLogCount_ = 0u;
         const bool ok = pie_->StartPlay(&err);
         if (ok && pie_->ActivePlayWorld()) {
+            ApplyProjectInputBindingsToWorld(*pie_->ActivePlayWorld());
+            AttachDebuggerToActivePlayWorld();
             profiler_.ClearSnapshots();
             currentRewindSnapshotIndex_ = 0u;
+            diffBaselineSnapshotIndex_ = 0u;
+            lastSnapshotDiff_ = {};
             std::string snapErr;
             if (!profiler_.CaptureWorldSnapshot(*pie_->ActivePlayWorld(), frameCounter_, 0.0, &snapErr)) {
                 AppendConsoleLog(ConsoleSeverity::Warn, "Profiler", snapErr);
@@ -1597,6 +2211,7 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
             AppendConsoleLog(ConsoleSeverity::Info, "PIE", "Entered Play Mode (isolated heap)");
             DrainRuntimeDiagnosticsToConsole();
             SyncProfilerToUi();
+            SyncDebuggerToUi();
         } else if (!err.empty()) {
             AppendConsoleLog(ConsoleSeverity::Error, "PIE", err);
         }
@@ -1611,6 +2226,7 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
             pie_->PausePlay();
         }
         SyncGameViewportHudToUi();
+        SyncDebuggerToUi();
         SyncStatusBarToUi();
         return true;
     }
@@ -1618,22 +2234,35 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         pie_->StepSinglePlayFrame(1.0 / 60.0);
         DrainRuntimeDiagnosticsToConsole();
         SyncInspectorToUi();
+        SyncDebuggerToUi();
         SyncStatusBarToUi();
         return true;
     }
     if (cmd == "stop") {
+        debugger_.DetachFromScriptRuntime();
+        activeDebugExecutionLine_ = 0u;
+        activeDebugSourcePath_.clear();
+        lastDebugCallStack_.clear();
+        lastDebugLocals_.clear();
         pie_->StopPlay(false);
         drainedPlayLogCount_ = 0u;
         AppendConsoleLog(ConsoleSeverity::Info, "PIE", "Stopped Play Mode (discarded runtime edits)");
+        SyncDebuggerToUi();
         SyncGameViewportHudToUi();
         SyncInspectorToUi();
         SyncStatusBarToUi();
         return true;
     }
     if (cmd == "stop_keep") {
+        debugger_.DetachFromScriptRuntime();
+        activeDebugExecutionLine_ = 0u;
+        activeDebugSourcePath_.clear();
+        lastDebugCallStack_.clear();
+        lastDebugLocals_.clear();
         pie_->StopPlay(true);
         drainedPlayLogCount_ = 0u;
         AppendConsoleLog(ConsoleSeverity::Info, "PIE", "Stopped Play Mode & kept tweaks as 1 Undo transaction");
+        SyncDebuggerToUi();
         SyncGameViewportHudToUi();
         SyncInspectorToUi();
         SyncStatusBarToUi();
@@ -1659,6 +2288,7 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         camera_.projection = (camera_.projection == aero_engine::CameraProjectionKind::Perspective3D)
             ? aero_engine::CameraProjectionKind::Orthographic2D
             : aero_engine::CameraProjectionKind::Perspective3D;
+        SyncOrientationCubeToUi();
         SyncStatusBarToUi();
         return true;
     }
@@ -1672,6 +2302,44 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         SyncSceneViewportOverlaysToUi();
         return true;
     }
+    if (cmd == "toggle_collider_gizmos") {
+        drawColliderGizmos_ = !drawColliderGizmos_;
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    }
+    if (cmd == "toggle_camera_gizmos") {
+        drawCameraGizmos_ = !drawCameraGizmos_;
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    }
+    if (cmd == "toggle_light_gizmos") {
+        drawLightGizmos_ = !drawLightGizmos_;
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    }
+    if (cmd == "toggle_orientation_cube") {
+        drawOrientationCube_ = !drawOrientationCube_;
+        SyncSceneViewportOverlaysToUi();
+        SyncOrientationCubeToUi();
+        return true;
+    }
+    if (cmd == "shading_lit") { SetShadingMode(aero_engine::RhiShadingMode::Lit); return true; }
+    if (cmd == "shading_unlit") { SetShadingMode(aero_engine::RhiShadingMode::Unlit); return true; }
+    if (cmd == "shading_wireframe") { SetShadingMode(aero_engine::RhiShadingMode::Wireframe); return true; }
+    if (cmd == "shading_normals") { SetShadingMode(aero_engine::RhiShadingMode::Normals); return true; }
+    if (cmd == "shading_entity_id") { SetShadingMode(aero_engine::RhiShadingMode::EntityIdDebug); return true; }
+    if (cmd == "shading_cycle") {
+        const auto nextMode = static_cast<aero_engine::RhiShadingMode>(
+            (static_cast<std::uint8_t>(shadingMode_) + 1u) % 5u);
+        SetShadingMode(nextMode);
+        return true;
+    }
+    if (cmd == "snap_camera_front") { SnapCameraToOrientationFace(aero_engine::OrientationCubeFace::PosZ); return true; }
+    if (cmd == "snap_camera_back") { SnapCameraToOrientationFace(aero_engine::OrientationCubeFace::NegZ); return true; }
+    if (cmd == "snap_camera_right") { SnapCameraToOrientationFace(aero_engine::OrientationCubeFace::PosX); return true; }
+    if (cmd == "snap_camera_left") { SnapCameraToOrientationFace(aero_engine::OrientationCubeFace::NegX); return true; }
+    if (cmd == "snap_camera_top") { SnapCameraToOrientationFace(aero_engine::OrientationCubeFace::PosY); return true; }
+    if (cmd == "snap_camera_bottom") { SnapCameraToOrientationFace(aero_engine::OrientationCubeFace::NegY); return true; }
     if (cmd == "toggle_gizmo_space") {
         localGizmoSpace_ = !localGizmoSpace_;
         SyncSceneViewportOverlaysToUi();
@@ -1726,6 +2394,14 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         layoutDirty_ = true;
         return appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"console"}}}});
     }
+    if (cmd == "focus_pane_debugger" && rootObj.valid()) {
+        layoutDirty_ = true;
+        return appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"debugger"}}}});
+    }
+    if (cmd == "focus_pane_profiler" && rootObj.valid()) {
+        layoutDirty_ = true;
+        return appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"profiler"}}}});
+    }
     if (cmd == "console_clear") {
         consoleEntries_.clear();
         return true;
@@ -1735,9 +2411,11 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         return true;
     }
 
-    // Entity Creation (Empty, Cube, Sphere, Plane, Camera, Light, Sprite2D, Tilemap2D)
+    // Entity Creation (Empty, Cube, Sphere, Plane, Camera, Dir/Point/Spot Light, WorldEnv, AudioSource, Sprite2D, Tilemap2D)
     if (cmd == "create_empty" || cmd == "create_cube" || cmd == "create_sphere" ||
         cmd == "create_plane" || cmd == "create_camera" || cmd == "create_light" ||
+        cmd == "create_point_light" || cmd == "create_spot_light" ||
+        cmd == "create_world_env" || cmd == "create_audio_source" ||
         cmd == "create_sprite" || cmd == "create_tilemap") {
         aero_engine::EntityRecord tpl{};
         tpl.active = true;
@@ -1770,6 +2448,20 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
             tpl.localTransform.position = {0.0f, 8.0f, 4.0f};
             tpl.localTransform.rotationEulerDeg = {-45.0f, 30.0f, 0.0f};
             tpl.dirLight3D = aero_engine::DirectionalLight3D{};
+        } else if (cmd == "create_point_light") {
+            prefix = "PointLight_";
+            tpl.localTransform.position = {camera_.target.x, 3.0f, camera_.target.z};
+            tpl.pointLight3D = aero_engine::PointLight3D{};
+        } else if (cmd == "create_spot_light") {
+            prefix = "SpotLight_";
+            tpl.localTransform.position = {camera_.target.x, 4.5f, camera_.target.z};
+            tpl.spotLight3D = aero_engine::SpotLight3D{};
+        } else if (cmd == "create_world_env") {
+            prefix = "WorldEnv_";
+            tpl.worldEnvironment = aero_engine::WorldEnvironment{};
+        } else if (cmd == "create_audio_source") {
+            prefix = "AudioSource_";
+            tpl.audioSource = aero_engine::AudioSourceData{};
         } else {
             aero_engine::MeshRenderer3D mr{};
             if (cmd == "create_sphere") {
@@ -2211,17 +2903,23 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         return false;
     }
 
-    // Game Viewport PIE Input Action Forwarding (Phase 6.3)
+    // Game Viewport PIE Input Action & InputMap Key Routing (Phase 6.3 + 7.3)
     if ((cmd == "game_input_down" || cmd == "game_input_up") && rootObj.valid()) {
+        const bool isDown = (cmd == "game_input_down");
+        bool handled = false;
+        const int keyCode = readHostInt("PendingInputKeyCode", 0);
+        if (keyCode > 0) {
+            SetGameInputKey(static_cast<std::uint16_t>(keyCode), isDown);
+            handled = true;
+        }
         std::string action;
         if (ReadHostStringMember(appHost_, rootObj, "PendingInputAction", action) && !action.empty()) {
-            const bool isDown = (cmd == "game_input_down");
             SetGameInputAction(action, isDown);
             if (action == "MoveUp") SetGameInputAction("MoveForward", isDown);
             if (action == "MoveDown") SetGameInputAction("MoveBack", isDown);
-            return true;
+            handled = true;
         }
-        return false;
+        return handled;
     }
 
     // Viewport Pointer & Picking
@@ -2381,39 +3079,98 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         return true;
     }
 
-    // Content Drawer 2.0 Commands (Phase 6.4)
+    // Content Drawer 2.0 Commands (Phase 6.4 + 7.2 + 9.2)
     if (cmd == "refresh_assets") {
         const bool wasWatching = assetDb_.IsWatcherRunning();
         if (wasWatching) assetDb_.StopBackgroundWatcher();
         (void)assetDb_.ScanWorkspace();
+        bakedThumbnailCount_ = 0u;
+        for (const auto& rec : assetDb_.AllAssets()) {
+            if (assetDb_.BakeAssetThumbnailToCache(rec.guid, nullptr)) {
+                ++bakedThumbnailCount_;
+            }
+        }
         if (wasWatching) assetDb_.StartBackgroundWatcher();
+        RefreshGitStatus();
         SyncAssetBrowserToUi();
         SyncStatusBarToUi();
         return true;
+    }
+    if (cmd == "bake_asset_thumbnails" && !assetDb_.ProjectRoot().empty()) {
+        bakedThumbnailCount_ = 0u;
+        for (const auto& rec : assetDb_.AllAssets()) {
+            if (assetDb_.BakeAssetThumbnailToCache(rec.guid, nullptr)) {
+                ++bakedThumbnailCount_;
+            }
+        }
+        AppendConsoleLog(ConsoleSeverity::Info, "Assets",
+            "Baked " + std::to_string(bakedThumbnailCount_) + " 64x64 RGBA thumbnails into .aerocache/thumbs/");
+        return true;
+    }
+    if (cmd == "new_material" && !assetDb_.ProjectRoot().empty()) {
+        const std::string idxStr = std::to_string(newAssetCounter_++);
+        const std::string relPath = "materials/NewMaterial" + idxStr + ".amat";
+        realscript::text::AssetGuid guid{};
+        std::string err;
+        const bool wasWatching = assetDb_.IsWatcherRunning();
+        if (wasWatching) assetDb_.StopBackgroundWatcher();
+        const bool ok = assetDb_.CreateNewAsset(AssetKind::Material, relPath, "", &guid, &err);
+        if (ok) {
+            if (assetDb_.BakeAssetThumbnailToCache(guid, nullptr)) ++bakedThumbnailCount_;
+        }
+        if (wasWatching) assetDb_.StartBackgroundWatcher();
+        if (ok) {
+            RefreshGitStatus();
+            SyncAssetBrowserToUi();
+            SyncStatusBarToUi();
+            AppendConsoleLog(ConsoleSeverity::Info, "Assets", "Created new material: " + relPath);
+            return true;
+        }
+        if (!err.empty()) AppendConsoleLog(ConsoleSeverity::Error, "Assets", err);
+        return false;
+    }
+    if (cmd == "new_sequencer" && !assetDb_.ProjectRoot().empty()) {
+        const std::string idxStr = std::to_string(newAssetCounter_++);
+        const std::string relPath = "anims/NewSequence" + idxStr + ".aseq";
+        realscript::text::AssetGuid guid{};
+        std::string err;
+        const bool wasWatching = assetDb_.IsWatcherRunning();
+        if (wasWatching) assetDb_.StopBackgroundWatcher();
+        const bool ok = assetDb_.CreateNewAsset(AssetKind::Sequencer, relPath, "loop", &guid, &err);
+        if (ok) {
+            if (assetDb_.BakeAssetThumbnailToCache(guid, nullptr)) ++bakedThumbnailCount_;
+        }
+        if (wasWatching) assetDb_.StartBackgroundWatcher();
+        if (ok) {
+            RefreshGitStatus();
+            SyncAssetBrowserToUi();
+            SyncStatusBarToUi();
+            AppendConsoleLog(ConsoleSeverity::Info, "Assets", "Created new sequencer clip: " + relPath);
+            return true;
+        }
+        if (!err.empty()) AppendConsoleLog(ConsoleSeverity::Error, "Assets", err);
+        return false;
     }
     if (cmd == "new_script" && !assetDb_.ProjectRoot().empty()) {
         const std::string idxStr = std::to_string(newAssetCounter_++);
         const std::string clsName = "NewBehaviour" + idxStr;
         const std::string relPath = "scripts/" + clsName + ".rs";
-        const std::filesystem::path absPath = assetDb_.ProjectRoot() / relPath;
-        const std::string code =
-            "module GameScripts;\n\n"
-            "import Aero.Engine;\n\n"
-            "public class " + clsName + " {\n"
-            "    public double Speed = 2.0;\n\n"
-            "    public void OnStart() {\n"
-            "        Log(\"" + clsName + " initialized\");\n"
-            "    }\n\n"
-            "    public void OnUpdate(double dt) {\n"
-            "    }\n"
-            "}\n";
+        realscript::text::AssetGuid guid{};
+        std::string err;
         const bool wasWatching = assetDb_.IsWatcherRunning();
         if (wasWatching) assetDb_.StopBackgroundWatcher();
-        const bool written = WriteFileUtf8(absPath, code);
-        if (written) (void)assetDb_.ScanWorkspace();
+        const bool created = assetDb_.CreateNewAsset(AssetKind::RealScript, relPath, "component", &guid, &err);
+        if (created) {
+            if (assetDb_.BakeAssetThumbnailToCache(guid, nullptr)) ++bakedThumbnailCount_;
+        }
         if (wasWatching) assetDb_.StartBackgroundWatcher();
-        if (written) {
+        if (created) {
+            const AssetRecord* rec = assetDb_.FindByGuid(guid);
+            const std::filesystem::path absPath = rec ? rec->absolutePath : (assetDb_.ProjectRoot() / relPath);
             lastReloadStats_ = pie_->CompileOrHotReloadScripts(GatherProjectScriptsAndGraphs());
+            RefreshDebugProgramBinding();
+            ScanAndLoadEditorPlugins();
+            RefreshGitStatus();
             OpenScriptInTab(absPath, true);
             SyncAssetBrowserToUi();
             SyncInspectorToUi();
@@ -2427,24 +3184,17 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         const std::string idxStr = std::to_string(newAssetCounter_++);
         const std::string sceneName = "NewScene" + idxStr;
         const std::string relPath = "scenes/" + sceneName + ".ascene";
-        const std::filesystem::path absPath = assetDb_.ProjectRoot() / relPath;
-
-        aero_engine::SceneDocument doc;
-        doc.SetSceneName(sceneName);
-        doc.SetGuid(realscript::text::AssetGuid::fromAssetPath(relPath));
-        auto& camEnt = doc.CreateEntity("MainCamera");
-        camEnt.localTransform.position = {0.0f, 3.0f, 8.0f};
-        camEnt.camera = aero_engine::CameraComponent{};
-        auto& lightEnt = doc.CreateEntity("SunLight");
-        lightEnt.localTransform.position = {0.0f, 8.0f, 4.0f};
-        lightEnt.dirLight3D = aero_engine::DirectionalLight3D{};
-
+        realscript::text::AssetGuid guid{};
+        std::string err;
         const bool wasWatching = assetDb_.IsWatcherRunning();
         if (wasWatching) assetDb_.StopBackgroundWatcher();
-        const bool saved = doc.SaveToFile(absPath, nullptr);
-        if (saved) (void)assetDb_.ScanWorkspace();
+        const bool saved = assetDb_.CreateNewAsset(AssetKind::Scene, relPath, "3d", &guid, &err);
+        if (saved) {
+            if (assetDb_.BakeAssetThumbnailToCache(guid, nullptr)) ++bakedThumbnailCount_;
+        }
         if (wasWatching) assetDb_.StartBackgroundWatcher();
         if (saved) {
+            RefreshGitStatus();
             SyncAssetBrowserToUi();
             SyncStatusBarToUi();
             AppendConsoleLog(ConsoleSeverity::Info, "Assets", "Created new scene: " + relPath);
@@ -2457,19 +3207,26 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
         if (!ReadHostStringMember(appHost_, rootObj, "PendingAssetPath", relPath) || relPath.empty()) return false;
         const AssetRecord* rec = assetDb_.FindByRelativePath(relPath);
         if (!rec) return false;
-        const auto refs = assetDb_.GetReferencers(rec->guid);
+        lastAssetReferenceReport_ = assetDb_.GetAssetReferenceReport(rec->guid);
         lastAssetReferencerPaths_.clear();
-        std::string summary;
-        for (const auto& rg : refs) {
-            if (const auto* rrec = assetDb_.FindByGuid(rg)) {
-                lastAssetReferencerPaths_.push_back(rrec->relativePath);
-                if (!summary.empty()) summary += ", ";
-                summary += rrec->relativePath;
-            }
+        std::string inSummary;
+        for (const auto& node : lastAssetReferenceReport_.incomingReferencers) {
+            lastAssetReferencerPaths_.push_back(node.relativePath);
+            if (!inSummary.empty()) inSummary += ", ";
+            inSummary += node.relativePath;
         }
-        const std::string banner = lastAssetReferencerPaths_.empty()
-            ? ("Refs for " + relPath + ": none (safe to delete)")
-            : ("Refs for " + relPath + " (" + std::to_string(lastAssetReferencerPaths_.size()) + "): " + summary);
+        std::string outSummary;
+        for (const auto& node : lastAssetReferenceReport_.outgoingDeps) {
+            if (!outSummary.empty()) outSummary += ", ";
+            outSummary += node.relativePath;
+        }
+        const bool hasThumb = assetDb_.BakeAssetThumbnailToCache(rec->guid, nullptr);
+        std::string banner = "RefViewer [" + relPath + "] In(" +
+            std::to_string(lastAssetReferenceReport_.incomingReferencers.size()) + "): " +
+            (inSummary.empty() ? "none (safe to delete)" : inSummary) +
+            " | Out(" + std::to_string(lastAssetReferenceReport_.outgoingDeps.size()) + "): " +
+            (outSummary.empty() ? "none" : outSummary) +
+            (hasThumb ? " | Thumb: 64x64 OK" : "");
         (void)appHost_.InvokeScriptMethod(
             rootObj, "HostSetAssetImpactText",
             {aero::UnifiedValue{aero::StringValue{std::string_view{banner}}},
@@ -2581,6 +3338,32 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
                 SyncSceneViewportOverlaysToUi();
                 SyncStatusBarToUi();
                 (void)appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"viewport"}}}});
+                return true;
+            }
+            return false;
+        }
+        if (rec->kind == AssetKind::Sequencer) {
+            aero_engine::SequencerClip clip;
+            if (clip.ParseFromText(ReadFileUtf8(rec->absolutePath), nullptr)) {
+                activeSequencerClip_ = std::move(clip);
+                sequencer_.SetClip(&activeSequencerClip_);
+                SyncSequencerToUi();
+                (void)appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"sequencer"}}}});
+                AppendConsoleLog(ConsoleSeverity::Info, "Sequencer", "Loaded clip: " + rec->relativePath);
+                return true;
+            }
+            return false;
+        }
+        if (rec->kind == AssetKind::Material) {
+            aero_engine::MaterialAsset mat;
+            if (mat.ParseFromText(ReadFileUtf8(rec->absolutePath), nullptr)) {
+                const std::string info = "Material [" + rec->relativePath + "] name=" + mat.name +
+                    " metallic=" + std::to_string(mat.metallic) + " roughness=" + std::to_string(mat.roughness);
+                (void)appHost_.InvokeScriptMethod(
+                    rootObj, "HostSetAssetImpactText",
+                    {aero::UnifiedValue{aero::StringValue{std::string_view{info}}},
+                     aero::UnifiedValue{false}});
+                AppendConsoleLog(ConsoleSeverity::Info, "Material", info);
                 return true;
             }
             return false;
@@ -2697,8 +3480,340 @@ bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
     if (cmd == "profiler_clear") {
         profiler_.ClearSnapshots();
         currentRewindSnapshotIndex_ = 0u;
+        diffBaselineSnapshotIndex_ = 0u;
+        lastSnapshotDiff_ = {};
         SyncProfilerToUi();
         return true;
+    }
+    if (cmd == "profiler_set_baseline_a") {
+        if (profiler_.SnapshotCount() == 0u) return false;
+        diffBaselineSnapshotIndex_ = std::min(currentRewindSnapshotIndex_, profiler_.SnapshotCount() - 1u);
+        AppendConsoleLog(ConsoleSeverity::Info, "Profiler",
+            "Set RSBS Diff Baseline A = snapshot #" + std::to_string(diffBaselineSnapshotIndex_));
+        if (rootObj.valid()) {
+            const std::string msg = "Baseline A set to snapshot #" + std::to_string(diffBaselineSnapshotIndex_) +
+                " (Current #" + std::to_string(currentRewindSnapshotIndex_) + ")";
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostSetProfilerDiffReport",
+                {aero::UnifiedValue{static_cast<std::int64_t>(diffBaselineSnapshotIndex_)},
+                 aero::UnifiedValue{static_cast<std::int64_t>(currentRewindSnapshotIndex_)},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{msg}}}});
+        }
+        SyncProfilerToUi();
+        return true;
+    }
+    if (cmd == "profiler_diff_a_to_current") {
+        if (!pie_->ActivePlayWorld() || profiler_.SnapshotCount() == 0u) return false;
+        const std::size_t maxIdx = profiler_.SnapshotCount() - 1u;
+        const std::size_t idxA = std::min(diffBaselineSnapshotIndex_, maxIdx);
+        const std::size_t idxB = std::min(currentRewindSnapshotIndex_, maxIdx);
+        std::string diffErr;
+        lastSnapshotDiff_ = profiler_.DiffSnapshots(idxA, idxB, *pie_->ActivePlayWorld(), &diffErr);
+        std::string reportStr;
+        if (!lastSnapshotDiff_.succeeded) {
+            reportStr = "RSBS Diff failed: " + (diffErr.empty() ? lastSnapshotDiff_.error : diffErr);
+            AppendConsoleLog(ConsoleSeverity::Warn, "ProfilerDiff", reportStr);
+        } else if (lastSnapshotDiff_.entityDiffs.empty()) {
+            reportStr = "RSBS Diff #" + std::to_string(idxA) + " (tick " + std::to_string(lastSnapshotDiff_.tickA) +
+                ") -> #" + std::to_string(idxB) + " (tick " + std::to_string(lastSnapshotDiff_.tickB) + "): 0 changed entities";
+            AppendConsoleLog(ConsoleSeverity::Info, "ProfilerDiff", reportStr);
+        } else {
+            reportStr = "RSBS Diff #" + std::to_string(idxA) + " (t" + std::to_string(lastSnapshotDiff_.tickA) +
+                ") -> #" + std::to_string(idxB) + " (t" + std::to_string(lastSnapshotDiff_.tickB) + "): " +
+                std::to_string(lastSnapshotDiff_.entityDiffs.size()) + " entity(s) changed | ";
+            for (std::size_t ei = 0; ei < lastSnapshotDiff_.entityDiffs.size(); ++ei) {
+                const auto& ed = lastSnapshotDiff_.entityDiffs[ei];
+                if (ei > 0) reportStr += " ; ";
+                reportStr += ed.entityName + " [";
+                for (std::size_t fi = 0; fi < ed.changedFields.size(); ++fi) {
+                    const auto& fd = ed.changedFields[fi];
+                    if (fi > 0) reportStr += ", ";
+                    reportStr += fd.path + ": " + fd.beforeVal + " -> " + fd.afterVal;
+                }
+                reportStr += "]";
+            }
+            AppendConsoleLog(ConsoleSeverity::Info, "ProfilerDiff", reportStr);
+        }
+        if (rootObj.valid()) {
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostSetProfilerDiffReport",
+                {aero::UnifiedValue{static_cast<std::int64_t>(idxA)},
+                 aero::UnifiedValue{static_cast<std::int64_t>(idxB)},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{reportStr}}}});
+        }
+        return lastSnapshotDiff_.succeeded;
+    }
+
+    // Phase 8.3 Integrated Script Debugger Commands
+    if (cmd == "dbg_toggle_breakpoint" && rootObj.valid()) {
+        const int line1 = readHostInt("PendingBreakpointLine", 0);
+        if (line1 <= 0 || activeScriptPath_.empty()) return false;
+        const std::string pathKey = activeScriptPath_.generic_string();
+        const bool added = debugger_.ToggleBreakpoint(pathKey, static_cast<std::size_t>(line1));
+        SyncCodeBreakpointsToUi();
+        SyncDebuggerToUi();
+        AppendConsoleLog(ConsoleSeverity::Info, "Debugger",
+            std::string(added ? "Set breakpoint " : "Removed breakpoint ") +
+            activeScriptPath_.filename().string() + ":" + std::to_string(line1));
+        return true;
+    }
+    if (cmd == "dbg_sync_breakpoints" && rootObj.valid()) {
+        if (activeScriptPath_.empty()) return false;
+        std::string csv;
+        (void)ReadHostStringMember(appHost_, rootObj, "PendingBreakpointLines", csv);
+        std::set<std::size_t> desired;
+        std::size_t pos = 0;
+        while (pos < csv.size()) {
+            const std::size_t comma = csv.find(',', pos);
+            const std::string tok = (comma == std::string::npos) ? csv.substr(pos) : csv.substr(pos, comma - pos);
+            if (!tok.empty()) {
+                const long ln = std::strtol(tok.c_str(), nullptr, 10);
+                if (ln > 0) desired.insert(static_cast<std::size_t>(ln));
+            }
+            if (comma == std::string::npos) break;
+            pos = comma + 1u;
+        }
+        const std::string pathKey = activeScriptPath_.generic_string();
+        const auto existing = debugger_.BreakpointsForFile(pathKey);
+        std::set<std::size_t> current;
+        for (const auto& bp : existing) {
+            current.insert(bp.line1Based);
+        }
+        for (const auto ln : current) {
+            if (desired.count(ln) == 0u) {
+                (void)debugger_.ToggleBreakpoint(pathKey, ln);
+            }
+        }
+        for (const auto ln : desired) {
+            if (current.count(ln) == 0u) {
+                (void)debugger_.ToggleBreakpoint(pathKey, ln);
+            }
+        }
+        SyncDebuggerToUi();
+        return true;
+    }
+    if (cmd == "dbg_continue") {
+        activeDebugExecutionLine_ = 0u;
+        debugger_.Continue();
+        if (pie_->Mode() == EditorSessionMode::Paused) {
+            pie_->ResumePlay();
+        }
+        SyncDebuggerToUi();
+        SyncStatusBarToUi();
+        return true;
+    }
+    if (cmd == "dbg_pause") {
+        debugger_.Pause();
+        if (pie_->Mode() == EditorSessionMode::Playing) {
+            pie_->PausePlay();
+        }
+        SyncDebuggerToUi();
+        SyncStatusBarToUi();
+        return true;
+    }
+    if (cmd == "dbg_step_over" || cmd == "dbg_step_into" || cmd == "dbg_step_out") {
+        if (cmd == "dbg_step_over") debugger_.StepOver();
+        else if (cmd == "dbg_step_into") debugger_.StepInto();
+        else debugger_.StepOut();
+        if (pie_->IsInPlaySession() && !debugger_.IsPaused()) {
+            pie_->StepSinglePlayFrame(1.0 / 60.0);
+            DrainRuntimeDiagnosticsToConsole();
+        }
+        SyncInspectorToUi();
+        SyncDebuggerToUi();
+        SyncStatusBarToUi();
+        return true;
+    }
+    if (cmd == "dbg_eval_watch" && rootObj.valid()) {
+        std::string expr;
+        (void)ReadHostStringMember(appHost_, rootObj, "PendingWatchExpr", expr);
+        if (expr.empty()) return false;
+        lastWatchExpression_ = expr;
+        std::uint32_t frameId = lastDebugCallStack_.empty() ? 1u : lastDebugCallStack_.front().frameId;
+        std::string evalErr;
+        if (const auto val = debugger_.EvaluateWatch(expr, frameId, &evalErr)) {
+            lastWatchResult_ = *val;
+            debuggerWatchError_ = false;
+        } else {
+            bool foundLocal = false;
+            for (const auto& loc : lastDebugLocals_) {
+                if (loc.name == expr) {
+                    lastWatchResult_ = loc.valueText;
+                    debuggerWatchError_ = false;
+                    foundLocal = true;
+                    break;
+                }
+            }
+            if (!foundLocal) {
+                lastWatchResult_ = evalErr.empty() ? "<pending next breakpoint stop>" : evalErr;
+                debuggerWatchError_ = !evalErr.empty();
+            }
+        }
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostSetDebugWatchResult",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{lastWatchExpression_}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{lastWatchResult_}}},
+             aero::UnifiedValue{debuggerWatchError_}});
+        AppendConsoleLog(debuggerWatchError_ ? ConsoleSeverity::Warn : ConsoleSeverity::Info,
+            "Debugger", "Watch '" + lastWatchExpression_ + "' => " + lastWatchResult_);
+        return true;
+    }
+    if (cmd == "dbg_start_dap" || cmd == "dbg_stop_dap" || cmd == "dbg_toggle_dap") {
+        const bool shouldStart = (cmd == "dbg_start_dap") || (cmd == "dbg_toggle_dap" && !debugger_.IsDapServerRunning());
+        if (shouldStart) {
+            RefreshDebugProgramBinding();
+            const int reqPort = readHostInt("PendingDapPort", 4711);
+            const std::uint16_t port = static_cast<std::uint16_t>(std::clamp(reqPort, 0, 65535));
+            std::string dapErr;
+            const bool ok = debugger_.StartDapServer(port, "127.0.0.1", &dapErr);
+            if (ok) {
+                AppendConsoleLog(ConsoleSeverity::Info, "DAP",
+                    "Started embedded DAP TCP server on " + debugger_.DapBoundAddress() + ":" +
+                    std::to_string(debugger_.DapBoundPort()));
+            } else {
+                AppendConsoleLog(ConsoleSeverity::Error, "DAP", dapErr.empty() ? "Failed to start DAP server" : dapErr);
+            }
+            SyncDebuggerToUi();
+            return ok;
+        } else {
+            debugger_.StopDapServer();
+            AppendConsoleLog(ConsoleSeverity::Info, "DAP", "Stopped embedded DAP TCP server");
+            SyncDebuggerToUi();
+            return true;
+        }
+    }
+
+    // Phase 9.2 Project Hub & Project Settings Commands
+    if (cmd == "open_project_hub" && rootObj.valid()) {
+        SyncProjectHubToUi();
+        return appHost_.InvokeScriptMethod(rootObj, "HostOpenProjectHub");
+    }
+    if (cmd == "hub_open_recent" && rootObj.valid()) {
+        std::string dirStr;
+        if (!ReadHostStringMember(appHost_, rootObj, "PendingProjectDir", dirStr) || dirStr.empty()) return false;
+        std::string err;
+        const bool ok = OpenProject(std::filesystem::path(dirStr), &err);
+        if (!ok && !err.empty()) AppendConsoleLog(ConsoleSeverity::Error, "ProjectHub", err);
+        return ok;
+    }
+    if ((cmd == "hub_create_blank" || cmd == "hub_create_platformer2d" ||
+         cmd == "hub_create_action3d" || cmd == "hub_create_uiapp") && rootObj.valid()) {
+        std::string projName;
+        std::string projDir;
+        (void)ReadHostStringMember(appHost_, rootObj, "PendingProjectName", projName);
+        (void)ReadHostStringMember(appHost_, rootObj, "PendingProjectDir", projDir);
+        if (projName.empty()) projName = "NewAeroProject";
+        std::filesystem::path dest = projDir.empty()
+            ? (config_.studioRootDir / ".aerocache" / "projects" / projName)
+            : std::filesystem::path(projDir);
+        TemplateKind kind = TemplateKind::Blank;
+        if (cmd == "hub_create_platformer2d") kind = TemplateKind::Platformer2D;
+        else if (cmd == "hub_create_action3d") kind = TemplateKind::Action3D;
+        else if (cmd == "hub_create_uiapp") kind = TemplateKind::UiApp;
+        std::string err;
+        const bool ok = CreateProjectFromTemplateAndOpen(dest, projName, kind, &err);
+        if (!ok && !err.empty()) {
+            AppendConsoleLog(ConsoleSeverity::Error, "ProjectHub", err);
+        } else if (ok) {
+            (void)appHost_.InvokeScriptMethod(rootObj, "HostCloseProjectHub");
+            AppendConsoleLog(ConsoleSeverity::Info, "ProjectHub",
+                "Created & opened project '" + projName + "' at " + dest.generic_string());
+        }
+        return ok;
+    }
+    if (cmd == "open_project_settings" && rootObj.valid()) {
+        SyncProjectSettingsToUi();
+        return appHost_.InvokeScriptMethod(rootObj, "HostOpenProjectSettings");
+    }
+    if (cmd == "save_project_settings" && rootObj.valid()) {
+        std::string pName;
+        std::string startupScene;
+        if (ReadHostStringMember(appHost_, rootObj, "PendingProjectName", pName) && !pName.empty()) {
+            projectSettings_.projectName = pName;
+        }
+        if (ReadHostStringMember(appHost_, rootObj, "PendingStartupScene", startupScene) && !startupScene.empty()) {
+            projectSettings_.startupScenePath = startupScene;
+        }
+        aero::UnifiedValue ofpaVal{};
+        if (appHost_.ReadScriptMember(rootObj, "PendingUseOfpa", ofpaVal)) {
+            if (const auto* bp = std::get_if<bool>(&ofpaVal)) {
+                projectSettings_.useTextOfpaShards = *bp;
+            }
+        }
+        std::string err;
+        const bool ok = SaveProjectSettings(&err);
+        if (ok) {
+            SyncProjectSettingsToUi();
+            (void)appHost_.InvokeScriptMethod(rootObj, "HostCloseProjectSettings");
+        } else if (!err.empty()) {
+            AppendConsoleLog(ConsoleSeverity::Error, "ProjectSettings", err);
+        }
+        return ok;
+    }
+    if (cmd == "proj_add_input_binding" && rootObj.valid()) {
+        std::string actName;
+        std::string keysCsv;
+        (void)ReadHostStringMember(appHost_, rootObj, "PendingNewInputAction", actName);
+        (void)ReadHostStringMember(appHost_, rootObj, "PendingNewInputKeys", keysCsv);
+        if (actName.empty()) return false;
+        InputActionBinding b{};
+        b.actionName = actName;
+        std::size_t pos = 0;
+        while (pos < keysCsv.size()) {
+            const std::size_t comma = keysCsv.find(',', pos);
+            std::string k = (comma == std::string::npos) ? keysCsv.substr(pos) : keysCsv.substr(pos, comma - pos);
+            while (!k.empty() && k.front() == ' ') k.erase(k.begin());
+            while (!k.empty() && k.back() == ' ') k.pop_back();
+            if (!k.empty()) b.keys.push_back(std::move(k));
+            if (comma == std::string::npos) break;
+            pos = comma + 1u;
+        }
+        projectSettings_.inputActions.push_back(std::move(b));
+        SyncProjectSettingsToUi();
+        return true;
+    }
+    if (cmd == "proj_set_physics_layer" && rootObj.valid()) {
+        const int idx = readHostInt("PendingPhysicsLayerIndex", -1);
+        std::string layerName;
+        (void)ReadHostStringMember(appHost_, rootObj, "PendingPhysicsLayerName", layerName);
+        if (idx >= 0 && static_cast<std::size_t>(idx) < PhysicsLayerConfig::kMaxLayers && !layerName.empty()) {
+            projectSettings_.physicsLayers.layerNames[static_cast<std::size_t>(idx)] = layerName;
+            SyncProjectSettingsToUi();
+            return true;
+        }
+        return false;
+    }
+
+    // Phase 9.3 Self-Hosted Editor Plugins Commands
+    if (cmd == "plugin_rescan") {
+        const bool wasWatching = assetDb_.IsWatcherRunning();
+        if (wasWatching) assetDb_.StopBackgroundWatcher();
+        (void)assetDb_.ScanWorkspace();
+        if (wasWatching) assetDb_.StartBackgroundWatcher();
+        ScanAndLoadEditorPlugins();
+        SyncPluginsToUi();
+        return true;
+    }
+    if (cmd.size() > 11u && cmd.substr(0, 11u) == "plugin_run:") {
+        const std::string_view menuPath = cmd.substr(11u);
+        lastPluginResult_ = pluginRegistry_.ExecuteMenuItem(menuPath);
+        for (const auto& line : lastPluginResult_.logs) {
+            AppendConsoleLog(ConsoleSeverity::Info, "Plugin", line);
+        }
+        if (lastPluginResult_.budgetExceeded) {
+            AppendConsoleLog(ConsoleSeverity::Error, "PluginTrap",
+                "Plugin '" + std::string(menuPath) + "' trapped on instruction budget: " + lastPluginResult_.error);
+        } else if (!lastPluginResult_.succeeded) {
+            AppendConsoleLog(ConsoleSeverity::Error, "Plugin",
+                "Plugin '" + std::string(menuPath) + "' failed: " + lastPluginResult_.error);
+        } else {
+            std::string summary = "Executed plugin '" + std::string(menuPath) + "'";
+            if (!lastPluginResult_.returnValueText.empty()) {
+                summary += " => " + lastPluginResult_.returnValueText;
+            }
+            AppendConsoleLog(ConsoleSeverity::Info, "Plugin", summary);
+        }
+        return lastPluginResult_.succeeded;
     }
 
     // Sequencer
@@ -2939,13 +4054,21 @@ void StudioWorkbenchSession::RenderSceneViewportAndPublishTexture() {
 
     aero_engine::WorldRenderOptions opts{};
     opts.selectedEntityId = selectedEntityId_;
+    opts.selectedEntityIds = selectedEntityIds_;
     opts.gizmoMode = gizmoMode_;
     opts.activeGizmoAxis = activeGizmoAxis_;
     opts.hoveredGizmoAxis = hoveredGizmoAxis_;
     opts.assetRootDir = assetDb_.ProjectRoot();
+    opts.shadingMode = shadingMode_;
     opts.drawWorldGrid = drawWorldGrid_;
     opts.draw2DColliderGizmos = draw2DColliderGizmos_;
+    opts.drawColliderGizmos = drawColliderGizmos_;
+    opts.drawCameraGizmos = drawCameraGizmos_;
+    opts.drawLightGizmos = drawLightGizmos_;
+    opts.gizmoLocalSpace = localGizmoSpace_;
+    opts.drawOrientationCube = drawOrientationCube_;
     opts.drawSelectionOutline = true;
+    opts.elapsedTimeSec = static_cast<float>(frameCounter_) * (1.0f / 60.0f);
 
     const auto entities = pie_->CurrentViewportEntities();
     worldRenderer_.RenderFlattenedScene(viewportRhi_, entities, camera_, opts);
@@ -3053,6 +4176,33 @@ void StudioWorkbenchSession::SyncSceneViewportOverlaysToUi() {
          aero::UnifiedValue{localGizmoSpace_},
          aero::UnifiedValue{showCamPip},
          aero::UnifiedValue{aero::StringValue{std::string_view{camName}}}});
+    (void)appHost_.InvokeScriptMethod(
+        rootObj, "HostSetSceneViewportExtendedOverlays",
+        {aero::UnifiedValue{static_cast<std::int64_t>(shadingMode_)},
+         aero::UnifiedValue{drawColliderGizmos_},
+         aero::UnifiedValue{drawCameraGizmos_},
+         aero::UnifiedValue{drawLightGizmos_},
+         aero::UnifiedValue{drawOrientationCube_}});
+    SyncOrientationCubeToUi();
+}
+
+void StudioWorkbenchSession::SyncOrientationCubeToUi() {
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+    if (!rootObj.valid()) return;
+    const aero_engine::FloatMat4 view = camera_.ViewMatrix();
+    const bool visible = drawOrientationCube_ && (camera_.projection == aero_engine::CameraProjectionKind::Perspective3D);
+    (void)appHost_.InvokeScriptMethod(
+        rootObj, "HostSetOrientationCubeBasis",
+        {aero::UnifiedValue{aero::FloatValue{view.m[0]}},
+         aero::UnifiedValue{aero::FloatValue{view.m[1]}},
+         aero::UnifiedValue{aero::FloatValue{view.m[2]}},
+         aero::UnifiedValue{aero::FloatValue{view.m[4]}},
+         aero::UnifiedValue{aero::FloatValue{view.m[5]}},
+         aero::UnifiedValue{aero::FloatValue{view.m[6]}},
+         aero::UnifiedValue{aero::FloatValue{view.m[8]}},
+         aero::UnifiedValue{aero::FloatValue{view.m[9]}},
+         aero::UnifiedValue{aero::FloatValue{view.m[10]}},
+         aero::UnifiedValue{visible}});
 }
 
 void StudioWorkbenchSession::SyncOutlinerToUi() {
@@ -3095,9 +4245,7 @@ void StudioWorkbenchSession::SyncInspectorToUi() {
     if (selectedEntityId_ == 0) {
         (void)appHost_.InvokeScriptMethod(rootObj, "HostSetPrefabActionBar",
             {aero::UnifiedValue{false}, aero::UnifiedValue{aero::StringValue{std::string_view{""}}}, aero::UnifiedValue{static_cast<std::int64_t>(0)}});
-        (void)appHost_.InvokeScriptMethod(rootObj, "HostSetBuiltInComponentPresence",
-            {aero::UnifiedValue{false}, aero::UnifiedValue{false}, aero::UnifiedValue{false},
-             aero::UnifiedValue{false}, aero::UnifiedValue{false}, aero::UnifiedValue{false}, aero::UnifiedValue{false}});
+        (void)appHost_.InvokeScriptMethod(rootObj, "HostClearBuiltInComponents");
         (void)appHost_.InvokeScriptMethod(rootObj, "HostClearAvailableScripts");
         (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitInspector");
         return;
@@ -3134,17 +4282,16 @@ void StudioWorkbenchSession::SyncInspectorToUi() {
              aero::UnifiedValue{static_cast<std::int64_t>(0)}});
     }
 
-    // Built-in Component Presence for "+ Component" Popup
+    // Built-in Component Presence for "+ Component" Popup (ALL 15 SceneDocument built-in components!)
     const aero_engine::EntityRecord& r = sel->resolved;
-    (void)appHost_.InvokeScriptMethod(
-        rootObj, "HostSetBuiltInComponentPresence",
-        {aero::UnifiedValue{r.mesh3D.has_value()},
-         aero::UnifiedValue{r.sprite2D.has_value()},
-         aero::UnifiedValue{r.tilemap2D.has_value()},
-         aero::UnifiedValue{r.camera.has_value()},
-         aero::UnifiedValue{r.dirLight3D.has_value()},
-         aero::UnifiedValue{r.collider2D.has_value()},
-         aero::UnifiedValue{r.collider3D.has_value()}});
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearBuiltInComponents");
+    for (const auto cname : aero_engine::SceneDocument::BuiltInComponentNames()) {
+        const bool present = aero_engine::SceneDocument::HasComponentByName(r, cname);
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddBuiltInComponent",
+            {aero::UnifiedValue{aero::StringValue{cname}},
+             aero::UnifiedValue{present}});
+    }
 
     // Discovered Scripts for "+ Script" Popup
     (void)appHost_.InvokeScriptMethod(rootObj, "HostClearAvailableScripts");
@@ -3238,6 +4385,7 @@ void StudioWorkbenchSession::SyncInspectorToUi() {
     addString("Entity", "Entity/Name", "Name", r.name);
     addString("Entity", "Entity/UniqueName", "%UniqueName", r.uniqueName);
     addBool("Entity", "Entity/Active", "Active", r.active);
+    addBool("Entity", "Entity/Locked", "Locked", r.locked);
 
     // 2. Transform (Position / Rotation / Scale)
     const auto& tr = r.localTransform;
@@ -3277,6 +4425,7 @@ void StudioWorkbenchSession::SyncInspectorToUi() {
         addIntRange("MeshRenderer3D", "MeshRenderer3D/Primitive", "Primitive (0..3)", primInt, 0, 3);
         addEnumPicker("MeshRenderer3D/Primitive", "Mesh Primitive", "Cube=0;Sphere=1;Plane=2;glTF=3", primInt);
         addString("MeshRenderer3D", "MeshRenderer3D/MeshPath", "Mesh Path", m.meshPath);
+        addString("MeshRenderer3D", "MeshRenderer3D/MaterialPath", "Material (.amat)", m.materialPath);
         addFloatRange("MeshRenderer3D", "MeshRenderer3D/Metallic", "Metallic", m.metallic, 0.05f, 0.0f, 1.0f);
         addFloatRange("MeshRenderer3D", "MeshRenderer3D/Roughness", "Roughness", m.roughness, 0.05f, 0.0f, 1.0f);
         addFloatRange("MeshRenderer3D", "MeshRenderer3D/ColorR", "Albedo R", m.albedo.r, 0.05f, 0.0f, 1.0f);
@@ -3323,6 +4472,83 @@ void StudioWorkbenchSession::SyncInspectorToUi() {
         addFloat("Collider3D", "Collider3D/OffsetZ", "Offset Z", c.offset.z, 0.1f);
         addBool("Collider3D", "Collider3D/Trigger", "Is Trigger", c.isTrigger);
         addIntRange("Collider3D", "Collider3D/Layer", "Layer Mask", static_cast<int>(c.layerMask), 0, 65535);
+    }
+    if (r.pointLight3D.has_value()) {
+        const auto& pl = *r.pointLight3D;
+        addFloatRange("PointLight3D", "PointLight3D/ColorR", "Color R", pl.color.r, 0.05f, 0.0f, 1.0f);
+        addFloatRange("PointLight3D", "PointLight3D/ColorG", "Color G", pl.color.g, 0.05f, 0.0f, 1.0f);
+        addFloatRange("PointLight3D", "PointLight3D/ColorB", "Color B", pl.color.b, 0.05f, 0.0f, 1.0f);
+        addFloatRange("PointLight3D", "PointLight3D/Intensity", "Intensity", pl.intensity, 0.1f, 0.0f, 50.0f);
+        addFloatRange("PointLight3D", "PointLight3D/Range", "Range", pl.range, 0.5f, 0.1f, 500.0f);
+        addBool("PointLight3D", "PointLight3D/CastShadows", "Cast Shadows", pl.castShadows);
+    }
+    if (r.spotLight3D.has_value()) {
+        const auto& sl = *r.spotLight3D;
+        addFloatRange("SpotLight3D", "SpotLight3D/ColorR", "Color R", sl.color.r, 0.05f, 0.0f, 1.0f);
+        addFloatRange("SpotLight3D", "SpotLight3D/ColorG", "Color G", sl.color.g, 0.05f, 0.0f, 1.0f);
+        addFloatRange("SpotLight3D", "SpotLight3D/ColorB", "Color B", sl.color.b, 0.05f, 0.0f, 1.0f);
+        addFloatRange("SpotLight3D", "SpotLight3D/Intensity", "Intensity", sl.intensity, 0.1f, 0.0f, 50.0f);
+        addFloatRange("SpotLight3D", "SpotLight3D/Range", "Range", sl.range, 0.5f, 0.1f, 500.0f);
+        addFloatRange("SpotLight3D", "SpotLight3D/InnerConeDeg", "Inner Cone", sl.innerConeDeg, 1.0f, 1.0f, 89.0f);
+        addFloatRange("SpotLight3D", "SpotLight3D/OuterConeDeg", "Outer Cone", sl.outerConeDeg, 1.0f, 1.0f, 89.5f);
+    }
+    if (r.worldEnvironment.has_value()) {
+        const auto& env = *r.worldEnvironment;
+        addFloatRange("WorldEnvironment", "WorldEnvironment/SkyTopR", "Sky Top R", env.skyTop.r, 0.05f, 0.0f, 1.0f);
+        addFloatRange("WorldEnvironment", "WorldEnvironment/SkyTopG", "Sky Top G", env.skyTop.g, 0.05f, 0.0f, 1.0f);
+        addFloatRange("WorldEnvironment", "WorldEnvironment/SkyTopB", "Sky Top B", env.skyTop.b, 0.05f, 0.0f, 1.0f);
+        addFloatRange("WorldEnvironment", "WorldEnvironment/SkyHorizonR", "Horizon R", env.skyHorizon.r, 0.05f, 0.0f, 1.0f);
+        addFloatRange("WorldEnvironment", "WorldEnvironment/SkyHorizonG", "Horizon G", env.skyHorizon.g, 0.05f, 0.0f, 1.0f);
+        addFloatRange("WorldEnvironment", "WorldEnvironment/SkyHorizonB", "Horizon B", env.skyHorizon.b, 0.05f, 0.0f, 1.0f);
+        addFloatRange("WorldEnvironment", "WorldEnvironment/GroundColorR", "Ground R", env.groundColor.r, 0.05f, 0.0f, 1.0f);
+        addFloatRange("WorldEnvironment", "WorldEnvironment/GroundColorG", "Ground G", env.groundColor.g, 0.05f, 0.0f, 1.0f);
+        addFloatRange("WorldEnvironment", "WorldEnvironment/GroundColorB", "Ground B", env.groundColor.b, 0.05f, 0.0f, 1.0f);
+        addFloatRange("WorldEnvironment", "WorldEnvironment/FogDensity", "Fog Density", env.fogDensity, 0.01f, 0.0f, 5.0f);
+        addFloatRange("WorldEnvironment", "WorldEnvironment/Exposure", "Exposure", env.exposure, 0.05f, 0.05f, 16.0f);
+    }
+    if (r.rigidBody2D.has_value()) {
+        const auto& rb = *r.rigidBody2D;
+        addIntRange("RigidBody2D", "RigidBody2D/BodyType", "Body Type (0-2)", rb.bodyType, 0, 2);
+        addEnumPicker("RigidBody2D/BodyType", "RB2D Type", "Static=0;Dynamic=1;Kinematic=2", rb.bodyType);
+        addFloatRange("RigidBody2D", "RigidBody2D/Mass", "Mass", rb.mass, 0.1f, 0.001f, 10000.0f);
+        addFloat("RigidBody2D", "RigidBody2D/GravityScale", "Gravity Scale", rb.gravityScale, 0.1f);
+        addFloatRange("RigidBody2D", "RigidBody2D/LinearDamping", "Linear Damping", rb.linearDamping, 0.02f, 0.0f, 10.0f);
+        addFloatRange("RigidBody2D", "RigidBody2D/Restitution", "Restitution", rb.restitution, 0.05f, 0.0f, 1.0f);
+        addFloatRange("RigidBody2D", "RigidBody2D/Friction", "Friction", rb.friction, 0.05f, 0.0f, 5.0f);
+        addBool("RigidBody2D", "RigidBody2D/FixedRotation", "Fixed Rotation", rb.fixedRotation);
+    }
+    if (r.rigidBody3D.has_value()) {
+        const auto& rb = *r.rigidBody3D;
+        addIntRange("RigidBody3D", "RigidBody3D/BodyType", "Body Type (0-2)", rb.bodyType, 0, 2);
+        addEnumPicker("RigidBody3D/BodyType", "RB3D Type", "Static=0;Dynamic=1;Kinematic=2", rb.bodyType);
+        addFloatRange("RigidBody3D", "RigidBody3D/Mass", "Mass", rb.mass, 0.1f, 0.001f, 10000.0f);
+        addFloat("RigidBody3D", "RigidBody3D/GravityScale", "Gravity Scale", rb.gravityScale, 0.1f);
+        addFloatRange("RigidBody3D", "RigidBody3D/LinearDamping", "Linear Damping", rb.linearDamping, 0.02f, 0.0f, 10.0f);
+        addFloatRange("RigidBody3D", "RigidBody3D/Restitution", "Restitution", rb.restitution, 0.05f, 0.0f, 1.0f);
+        addFloatRange("RigidBody3D", "RigidBody3D/Friction", "Friction", rb.friction, 0.05f, 0.0f, 5.0f);
+        addBool("RigidBody3D", "RigidBody3D/FreezeRotation", "Freeze Rotation", rb.freezeRotation);
+    }
+    if (r.audioSource.has_value()) {
+        const auto& as = *r.audioSource;
+        addString("AudioSource", "AudioSource/ClipPath", "Clip Path", as.clipPath);
+        addFloatRange("AudioSource", "AudioSource/Volume", "Volume", as.volume, 0.05f, 0.0f, 4.0f);
+        addFloatRange("AudioSource", "AudioSource/Pitch", "Pitch", as.pitch, 0.05f, 0.1f, 4.0f);
+        addBool("AudioSource", "AudioSource/Loop", "Loop", as.loop);
+        addBool("AudioSource", "AudioSource/PlayOnStart", "Play On Start", as.playOnStart);
+        addBool("AudioSource", "AudioSource/Spatial3D", "Spatial 3D", as.spatial3D);
+        addFloatRange("AudioSource", "AudioSource/MaxDistance", "Max Distance", as.maxDistance, 1.0f, 0.5f, 500.0f);
+    }
+    if (r.audioListener.has_value()) {
+        const auto& al = *r.audioListener;
+        addBool("AudioListener", "AudioListener/Primary", "Primary", al.primary);
+        addFloatRange("AudioListener", "AudioListener/MasterVolume", "Master Volume", al.masterVolume, 0.05f, 0.0f, 4.0f);
+    }
+    if (r.sequencerPlayer.has_value()) {
+        const auto& sp = *r.sequencerPlayer;
+        addString("SequencerPlayer", "SequencerPlayer/ClipPath", "Clip (.aseq)", sp.clipPath);
+        addBool("SequencerPlayer", "SequencerPlayer/PlayOnStart", "Play On Start", sp.playOnStart);
+        addBool("SequencerPlayer", "SequencerPlayer/Loop", "Loop", sp.loop);
+        addFloatRange("SequencerPlayer", "SequencerPlayer/Speed", "Speed", sp.speed, 0.1f, 0.0f, 16.0f);
     }
 
     // 4. All attached scripts & full InspectorTypeSchema metadata + Signals
@@ -3440,14 +4666,18 @@ void StudioWorkbenchSession::SyncAssetBrowserToUi() {
             case AssetKind::MeshGltf: kindTag = "glTF"; break;
             case AssetKind::Audio: kindTag = "Audio"; break;
             case AssetKind::Data: kindTag = "Data"; break;
+            case AssetKind::Material: kindTag = "Material"; break;
+            case AssetKind::Sequencer: kindTag = "Seq"; break;
             default: break;
         }
         const bool isPrefab = (rec.kind == AssetKind::Scene);
+        const std::string vcsBadge = VcsBadgeForStatus(lastGitStatus_.StatusFor(rec.relativePath));
         (void)appHost_.InvokeScriptMethod(
-            rootObj, "HostAddAsset",
+            rootObj, "HostAddAssetWithVcs",
             {aero::UnifiedValue{aero::StringValue{std::string_view{rec.relativePath}}},
              aero::UnifiedValue{aero::StringValue{std::string_view{kindTag}}},
-             aero::UnifiedValue{isPrefab}});
+             aero::UnifiedValue{isPrefab},
+             aero::UnifiedValue{aero::StringValue{std::string_view{vcsBadge}}}});
     }
     (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitAssets");
 
@@ -3467,16 +4697,278 @@ void StudioWorkbenchSession::SyncProfilerToUi() {
     const aero::ObjectRef rootObj = appHost_.RootScriptObject();
     if (!rootObj.valid()) return;
 
+    const ProfilerStatsSummary stats = profiler_.ComputeStatsSummary(60u);
+    char aggBuf[220]{};
+    std::snprintf(
+        aggBuf,
+        sizeof(aggBuf),
+        " | Avg %.2fms | P95 %.2fms | Max %.2fms | Spikes(>16.6ms): %zu",
+        stats.avgTotalCpuMs,
+        stats.p95TotalCpuMs,
+        stats.maxTotalCpuMs,
+        stats.spikeCountOver16_6Ms);
+
     const std::string summary =
         profiler_.FormatSummaryReport() +
+        std::string(aggBuf) +
         " | RSBS Snapshots: " + std::to_string(profiler_.SnapshotCount()) +
         " | Index: " + std::to_string(currentRewindSnapshotIndex_) +
+        " | Baseline A: #" + std::to_string(diffBaselineSnapshotIndex_) +
         " | RHI: " + std::string(viewportRhi_.BackendName());
     (void)appHost_.InvokeScriptMethod(
         rootObj, "HostSetProfilerState",
         {aero::UnifiedValue{aero::StringValue{std::string_view{summary}}},
          aero::UnifiedValue{static_cast<std::int64_t>(profiler_.SnapshotCount())},
          aero::UnifiedValue{static_cast<std::int64_t>(currentRewindSnapshotIndex_)}});
+
+    // Push last 60 frame time samples to CustomDrawElement stacked bar chart
+    const auto hist = profiler_.GetFrameTimeHistory(60u);
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostBeginProfilerChart");
+    for (const auto& s : hist) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddProfilerSample",
+            {aero::UnifiedValue{aero::FloatValue{static_cast<float>(s.cpuSimMs)}},
+             aero::UnifiedValue{aero::FloatValue{static_cast<float>(s.cpuWorldRenderMs)}},
+             aero::UnifiedValue{aero::FloatValue{static_cast<float>(s.cpuUiRenderMs)}}});
+    }
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitProfilerChart");
+}
+
+void StudioWorkbenchSession::RefreshDebugProgramBinding() {
+    if (pie_->ActivePlayWorld() && pie_->ActivePlayWorld()->ScriptVm()) {
+        debugger_.BindProgram(
+            pie_->ActivePlayWorld()->ScriptVm()->program(),
+            pie_->ActivePlayWorld()->ScriptVm()->heap());
+        return;
+    }
+    if (pie_->EditToolWorld() && pie_->EditToolWorld()->ScriptVm()) {
+        debugger_.BindProgram(
+            pie_->EditToolWorld()->ScriptVm()->program(),
+            pie_->EditToolWorld()->ScriptVm()->heap());
+        return;
+    }
+    const auto sources = GatherProjectScriptsAndGraphs();
+    if (sources.empty()) return;
+    cachedDebugApi_ = std::make_unique<realscript::game::GameApi>(
+        realscript::game::createIsolatedHeap(),
+        std::make_shared<realscript::runtime::NativeHandleRegistry>());
+    aero_engine::RegisterEngineScriptBindings(*cachedDebugApi_);
+    realscript::game::GameScriptCompiler compiler(*cachedDebugApi_);
+    const auto res = compiler.compile(sources);
+    if (res.succeeded() && res.program.program()) {
+        cachedDebugProgram_ = res.program.program();
+        debugger_.BindProgram(cachedDebugProgram_, cachedDebugApi_->heap());
+    }
+}
+
+void StudioWorkbenchSession::AttachDebuggerToActivePlayWorld() {
+    auto* pw = pie_->ActivePlayWorld();
+    if (!pw || !pw->ScriptVm()) return;
+    debugger_.SetBlockOnStop(false);
+    debugger_.SetStopDecisionCallback(
+        [this](const DebugStopSnapshot& snap, ScriptDebuggerSession& sess) -> realscript::debug::ResumeMode {
+            ++debuggerStopCount_;
+            lastDebugCallStack_ = snap.callStack;
+            lastDebugLocals_.clear();
+            if (!snap.callStack.empty()) {
+                const auto& top = snap.callStack.front();
+                activeDebugSourcePath_ = top.sourcePath;
+                activeDebugExecutionLine_ = top.line1Based;
+                lastDebugLocals_ = top.arguments;
+                lastDebugLocals_.insert(lastDebugLocals_.end(), top.locals.begin(), top.locals.end());
+                if (!lastWatchExpression_.empty()) {
+                    std::string evalErr;
+                    if (const auto val = sess.EvaluateWatch(lastWatchExpression_, top.frameId, &evalErr)) {
+                        lastWatchResult_ = *val;
+                        debuggerWatchError_ = false;
+                    } else if (!evalErr.empty()) {
+                        lastWatchResult_ = evalErr;
+                        debuggerWatchError_ = true;
+                    }
+                }
+            }
+            if (pie_->Mode() == EditorSessionMode::Playing) {
+                pie_->PausePlay();
+            }
+            return realscript::debug::ResumeMode::Continue;
+        });
+    debugger_.AttachToScriptRuntime(*pw->ScriptVm());
+}
+
+void StudioWorkbenchSession::ApplyProjectInputBindingsToWorld(aero_engine::EngineWorld& world) {
+    for (const auto& binding : projectSettings_.inputActions) {
+        if (binding.actionName.empty()) continue;
+        for (const auto& keyName : binding.keys) {
+            const std::uint32_t kc = KeyNameToInputKey(keyName);
+            if (kc != 0u) {
+                world.BindInputKey(binding.actionName, kc);
+            }
+        }
+    }
+}
+
+void StudioWorkbenchSession::SyncCodeBreakpointsToUi() {
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+    if (!rootObj.valid() || activeScriptPath_.empty()) return;
+    const auto bps = debugger_.BreakpointsForFile(activeScriptPath_.generic_string());
+    std::string csv;
+    for (std::size_t i = 0; i < bps.size(); ++i) {
+        if (i > 0) csv += ",";
+        csv += std::to_string(bps[i].line1Based);
+    }
+    (void)appHost_.InvokeScriptMethod(
+        rootObj, "HostSetCodeBreakpoints",
+        {aero::UnifiedValue{aero::StringValue{std::string_view{csv}}}});
+}
+
+void StudioWorkbenchSession::SyncDebuggerToUi() {
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+    if (!rootObj.valid()) return;
+
+    const bool isPaused = debugger_.IsPaused() || (pie_->Mode() == EditorSessionMode::Paused && activeDebugExecutionLine_ > 0u);
+    const bool dapOn = debugger_.IsDapServerRunning();
+    const int dapPort = static_cast<int>(debugger_.DapBoundPort());
+    const auto allBps = debugger_.AllBreakpoints();
+
+    std::string status = isPaused ? "PAUSED" : (pie_->IsInPlaySession() ? "RUNNING" : "IDLE");
+    status += " | BPs: " + std::to_string(allBps.size());
+    status += " | Stops: " + std::to_string(debuggerStopCount_);
+    if (dapOn) {
+        status += " | DAP :" + std::to_string(dapPort);
+    }
+
+    int execLineForActiveFile = 0;
+    if (activeDebugExecutionLine_ > 0u) {
+        if (activeScriptPath_.empty() || activeDebugSourcePath_.empty() ||
+            activeScriptPath_.generic_string() == activeDebugSourcePath_ ||
+            activeDebugSourcePath_.find(activeScriptPath_.filename().string()) != std::string::npos) {
+            execLineForActiveFile = static_cast<int>(activeDebugExecutionLine_);
+        }
+    }
+
+    (void)appHost_.InvokeScriptMethod(
+        rootObj, "HostSetDebuggerState",
+        {aero::UnifiedValue{isPaused},
+         aero::UnifiedValue{dapOn},
+         aero::UnifiedValue{static_cast<std::int64_t>(dapPort)},
+         aero::UnifiedValue{aero::StringValue{std::string_view{status}}},
+         aero::UnifiedValue{static_cast<std::int64_t>(execLineForActiveFile)}});
+
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearDebugCallStack");
+    for (const auto& f : lastDebugCallStack_) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddDebugFrame",
+            {aero::UnifiedValue{static_cast<std::int64_t>(f.frameId)},
+             aero::UnifiedValue{aero::StringValue{std::string_view{f.functionName}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{f.sourcePath}}},
+             aero::UnifiedValue{static_cast<std::int64_t>(f.line1Based)}});
+    }
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitDebugCallStack");
+
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearDebugLocals");
+    for (const auto& loc : lastDebugLocals_) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddDebugLocal",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{loc.name}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{loc.typeName}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{loc.valueText}}},
+             aero::UnifiedValue{loc.isArgument}});
+    }
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitDebugLocals");
+
+    if (!lastWatchExpression_.empty()) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostSetDebugWatchResult",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{lastWatchExpression_}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{lastWatchResult_}}},
+             aero::UnifiedValue{debuggerWatchError_}});
+    }
+}
+
+void StudioWorkbenchSession::SyncProjectHubToUi() {
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+    if (!rootObj.valid()) return;
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearRecentProjects");
+    for (const auto& r : projectHub_.RecentProjects()) {
+        const std::string dirStr = r.projectDir.generic_string();
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddRecentProject",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{r.name}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{dirStr}}}});
+    }
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitRecentProjects");
+}
+
+void StudioWorkbenchSession::SyncProjectSettingsToUi() {
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+    if (!rootObj.valid()) return;
+    (void)appHost_.InvokeScriptMethod(
+        rootObj, "HostSetProjectSettings",
+        {aero::UnifiedValue{aero::StringValue{std::string_view{projectSettings_.projectName}}},
+         aero::UnifiedValue{aero::StringValue{std::string_view{projectSettings_.startupScenePath}}},
+         aero::UnifiedValue{projectSettings_.useTextOfpaShards},
+         aero::UnifiedValue{aero::StringValue{std::string_view{projectSettings_.defaultRenderMode}}}});
+
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearProjectInputBindings");
+    for (const auto& act : projectSettings_.inputActions) {
+        std::string keysCsv;
+        for (std::size_t i = 0; i < act.keys.size(); ++i) {
+            if (i > 0) keysCsv += ", ";
+            keysCsv += act.keys[i];
+        }
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddProjectInputBinding",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{act.actionName}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{keysCsv}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{act.axisName}}}});
+    }
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitProjectInputBindings");
+
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearPhysicsLayers");
+    for (std::size_t i = 0; i < 8u && i < PhysicsLayerConfig::kMaxLayers; ++i) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddPhysicsLayer",
+            {aero::UnifiedValue{static_cast<std::int64_t>(i)},
+             aero::UnifiedValue{aero::StringValue{std::string_view{projectSettings_.physicsLayers.layerNames[i]}}}});
+    }
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitPhysicsLayers");
+}
+
+void StudioWorkbenchSession::ScanAndLoadEditorPlugins() {
+    const auto pluginSources = GatherPluginSources();
+    if (pluginSources.empty()) {
+        pluginRegistry_.Clear();
+        SyncPluginsToUi();
+        return;
+    }
+    std::vector<std::string> diags;
+    if (!pluginRegistry_.CompileAndLoadPlugins(pluginSources, &diags)) {
+        for (const auto& d : diags) {
+            AppendConsoleLog(ConsoleSeverity::Warn, "PluginScan", d);
+        }
+    } else if (!pluginRegistry_.MenuItems().empty() ||
+               !pluginRegistry_.CustomEditors().empty() ||
+               !pluginRegistry_.EditorPanes().empty()) {
+        AppendConsoleLog(ConsoleSeverity::Info, "Plugins",
+            "Loaded editor plugins: " +
+            std::to_string(pluginRegistry_.MenuItems().size()) + " MenuItem(s), " +
+            std::to_string(pluginRegistry_.CustomEditors().size()) + " CustomEditor(s), " +
+            std::to_string(pluginRegistry_.EditorPanes().size()) + " EditorPane(s)");
+    }
+    SyncPluginsToUi();
+}
+
+void StudioWorkbenchSession::SyncPluginsToUi() {
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+    if (!rootObj.valid()) return;
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearPluginMenus");
+    for (const auto& mi : pluginRegistry_.MenuItems()) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddPluginMenu",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{mi.menuPath}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{mi.shortcut}}}});
+    }
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitPluginMenus");
 }
 
 void StudioWorkbenchSession::SyncSequencerToUi() {
@@ -3524,7 +5016,8 @@ void StudioWorkbenchSession::SyncStatusBarToUi() {
         ? "2D Orthographic"
         : "3D Perspective";
     const std::string rhiStr = viewportRhi_.HasZeroCopyGlTexture() ? "GL 3.3 FBO Zero-Copy" : "Software RHI";
-    const std::string vpBadge = projStr + " | " + modeStr + " | " + gizmoStr + snapStr + spaceStr + " | " + rhiStr;
+    const std::string shadeStr = ShadingModeLabel(shadingMode_);
+    const std::string vpBadge = projStr + " | " + shadeStr + " | " + modeStr + " | " + gizmoStr + snapStr + spaceStr + " | " + rhiStr;
 
     const long dpiPercent = std::max(25L, std::lround(appHost_.WindowHost().DpiScale() * 100.0f));
     const std::string status =
@@ -3549,7 +5042,12 @@ void StudioWorkbenchSession::StepFrame(float dtSeconds) {
     const auto t0 = std::chrono::steady_clock::now();
     PollBackgroundAssetChanges();
     (void)ProcessPendingUiMailbox();
+    const std::uint64_t stopsBeforeTick = debuggerStopCount_;
     pie_->TickFrame(static_cast<double>(dtSeconds));
+    if (debuggerStopCount_ != stopsBeforeTick) {
+        SyncDebuggerToUi();
+        SyncStatusBarToUi();
+    }
     DrainRuntimeDiagnosticsToConsole();
     sequencer_.Advance(static_cast<double>(dtSeconds), pie_->IsInPlaySession() ? nullptr : &activeScene_, pie_->ActivePlayWorld());
     const auto t1 = std::chrono::steady_clock::now();

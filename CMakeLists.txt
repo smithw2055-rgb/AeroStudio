@@ -1,0 +1,176 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(AeroStudio VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(AEROSTUDIO_BUILD_TESTS "Build AeroEngine & AeroStudio test suites" ON)
+
+set(REALSCRIPT_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../RealScript/build"
+    CACHE PATH "Path to prebuilt RealScript build directory")
+set(REALSCRIPT_GAMEPACK_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../RealScript-GamePack/build"
+    CACHE PATH "Path to prebuilt RealScript-GamePack build directory")
+set(AEROGUI2_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../AeroGUI2/build"
+    CACHE PATH "Path to prebuilt AeroGUI2 build directory")
+
+find_package(RealScript CONFIG REQUIRED HINTS "${REALSCRIPT_BUILD_DIR}")
+find_package(RealScriptGamePack CONFIG REQUIRED HINTS "${REALSCRIPT_GAMEPACK_BUILD_DIR}")
+find_package(AeroGUI2 CONFIG REQUIRED HINTS "${AEROGUI2_BUILD_DIR}")
+
+function(aerostudio_apply_common_warnings target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /utf-8 /W4 /wd4100 /wd4324 /wd4458 /permissive-)
+        target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    endif()
+endfunction()
+
+function(aerostudio_apply_no_rtti target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /GR-)
+    else()
+        target_compile_options(${target} PRIVATE -fno-rtti)
+    endif()
+endfunction()
+
+function(aerostudio_apply_rtti target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /GR)
+    else()
+        target_compile_options(${target} PRIVATE -frtti)
+    endif()
+endfunction()
+
+if(MSVC)
+    add_link_options(/STACK:8388608)
+endif()
+
+# ============================================================================
+# Target 1: aero_engine (Zero-RTTI Shippable 2D/3D Engine Kernel)
+# Links ONLY RealScript::GameRuntime + AeroGUI::aerogui_host (zero compiler/editor deps)
+# ============================================================================
+add_library(aero_engine STATIC
+    src/engine/rhi/LightRhi.cpp
+    src/engine/assets/GltfLoader.cpp
+    src/engine/world/SceneDocument.cpp
+    src/engine/render/WorldRenderer.cpp
+    src/engine/runtime/EngineWorld.cpp
+)
+add_library(AeroStudio::Engine ALIAS aero_engine)
+target_include_directories(aero_engine
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+target_link_libraries(aero_engine
+    PUBLIC
+        RealScript::GameRuntime
+        AeroGUI::aerogui_host
+)
+if(WIN32)
+    target_link_libraries(aero_engine PUBLIC opengl32 gdi32 user32)
+endif()
+target_compile_definitions(aero_engine PUBLIC AERO_ENGINE_KERNEL=1)
+aerostudio_apply_common_warnings(aero_engine)
+aerostudio_apply_no_rtti(aero_engine)
+
+# ============================================================================
+# Target 2: aero_studio_core (Self-Hosted IDE Services, PIE, Undo, Language, Assets)
+# ============================================================================
+add_library(aero_studio_core STATIC
+    src/editor/core/EditorTransactionBus.cpp
+    src/editor/assets/AssetDatabase.cpp
+    src/editor/pie/PieSessionController.cpp
+    src/editor/lang/LanguageWorkbenchBridge.cpp
+    src/editor/bindings/StudioWorkbenchSession.cpp
+)
+add_library(AeroStudio::EditorCore ALIAS aero_studio_core)
+target_include_directories(aero_studio_core
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+target_link_libraries(aero_studio_core
+    PUBLIC
+        aero_engine
+        RealScript::GameSdk
+        RealScript::Tooling
+        AeroGUI::aerogui_app
+        AeroGUI::aerogui_compiler
+)
+target_compile_definitions(aero_studio_core PUBLIC
+    AEROSTUDIO_ROOT_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    AEROGUI_STDLIB_DIR="${AEROGUI2_BUILD_DIR}/../stdlib"
+    AEROGUI_STDLIB_DLL_PATH="$<TARGET_FILE:AeroGUI::aerogui_stdlib>"
+)
+aerostudio_apply_common_warnings(aero_studio_core)
+aerostudio_apply_rtti(aero_studio_core)
+
+# ============================================================================
+# Target 3: aero_studio (Self-Hosted Desktop Workbench Executable)
+# ============================================================================
+add_executable(aero_studio
+    apps/aero_studio/main.cpp
+)
+target_link_libraries(aero_studio PRIVATE aero_studio_core)
+aerostudio_apply_common_warnings(aero_studio)
+aerostudio_apply_rtti(aero_studio)
+
+add_custom_command(TARGET aero_studio POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "$<TARGET_FILE:AeroGUI::aerogui_stdlib>"
+        "$<TARGET_FILE_DIR:aero_studio>"
+    COMMENT "Staging aerogui_stdlib.dll next to aero_studio"
+)
+
+# ============================================================================
+# Test Suites (CTest)
+# ============================================================================
+if(AEROSTUDIO_BUILD_TESTS)
+    enable_testing()
+
+    # 1. Strict /GR- Zero-RTTI Engine Slim Test (links ONLY aero_engine!)
+    add_executable(engine_slim_no_rtti_tests
+        tests/engine_slim_no_rtti_tests.cpp
+    )
+    target_link_libraries(engine_slim_no_rtti_tests PRIVATE aero_engine)
+    target_compile_definitions(engine_slim_no_rtti_tests PRIVATE
+        AEROSTUDIO_ROOT_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    aerostudio_apply_common_warnings(engine_slim_no_rtti_tests)
+    aerostudio_apply_no_rtti(engine_slim_no_rtti_tests)
+    add_test(NAME engine_slim_no_rtti_tests COMMAND engine_slim_no_rtti_tests)
+
+    # 2. SceneDocument, Nested Prefabs, Text-OFPA, Undo Bus & AssetDatabase Tests
+    add_executable(scene_prefab_undo_tests
+        tests/scene_prefab_undo_tests.cpp
+    )
+    target_link_libraries(scene_prefab_undo_tests PRIVATE aero_studio_core)
+    aerostudio_apply_common_warnings(scene_prefab_undo_tests)
+    aerostudio_apply_rtti(scene_prefab_undo_tests)
+    add_test(NAME scene_prefab_undo_tests COMMAND scene_prefab_undo_tests)
+
+    # 3. Dual-Domain PIE, 50ms HotReload, InstructionBudget, LanguageService, XamlDom & NodeGraph Tests
+    add_executable(pie_hotreload_and_tooling_tests
+        tests/pie_hotreload_and_tooling_tests.cpp
+    )
+    target_link_libraries(pie_hotreload_and_tooling_tests PRIVATE aero_studio_core)
+    aerostudio_apply_common_warnings(pie_hotreload_and_tooling_tests)
+    aerostudio_apply_rtti(pie_hotreload_and_tooling_tests)
+    add_test(NAME pie_hotreload_and_tooling_tests COMMAND pie_hotreload_and_tooling_tests)
+
+    # 4. Full Self-Hosted AeroStudio UI End-to-End Headless Workbench Verification
+    add_executable(studio_e2e_headless_tests
+        tests/studio_e2e_headless_tests.cpp
+    )
+    target_link_libraries(studio_e2e_headless_tests PRIVATE aero_studio_core)
+    aerostudio_apply_common_warnings(studio_e2e_headless_tests)
+    aerostudio_apply_rtti(studio_e2e_headless_tests)
+    add_custom_command(TARGET studio_e2e_headless_tests POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:AeroGUI::aerogui_stdlib>"
+            "$<TARGET_FILE_DIR:studio_e2e_headless_tests>"
+    )
+    add_test(NAME studio_e2e_headless_tests COMMAND studio_e2e_headless_tests)
+endif()

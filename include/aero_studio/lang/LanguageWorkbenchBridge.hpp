@@ -1,0 +1,113 @@
+#pragma once
+
+#include "aero/compiler/XamlDom.hpp"
+#include "aero_studio/core/EditorTransactionBus.hpp"
+#include "realscript/game/GameBindings.h"
+#include "realscript/text/AssetGuid.h"
+#include "realscript/tooling/LanguageService.h"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace aero_studio {
+
+// ============================================================================
+// 1. Deterministic .agraph State Machine Graph -> .g.rs Compiler
+// ============================================================================
+struct StateNodeSpec {
+    std::string id;
+    std::string title;
+    float x = 60.0f;
+    float y = 60.0f;
+    bool isInitial = false;
+    std::string onEnterHook;
+    std::string onTickHook;
+};
+
+struct StateTransitionSpec {
+    std::string fromStateId;
+    std::string toStateId;
+    std::string triggerName;
+};
+
+struct StateGraphDocument {
+    realscript::text::AssetGuid guid{};
+    std::string moduleName = "Game.AI";
+    std::string className = "GeneratedStateMachine";
+    std::vector<StateNodeSpec> states;
+    std::vector<StateTransitionSpec> transitions;
+
+    [[nodiscard]] std::string SerializeToText() const;
+    [[nodiscard]] bool ParseFromText(std::string_view text, std::string* outError = nullptr);
+    [[nodiscard]] std::string EmitRealScriptCode() const;
+};
+
+// ============================================================================
+// 2. Bidirectional Lossless XAML Split Designer Session
+// ============================================================================
+class XamlSplitDesignerSession {
+public:
+    explicit XamlSplitDesignerSession(EditorTransactionBus& transactionBus);
+
+    bool LoadSource(std::string xamlText, std::string* outError = nullptr);
+    [[nodiscard]] const std::string& SourceText() const noexcept { return dom_.SourceText(); }
+    [[nodiscard]] const aero::XamlDomDocument& Dom() const noexcept { return dom_; }
+
+    // Code Editor Cursor -> Selected Visual Element Sync
+    std::int32_t SyncSelectionFromCodeCursor(std::int32_t line1Based, std::int32_t col1Based) noexcept;
+    [[nodiscard]] std::int32_t SelectedElementId() const noexcept { return selectedElementId_; }
+
+    // Visual Canvas Inspector/Palette -> Surgical Undoable XAML Text Patch
+    bool SetAttributeFromDesigner(
+        std::int32_t elementId,
+        std::string_view attrName,
+        std::string_view newValue,
+        std::string mergeKey = {});
+    bool InsertChildControlFromPalette(
+        std::int32_t parentElementId,
+        std::string_view childTagSnippet);
+
+private:
+    void ApplyTextWithoutHistory(const std::string& nextText);
+
+    EditorTransactionBus& transactionBus_;
+    aero::XamlDomDocument dom_;
+    std::int32_t selectedElementId_ = -1;
+};
+
+// ============================================================================
+// 3. In-Process RealScript LanguageService Bridge (Diagnostics, Completion, Hover, Format)
+// ============================================================================
+class LanguageWorkbenchBridge {
+public:
+    LanguageWorkbenchBridge();
+
+    void InjectEngineAmbientStubs(const realscript::game::GameApi& api);
+
+    std::vector<realscript::tooling::LanguageDiagnostic> OpenOrUpdateDocument(
+        const std::string& virtualOrAbsPath,
+        const std::string& content);
+
+    [[nodiscard]] std::vector<realscript::tooling::CompletionItem> CompleteAt(
+        const std::string& path,
+        std::size_t line0Based,
+        std::size_t col0Based);
+
+    [[nodiscard]] std::optional<realscript::tooling::HoverInfo> HoverAt(
+        const std::string& path,
+        std::size_t line0Based,
+        std::size_t col0Based);
+
+    [[nodiscard]] std::string FormatDocumentText(const std::string& path);
+
+    [[nodiscard]] realscript::tooling::LanguageService& RawService() noexcept { return service_; }
+
+private:
+    realscript::tooling::LanguageService service_;
+    std::int64_t nextVersion_ = 1;
+};
+
+} // namespace aero_studio

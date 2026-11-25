@@ -1,0 +1,154 @@
+#pragma once
+
+#include "aero_engine/anim/Sequencer.hpp"
+#include "aero_studio/core/EditorTransactionBus.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace aero_studio {
+
+struct KeyframeClipboardEntry {
+    std::uint64_t entityId = 0u;
+    std::string componentPropPath;
+    double relativeTime = 0.0;
+    float value = 0.0f;
+    float inTangent = 0.0f;
+    float outTangent = 0.0f;
+    aero_engine::KeyframeInterpMode mode = aero_engine::KeyframeInterpMode::Linear;
+};
+
+struct BezierTangentHandles {
+    double keyTime = 0.0;
+    float keyValue = 0.0f;
+    double inHandleTime = 0.0;
+    float inHandleValue = 0.0f;
+    double outHandleTime = 0.0;
+    float outHandleValue = 0.0f;
+};
+
+class SequencerEditorController {
+public:
+    explicit SequencerEditorController(EditorTransactionBus& transactionBus);
+
+    // Clip lifecycle & .aseq persistence
+    void NewClip(std::string name = "UntitledClip", double durationSeconds = 2.0, bool looping = false);
+    bool LoadFromText(std::string_view text, std::string* outError = nullptr);
+    bool LoadFromFile(const std::filesystem::path& path, std::string* outError = nullptr);
+    [[nodiscard]] std::string SerializeToText() const;
+    bool SaveToFile(const std::filesystem::path& path = {}, std::string* outError = nullptr) const;
+
+    [[nodiscard]] const aero_engine::SequencerClip& Clip() const noexcept { return clip_; }
+    [[nodiscard]] const std::filesystem::path& ActiveFilePath() const noexcept { return activeFilePath_; }
+
+    // Playhead & preview playback
+    void SetCurrentTime(double timeSeconds) noexcept;
+    void Seek(
+        double timeSeconds,
+        aero_engine::SceneDocument* editDoc = nullptr,
+        aero_engine::EngineWorld* liveWorld = nullptr);
+    void Play() noexcept { player_.Play(); }
+    void Pause() noexcept { player_.Pause(); }
+    void Stop() noexcept { player_.Stop(); currentTime_ = 0.0; }
+    std::size_t Advance(
+        double deltaSeconds,
+        aero_engine::SceneDocument* editDoc = nullptr,
+        aero_engine::EngineWorld* liveWorld = nullptr,
+        std::vector<std::string>* outFiredEventNames = nullptr);
+    [[nodiscard]] double CurrentTime() const noexcept { return currentTime_; }
+    [[nodiscard]] bool IsPlaying() const noexcept { return player_.IsPlaying(); }
+
+    // Clip metadata mutations (Undoable)
+    bool SetClipDuration(double durationSeconds);
+    bool SetClipLooping(bool looping);
+
+    // Undoable Float Curve Track mutations via EditorTransactionBus
+    bool AddOrUpdateFloatKey(
+        std::uint64_t entityId,
+        std::string_view propPath,
+        double time,
+        float value,
+        aero_engine::KeyframeInterpMode interpMode = aero_engine::KeyframeInterpMode::Linear,
+        std::string mergeKey = {});
+    bool DeleteFloatKey(std::size_t trackIdx, std::size_t keyIdx);
+    bool MoveFloatKey(
+        std::size_t trackIdx,
+        std::size_t keyIdx,
+        double newTime,
+        float newValue,
+        std::string mergeKey = {});
+    bool SetKeyTangents(
+        std::size_t trackIdx,
+        std::size_t keyIdx,
+        float inTangent,
+        float outTangent,
+        aero_engine::KeyframeInterpMode mode = aero_engine::KeyframeInterpMode::CubicBezier,
+        std::string mergeKey = {});
+
+    // Clipboard Copy / Paste (multi-key single Undo transaction)
+    std::size_t CopyKeys(std::size_t trackIdx, const std::vector<std::size_t>& keyIndices);
+    std::size_t CopyKeys(const std::vector<std::pair<std::size_t, std::size_t>>& trackAndKeyIndices);
+    std::size_t PasteKeysAt(double targetTime);
+    [[nodiscard]] const std::vector<KeyframeClipboardEntry>& Clipboard() const noexcept { return clipboard_; }
+
+    // Undoable Sprite / Hitbox / Script Event track mutations
+    bool AddSpriteKey(std::uint64_t entityId, double time, std::string spritePath);
+    bool AddHitboxWindow(std::uint64_t entityId, double startTime, double endTime, bool active = true);
+    bool AddScriptEventKey(
+        double time,
+        std::uint64_t targetEntityId,
+        std::string scriptTypeName,
+        std::string methodName,
+        std::string stringArg = {});
+
+    // Auto-Key Recording Mode
+    void SetAutoKeyEnabled(bool enabled) noexcept { autoKeyEnabled_ = enabled; }
+    [[nodiscard]] bool IsAutoKeyEnabled() const noexcept { return autoKeyEnabled_; }
+    bool OnPropertyMutated(
+        std::uint64_t entityId,
+        std::string_view propPath,
+        float newFloatVal);
+
+    // Bezier Curve Sampler & Tangent Handle computation for CustomDrawElement UI
+    bool SampleTrackCurvePoints(
+        std::size_t trackIdx,
+        std::size_t sampleCount,
+        std::vector<double>& outTimes,
+        std::vector<float>& outValues) const;
+    bool SampleTrackCurveRange(
+        std::size_t trackIdx,
+        double startTime,
+        double endTime,
+        std::size_t sampleCount,
+        std::vector<double>& outTimes,
+        std::vector<float>& outValues) const;
+    [[nodiscard]] bool ComputeKeyTangentHandles(
+        std::size_t trackIdx,
+        std::size_t keyIdx,
+        BezierTangentHandles& outHandles) const noexcept;
+
+    [[nodiscard]] int FindFloatTrackIndex(std::uint64_t entityId, std::string_view propPath) const noexcept;
+
+private:
+    bool CommitClipChange(
+        std::string description,
+        const aero_engine::SequencerClip& beforeClip,
+        const aero_engine::SequencerClip& afterClip,
+        std::string mergeKey = {});
+    void ApplyClipWithoutHistory(const aero_engine::SequencerClip& nextClip);
+
+    EditorTransactionBus& transactionBus_;
+    aero_engine::SequencerClip clip_{};
+    aero_engine::SequencerPlayer player_{};
+    std::filesystem::path activeFilePath_;
+    double currentTime_ = 0.0;
+    bool autoKeyEnabled_ = false;
+    std::vector<KeyframeClipboardEntry> clipboard_;
+};
+
+} // namespace aero_studio

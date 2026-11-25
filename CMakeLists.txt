@@ -57,6 +57,8 @@ add_library(aero_engine STATIC
     src/engine/assets/GltfLoader.cpp
     src/engine/world/SceneDocument.cpp
     src/engine/render/WorldRenderer.cpp
+    src/engine/physics/DeterministicPhysics.cpp
+    src/engine/audio/AudioEngine.cpp
     src/engine/runtime/EngineWorld.cpp
     src/engine/anim/Sequencer.cpp
 )
@@ -198,4 +200,13 @@ if(AEROSTUDIO_BUILD_TESTS)
             "$<TARGET_FILE_DIR:phase2_to_phase4_systems_tests>"
     )
     add_test(NAME phase2_to_phase4_systems_tests COMMAND phase2_to_phase4_systems_tests)
+
+    # 6. Strict /GR- Zero-RTTI Physics, Audio, InputMap & EngineWorld Script Bindings Tests (links ONLY aero_engine!)
+    add_executable(engine_runtime_physics_audio_tests
+        tests/engine_runtime_physics_audio_tests.cpp
+    )
+    target_link_libraries(engine_runtime_physics_audio_tests PRIVATE aero_engine)
+    aerostudio_apply_common_warnings(engine_runtime_physics_audio_tests)
+    aerostudio_apply_no_rtti(engine_runtime_physics_audio_tests)
+    add_test(NAME engine_runtime_physics_audio_tests COMMAND engine_runtime_physics_audio_tests)
 endif()

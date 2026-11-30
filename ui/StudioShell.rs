@@ -361,6 +361,18 @@ public partial class StudioShell : Window {
     private string _dndFeedbackReason = "";
     public int _pendingOutlinerClickId = 0;
     public bool _pendingOutlinerClickCtrl = false;
+    public int _pendingXamlDomClickId = -1;
+    public bool _pendingXamlDomClickCtrl = false;
+    public bool _pendingXamlDomClickShift = false;
+    public int _dndXamlDropParentId = -1;
+    public int _dndXamlDropInsertIdx = 0;
+    public int _dndXamlDropZoneMode = 0;
+    public string _dndXamlDropDesc = "";
+    public string _xamlStatusDocName = "";
+    public int _xamlStatusElemCount = 0;
+    public int _xamlStatusSelCount = 0;
+    public string _xamlStatusPrimarySel = "";
+    public string _last3DStatusMsg = "";
 
     // Structured Console
     public TextBlock ConsoleOutput;
@@ -648,12 +660,40 @@ public partial class StudioShell : Window {
         this._dndFeedbackReason = "";
         this._pendingOutlinerClickId = 0;
         this._pendingOutlinerClickCtrl = false;
+        this._pendingXamlDomClickId = -1;
+        this._pendingXamlDomClickCtrl = false;
+        this._pendingXamlDomClickShift = false;
+        this._dndXamlDropParentId = -1;
+        this._dndXamlDropInsertIdx = 0;
+        this._dndXamlDropZoneMode = 0;
+        this._dndXamlDropDesc = "";
+        this._renamingXamlElemId = -1;
+        this._renamingXamlOriginal = "";
+        this._renamingXamlCommitSent = false;
+        this._xamlStatusDocName = "";
+        this._xamlStatusElemCount = 0;
+        this._xamlStatusSelCount = 0;
+        this._xamlStatusPrimarySel = "";
+        this._last3DStatusMsg = "";
         this._consoleSearchText = "";
         this.GraphDomainName = "FSM";
         this._xamlAdornerTag = "";
+        this._xamlSampleDataOn = true;
+        this._xamlInspTopMode = "Properties";
         this._xamlInspBrushTarget = "Background";
         this._xamlInspBrushMode = "Solid";
         this._xamlInspParentTag = "";
+        this._xamlVsmRecording = false;
+        this._xamlActiveVsmGroup = "CommonStates";
+        this._xamlActiveVsmState = "Normal";
+        this._xamlVsmTransitionSec = "0.25s";
+        this._xamlSbName = "Normal_Transition";
+        this._xamlSbEasingPreset = "CubicOut";
+        this._sbBezX1 = 0.22f;
+        this._sbBezY1 = 1.00f;
+        this._sbBezX2 = 0.36f;
+        this._sbBezY2 = 1.00f;
+        this.InitXamlInspectorFields();
         this._saved3DDockSpec = "";
         this._xamlWorkflowDockActive = false;
         this._seqTrackLabel = "No Track";
@@ -796,6 +836,7 @@ public partial class StudioShell : Window {
         Grid xamlObjectsHost = this.BuildXamlObjectsPane();
         Grid xamlStatesHost = this.BuildXamlStatesPane();
         Grid xamlStoryboardHost = this.BuildXamlStoryboardPane();
+        this.SetXamlStoryboardEasing("CubicOut");
 
         this.PaneRootViewport = sceneVpHost;
         this.PaneRootGameViewport = gameVpHost;
@@ -877,10 +918,42 @@ public partial class StudioShell : Window {
         this.PinLtrNonMirroringSubtrees();
         this.ApplyThemeToBuiltInControls();
 
-        this.BtnGizmoMove.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("gizmo_translate", ""); };
-        this.BtnGizmoRotate.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("gizmo_rotate", ""); };
-        this.BtnGizmoScale.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("gizmo_scale", ""); };
-        this.BtnGizmoSnap.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("gizmo_toggle_snap", ""); };
+        this.BtnGizmoMove.Click += (object s, RoutedEventArgs e) => {
+            if (self.IsXamlToolbarContextActive()) {
+                self.SelectXamlModalTool("select");
+                self.SyncToolbarDynamicThemeBrushes();
+            } else {
+                self.DispatchCommand("gizmo_translate", "");
+            }
+        };
+        this.BtnGizmoRotate.Click += (object s, RoutedEventArgs e) => {
+            if (self.IsXamlToolbarContextActive()) {
+                self.SelectXamlModalTool("pan");
+                self.SyncToolbarDynamicThemeBrushes();
+            } else {
+                self.DispatchCommand("gizmo_rotate", "");
+            }
+        };
+        this.BtnGizmoScale.Click += (object s, RoutedEventArgs e) => {
+            if (self.IsXamlToolbarContextActive()) {
+                self.SelectXamlModalTool("shape");
+                self.SyncToolbarDynamicThemeBrushes();
+            } else {
+                self.DispatchCommand("gizmo_scale", "");
+            }
+        };
+        this.BtnGizmoSnap.Click += (object s, RoutedEventArgs e) => {
+            if (self.IsXamlToolbarContextActive()) {
+                self._xamlSnapGuidesOn = !self._xamlSnapGuidesOn;
+                if (self._btnXamlSnapGuides != null) {
+                    self.BindThemeBackground(self._btnXamlSnapGuides, self._xamlSnapGuidesOn ? "Theme.AccentSubtle" : "Theme.BgInput");
+                    self.BindThemeForeground(self._btnXamlSnapGuides, self._xamlSnapGuidesOn ? "Theme.AccentHover" : "Theme.TextMuted");
+                }
+                self.SyncToolbarDynamicThemeBrushes();
+            } else {
+                self.DispatchCommand("gizmo_toggle_snap", "");
+            }
+        };
         this.BtnUndo.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("undo", ""); };
         this.BtnRedo.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("redo", ""); };
         this.BtnSave.Click += (object s, RoutedEventArgs e) => { self.RequestSaveScript(); };
@@ -913,6 +986,9 @@ public partial class StudioShell : Window {
         this.PreviewMouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
             self._pendingOutlinerClickId = 0;
             self._pendingOutlinerClickCtrl = false;
+            self._pendingXamlDomClickId = -1;
+            self._pendingXamlDomClickCtrl = false;
+            self._pendingXamlDomClickShift = false;
         };
         this.PreviewKeyDown += (object s, KeyEventArgs e) => {
             self.OnShellPreviewKeyDown(e);
@@ -942,10 +1018,30 @@ public partial class StudioShell : Window {
         this.SyncToolbarDynamicThemeBrushes();
     }
 
+    public bool IsXamlToolbarContextActive() {
+        if (this._isPlayMode) { return false; }
+        if (this._lastInteractedPaneId == "xaml") { return true; }
+        if (this.MainDock != null && this.ActivePaneIdForZone(DockZone.Center) == "xaml" &&
+            (this._lastInteractedPaneId == "xaml_objects" ||
+             this._lastInteractedPaneId == "xaml_states" ||
+             this._lastInteractedPaneId == "xaml_storyboard")) {
+            return true;
+        }
+        return false;
+    }
+
     public void SyncToolbarDynamicThemeBrushes() {
-        bool moveOn = this._activeToolbarGizmoMode == 0 && !this._selectToolOnly;
-        bool rotOn = this._activeToolbarGizmoMode == 1 && !this._selectToolOnly;
-        bool scaleOn = this._activeToolbarGizmoMode == 2 && !this._selectToolOnly;
+        bool xamlCtx = this.IsXamlToolbarContextActive();
+        bool moveOn = xamlCtx
+            ? (this._xamlActiveTool == "select" || this._xamlActiveTool == "direct")
+            : (this._activeToolbarGizmoMode == 0 && !this._selectToolOnly);
+        bool rotOn = xamlCtx
+            ? (this._xamlActiveTool == "pan")
+            : (this._activeToolbarGizmoMode == 1 && !this._selectToolOnly);
+        bool scaleOn = xamlCtx
+            ? (this._xamlActiveTool == "shape")
+            : (this._activeToolbarGizmoMode == 2 && !this._selectToolOnly);
+        bool snapOn = xamlCtx ? this._xamlSnapGuidesOn : this._activeToolbarSnap;
         if (this.BtnGizmoMove != null) {
             this.BindThemeBackground(this.BtnGizmoMove, moveOn ? "Theme.Accent" : "Theme.BgInput");
             this.SetPureIconButtonContent(this.BtnGizmoMove, "move", moveOn ? "Theme.TextOnAccent" : "Theme.TextSecondary", 13.0f);
@@ -959,8 +1055,8 @@ public partial class StudioShell : Window {
             this.SetPureIconButtonContent(this.BtnGizmoScale, "scale", scaleOn ? "Theme.TextOnAccent" : "Theme.TextSecondary", 13.0f);
         }
         if (this.BtnGizmoSnap != null) {
-            this.BindThemeBackground(this.BtnGizmoSnap, this._activeToolbarSnap ? "Theme.Accent" : "Theme.BgInput");
-            this.SetPureIconButtonContent(this.BtnGizmoSnap, "snap", this._activeToolbarSnap ? "Theme.TextOnAccent" : "Theme.TextSecondary", 13.0f);
+            this.BindThemeBackground(this.BtnGizmoSnap, snapOn ? "Theme.Accent" : "Theme.BgInput");
+            this.SetPureIconButtonContent(this.BtnGizmoSnap, "snap", snapOn ? "Theme.TextOnAccent" : "Theme.TextSecondary", 13.0f);
         }
         if (this.BtnPlay != null) {
             this.BindThemeBackground(this.BtnPlay, this._isPlayMode ? "Theme.Success" : "Theme.BgInput");
@@ -1544,6 +1640,7 @@ public partial class StudioShell : Window {
         if (this.ProjectSettingsPopup != null && this.ProjectSettingsPopup.IsOpen) { return true; }
         if (this.DeleteImpactPopup != null && this.DeleteImpactPopup.IsOpen) { return true; }
         if (this.CrashRecoveryPopup != null && this.CrashRecoveryPopup.IsOpen) { return true; }
+        if (this.XamlBindingBuilderPopup != null && this.XamlBindingBuilderPopup.IsOpen) { return true; }
         return false;
     }
 
@@ -1729,6 +1826,16 @@ public partial class StudioShell : Window {
                 e.Handled = true;
                 return;
             }
+            if (this._renamingXamlElemId >= 0) {
+                this.CancelXamlElementRename();
+                e.Handled = true;
+                return;
+            }
+            if (this.XamlBindingBuilderPopup != null && this.XamlBindingBuilderPopup.IsOpen) {
+                this.XamlBindingBuilderPopup.IsOpen = false;
+                e.Handled = true;
+                return;
+            }
             if (this._renamingAssetPath != null && this._renamingAssetPath.Length > 0) {
                 this.CancelAssetRename();
                 e.Handled = true;
@@ -1848,6 +1955,12 @@ public partial class StudioShell : Window {
             }
         }
 
+        if ((this._lastInteractedPaneId == "xaml_objects" || this._lastInteractedPaneId == "xaml") &&
+            e.Key == KeyCode.F2 && !this.IsTextInputFocused()) {
+            this.BeginXamlElementRenameSelected();
+            e.Handled = true;
+            return;
+        }
         if (this.ActivePaneIdForZone(DockZone.Center) == "xaml" &&
             (this._lastInteractedPaneId == "xaml" ||
              this._lastInteractedPaneId == "xaml_objects" ||
@@ -2128,6 +2241,8 @@ public partial class StudioShell : Window {
                         }
                         self.RecoverDetachedFocus(ap);
                         self.ApplyThemeToBuiltInControls();
+                        self.SyncToolbarDynamicThemeBrushes();
+                        self.RefreshStatusBarForActiveContext();
                     }
                 };
             }
@@ -2307,8 +2422,53 @@ public partial class StudioShell : Window {
         return this.ActivePaneIdForZone(DockZone.Center);
     }
 
+    public bool IsXamlStatusContextActive() {
+        if (this._isPlayMode) { return false; }
+        if (this._lastInteractedPaneId == "xaml" ||
+            this._lastInteractedPaneId == "xaml_objects" ||
+            this._lastInteractedPaneId == "xaml_states" ||
+            this._lastInteractedPaneId == "xaml_storyboard") {
+            return true;
+        }
+        return this.MainDock != null && this.ActivePaneIdForZone(DockZone.Center) == "xaml";
+    }
+
+    public string FormatXamlStatusSummaryText() {
+        string doc = (this._xamlStatusDocName != null && this._xamlStatusDocName.Length > 0)
+            ? this._xamlStatusDocName
+            : "Active XAML";
+        string selPart = "Sel: " + EditorMath.IntToStr(this._xamlStatusSelCount);
+        if (this._xamlStatusSelCount > 0 && this._xamlStatusPrimarySel != null && this._xamlStatusPrimarySel.Length > 0) {
+            selPart = selPart + " " + this._xamlStatusPrimarySel;
+        }
+        string recPart = this._xamlVsmRecording ? ("  |  ● REC [" + this._xamlActiveVsmState + "]") : "";
+        return "XAML: " + doc + "  |  Elems: " + EditorMath.IntToStr(this._xamlStatusElemCount) + " (" + selPart + ")" + recPart;
+    }
+
+    public void HostSetXamlStatusSummary(string docName, int elemCount, int selCount, string primarySelLabel) {
+        this._xamlStatusDocName = docName == null ? "" : docName;
+        this._xamlStatusElemCount = elemCount >= 0 ? elemCount : 0;
+        this._xamlStatusSelCount = selCount >= 0 ? selCount : 0;
+        this._xamlStatusPrimarySel = primarySelLabel == null ? "" : primarySelLabel;
+        this.RefreshStatusBarForActiveContext();
+    }
+
+    public void RefreshStatusBarForActiveContext() {
+        if (this.StatusText == null) { return; }
+        if (this.IsXamlStatusContextActive()) {
+            this.StatusText.Text = this.FormatXamlStatusSummaryText();
+        } else if (this._last3DStatusMsg != null && this._last3DStatusMsg.Length > 0) {
+            this.StatusText.Text = this._last3DStatusMsg;
+        }
+    }
+
     public void HostSetStatusAndMode(string statusMsg, string modeLabel, string viewportBadge) {
-        this.StatusText.Text = statusMsg;
+        this._last3DStatusMsg = statusMsg == null ? "" : statusMsg;
+        if (this.IsXamlStatusContextActive()) {
+            this.StatusText.Text = this.FormatXamlStatusSummaryText();
+        } else {
+            this.StatusText.Text = statusMsg;
+        }
         if (this.ModeBadgeBorder != null) {
             this.BindThemeBorder(this.ModeBadgeBorder, this._isPlayMode ? "Theme.Success" : "Theme.Border");
         }
@@ -2353,6 +2513,8 @@ public partial class StudioShell : Window {
             this._lastInteractedPaneId = paneId;
         }
         this.MainDock.ActivatePane(paneId);
+        this.SyncToolbarDynamicThemeBrushes();
+        this.RefreshStatusBarForActiveContext();
     }
 
     public void HostFocusPane(string paneId) {
@@ -2472,16 +2634,24 @@ public partial class StudioShell : Window {
         this._dndActive = false;
         this._pendingOutlinerClickId = 0;
         this._pendingOutlinerClickCtrl = false;
+        this._pendingXamlDomClickId = -1;
+        this._pendingXamlDomClickCtrl = false;
+        this._pendingXamlDomClickShift = false;
         this._pendingAssetClickPath = "";
+        this._dndXamlDropParentId = -1;
+        this._dndXamlDropInsertIdx = 0;
+        this._dndXamlDropZoneMode = 0;
+        this._dndXamlDropDesc = "";
         if (this._dndDropHighlight != null) { this._dndDropHighlight.Visibility = Visibility.Collapsed; }
         if (this._dndOverlayCanvas != null) { this._dndOverlayCanvas.Visibility = Visibility.Collapsed; }
     }
 
     public void CancelActiveDrag() {
         bool wasActive = this._dndActive;
+        string prevKind = this._dndKind;
         this.ClearDragVisuals();
         this.ReleaseMouseCapture();
-        if (wasActive) {
+        if (wasActive && prevKind != "xaml_dom_node") {
             this.DispatchCommand("dnd_cancel", "");
         }
     }
@@ -2489,6 +2659,9 @@ public partial class StudioShell : Window {
     public void HostEnsurePointerUpDragReset() {
         this._pendingOutlinerClickId = 0;
         this._pendingOutlinerClickCtrl = false;
+        this._pendingXamlDomClickId = -1;
+        this._pendingXamlDomClickCtrl = false;
+        this._pendingXamlDomClickShift = false;
         this._pendingAssetClickPath = "";
         if (this._dndActive) {
             this.CancelActiveDrag();
@@ -2578,10 +2751,32 @@ public partial class StudioShell : Window {
         if (this._dndKind == "xaml_control") {
             return targetKind == "XamlCanvas";
         }
+        if (this._dndKind == "xaml_dom_node") {
+            return targetKind == "XamlDomTreeItem" || targetKind == "XamlDomTreeRoot";
+        }
         if (this._dndKind == "graph_node") {
             return targetKind == "GraphCanvas";
         }
         return false;
+    }
+
+    private void PositionInsertionBarForElement(UIElement targetEl, bool topEdge, bool allowed) {
+        if (this._dndOverlayCanvas == null || this._dndDropHighlight == null) { return; }
+        if (targetEl == null || !ParseUtil.IsValidHandle(this._dndOverlayCanvas.__nativeHandle)) {
+            this._dndDropHighlight.Visibility = Visibility.Collapsed;
+            return;
+        }
+        float lx = Visual_ScreenToLocal(this._dndOverlayCanvas.__nativeHandle, targetEl.ViewportX, targetEl.ViewportY, 0);
+        float ly = Visual_ScreenToLocal(this._dndOverlayCanvas.__nativeHandle, targetEl.ViewportX, targetEl.ViewportY, 1);
+        float w = targetEl.ActualWidth > 1.0f ? targetEl.ActualWidth : targetEl.ScreenBoundsWidth;
+        float h = targetEl.ActualHeight > 1.0f ? targetEl.ActualHeight : targetEl.ScreenBoundsHeight;
+        UIElement.SetCanvasLeft(this._dndDropHighlight, lx);
+        UIElement.SetCanvasTop(this._dndDropHighlight, topEdge ? (ly - 1.5f) : (ly + h - 1.5f));
+        this._dndDropHighlight.Width = Math.Maxf(24.0f, w);
+        this._dndDropHighlight.Height = 3.0f;
+        this._dndDropHighlight.BorderBrush = this.ThemeBrush(allowed ? "Theme.AccentHover" : "Theme.Danger");
+        this._dndDropHighlight.Background = this.ThemeBrush(allowed ? "Theme.Accent" : "Theme.Danger");
+        this._dndDropHighlight.Visibility = Visibility.Visible;
     }
 
     private void PositionHighlightForElement(UIElement targetEl, bool allowed) {
@@ -2604,6 +2799,97 @@ public partial class StudioShell : Window {
     }
 
     private void EvaluateDragTargetAt(float screenX, float screenY, bool forceSend) {
+        if (this._dndKind == "xaml_dom_node") {
+            this._dndXamlDropParentId = -1;
+            this._dndXamlDropInsertIdx = 0;
+            this._dndXamlDropZoneMode = 0;
+            this._dndXamlDropDesc = "Cannot drop here";
+            this._dndFeedbackAllowed = false;
+            UIElement hitHdr = null;
+
+            if (this._xamlDomItemHeaders != null) {
+                for (int i = 0; i < this._xamlDomItemHeaders.Length; i += 1) {
+                    UIElement xhdr = this._xamlDomItemHeaders[i];
+                    if (xhdr != null && this.IsPointInElement(xhdr, screenX, screenY)) {
+                        int candId = this._xamlDomItemIds[i];
+                        int candParentId = this._xamlDomItemParentIds[i];
+                        string candTag = this._xamlDomItemTags[i];
+                        int candSibIdx = this._xamlDomItemSiblingIndices[i];
+                        hitHdr = xhdr;
+
+                        if (this.IsXamlDomNodeOrDescendant(this._dndEntityId, candId)) {
+                            this._dndFeedbackAllowed = false;
+                            this._dndXamlDropDesc = "Cannot reparent into self/descendant";
+                            this.PositionHighlightForElement(xhdr, false);
+                            break;
+                        }
+
+                        float ly = Visual_ScreenToLocal(xhdr.__nativeHandle, screenX, screenY, 1);
+                        float hh = Math.Maxf(16.0f, xhdr.ActualHeight > 1.0f ? xhdr.ActualHeight : xhdr.ScreenBoundsHeight);
+                        bool canContain = this.CanXamlTagAcceptChildren(candTag);
+
+                        if (candParentId >= 0 && ly < hh * 0.28f) {
+                            this._dndFeedbackAllowed = true;
+                            this._dndXamlDropParentId = candParentId;
+                            this._dndXamlDropInsertIdx = candSibIdx;
+                            this._dndXamlDropZoneMode = -1;
+                            this._dndXamlDropDesc = "Insert before <" + candTag + ">";
+                            this.PositionInsertionBarForElement(xhdr, true, true);
+                        } else if (candParentId >= 0 && ly > hh * 0.72f) {
+                            this._dndFeedbackAllowed = true;
+                            this._dndXamlDropParentId = candParentId;
+                            this._dndXamlDropInsertIdx = candSibIdx + 1;
+                            this._dndXamlDropZoneMode = 1;
+                            this._dndXamlDropDesc = "Insert after <" + candTag + ">";
+                            this.PositionInsertionBarForElement(xhdr, false, true);
+                        } else if (canContain) {
+                            this._dndFeedbackAllowed = true;
+                            this._dndXamlDropParentId = candId;
+                            this._dndXamlDropInsertIdx = this.CountXamlDomDirectChildren(candId);
+                            this._dndXamlDropZoneMode = 0;
+                            this._dndXamlDropDesc = "Reparent into <" + candTag + ">";
+                            this.PositionHighlightForElement(xhdr, true);
+                        } else if (candParentId >= 0) {
+                            this._dndFeedbackAllowed = true;
+                            this._dndXamlDropParentId = candParentId;
+                            this._dndXamlDropInsertIdx = candSibIdx + 1;
+                            this._dndXamlDropZoneMode = 1;
+                            this._dndXamlDropDesc = "Insert after <" + candTag + ">";
+                            this.PositionInsertionBarForElement(xhdr, false, true);
+                        }
+                        break;
+                    }
+                }
+            }
+
+            if (hitHdr == null && this.XamlDomTree != null && this.IsPointInElement(this.XamlDomTree, screenX, screenY) &&
+                this._xamlDomNodeIds != null && this._xamlDomNodeIds.Length > 0) {
+                int rootId = this._xamlDomNodeIds[0];
+                string rootTag = this._xamlDomNodeTags[0];
+                if (rootId != this._dndEntityId && this.CanXamlTagAcceptChildren(rootTag)) {
+                    this._dndFeedbackAllowed = true;
+                    this._dndXamlDropParentId = rootId;
+                    this._dndXamlDropInsertIdx = this.CountXamlDomDirectChildren(rootId);
+                    this._dndXamlDropZoneMode = 0;
+                    this._dndXamlDropDesc = "Append into <" + rootTag + ">";
+                    this.PositionHighlightForElement(this.XamlDomTree, true);
+                } else if (this._dndDropHighlight != null) {
+                    this._dndDropHighlight.Visibility = Visibility.Collapsed;
+                }
+            } else if (hitHdr == null && this._dndDropHighlight != null) {
+                this._dndDropHighlight.Visibility = Visibility.Collapsed;
+            }
+
+            if (this._dndStatusText != null) {
+                this._dndStatusText.Text = this._dndXamlDropDesc;
+                this._dndStatusText.Foreground = this.ThemeBrush(this._dndFeedbackAllowed ? "Theme.AccentHover" : "Theme.Danger");
+            }
+            if (this._dndGhost != null) {
+                this._dndGhost.BorderBrush = this.ThemeBrush(this._dndFeedbackAllowed ? "Theme.BorderStrong" : "Theme.Danger");
+            }
+            return;
+        }
+
         string tk = "Unknown";
         string tp = "";
         int te = 0;
@@ -2787,14 +3073,16 @@ public partial class StudioShell : Window {
             if (this._dndGhostText != null) { this._dndGhostText.Text = this._dndLabel; }
             if (this._dndOverlayCanvas != null) { this._dndOverlayCanvas.Visibility = Visibility.Visible; }
 
-            string beginEnc = this.EncodePayloadPair("extra.kind", this._dndKind) +
-                              this.EncodePayloadPair("extra.sourcePane", this._dndSourcePane) +
-                              this.EncodePayloadPair("entityId", EditorMath.IntToStr(this._dndEntityId)) +
-                              this.EncodePayloadPair("assetPath", this._dndAssetPath) +
-                              this.EncodePayloadPair("extra.assetKind", this._dndAssetKind) +
-                              this.EncodePayloadPair("extra.identifier", this._dndLabel) +
-                              this.EncodePayloadPair("textPayload", this._dndLabel);
-            this.DispatchCommand("dnd_begin", beginEnc);
+            if (this._dndKind != "xaml_dom_node") {
+                string beginEnc = this.EncodePayloadPair("extra.kind", this._dndKind) +
+                                  this.EncodePayloadPair("extra.sourcePane", this._dndSourcePane) +
+                                  this.EncodePayloadPair("entityId", EditorMath.IntToStr(this._dndEntityId)) +
+                                  this.EncodePayloadPair("assetPath", this._dndAssetPath) +
+                                  this.EncodePayloadPair("extra.assetKind", this._dndAssetKind) +
+                                  this.EncodePayloadPair("extra.identifier", this._dndLabel) +
+                                  this.EncodePayloadPair("textPayload", this._dndLabel);
+                this.DispatchCommand("dnd_begin", beginEnc);
+            }
         }
 
         if (this._dndOverlayCanvas != null && this._dndGhost != null && ParseUtil.IsValidHandle(this._dndOverlayCanvas.__nativeHandle)) {
@@ -2809,13 +3097,27 @@ public partial class StudioShell : Window {
     public void OnShellDragMouseLeftUp(MouseButtonEventArgs e) {
         int pendingId = this._pendingOutlinerClickId;
         bool pendingCtrl = this._pendingOutlinerClickCtrl;
+        int pendingXamlId = this._pendingXamlDomClickId;
+        bool pendingXamlCtrl = this._pendingXamlDomClickCtrl;
+        bool pendingXamlShift = this._pendingXamlDomClickShift;
         string pendingAsset = this._pendingAssetClickPath;
         this._pendingOutlinerClickId = 0;
         this._pendingOutlinerClickCtrl = false;
+        this._pendingXamlDomClickId = -1;
+        this._pendingXamlDomClickCtrl = false;
+        this._pendingXamlDomClickShift = false;
         this._pendingAssetClickPath = "";
 
         if (!this._dndCandidate && !this._dndActive) {
-            if (pendingId != 0) {
+            if (pendingXamlId >= 0) {
+                bool ctrl = pendingXamlCtrl || (e != null && KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl()));
+                bool shift = pendingXamlShift || (e != null && KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift()));
+                string xSelEnc = this.EncodePayloadPair("entityId", EditorMath.IntToStr(pendingXamlId)) +
+                                 this.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(pendingXamlId)) +
+                                 this.EncodePayloadPair("extra.ctrlToggle", ctrl ? "1" : "0") +
+                                 this.EncodePayloadPair("extra.shiftRange", shift ? "1" : "0");
+                this.DispatchCommand("xaml_select_element", xSelEnc);
+            } else if (pendingId != 0) {
                 bool ctrl = pendingCtrl || (e != null && KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl()));
                 if (ctrl) { this.ToggleSelectEntityFromOutliner(pendingId); }
                 else { this.SelectEntityFromOutliner(pendingId); }
@@ -2828,7 +3130,15 @@ public partial class StudioShell : Window {
         if (!this._dndActive) {
             this._dndCandidate = false;
             this.ReleaseMouseCapture();
-            if (pendingId != 0) {
+            if (pendingXamlId >= 0) {
+                bool ctrl = pendingXamlCtrl || (e != null && KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl()));
+                bool shift = pendingXamlShift || (e != null && KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift()));
+                string xSelEnc = this.EncodePayloadPair("entityId", EditorMath.IntToStr(pendingXamlId)) +
+                                 this.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(pendingXamlId)) +
+                                 this.EncodePayloadPair("extra.ctrlToggle", ctrl ? "1" : "0") +
+                                 this.EncodePayloadPair("extra.shiftRange", shift ? "1" : "0");
+                this.DispatchCommand("xaml_select_element", xSelEnc);
+            } else if (pendingId != 0) {
                 bool ctrl = pendingCtrl || (e != null && KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl()));
                 if (ctrl) { this.ToggleSelectEntityFromOutliner(pendingId); }
                 else { this.SelectEntityFromOutliner(pendingId); }
@@ -2836,6 +3146,28 @@ public partial class StudioShell : Window {
                 this.HostSelectAssetPath(pendingAsset);
                 this.DispatchCommand("select_asset", this.EncodePayloadPair("assetPath", pendingAsset));
             }
+            return;
+        }
+        if (this._dndKind == "xaml_dom_node") {
+            if (e != null) {
+                this.EvaluateDragTargetAt(e.X, e.Y, true);
+            }
+            int draggedElemId = this._dndEntityId;
+            int dropParentId = this._dndXamlDropParentId;
+            int dropInsertIdx = this._dndXamlDropInsertIdx;
+            bool dropAllowed = this._dndFeedbackAllowed;
+            this.ClearDragVisuals();
+            this.ReleaseMouseCapture();
+            if (dropAllowed && draggedElemId >= 0 && dropParentId >= 0) {
+                string repEnc = this.EncodePayloadPair("entityId", EditorMath.IntToStr(draggedElemId)) +
+                                this.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(draggedElemId)) +
+                                this.EncodePayloadPair("parentEntityId", EditorMath.IntToStr(dropParentId)) +
+                                this.EncodePayloadPair("extra.parentEntityId", EditorMath.IntToStr(dropParentId)) +
+                                this.EncodePayloadPair("extra.newParentId", EditorMath.IntToStr(dropParentId)) +
+                                this.EncodePayloadPair("extra.insertIndex", EditorMath.IntToStr(dropInsertIdx));
+                this.DispatchCommand("xaml_reparent_or_reorder", repEnc);
+            }
+            if (e != null) { e.Handled = true; }
             return;
         }
         if (e != null) {

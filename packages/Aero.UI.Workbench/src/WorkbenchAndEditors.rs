@@ -443,6 +443,7 @@ public class NumericScrubber : Control {
         if (propName == "Step") { Step = DependencyObject.UnboxFloat(value, 0.1f); return true; }
         if (propName == "Decimals") { Decimals = DependencyObject.UnboxInt(value, 2); return true; }
         if (propName == "IsReadOnly") { IsReadOnly = DependencyObject.UnboxBool(value, false); return true; }
+        if (propName == "IsMixed") { IsMixed = DependencyObject.UnboxBool(value, false); return true; }
         if (propName == "PropertyPath") { PropertyPath = DependencyObject.UnboxString(value, ""); return true; }
         return base.SetPropertyValue(propName, value);
     }
@@ -455,6 +456,7 @@ public class NumericScrubber : Control {
         if (propName == "Step") { return DependencyObject.BoxFloat(_step); }
         if (propName == "Decimals") { return DependencyObject.BoxInt(_decimals); }
         if (propName == "IsReadOnly") { return DependencyObject.BoxBool(_isReadOnly); }
+        if (propName == "IsMixed") { return DependencyObject.BoxBool(_isMixed); }
         if (propName == "PropertyPath") { return DependencyObject.BoxString(_propertyPath); }
         return base.GetPropertyValue(propName);
     }
@@ -857,6 +859,71 @@ public class ColorPicker : Control {
         }
     }
 
+    public string GetHexColor() {
+        uint rB = (uint)EditorMath.Clampi(EditorMath.RoundToInt(Math.Clampf(_r, 0.0f, 1.0f) * 255.0f), 0, 255);
+        uint gB = (uint)EditorMath.Clampi(EditorMath.RoundToInt(Math.Clampf(_g, 0.0f, 1.0f) * 255.0f), 0, 255);
+        uint bB = (uint)EditorMath.Clampi(EditorMath.RoundToInt(Math.Clampf(_b, 0.0f, 1.0f) * 255.0f), 0, 255);
+        uint aB = (uint)EditorMath.Clampi(EditorMath.RoundToInt(Math.Clampf(_a, 0.0f, 1.0f) * 255.0f), 0, 255);
+        return ParseUtil.FormatArgbHex(ParseUtil.PackArgb(aB, rB, gB, bB));
+    }
+
+    public void SetHexColor(string hex, bool emit = false) {
+        if (hex == null) { return; }
+        string s = hex.Trim();
+        if (s.Length == 0) { return; }
+        string candidate = s.StartsWith("#") ? s : ("#" + s);
+        uint p0 = ParseUtil.ParseHexColor(candidate, 0u);
+        uint p1 = ParseUtil.ParseHexColor(candidate, 1u);
+        uint parsed = 0u;
+        bool ok = false;
+        if (p0 == p1) {
+            parsed = p0;
+            ok = true;
+        } else if (!s.StartsWith("#")) {
+            string low = s.ToLower();
+            if (low == "transparent") {
+                parsed = 0u;
+                ok = true;
+            } else {
+                uint named = ParseUtil.ParseColor(s);
+                if (named != 0u) {
+                    parsed = named;
+                    ok = true;
+                }
+            }
+        }
+        if (!ok) {
+            RefreshVisuals();
+            return;
+        }
+        uint aB = (parsed / 16777216u) % 256u;
+        uint bB = (parsed / 65536u) % 256u;
+        uint gB = (parsed / 256u) % 256u;
+        uint rB = parsed % 256u;
+        _r = (float)rB / 255.0f;
+        _g = (float)gB / 255.0f;
+        _b = (float)bB / 255.0f;
+        _a = (float)aB / 255.0f;
+        _isMixed = false;
+        RefreshVisuals();
+        if (_hexBox != null) {
+            _syncing = true;
+            _hexBox.Text = FormatColorPayload();
+            _syncing = false;
+        }
+        BumpPropEpoch();
+        NotifyBoundPropertyChanged("HexColor", DependencyObject.BoxString(GetHexColor()));
+        if (emit) {
+            RaiseEdit();
+            RaiseCommit();
+        }
+    }
+
+    public string HexColor {
+        get { return GetHexColor(); }
+        set { SetHexColor(value, false); }
+    }
+
     private void UpdateChannelRanges() {
         float maxRgb = _isHdr ? 16.0f : 1.0f;
         for (int i = 0; i < 3; i += 1) {
@@ -1009,6 +1076,32 @@ public class ColorPicker : Control {
             return;
         }
         RefreshVisuals();
+    }
+
+    public override bool SetPropertyValue(string propName, DependencyObject value) {
+        if (propName == "HexColor") { SetHexColor(DependencyObject.UnboxString(value, "#FFFFFFFF"), false); return true; }
+        if (propName == "R") { R = DependencyObject.UnboxFloat(value, 1.0f); return true; }
+        if (propName == "G") { G = DependencyObject.UnboxFloat(value, 1.0f); return true; }
+        if (propName == "B") { B = DependencyObject.UnboxFloat(value, 1.0f); return true; }
+        if (propName == "A") { A = DependencyObject.UnboxFloat(value, 1.0f); return true; }
+        if (propName == "IsHdr") { IsHdr = DependencyObject.UnboxBool(value, false); return true; }
+        if (propName == "IsMixed") { IsMixed = DependencyObject.UnboxBool(value, false); return true; }
+        if (propName == "IsReadOnly") { IsReadOnly = DependencyObject.UnboxBool(value, false); return true; }
+        if (propName == "PropertyPath") { PropertyPath = DependencyObject.UnboxString(value, ""); return true; }
+        return base.SetPropertyValue(propName, value);
+    }
+
+    public override DependencyObject GetPropertyValue(string propName) {
+        if (propName == "HexColor") { return DependencyObject.BoxString(GetHexColor()); }
+        if (propName == "R") { return DependencyObject.BoxFloat(_r); }
+        if (propName == "G") { return DependencyObject.BoxFloat(_g); }
+        if (propName == "B") { return DependencyObject.BoxFloat(_b); }
+        if (propName == "A") { return DependencyObject.BoxFloat(_a); }
+        if (propName == "IsHdr") { return DependencyObject.BoxBool(_isHdr); }
+        if (propName == "IsMixed") { return DependencyObject.BoxBool(_isMixed); }
+        if (propName == "IsReadOnly") { return DependencyObject.BoxBool(_isReadOnly); }
+        if (propName == "PropertyPath") { return DependencyObject.BoxString(_propertyPath); }
+        return base.GetPropertyValue(propName);
     }
 }
 
@@ -3031,6 +3124,7 @@ public class CodeEditorView : Control {
     private float _lineHeight = 20.0f;
     private float _gutterWidth = 48.0f;
     private int _scrollFirstLine = 0;
+    private float _scrollOffsetX = 0.0f;
     private int _caretLine = 0;
     private int _caretCol = 0;
     private int _anchorLine = 0;
@@ -3043,7 +3137,42 @@ public class CodeEditorView : Control {
     private int _completionIndex = 0;
     private bool _completionVisible = false;
 
+    // Horizontal content width cache & interactive scrollbar drag state
+    private float _cachedContentPixelWidth = 0.0f;
+    private bool _contentWidthDirty = true;
+    private float _lastMeasuredFontSize = -1.0f;
+    private string _lastMeasuredFontFamily = "";
+    private bool _draggingVScroll = false;
+    private bool _draggingHScroll = false;
+    private float _vScrollGrabOffset = 0.0f;
+    private float _hScrollGrabOffset = 0.0f;
+    private bool _hoverVScroll = false;
+    private bool _hoverHScroll = false;
+
+    // Lightweight gutter folding state
+    private Dictionary<int, int> _foldEndByStart;
+    private Dictionary<int, bool> _foldedStarts;
+    private int[] _foldedLineList;
+    private int[] _visibleDocLines;
+
+    // Inline Find & Replace overlay bar state
+    private Grid _hostGrid;
     private CustomDrawElement _canvas;
+    private Border _findBar;
+    private Grid _replaceRow;
+    private TextBox _findBox;
+    private TextBox _replaceBox;
+    private TextBlock _findCountText;
+    private TextBlock _toggleReplaceGlyph;
+    private bool _findBarOpen = false;
+    private bool _findWithReplace = false;
+    private bool _syncingFindInputs = false;
+    private string _findQuery = "";
+    private string _replaceQuery = "";
+    private int[] _findMatchLines;
+    private int[] _findMatchCols;
+    private int[] _findMatchLens;
+    private int _activeFindMatchIdx = -1;
 
     public event TextChangedEventHandler TextChanged;
     public event EventHandler SaveRequested;
@@ -3064,18 +3193,547 @@ public class CodeEditorView : Control {
         _breakpoints = new Dictionary<int, bool>();
         _diagnostics = new CodeDiagnosticItem[0];
         _completions = new string[0];
+        _foldEndByStart = new Dictionary<int, int>();
+        _foldedStarts = new Dictionary<int, bool>();
+        _foldedLineList = new int[0];
+        _visibleDocLines = new int[1];
+        _visibleDocLines[0] = 0;
+        _findMatchLines = new int[0];
+        _findMatchCols = new int[0];
+        _findMatchLens = new int[0];
+
+        _hostGrid = new Grid();
+        AddChild(_hostGrid);
 
         CodeEditorView self = this;
         _canvas = new CustomDrawElement((DrawingContext dc) => { self.RenderCodeCanvas(dc); });
         _canvas.IsHitTestVisible = false;
-        AddChild(_canvas);
+        _hostGrid.AddChild(_canvas);
+
+        BuildFindBarVisuals();
     }
 
     public override string GetTypeName() { return "CodeEditorView"; }
 
+    private Button MakeFindBarButton(string glyph, float widthPx) {
+        var btn = new Button();
+        var txt = new TextBlock();
+        txt.Text = glyph;
+        txt.FontSize = 11.0f;
+        txt.Foreground = new SolidColorBrush("#FFE2E8F0");
+        txt.HorizontalAlignment = HorizontalAlignment.Center;
+        txt.VerticalAlignment = VerticalAlignment.Center;
+        btn.Content = txt;
+        btn.Width = widthPx;
+        btn.Height = 22.0f;
+        btn.Padding = new Thickness(0.0f);
+        btn.Background = new SolidColorBrush("#FF1E293B");
+        btn.BorderBrush = new SolidColorBrush("#FF334155");
+        btn.BorderThickness = new Thickness(1.0f);
+        btn.CornerRadius = new CornerRadius(3.0f);
+        return btn;
+    }
+
+    private void BuildFindBarVisuals() {
+        CodeEditorView self = this;
+        _findBar = new Border();
+        _findBar.Width = 346.0f;
+        _findBar.HorizontalAlignment = HorizontalAlignment.Right;
+        _findBar.VerticalAlignment = VerticalAlignment.Top;
+        _findBar.Margin = new Thickness(0.0f, 6.0f, 14.0f, 0.0f);
+        _findBar.Background = new SolidColorBrush("#F20F172A");
+        _findBar.BorderBrush = new SolidColorBrush("#FF334155");
+        _findBar.BorderThickness = new Thickness(1.0f);
+        _findBar.CornerRadius = new CornerRadius(5.0f);
+        _findBar.Padding = new Thickness(6.0f);
+        _findBar.Visibility = Visibility.Collapsed;
+        _findBar.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
+            e.Handled = true;
+        };
+
+        var rootStack = new StackPanel();
+        rootStack.Orientation = Orientation.Vertical;
+        rootStack.Spacing = 4.0f;
+
+        var findRow = new Grid();
+        findRow.SetColumnDefinitions("22,*,56,22,22,22");
+        findRow.ColumnSpacing = 4.0f;
+
+        var btnToggle = new Button();
+        _toggleReplaceGlyph = new TextBlock();
+        _toggleReplaceGlyph.Text = "▸";
+        _toggleReplaceGlyph.FontSize = 10.0f;
+        _toggleReplaceGlyph.Foreground = new SolidColorBrush("#FF94A3B8");
+        _toggleReplaceGlyph.HorizontalAlignment = HorizontalAlignment.Center;
+        _toggleReplaceGlyph.VerticalAlignment = VerticalAlignment.Center;
+        btnToggle.Content = _toggleReplaceGlyph;
+        btnToggle.Width = 22.0f;
+        btnToggle.Height = 22.0f;
+        btnToggle.Padding = new Thickness(0.0f);
+        btnToggle.Background = new SolidColorBrush("#FF1E293B");
+        btnToggle.BorderBrush = new SolidColorBrush("#FF334155");
+        btnToggle.BorderThickness = new Thickness(1.0f);
+        btnToggle.CornerRadius = new CornerRadius(3.0f);
+        UIElement.SetGridColumn(btnToggle, 0);
+        btnToggle.Click += (object s, RoutedEventArgs e) => {
+            self.ToggleReplaceRowFromButton();
+        };
+        findRow.AddChild(btnToggle);
+
+        _findBox = new TextBox();
+        _findBox.Height = 22.0f;
+        _findBox.FontSize = 11.5f;
+        _findBox.PlaceholderText = "Find...";
+        _findBox.Padding = new Thickness(5.0f, 1.0f, 5.0f, 1.0f);
+        UIElement.SetGridColumn(_findBox, 1);
+        _findBox.TextChanged += (object s, TextChangedEventArgs e) => {
+            self.OnFindBoxTextChanged();
+        };
+        _findBox.KeyDown += (object s, KeyEventArgs ke) => {
+            if (ke.Key == KeyCode.Enter) {
+                if (ke.IsShiftDown) { self.FindPrevious(); }
+                else { self.FindNext(); }
+                ke.Handled = true;
+            } else if (ke.Key == KeyCode.Escape) {
+                self.CloseFindBar();
+                ke.Handled = true;
+            }
+        };
+        findRow.AddChild(_findBox);
+
+        _findCountText = new TextBlock();
+        _findCountText.Text = "0/0";
+        _findCountText.FontSize = 10.5f;
+        _findCountText.Foreground = new SolidColorBrush("#FF94A3B8");
+        _findCountText.HorizontalAlignment = HorizontalAlignment.Center;
+        _findCountText.VerticalAlignment = VerticalAlignment.Center;
+        UIElement.SetGridColumn(_findCountText, 2);
+        findRow.AddChild(_findCountText);
+
+        Button btnPrev = MakeFindBarButton("↑", 22.0f);
+        UIElement.SetGridColumn(btnPrev, 3);
+        btnPrev.Click += (object s, RoutedEventArgs e) => { self.FindPrevious(); };
+        findRow.AddChild(btnPrev);
+
+        Button btnNext = MakeFindBarButton("↓", 22.0f);
+        UIElement.SetGridColumn(btnNext, 4);
+        btnNext.Click += (object s, RoutedEventArgs e) => { self.FindNext(); };
+        findRow.AddChild(btnNext);
+
+        Button btnClose = MakeFindBarButton("×", 22.0f);
+        UIElement.SetGridColumn(btnClose, 5);
+        btnClose.Click += (object s, RoutedEventArgs e) => { self.CloseFindBar(); };
+        findRow.AddChild(btnClose);
+
+        rootStack.AddChild(findRow);
+
+        _replaceRow = new Grid();
+        _replaceRow.SetColumnDefinitions("22,*,46,40");
+        _replaceRow.ColumnSpacing = 4.0f;
+        _replaceRow.Visibility = Visibility.Collapsed;
+
+        _replaceBox = new TextBox();
+        _replaceBox.Height = 22.0f;
+        _replaceBox.FontSize = 11.5f;
+        _replaceBox.PlaceholderText = "Replace...";
+        _replaceBox.Padding = new Thickness(5.0f, 1.0f, 5.0f, 1.0f);
+        UIElement.SetGridColumn(_replaceBox, 1);
+        _replaceBox.TextChanged += (object s, TextChangedEventArgs e) => {
+            self.OnReplaceBoxTextChanged();
+        };
+        _replaceBox.KeyDown += (object s, KeyEventArgs ke) => {
+            if (ke.Key == KeyCode.Enter) {
+                if (ke.IsControlDown) { self.ReplaceAll(); }
+                else { self.ReplaceCurrent(); }
+                ke.Handled = true;
+            } else if (ke.Key == KeyCode.Escape) {
+                self.CloseFindBar();
+                ke.Handled = true;
+            }
+        };
+        _replaceRow.AddChild(_replaceBox);
+
+        Button btnRepOne = MakeFindBarButton("Repl", 46.0f);
+        UIElement.SetGridColumn(btnRepOne, 2);
+        btnRepOne.Click += (object s, RoutedEventArgs e) => { self.ReplaceCurrent(); };
+        _replaceRow.AddChild(btnRepOne);
+
+        Button btnRepAll = MakeFindBarButton("All", 40.0f);
+        UIElement.SetGridColumn(btnRepAll, 3);
+        btnRepAll.Click += (object s, RoutedEventArgs e) => { self.ReplaceAll(); };
+        _replaceRow.AddChild(btnRepAll);
+
+        rootStack.AddChild(_replaceRow);
+        _findBar.Child = rootStack;
+        _hostGrid.AddChild(_findBar);
+    }
+
+    internal void ToggleReplaceRowFromButton() {
+        SetReplaceRowVisible(!_findWithReplace);
+    }
+
+    internal void OnFindBoxTextChanged() {
+        if (_syncingFindInputs || _findBox == null) { return; }
+        _findQuery = _findBox.Text == null ? "" : _findBox.Text;
+        RebuildFindMatches(false);
+        if (_findMatchLines.Length > 0) {
+            _activeFindMatchIdx = FindNearestMatchIndexAtOrAfter(SelectionStartLine, SelectionStartColumn);
+            JumpToActiveFindMatch();
+        } else {
+            _activeFindMatchIdx = -1;
+            InvalidateEditor();
+        }
+        UpdateFindCountBadge();
+    }
+
+    internal void OnReplaceBoxTextChanged() {
+        if (_syncingFindInputs || _replaceBox == null) { return; }
+        _replaceQuery = _replaceBox.Text == null ? "" : _replaceBox.Text;
+    }
+
+    private bool IsFindInputFocused() {
+        if (!_findBarOpen) { return false; }
+        if (_findBox != null && _findBox.IsFocused) { return true; }
+        if (_replaceBox != null && _replaceBox.IsFocused) { return true; }
+        return false;
+    }
+
+    private void SetReplaceRowVisible(bool withReplace) {
+        _findWithReplace = withReplace;
+        if (_replaceRow != null) {
+            _replaceRow.Visibility = _findWithReplace ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (_toggleReplaceGlyph != null) {
+            _toggleReplaceGlyph.Text = _findWithReplace ? "▾" : "▸";
+        }
+    }
+
+    private void UpdateFindCountBadge() {
+        if (_findCountText == null) { return; }
+        int total = _findMatchLines.Length;
+        if (_findQuery.Length == 0) {
+            _findCountText.Text = "0/0";
+            return;
+        }
+        if (total == 0) {
+            _findCountText.Text = "No hit";
+            return;
+        }
+        int oneIdx = _activeFindMatchIdx >= 0 ? (_activeFindMatchIdx + 1) : 1;
+        _findCountText.Text = EditorMath.IntToStr(oneIdx) + "/" + EditorMath.IntToStr(total);
+    }
+
+    public bool IsFindBarOpen { get { return _findBarOpen; } }
+
+    public string FindQuery {
+        get { return _findQuery; }
+        set {
+            _findQuery = value == null ? "" : value;
+            if (_findBox != null) {
+                _syncingFindInputs = true;
+                _findBox.Text = _findQuery;
+                _syncingFindInputs = false;
+            }
+            RebuildFindMatches(true);
+            UpdateFindCountBadge();
+            InvalidateEditor();
+        }
+    }
+
+    public string ReplaceText {
+        get { return _replaceQuery; }
+        set {
+            _replaceQuery = value == null ? "" : value;
+            if (_replaceBox != null) {
+                _syncingFindInputs = true;
+                _replaceBox.Text = _replaceQuery;
+                _syncingFindInputs = false;
+            }
+        }
+    }
+
+    public int FindMatchCount() { return _findMatchLines.Length; }
+
+    public void OpenFindBar(bool withReplace = false) {
+        _findBarOpen = true;
+        SetReplaceRowVisible(withReplace);
+        if (_findBar != null) {
+            _findBar.Visibility = Visibility.Visible;
+        }
+        if (HasSelection && SelectionStartLine == SelectionEndLine) {
+            string sel = GetSelectedText();
+            if (sel.Length > 0) {
+                _findQuery = sel;
+            }
+        }
+        if (_findBox != null) {
+            _syncingFindInputs = true;
+            _findBox.Text = _findQuery;
+            if (_replaceBox != null) { _replaceBox.Text = _replaceQuery; }
+            _syncingFindInputs = false;
+        }
+        RebuildFindMatches(true);
+        if (_findMatchLines.Length > 0 && _activeFindMatchIdx < 0) {
+            _activeFindMatchIdx = FindNearestMatchIndexAtOrAfter(SelectionStartLine, SelectionStartColumn);
+        }
+        UpdateFindCountBadge();
+        if (_findBox != null) {
+            _findBox.Focus();
+            _findBox.SelectAll();
+        }
+        InvalidateEditor();
+    }
+
+    public void CloseFindBar() {
+        if (!_findBarOpen) { return; }
+        _findBarOpen = false;
+        if (_findBar != null) {
+            _findBar.Visibility = Visibility.Collapsed;
+        }
+        Focus();
+        SyncCodeImeCaret();
+        InvalidateEditor();
+    }
+
+    private int FindNearestMatchIndexAtOrAfter(int line, int col) {
+        int count = _findMatchLines.Length;
+        if (count == 0) { return -1; }
+        for (int i = 0; i < count; i += 1) {
+            int ml = _findMatchLines[i];
+            int mc = _findMatchCols[i];
+            if (ml > line || (ml == line && mc >= col)) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    private void RebuildFindMatches(bool preserveActive) {
+        int prevLine = (_activeFindMatchIdx >= 0 && _activeFindMatchIdx < _findMatchLines.Length) ? _findMatchLines[_activeFindMatchIdx] : -1;
+        int prevCol = (_activeFindMatchIdx >= 0 && _activeFindMatchIdx < _findMatchCols.Length) ? _findMatchCols[_activeFindMatchIdx] : -1;
+
+        _findMatchLines = new int[0];
+        _findMatchCols = new int[0];
+        _findMatchLens = new int[0];
+        _activeFindMatchIdx = -1;
+
+        if (_findQuery == null || _findQuery.Length == 0) { return; }
+        string qLow = _findQuery.ToLower();
+        int qCpLen = LineLen(_findQuery);
+        if (qCpLen <= 0) { return; }
+        bool qAscii = (qLow.Length == qCpLen);
+
+        for (int ln = 0; ln < _lines.Length; ln += 1) {
+            string rawLine = _lines[ln];
+            if (rawLine == null || rawLine.Length == 0) { continue; }
+            string lineLow = rawLine.ToLower();
+            if (!lineLow.Contains(qLow)) { continue; }
+
+            int lineCpLen = LineLen(rawLine);
+            if (qAscii && lineLow.Length == lineCpLen) {
+                int searchByte = 0;
+                int maxByte = lineLow.Length - qLow.Length;
+                while (searchByte <= maxByte) {
+                    int rel = searchByte == 0 ? lineLow.IndexOf(qLow) : lineLow.Substring(searchByte).IndexOf(qLow);
+                    if (rel < 0) { break; }
+                    int col = searchByte + rel;
+                    _findMatchLines.Push(ln);
+                    _findMatchCols.Push(col);
+                    _findMatchLens.Push(qCpLen);
+                    searchByte = col + EditorMath.Maxi(1, qLow.Length);
+                }
+            } else {
+                int cp = 0;
+                int maxCp = lineCpLen - qCpLen;
+                while (cp <= maxCp) {
+                    if (LineSlice(lineLow, cp, qCpLen) == qLow) {
+                        _findMatchLines.Push(ln);
+                        _findMatchCols.Push(cp);
+                        _findMatchLens.Push(qCpLen);
+                        cp += EditorMath.Maxi(1, qCpLen);
+                    } else {
+                        cp += 1;
+                    }
+                }
+            }
+        }
+
+        if (_findMatchLines.Length > 0 && preserveActive && prevLine >= 0) {
+            _activeFindMatchIdx = FindNearestMatchIndexAtOrAfter(prevLine, prevCol);
+        }
+    }
+
+    private void JumpToActiveFindMatch() {
+        if (_activeFindMatchIdx < 0 || _activeFindMatchIdx >= _findMatchLines.Length) { return; }
+        int mLine = _findMatchLines[_activeFindMatchIdx];
+        int mCol = _findMatchCols[_activeFindMatchIdx];
+        int mLen = _findMatchLens[_activeFindMatchIdx];
+        EnsureLineUnfolded(mLine);
+        _anchorLine = EditorMath.Clampi(mLine, 0, _lines.Length - 1);
+        _anchorCol = EditorMath.Clampi(mCol, 0, LineLen(_lines[_anchorLine]));
+        _caretLine = _anchorLine;
+        _caretCol = EditorMath.Clampi(mCol + mLen, 0, LineLen(_lines[_caretLine]));
+        EnsureCaretScrolledIntoView();
+        SyncCodeImeCaret();
+        InvalidateEditor();
+        CaretMoved(this, EventArgs.Empty());
+    }
+
+    public void FindNext() {
+        if (_findQuery.Length == 0 && _findBox != null && _findBox.Text != null) {
+            _findQuery = _findBox.Text;
+        }
+        RebuildFindMatches(true);
+        int count = _findMatchLines.Length;
+        if (count == 0) {
+            _activeFindMatchIdx = -1;
+            UpdateFindCountBadge();
+            InvalidateEditor();
+            return;
+        }
+        int nextIdx = 0;
+        if (_activeFindMatchIdx >= 0 && _activeFindMatchIdx < count &&
+            SelectionStartLine == _findMatchLines[_activeFindMatchIdx] &&
+            SelectionStartColumn == _findMatchCols[_activeFindMatchIdx] &&
+            SelectionEndLine == _findMatchLines[_activeFindMatchIdx] &&
+            SelectionEndColumn == _findMatchCols[_activeFindMatchIdx] + _findMatchLens[_activeFindMatchIdx]) {
+            nextIdx = (_activeFindMatchIdx + 1) % count;
+        } else {
+            nextIdx = FindNearestMatchIndexAtOrAfter(_caretLine, _caretCol);
+        }
+        _activeFindMatchIdx = nextIdx;
+        UpdateFindCountBadge();
+        JumpToActiveFindMatch();
+    }
+
+    public void FindPrevious() {
+        if (_findQuery.Length == 0 && _findBox != null && _findBox.Text != null) {
+            _findQuery = _findBox.Text;
+        }
+        RebuildFindMatches(true);
+        int count = _findMatchLines.Length;
+        if (count == 0) {
+            _activeFindMatchIdx = -1;
+            UpdateFindCountBadge();
+            InvalidateEditor();
+            return;
+        }
+        int refLine = SelectionStartLine;
+        int refCol = SelectionStartColumn;
+        int prevIdx = count - 1;
+        for (int i = count - 1; i >= 0; i -= 1) {
+            int ml = _findMatchLines[i];
+            int mc = _findMatchCols[i];
+            if (ml < refLine || (ml == refLine && mc < refCol)) {
+                prevIdx = i;
+                break;
+            }
+        }
+        _activeFindMatchIdx = prevIdx;
+        UpdateFindCountBadge();
+        JumpToActiveFindMatch();
+    }
+
+    public void ReplaceCurrent() {
+        if (_isReadOnly) { return; }
+        if (_findBox != null && _findBox.Text != null && _findQuery.Length == 0) {
+            _findQuery = _findBox.Text;
+        }
+        if (_replaceBox != null && _replaceBox.IsFocused && _replaceBox.Text != null) {
+            _replaceQuery = _replaceBox.Text;
+        }
+        if (_findQuery.Length == 0) { return; }
+        RebuildFindMatches(true);
+        if (_findMatchLines.Length == 0) {
+            UpdateFindCountBadge();
+            return;
+        }
+        if (_activeFindMatchIdx < 0 || _activeFindMatchIdx >= _findMatchLines.Length) {
+            _activeFindMatchIdx = FindNearestMatchIndexAtOrAfter(SelectionStartLine, SelectionStartColumn);
+        }
+        int mLine = _findMatchLines[_activeFindMatchIdx];
+        int mCol = _findMatchCols[_activeFindMatchIdx];
+        int mLen = _findMatchLens[_activeFindMatchIdx];
+        EnsureLineUnfolded(mLine);
+        _anchorLine = mLine;
+        _anchorCol = mCol;
+        _caretLine = mLine;
+        _caretCol = mCol + mLen;
+        if (_replaceQuery.Length == 0) {
+            DeleteSelectionInternal(true);
+        } else {
+            InsertTextAtCaret(_replaceQuery);
+        }
+        RebuildFindMatches(false);
+        if (_findMatchLines.Length > 0) {
+            _activeFindMatchIdx = FindNearestMatchIndexAtOrAfter(_caretLine, _caretCol);
+            JumpToActiveFindMatch();
+        } else {
+            _activeFindMatchIdx = -1;
+        }
+        UpdateFindCountBadge();
+        InvalidateEditor();
+    }
+
+    public void ReplaceAll() {
+        if (_isReadOnly) { return; }
+        if (_findBox != null && _findBox.Text != null && _findQuery.Length == 0) {
+            _findQuery = _findBox.Text;
+        }
+        if (_replaceBox != null && _replaceBox.IsFocused && _replaceBox.Text != null) {
+            _replaceQuery = _replaceBox.Text;
+        }
+        if (_findQuery.Length == 0) { return; }
+        RebuildFindMatches(false);
+        int count = _findMatchLines.Length;
+        if (count == 0) {
+            UpdateFindCountBadge();
+            return;
+        }
+        string cleanRep = _replaceQuery.Replace("\r\n", "\n").Replace("\r", "\n");
+        string[] repParts = cleanRep.Split("\n");
+        for (int mi = count - 1; mi >= 0; mi -= 1) {
+            int ln = _findMatchLines[mi];
+            int col = _findMatchCols[mi];
+            int len = _findMatchLens[mi];
+            string cur = _lines[ln];
+            string left = LineSlice(cur, 0, col);
+            string right = LineTail(cur, col + len);
+            if (repParts.Length <= 1) {
+                _lines[ln] = left + cleanRep + right;
+            } else {
+                _lines[ln] = left + repParts[0];
+                for (int p = 1; p < repParts.Length - 1; p += 1) {
+                    _lines.Insert(ln + p, repParts[p]);
+                }
+                _lines.Insert(ln + repParts.Length - 1, repParts[repParts.Length - 1] + right);
+            }
+        }
+        _caretLine = EditorMath.Clampi(_caretLine, 0, _lines.Length - 1);
+        _caretCol = EditorMath.Clampi(_caretCol, 0, LineLen(_lines[_caretLine]));
+        _anchorLine = _caretLine;
+        _anchorCol = _caretCol;
+        _contentWidthDirty = true;
+        RebuildFoldRegions();
+        RebuildFindMatches(false);
+        UpdateFindCountBadge();
+        EnsureCaretScrolledIntoView();
+        SyncCodeImeCaret();
+        BumpPropEpoch();
+        InvalidateEditor();
+        CaretMoved(this, EventArgs.Empty());
+        TextChanged(this, new TextChangedEventArgs(Text, this));
+    }
+
     public string Language {
         get { return _language; }
-        set { _language = value == null ? "rs" : value.ToLower(); InvalidateEditor(); }
+        set {
+            _language = value == null ? "rs" : value.ToLower();
+            _foldedStarts = new Dictionary<int, bool>();
+            _foldedLineList = new int[0];
+            RebuildFoldRegions();
+            InvalidateEditor();
+        }
     }
 
     public bool IsReadOnly {
@@ -3102,9 +3760,25 @@ public class CodeEditorView : Control {
         set {
             int maxFirst = EditorMath.Maxi(0, _lines.Length - 1);
             _scrollFirstLine = EditorMath.Clampi(value, 0, maxFirst);
+            SyncCodeImeCaret();
             InvalidateEditor();
         }
     }
+
+    public float ScrollOffsetX {
+        get { return _scrollOffsetX; }
+        set {
+            float next = (ParseUtil.IsFinite(value) && value > 0.0f) ? value : 0.0f;
+            if (ActualWidth > 0.0f) {
+                float maxOff = ComputeMaxScrollOffsetX(ActualWidth, ActualHeight > 0.0f ? ActualHeight : 360.0f);
+                if (next > maxOff) { next = maxOff; }
+            }
+            _scrollOffsetX = next;
+            SyncCodeImeCaret();
+            InvalidateEditor();
+        }
+    }
+
     public int ActiveExecutionLine {
         get { return _activeExecLine; }
         set { _activeExecLine = value; InvalidateEditor(); }
@@ -3142,6 +3816,12 @@ public class CodeEditorView : Control {
             _anchorCol = _caretCol;
             _isDragSelecting = false;
             _scrollFirstLine = EditorMath.Clampi(_scrollFirstLine, 0, EditorMath.Maxi(0, _lines.Length - 1));
+            _contentWidthDirty = true;
+            RebuildFoldRegions();
+            if (_findBarOpen && _findQuery.Length > 0) {
+                RebuildFindMatches(true);
+                UpdateFindCountBadge();
+            }
             BumpPropEpoch();
             InvalidateEditor();
         }
@@ -3150,6 +3830,357 @@ public class CodeEditorView : Control {
     public string GetLineText(int zeroBasedLine) {
         if (zeroBasedLine < 0 || zeroBasedLine >= _lines.Length) { return ""; }
         return _lines[zeroBasedLine];
+    }
+
+    private bool IsXmlNameStartChar(string ch) {
+        if (ch == null || ch.Length == 0) { return false; }
+        return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_".Contains(ch);
+    }
+
+    private bool IsXmlNameChar(string ch) {
+        if (ch == null || ch.Length == 0) { return false; }
+        return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.:" .Contains(ch);
+    }
+
+    private void RebuildXmlFoldRegions() {
+        bool inComment = false;
+        int commentStartLn = -1;
+        bool inOpenTag = false;
+        string openTagName = "";
+        int openTagStartLn = -1;
+        bool inDq = false;
+        bool inSq = false;
+        string lastNonWs = "";
+        var tagStack = new string[0];
+        var lineStack = new int[0];
+
+        for (int ln = 0; ln < _lines.Length; ln += 1) {
+            string s = _lines[ln];
+            if (s == null || s.Length == 0) { continue; }
+            if (!inComment && !inOpenTag && !s.Contains("<")) { continue; }
+            int i = 0;
+            int n = s.Length;
+            while (i < n) {
+                if (inComment) {
+                    int relEnd = i == 0 ? s.IndexOf("-->") : s.Substring(i).IndexOf("-->");
+                    if (relEnd < 0) { break; }
+                    inComment = false;
+                    if (ln > commentStartLn && !_foldEndByStart.ContainsKey(commentStartLn)) {
+                        _foldEndByStart[commentStartLn] = ln;
+                    }
+                    i = i + relEnd + 3;
+                    continue;
+                }
+                if (inOpenTag) {
+                    string ch = s.Substring(i, 1);
+                    if (!inSq && ch == "\"") {
+                        inDq = !inDq;
+                        i += 1;
+                        continue;
+                    }
+                    if (!inDq && ch == "'") {
+                        inSq = !inSq;
+                        i += 1;
+                        continue;
+                    }
+                    if (!inDq && !inSq) {
+                        if (ch == ">") {
+                            inOpenTag = false;
+                            if (lastNonWs != "/" && openTagName.Length > 0) {
+                                tagStack.Push(openTagName);
+                                lineStack.Push(openTagStartLn);
+                            }
+                            i += 1;
+                            continue;
+                        }
+                        if (ch == "<") {
+                            inOpenTag = false;
+                            continue;
+                        }
+                        if (ch != " " && ch != "\t" && ch != "\r") {
+                            lastNonWs = ch;
+                        }
+                    }
+                    i += 1;
+                    continue;
+                }
+
+                int relLt = i == 0 ? s.IndexOf("<") : s.Substring(i).IndexOf("<");
+                if (relLt < 0) { break; }
+                i = i + relLt;
+                if (i + 4 <= n && s.Substring(i, 4) == "<!--") {
+                    inComment = true;
+                    commentStartLn = ln;
+                    i += 4;
+                    continue;
+                }
+                if (i + 2 <= n && (s.Substring(i, 2) == "<?" || s.Substring(i, 2) == "<!")) {
+                    int relGt = s.Substring(i + 2).IndexOf(">");
+                    if (relGt < 0) { break; }
+                    i = i + 2 + relGt + 1;
+                    continue;
+                }
+                if (i + 2 <= n && s.Substring(i, 2) == "</") {
+                    int k = i + 2;
+                    while (k < n && IsXmlNameChar(s.Substring(k, 1))) { k += 1; }
+                    string closeName = s.Substring(i + 2, k - (i + 2));
+                    int relGt = k < n ? s.Substring(k).IndexOf(">") : -1;
+                    i = relGt >= 0 ? (k + relGt + 1) : n;
+                    if (closeName.Length > 0 && tagStack.Length > 0) {
+                        int minSearch = EditorMath.Maxi(0, tagStack.Length - 8);
+                        for (int st = tagStack.Length - 1; st >= minSearch; st -= 1) {
+                            if (tagStack[st] == closeName) {
+                                int startLn = lineStack[st];
+                                while (tagStack.Length > st) {
+                                    tagStack.RemoveAt(tagStack.Length - 1);
+                                    lineStack.RemoveAt(lineStack.Length - 1);
+                                }
+                                if (ln > startLn) {
+                                    int prevEnd = _foldEndByStart.ContainsKey(startLn) ? _foldEndByStart[startLn] : -1;
+                                    if (ln > prevEnd) { _foldEndByStart[startLn] = ln; }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if (i + 1 < n && IsXmlNameStartChar(s.Substring(i + 1, 1))) {
+                    int k = i + 2;
+                    while (k < n && IsXmlNameChar(s.Substring(k, 1))) { k += 1; }
+                    openTagName = s.Substring(i + 1, k - (i + 1));
+                    openTagStartLn = ln;
+                    inOpenTag = true;
+                    inDq = false;
+                    inSq = false;
+                    lastNonWs = "";
+                    i = k;
+                    continue;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    private void RebuildBraceFoldRegions() {
+        bool inBlockComment = false;
+        int commentStartLn = -1;
+        var braceStack = new int[0];
+
+        for (int ln = 0; ln < _lines.Length; ln += 1) {
+            string s = _lines[ln];
+            if (s == null || s.Length == 0) { continue; }
+            if (!inBlockComment && !s.Contains("{") && !s.Contains("}") && !s.Contains("/*")) { continue; }
+            int i = 0;
+            int n = s.Length;
+            while (i < n) {
+                if (inBlockComment) {
+                    int relEnd = i == 0 ? s.IndexOf("*/") : s.Substring(i).IndexOf("*/");
+                    if (relEnd < 0) { break; }
+                    inBlockComment = false;
+                    if (ln > commentStartLn && !_foldEndByStart.ContainsKey(commentStartLn)) {
+                        _foldEndByStart[commentStartLn] = ln;
+                    }
+                    i = i + relEnd + 2;
+                    continue;
+                }
+                if (i + 2 <= n && s.Substring(i, 2) == "//") {
+                    break;
+                }
+                if (i + 2 <= n && s.Substring(i, 2) == "/*") {
+                    inBlockComment = true;
+                    commentStartLn = ln;
+                    i += 2;
+                    continue;
+                }
+                string ch = s.Substring(i, 1);
+                if (ch == "\"") {
+                    i += 1;
+                    while (i < n) {
+                        string sc = s.Substring(i, 1);
+                        if (sc == "\\") { i += 2; continue; }
+                        i += 1;
+                        if (sc == "\"") { break; }
+                    }
+                    continue;
+                }
+                if (ch == "'") {
+                    i += 1;
+                    while (i < n) {
+                        string sc = s.Substring(i, 1);
+                        if (sc == "\\") { i += 2; continue; }
+                        i += 1;
+                        if (sc == "'") { break; }
+                    }
+                    continue;
+                }
+                if (ch == "{") {
+                    braceStack.Push(ln);
+                    i += 1;
+                    continue;
+                }
+                if (ch == "}") {
+                    if (braceStack.Length > 0) {
+                        int startLn = braceStack[braceStack.Length - 1];
+                        braceStack.RemoveAt(braceStack.Length - 1);
+                        if (ln > startLn) {
+                            int prevEnd = _foldEndByStart.ContainsKey(startLn) ? _foldEndByStart[startLn] : -1;
+                            if (ln > prevEnd) { _foldEndByStart[startLn] = ln; }
+                        }
+                    }
+                    i += 1;
+                    continue;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    private void ShiftFoldsOnLineDelta(int editLine, int deltaLines) {
+        if (deltaLines == 0 || _foldedLineList.Length == 0) { return; }
+        var nextList = new int[0];
+        var nextMap = new Dictionary<int, bool>();
+        for (int i = 0; i < _foldedLineList.Length; i += 1) {
+            int st = _foldedLineList[i];
+            if (!_foldedStarts.ContainsKey(st) || !_foldedStarts[st]) { continue; }
+            int mapped = st > editLine ? (st + deltaLines) : st;
+            if (mapped >= 0 && mapped < _lines.Length && !nextMap.ContainsKey(mapped)) {
+                nextMap[mapped] = true;
+                nextList.Push(mapped);
+            }
+        }
+        _foldedStarts = nextMap;
+        _foldedLineList = nextList;
+    }
+
+    private void RebuildFoldRegions() {
+        _foldEndByStart = new Dictionary<int, int>();
+        if (_language == "xaml" || _language == "xml") {
+            RebuildXmlFoldRegions();
+        } else {
+            RebuildBraceFoldRegions();
+        }
+        var validList = new int[0];
+        var validMap = new Dictionary<int, bool>();
+        for (int i = 0; i < _foldedLineList.Length; i += 1) {
+            int st = _foldedLineList[i];
+            if (_foldedStarts.ContainsKey(st) && _foldedStarts[st] && _foldEndByStart.ContainsKey(st)) {
+                if (!validMap.ContainsKey(st)) {
+                    validMap[st] = true;
+                    validList.Push(st);
+                }
+            }
+        }
+        _foldedStarts = validMap;
+        _foldedLineList = validList;
+        RebuildVisibleLines();
+    }
+
+    private void RebuildVisibleLines() {
+        var vis = new int[0];
+        int ln = 0;
+        int total = _lines.Length;
+        while (ln < total) {
+            vis.Push(ln);
+            if (_foldedStarts.ContainsKey(ln) && _foldedStarts[ln] && _foldEndByStart.ContainsKey(ln)) {
+                int endLn = _foldEndByStart[ln];
+                if (endLn > ln) {
+                    ln = endLn + 1;
+                    continue;
+                }
+            }
+            ln += 1;
+        }
+        if (vis.Length == 0) { vis.Push(0); }
+        _visibleDocLines = vis;
+    }
+
+    public bool HasFoldAtLine(int zeroBasedLine) {
+        return _foldEndByStart.ContainsKey(zeroBasedLine);
+    }
+
+    public bool IsLineFolded(int zeroBasedLine) {
+        return _foldedStarts.ContainsKey(zeroBasedLine) && _foldedStarts[zeroBasedLine] && _foldEndByStart.ContainsKey(zeroBasedLine);
+    }
+
+    public void ToggleFoldAtLine(int zeroBasedLine) {
+        if (!_foldEndByStart.ContainsKey(zeroBasedLine)) { return; }
+        int endLn = _foldEndByStart[zeroBasedLine];
+        bool currentlyFolded = IsLineFolded(zeroBasedLine);
+        if (currentlyFolded) {
+            _foldedStarts[zeroBasedLine] = false;
+            for (int i = _foldedLineList.Length - 1; i >= 0; i -= 1) {
+                if (_foldedLineList[i] == zeroBasedLine) {
+                    _foldedLineList.RemoveAt(i);
+                }
+            }
+        } else {
+            _foldedStarts[zeroBasedLine] = true;
+            bool present = false;
+            for (int i = 0; i < _foldedLineList.Length; i += 1) {
+                if (_foldedLineList[i] == zeroBasedLine) { present = true; break; }
+            }
+            if (!present) { _foldedLineList.Push(zeroBasedLine); }
+            if (_caretLine > zeroBasedLine && _caretLine <= endLn) {
+                _caretLine = zeroBasedLine;
+                _caretCol = LineLen(_lines[zeroBasedLine]);
+                _anchorLine = _caretLine;
+                _anchorCol = _caretCol;
+                CaretMoved(this, EventArgs.Empty());
+            }
+            if (_scrollFirstLine > zeroBasedLine && _scrollFirstLine <= endLn) {
+                _scrollFirstLine = zeroBasedLine;
+            }
+        }
+        RebuildVisibleLines();
+        SyncCodeImeCaret();
+        InvalidateEditor();
+    }
+
+    public void UnfoldAll() {
+        if (_foldedLineList.Length == 0) { return; }
+        _foldedStarts = new Dictionary<int, bool>();
+        _foldedLineList = new int[0];
+        RebuildVisibleLines();
+        SyncCodeImeCaret();
+        InvalidateEditor();
+    }
+
+    private void EnsureLineUnfolded(int docLine) {
+        if (_foldedLineList.Length == 0) { return; }
+        bool changed = false;
+        for (int i = _foldedLineList.Length - 1; i >= 0; i -= 1) {
+            int st = _foldedLineList[i];
+            if (_foldedStarts.ContainsKey(st) && _foldedStarts[st] && _foldEndByStart.ContainsKey(st)) {
+                int endLn = _foldEndByStart[st];
+                if (docLine > st && docLine <= endLn) {
+                    _foldedStarts[st] = false;
+                    _foldedLineList.RemoveAt(i);
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            RebuildVisibleLines();
+        }
+    }
+
+    private int DocLineToVisibleRowIndex(int docLine) {
+        if (_visibleDocLines == null || _visibleDocLines.Length == 0) { return 0; }
+        if (docLine <= _visibleDocLines[0]) { return 0; }
+        int lastIdx = _visibleDocLines.Length - 1;
+        if (docLine >= _visibleDocLines[lastIdx]) { return lastIdx; }
+        int lo = 0;
+        int hi = lastIdx;
+        while (lo < hi) {
+            int mid = (lo + hi + 1) / 2;
+            if (_visibleDocLines[mid] <= docLine) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        return lo;
     }
 
     private void MoveCaretInternal(int line, int col, bool extendSelection) {
@@ -3165,6 +4196,19 @@ public class CodeEditorView : Control {
         CaretMoved(this, EventArgs.Empty());
     }
 
+    private void MoveCaretVisibleRowInternal(int visibleDocLine, int col, bool extendSelection) {
+        _caretLine = EditorMath.Clampi(visibleDocLine, 0, _lines.Length - 1);
+        _caretCol = EditorMath.Clampi(col, 0, LineLen(_lines[_caretLine]));
+        if (!extendSelection) {
+            _anchorLine = _caretLine;
+            _anchorCol = _caretCol;
+        }
+        EnsureCaretScrolledIntoViewInternal(false);
+        SyncCodeImeCaret();
+        InvalidateEditor();
+        CaretMoved(this, EventArgs.Empty());
+    }
+
     public void SetCaretPosition(int line, int col) {
         MoveCaretInternal(line, col, false);
     }
@@ -3174,6 +4218,8 @@ public class CodeEditorView : Control {
         int sCol = EditorMath.Clampi(startCol, 0, LineLen(_lines[sLine]));
         int eLine = EditorMath.Clampi(endLine, 0, _lines.Length - 1);
         int eCol = EditorMath.Clampi(endCol, 0, LineLen(_lines[eLine]));
+        EnsureLineUnfolded(sLine);
+        EnsureLineUnfolded(eLine);
         _anchorLine = sLine;
         _anchorCol = sCol;
         _caretLine = eLine;
@@ -3273,8 +4319,91 @@ public class CodeEditorView : Control {
         return (float)safeCol * (FontSize * 0.6f);
     }
 
+    private float GetContentPixelWidth() {
+        if (_lastMeasuredFontSize != FontSize || _lastMeasuredFontFamily != FontFamily) {
+            _lastMeasuredFontSize = FontSize;
+            _lastMeasuredFontFamily = FontFamily == null ? "" : FontFamily;
+            _contentWidthDirty = true;
+        }
+        if (!_contentWidthDirty) {
+            return _cachedContentPixelWidth;
+        }
+        _contentWidthDirty = false;
+        float maxW = 0.0f;
+        int maxByteLen = 0;
+        int longestIdx = -1;
+        int secondByteLen = 0;
+        int secondIdx = -1;
+        for (int i = 0; i < _lines.Length; i += 1) {
+            string s = _lines[i];
+            int bl = s == null ? 0 : s.Length;
+            if (bl > maxByteLen) {
+                secondByteLen = maxByteLen;
+                secondIdx = longestIdx;
+                maxByteLen = bl;
+                longestIdx = i;
+            } else if (bl > secondByteLen) {
+                secondByteLen = bl;
+                secondIdx = i;
+            }
+        }
+        if (longestIdx >= 0) {
+            string s0 = _lines[longestIdx];
+            maxW = Math.Maxf(maxW, MeasurePrefixX(s0, LineLen(s0)));
+        }
+        if (secondIdx >= 0 && secondIdx != longestIdx) {
+            string s1 = _lines[secondIdx];
+            maxW = Math.Maxf(maxW, MeasurePrefixX(s1, LineLen(s1)));
+        }
+        int scanLimit = EditorMath.Mini(_lines.Length, 96);
+        int thresholdBytes = (maxByteLen * 3) / 4;
+        int measured = 0;
+        for (int i = 0; i < _lines.Length && measured < scanLimit; i += 1) {
+            string s = _lines[i];
+            if (s != null && s.Length >= thresholdBytes && s.Length > 0 && i != longestIdx && i != secondIdx) {
+                maxW = Math.Maxf(maxW, MeasurePrefixX(s, LineLen(s)));
+                measured += 1;
+            }
+        }
+        _cachedContentPixelWidth = maxW;
+        return _cachedContentPixelWidth;
+    }
+
+    private float ComputeVScrollBarWidth(float w, float h) {
+        int visTotal = _visibleDocLines.Length;
+        int startVis = DocLineToVisibleRowIndex(_scrollFirstLine);
+        int baseRows = EditorMath.Maxi(1, (int)((h - 6.0f) / _lineHeight));
+        if (visTotal > baseRows || startVis > 0) { return 10.0f; }
+        float textAreaNoV = Math.Maxf(40.0f, w - _gutterWidth - 12.0f);
+        bool hNeeded = (GetContentPixelWidth() > textAreaNoV + 1.0f) || (_scrollOffsetX > 0.5f);
+        if (hNeeded) {
+            int rowsWithH = EditorMath.Maxi(1, (int)((h - 10.0f - 6.0f) / _lineHeight));
+            if (visTotal > rowsWithH) { return 10.0f; }
+        }
+        return 0.0f;
+    }
+
+    private float ComputeHScrollBarHeight(float w, float h, float vScrollBarW) {
+        float textAreaW = Math.Maxf(40.0f, w - _gutterWidth - 8.0f - vScrollBarW - 4.0f);
+        float contentW = GetContentPixelWidth();
+        if (contentW > textAreaW + 1.0f || _scrollOffsetX > 0.5f) {
+            return 10.0f;
+        }
+        return 0.0f;
+    }
+
+    private float ComputeMaxScrollOffsetX(float w, float h) {
+        float vBarW = ComputeVScrollBarWidth(w, h);
+        float textAreaW = Math.Maxf(40.0f, w - _gutterWidth - 8.0f - vBarW - 4.0f);
+        float contentW = GetContentPixelWidth() + 28.0f;
+        return Math.Maxf(0.0f, contentW - textAreaW);
+    }
+
     private int HitTestLineIndex(float localY) {
-        return EditorMath.Clampi(_scrollFirstLine + (int)EditorMath.Floorf((localY - 4.0f) / _lineHeight), 0, _lines.Length - 1);
+        int startVis = DocLineToVisibleRowIndex(_scrollFirstLine);
+        int relRow = (int)EditorMath.Floorf((localY - 4.0f) / _lineHeight);
+        int visIdx = EditorMath.Clampi(startVis + relRow, 0, _visibleDocLines.Length - 1);
+        return EditorMath.Clampi(_visibleDocLines[visIdx], 0, _lines.Length - 1);
     }
 
     private int HitTestColumnInLine(string lineStr, float textRelX) {
@@ -3314,23 +4443,59 @@ public class CodeEditorView : Control {
     }
 
     private void EnsureCaretScrolledIntoView() {
+        EnsureCaretScrolledIntoViewInternal(true);
+    }
+
+    private void EnsureCaretScrolledIntoViewInternal(bool unfoldCaretLine) {
+        if (unfoldCaretLine) {
+            EnsureLineUnfolded(_caretLine);
+        }
+        float vw = ActualWidth > 80.0f ? ActualWidth : 640.0f;
         float vh = ActualHeight > 20.0f ? ActualHeight : 400.0f;
-        int visibleRows = EditorMath.Maxi(1, (int)(vh / _lineHeight) - 1);
-        if (_caretLine < _scrollFirstLine) {
-            _scrollFirstLine = _caretLine;
-        } else if (_caretLine >= _scrollFirstLine + visibleRows) {
-            _scrollFirstLine = _caretLine - visibleRows + 1;
+        float vBarW = ComputeVScrollBarWidth(vw, vh);
+        float hBarH = ComputeHScrollBarHeight(vw, vh, vBarW);
+        float effH = Math.Maxf(20.0f, vh - hBarH);
+        int visibleRows = EditorMath.Maxi(1, (int)(effH / _lineHeight) - 1);
+
+        int caretVis = DocLineToVisibleRowIndex(_caretLine);
+        int scrollVis = DocLineToVisibleRowIndex(_scrollFirstLine);
+        if (caretVis < scrollVis) {
+            _scrollFirstLine = _visibleDocLines[caretVis];
+        } else if (caretVis >= scrollVis + visibleRows) {
+            int newFirstVis = EditorMath.Clampi(caretVis - visibleRows + 1, 0, _visibleDocLines.Length - 1);
+            _scrollFirstLine = _visibleDocLines[newFirstVis];
+        }
+
+        string caretLineStr = _lines[_caretLine];
+        float caretPx = MeasurePrefixX(caretLineStr, _caretCol);
+        if (caretPx > _cachedContentPixelWidth) {
+            _cachedContentPixelWidth = caretPx;
+        }
+        float textViewportW = Math.Maxf(40.0f, vw - _gutterWidth - 8.0f - vBarW - 8.0f);
+        if (_caretCol <= 0) {
+            _scrollOffsetX = 0.0f;
+        } else if (caretPx < _scrollOffsetX + 8.0f) {
+            _scrollOffsetX = Math.Maxf(0.0f, caretPx - 16.0f);
+        } else if (caretPx > _scrollOffsetX + textViewportW - 12.0f) {
+            _scrollOffsetX = Math.Maxf(0.0f, caretPx - textViewportW + 24.0f);
         }
     }
 
     private void SyncCodeImeCaret() {
         if (!ParseUtil.IsNativeReady()) { return; }
+        if (IsFindInputFocused()) { return; }
         if (!IsFocused || _isReadOnly) {
             Host_SyncImeRect(0.0f, 0.0f, 0.0f, 0.0f, false);
             return;
         }
-        float localX = _gutterWidth + 8.0f + MeasurePrefixX(_lines[_caretLine], _caretCol);
-        float localY = (float)(_caretLine - _scrollFirstLine) * _lineHeight + 4.0f;
+        float vw = Math.Maxf(120.0f, ActualWidth > 0.0f ? ActualWidth : 640.0f);
+        float vh = Math.Maxf(60.0f, ActualHeight > 0.0f ? ActualHeight : 360.0f);
+        float vBarW = ComputeVScrollBarWidth(vw, vh);
+        float rawX = _gutterWidth + 8.0f + MeasurePrefixX(_lines[_caretLine], _caretCol) - _scrollOffsetX;
+        float localX = Math.Clampf(rawX, _gutterWidth + 1.0f, Math.Maxf(_gutterWidth + 2.0f, vw - vBarW - 2.0f));
+        int caretVis = DocLineToVisibleRowIndex(_caretLine);
+        int scrollVis = DocLineToVisibleRowIndex(_scrollFirstLine);
+        float localY = (float)(caretVis - scrollVis) * _lineHeight + 4.0f;
         float wy = Visual_GetLayoutRect(__nativeHandle, 1) + localY;
         float wx = Visual_GetLayoutRect(__nativeHandle, 0) + localX;
         Host_SyncImeRect(wx, wy, 2.0f, _lineHeight, true);
@@ -3338,6 +4503,22 @@ public class CodeEditorView : Control {
 
     private void InvalidateEditor() {
         if (_canvas != null) { _canvas.InvalidateDraw(); }
+    }
+
+    private int FirstFindMatchOnOrAfterLine(int docLine) {
+        int count = _findMatchLines.Length;
+        if (count == 0) { return -1; }
+        int lo = 0;
+        int hi = count;
+        while (lo < hi) {
+            int mid = (lo + hi) / 2;
+            if (_findMatchLines[mid] < docLine) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        return lo < count ? lo : -1;
     }
 
     internal void RenderCodeCanvas(DrawingContext dc) {
@@ -3350,75 +4531,151 @@ public class CodeEditorView : Control {
         uint colCaretRow = ParseUtil.PackArgb(34u, 56u, 189u, 248u);
         uint colSelection = ParseUtil.PackArgb(115u, 56u, 189u, 248u);
         uint colExecRow = ParseUtil.PackArgb(68u, 250u, 204u, 21u);
+        uint colFindMatch = ParseUtil.PackArgb(92u, 245u, 158u, 11u);
+        uint colFindActive = ParseUtil.PackArgb(156u, 250u, 204u, 21u);
+        uint colFindBorder = ParseUtil.PackArgb(235u, 251u, 191u, 36u);
         uint colRed = ParseUtil.PackArgb(255u, 239u, 68u, 68u);
         uint colAmber = ParseUtil.PackArgb(255u, 245u, 158u, 11u);
         uint colText = ParseUtil.PackArgb(255u, 226u, 232u, 240u);
         uint colMuted = ParseUtil.PackArgb(255u, 100u, 116u, 139u);
+        uint colFoldGlyph = ParseUtil.PackArgb(255u, 148u, 163u, 184u);
+        uint colFoldBadgeBg = ParseUtil.PackArgb(180u, 30u, 41u, 59u);
         uint colAccent = ParseUtil.PackArgb(255u, 56u, 189u, 248u);
+        uint colScrollTrack = ParseUtil.PackArgb(230u, 13u, 20u, 36u);
+        uint colScrollThumb = ParseUtil.PackArgb(190u, 71u, 85u, 105u);
+        uint colScrollThumbActive = ParseUtil.PackArgb(235u, 100u, 116u, 139u);
 
         dc.FillRect(0.0f, 0.0f, w, h, colBg);
         dc.FillRect(0.0f, 0.0f, _gutterWidth, h, colGutter);
         dc.DrawLine(_gutterWidth, 0.0f, _gutterWidth, h, colBorder, 1.0f);
 
-        int visibleCount = EditorMath.Maxi(1, (int)(h / _lineHeight) + 2);
-        int endLine = EditorMath.Mini(_lines.Length, _scrollFirstLine + visibleCount);
+        float contentPixelW = GetContentPixelWidth();
+        float vScrollBarW = ComputeVScrollBarWidth(w, h);
+        float hScrollBarH = ComputeHScrollBarHeight(w, h, vScrollBarW);
+        float clipX = _gutterWidth + 1.0f;
+        float clipRight = Math.Maxf(clipX + 1.0f, w - vScrollBarW);
+        float clipW = clipRight - clipX;
+        float clipH = Math.Maxf(1.0f, h - hScrollBarH);
+
+        int startVis = DocLineToVisibleRowIndex(_scrollFirstLine);
+        int visibleCount = EditorMath.Maxi(1, (int)(clipH / _lineHeight) + 2);
+        int endVis = EditorMath.Mini(_visibleDocLines.Length, startVis + visibleCount);
         int langKind = ResolveLangKind();
         bool hasSel = HasSelection;
         int selSLine = hasSel ? SelectionStartLine : -1;
         int selSCol = hasSel ? SelectionStartColumn : 0;
         int selELine = hasSel ? SelectionEndLine : -1;
         int selECol = hasSel ? SelectionEndColumn : 0;
+        bool drawFinds = _findBarOpen && _findQuery.Length > 0 && _findMatchLines.Length > 0;
 
-        for (int ln = _scrollFirstLine; ln < endLine; ln += 1) {
-            float rowY = (float)(ln - _scrollFirstLine) * _lineHeight + 4.0f;
+        // Render gutter: breakpoints, line numbers, and fold toggles [34..46px]
+        dc.PushClip(0.0f, 0.0f, _gutterWidth, clipH);
+        for (int vi = startVis; vi < endVis; vi += 1) {
+            int ln = _visibleDocLines[vi];
+            float rowY = (float)(vi - startVis) * _lineHeight + 4.0f;
             int oneBased = ln + 1;
 
-            if (!hasSel && ln == _caretLine) {
-                dc.FillRect(_gutterWidth + 1.0f, rowY - 2.0f, w - _gutterWidth - 1.0f, _lineHeight, colCaretRow);
-            }
-            if (oneBased == _activeExecLine) {
-                dc.FillRect(_gutterWidth + 1.0f, rowY - 2.0f, w - _gutterWidth - 1.0f, _lineHeight, colExecRow);
-            }
-
             if (HasBreakpoint(oneBased)) {
-                dc.FillEllipse(10.0f, rowY + (_lineHeight * 0.42f), 4.5f, 4.5f, colRed);
+                dc.FillEllipse(8.5f, rowY + (_lineHeight * 0.42f), 4.2f, 4.2f, colRed);
             }
 
             uint lnCol = (ln == _caretLine) ? colText : colMuted;
             dc.DrawText(
                 EditorMath.IntToStr(oneBased),
-                16.0f,
+                12.0f,
                 rowY,
-                _gutterWidth - 22.0f,
+                21.0f,
                 _lineHeight,
                 FontFamily,
-                FontSize - 1.0f,
+                FontSize - 1.5f,
                 lnCol,
                 HorizontalAlignment.Right,
                 VerticalAlignment.Top);
 
+            if (_foldEndByStart.ContainsKey(ln)) {
+                bool folded = IsLineFolded(ln);
+                string foldIcon = folded ? "▸" : "▾";
+                uint foldCol = folded ? colAccent : colFoldGlyph;
+                dc.DrawText(
+                    foldIcon,
+                    34.0f,
+                    rowY - 0.5f,
+                    12.0f,
+                    _lineHeight,
+                    FontFamily,
+                    FontSize - 1.5f,
+                    foldCol,
+                    HorizontalAlignment.Center,
+                    VerticalAlignment.Top);
+            }
+        }
+        dc.PopClip();
+
+        // Render horizontally scrolled code viewport clipped to [ _gutterWidth + 1, w - vScrollBarW ]
+        dc.PushClip(clipX, 0.0f, clipW, clipH);
+        float baseTextX = _gutterWidth + 8.0f - _scrollOffsetX;
+        float maxObservedVisibleW = contentPixelW;
+
+        for (int vi = startVis; vi < endVis; vi += 1) {
+            int ln = _visibleDocLines[vi];
+            float rowY = (float)(vi - startVis) * _lineHeight + 4.0f;
+            int oneBased = ln + 1;
+
+            if (!hasSel && ln == _caretLine) {
+                dc.FillRect(clipX, rowY - 2.0f, clipW, _lineHeight, colCaretRow);
+            }
+            if (oneBased == _activeExecLine) {
+                dc.FillRect(clipX, rowY - 2.0f, clipW, _lineHeight, colExecRow);
+            }
+
             string codeLine = _lines[ln];
+            int codeLineCpLen = LineLen(codeLine);
+            float linePxW = codeLineCpLen > 0 ? MeasurePrefixX(codeLine, codeLineCpLen) : 0.0f;
+            if (linePxW > maxObservedVisibleW) {
+                maxObservedVisibleW = linePxW;
+            }
+
+            if (drawFinds) {
+                int mIdx = FirstFindMatchOnOrAfterLine(ln);
+                if (mIdx >= 0) {
+                    while (mIdx < _findMatchLines.Length && _findMatchLines[mIdx] == ln) {
+                        int mc = _findMatchCols[mIdx];
+                        int ml = _findMatchLens[mIdx];
+                        float fx0 = baseTextX + MeasurePrefixX(codeLine, mc);
+                        float fx1 = baseTextX + MeasurePrefixX(codeLine, mc + ml);
+                        if (fx1 > clipX && fx0 < clipRight && fx1 > fx0) {
+                            bool isActiveHit = (mIdx == _activeFindMatchIdx);
+                            dc.FillRoundedRect(fx0, rowY - 1.0f, fx1 - fx0, _lineHeight - 2.0f, 2.0f, 2.0f, isActiveHit ? colFindActive : colFindMatch);
+                            if (isActiveHit) {
+                                dc.StrokeRoundedRect(fx0, rowY - 1.0f, fx1 - fx0, _lineHeight - 2.0f, 2.0f, 2.0f, colFindBorder, 1.0f);
+                            }
+                        }
+                        mIdx += 1;
+                    }
+                }
+            }
+
             if (hasSel && ln >= selSLine && ln <= selELine) {
                 int c0 = (ln == selSLine) ? selSCol : 0;
-                int c1 = (ln == selELine) ? selECol : LineLen(codeLine);
-                float x0 = _gutterWidth + 8.0f + MeasurePrefixX(codeLine, c0);
-                float x1 = _gutterWidth + 8.0f + MeasurePrefixX(codeLine, c1);
+                int c1 = (ln == selELine) ? selECol : codeLineCpLen;
+                float x0 = baseTextX + MeasurePrefixX(codeLine, c0);
+                float x1 = baseTextX + MeasurePrefixX(codeLine, c1);
                 if (ln < selELine) {
-                    x1 = Math.Minf(w - 2.0f, Math.Maxf(x1 + 8.0f, x0 + 8.0f));
+                    x1 = Math.Maxf(x1 + 8.0f, x0 + 8.0f);
                 }
-                if (x0 < _gutterWidth + 1.0f) { x0 = _gutterWidth + 1.0f; }
-                if (x1 > w) { x1 = w; }
-                if (x1 > x0) {
-                    dc.FillRect(x0, rowY - 2.0f, x1 - x0, _lineHeight, colSelection);
+                float sx0 = Math.Maxf(clipX, x0);
+                float sx1 = Math.Minf(clipRight, x1);
+                if (sx1 > sx0) {
+                    dc.FillRect(sx0, rowY - 2.0f, sx1 - sx0, _lineHeight, colSelection);
                 }
             }
 
             if (codeLine.Length > 0) {
                 dc.DrawSyntaxLine(
                     codeLine,
-                    _gutterWidth + 8.0f,
+                    baseTextX,
                     rowY,
-                    w - _gutterWidth - 12.0f,
+                    Math.Maxf(w + _scrollOffsetX, linePxW + 64.0f),
                     _lineHeight,
                     FontFamily,
                     langKind,
@@ -3426,10 +4683,17 @@ public class CodeEditorView : Control {
                     colText);
             }
 
+            if (IsLineFolded(ln)) {
+                float badgeX = baseTextX + linePxW + 6.0f;
+                dc.FillRoundedRect(badgeX, rowY, 22.0f, _lineHeight - 4.0f, 3.0f, 3.0f, colFoldBadgeBg);
+                dc.StrokeRoundedRect(badgeX, rowY, 22.0f, _lineHeight - 4.0f, 3.0f, 3.0f, colBorder, 1.0f);
+                dc.DrawText("⋯", badgeX, rowY - 1.0f, 22.0f, _lineHeight - 2.0f, FontFamily, FontSize - 1.0f, colAccent, HorizontalAlignment.Center, VerticalAlignment.Top);
+            }
+
             for (int di = 0; di < _diagnostics.Length; di += 1) {
                 CodeDiagnosticItem diag = _diagnostics[di];
                 if (diag.Line == oneBased) {
-                    float sx = _gutterWidth + 8.0f + MeasurePrefixX(codeLine, diag.Column - 1);
+                    float sx = baseTextX + MeasurePrefixX(codeLine, EditorMath.Maxi(0, diag.Column - 1));
                     float sw = Math.Maxf(18.0f, (float)diag.Length * (FontSize * 0.58f));
                     uint dCol = diag.Severity >= 2 ? colRed : colAmber;
                     dc.DrawLine(sx, rowY + _lineHeight - 3.0f, sx + sw, rowY + _lineHeight - 3.0f, dCol, 1.8f);
@@ -3437,17 +4701,29 @@ public class CodeEditorView : Control {
             }
         }
 
-        if (IsFocused && !_isReadOnly && _caretLine >= _scrollFirstLine && _caretLine < endLine) {
-            float cx = _gutterWidth + 8.0f + MeasurePrefixX(_lines[_caretLine], _caretCol);
-            float cy = (float)(_caretLine - _scrollFirstLine) * _lineHeight + 3.0f;
-            dc.FillRect(cx, cy, 2.0f, _lineHeight - 2.0f, colAccent);
+        if (maxObservedVisibleW > _cachedContentPixelWidth) {
+            _cachedContentPixelWidth = maxObservedVisibleW;
         }
 
+        int caretVis = DocLineToVisibleRowIndex(_caretLine);
+        if (IsFocused && !_isReadOnly && _visibleDocLines[caretVis] == _caretLine && caretVis >= startVis && caretVis < endVis) {
+            float cx = baseTextX + MeasurePrefixX(_lines[_caretLine], _caretCol);
+            float cy = (float)(caretVis - startVis) * _lineHeight + 3.0f;
+            if (cx >= clipX - 1.0f && cx <= clipRight) {
+                dc.FillRect(cx, cy, 2.0f, _lineHeight - 2.0f, colAccent);
+            }
+        }
+        dc.PopClip();
+
         if (_completionVisible && _completions.Length > 0) {
-            float px = Math.Minf(w - 210.0f, _gutterWidth + 8.0f + MeasurePrefixX(_lines[_caretLine], _caretCol));
-            float py = (float)(_caretLine - _scrollFirstLine + 1) * _lineHeight + 4.0f;
+            float rawPx = _gutterWidth + 8.0f - _scrollOffsetX + MeasurePrefixX(_lines[_caretLine], _caretCol);
+            float px = Math.Clampf(rawPx, clipX + 2.0f, Math.Maxf(clipX + 2.0f, clipRight - 204.0f));
+            float py = (float)(caretVis - startVis + 1) * _lineHeight + 4.0f;
             int showCnt = EditorMath.Mini(6, _completions.Length);
             float popH = (float)showCnt * 22.0f + 6.0f;
+            if (py + popH > clipH && py > popH + _lineHeight) {
+                py = py - popH - _lineHeight - 2.0f;
+            }
             uint popBg = ParseUtil.PackArgb(255u, 30u, 41u, 59u);
             uint popBorder = ParseUtil.PackArgb(255u, 71u, 85u, 105u);
             uint popSel = ParseUtil.PackArgb(255u, 2u, 132u, 199u);
@@ -3461,6 +4737,59 @@ public class CodeEditorView : Control {
                 }
                 dc.DrawText(_completions[ci], px + 8.0f, iy + 2.0f, 184.0f, 20.0f, FontFamily, 12.0f, popFg);
             }
+        }
+
+        // Crisp 10px Vertical Scrollbar on the right edge
+        if (vScrollBarW > 0.0f) {
+            float vTrackX = w - 10.0f;
+            float vTrackH = Math.Maxf(20.0f, h - hScrollBarH);
+            dc.FillRect(vTrackX, 0.0f, 10.0f, vTrackH, colScrollTrack);
+            dc.DrawLine(vTrackX, 0.0f, vTrackX, vTrackH, colBorder, 1.0f);
+
+            int fullRows = EditorMath.Maxi(1, (int)((vTrackH - 6.0f) / _lineHeight));
+            int totalVis = EditorMath.Maxi(1, _visibleDocLines.Length);
+            float vRatio = Math.Clampf((float)fullRows / (float)totalVis, 0.05f, 1.0f);
+            float vThumbH = Math.Clampf(vTrackH * vRatio, 22.0f, vTrackH);
+            int maxFirstVis = EditorMath.Maxi(1, totalVis - fullRows);
+            float vNorm = Math.Clampf((float)startVis / (float)maxFirstVis, 0.0f, 1.0f);
+            float vThumbY = vNorm * Math.Maxf(0.0f, vTrackH - vThumbH);
+            uint vThumbCol = (_draggingVScroll || _hoverVScroll) ? colScrollThumbActive : colScrollThumb;
+            dc.FillRoundedRect(vTrackX + 2.0f, vThumbY + 1.0f, 6.0f, Math.Maxf(10.0f, vThumbH - 2.0f), 3.0f, 3.0f, vThumbCol);
+        }
+
+        // Crisp 10px Horizontal Scrollbar at the bottom edge
+        if (hScrollBarH > 0.0f) {
+            float hTrackX = _gutterWidth;
+            float hTrackY = h - 10.0f;
+            float hTrackW = Math.Maxf(20.0f, w - _gutterWidth - vScrollBarW);
+            dc.FillRect(hTrackX, hTrackY, hTrackW, 10.0f, colScrollTrack);
+            dc.DrawLine(hTrackX, hTrackY, hTrackX + hTrackW, hTrackY, colBorder, 1.0f);
+
+            float textAreaW = Math.Maxf(40.0f, w - _gutterWidth - 8.0f - vScrollBarW - 4.0f);
+            float maxOffX = Math.Maxf(1.0f, _cachedContentPixelWidth + 28.0f - textAreaW);
+            float totalHorizW = textAreaW + maxOffX;
+            float hRatio = Math.Clampf(textAreaW / Math.Maxf(1.0f, totalHorizW), 0.05f, 1.0f);
+            float hThumbW = Math.Clampf(hTrackW * hRatio, 22.0f, hTrackW);
+            float hNorm = Math.Clampf(_scrollOffsetX / maxOffX, 0.0f, 1.0f);
+            float hThumbX = hTrackX + hNorm * Math.Maxf(0.0f, hTrackW - hThumbW);
+            uint hThumbCol = (_draggingHScroll || _hoverHScroll) ? colScrollThumbActive : colScrollThumb;
+            dc.FillRoundedRect(hThumbX + 1.0f, hTrackY + 2.0f, Math.Maxf(10.0f, hThumbW - 2.0f), 6.0f, 3.0f, 3.0f, hThumbCol);
+        }
+
+        if (vScrollBarW > 0.0f && hScrollBarH > 0.0f) {
+            dc.FillRect(w - 10.0f, h - 10.0f, 10.0f, 10.0f, colGutter);
+            dc.DrawLine(w - 10.0f, h - 10.0f, w, h - 10.0f, colBorder, 1.0f);
+            dc.DrawLine(w - 10.0f, h - 10.0f, w - 10.0f, h, colBorder, 1.0f);
+        }
+    }
+
+    private void NotifyBufferEdited(int editLine, int deltaLines) {
+        _contentWidthDirty = true;
+        ShiftFoldsOnLineDelta(editLine, deltaLines);
+        RebuildFoldRegions();
+        if (_findBarOpen && _findQuery.Length > 0) {
+            RebuildFindMatches(true);
+            UpdateFindCountBadge();
         }
     }
 
@@ -3477,10 +4806,12 @@ public class CodeEditorView : Control {
         for (int r = eLine; r > sLine; r -= 1) {
             _lines.RemoveAt(r);
         }
+        int removedLines = eLine - sLine;
         _caretLine = EditorMath.Clampi(sLine, 0, _lines.Length - 1);
         _caretCol = EditorMath.Clampi(sCol, 0, LineLen(_lines[_caretLine]));
         _anchorLine = _caretLine;
         _anchorCol = _caretCol;
+        NotifyBufferEdited(sLine, -removedLines);
         if (notify) {
             EnsureCaretScrolledIntoView();
             SyncCodeImeCaret();
@@ -3497,6 +4828,7 @@ public class CodeEditorView : Control {
         if (HasSelection) {
             DeleteSelectionInternal(false);
         }
+        int baseLine = _caretLine;
         string cur = _lines[_caretLine];
         int curLen = LineLen(cur);
         int col = EditorMath.Clampi(_caretCol, 0, curLen);
@@ -3505,10 +4837,12 @@ public class CodeEditorView : Control {
 
         string clean = ins.Replace("\r\n", "\n").Replace("\r", "\n");
         string[] parts = clean.Split("\n");
+        int addedLines = 0;
         if (parts.Length <= 1) {
             _lines[_caretLine] = left + clean + right;
             _caretCol = col + LineLen(clean);
         } else {
+            addedLines = parts.Length - 1;
             _lines[_caretLine] = left + parts[0];
             for (int p = 1; p < parts.Length - 1; p += 1) {
                 _lines.Insert(_caretLine + p, parts[p]);
@@ -3520,6 +4854,81 @@ public class CodeEditorView : Control {
         }
         _anchorLine = _caretLine;
         _anchorCol = _caretCol;
+        NotifyBufferEdited(baseLine, addedLines);
+        EnsureCaretScrolledIntoView();
+        SyncCodeImeCaret();
+        BumpPropEpoch();
+        InvalidateEditor();
+        CaretMoved(this, EventArgs.Empty());
+        TextChanged(this, new TextChangedEventArgs(Text, this));
+    }
+
+    private string TryExtractXmlOpenTagForAutoClose() {
+        int startScan = EditorMath.Maxi(0, _caretLine - 20);
+        string prefix = "";
+        for (int sl = startScan; sl < _caretLine; sl += 1) {
+            prefix = prefix + _lines[sl] + "\n";
+        }
+        string curLine = _lines[_caretLine];
+        int curCol = EditorMath.Clampi(_caretCol, 0, LineLen(curLine));
+        prefix = prefix + LineSlice(curLine, 0, curCol);
+
+        int lastLtByte = -1;
+        int searchPos = 0;
+        while (searchPos < prefix.Length) {
+            int rel = searchPos == 0 ? prefix.IndexOf("<") : prefix.Substring(searchPos).IndexOf("<");
+            if (rel < 0) { break; }
+            lastLtByte = searchPos + rel;
+            searchPos = lastLtByte + 1;
+        }
+        if (lastLtByte < 0) { return ""; }
+        string body = prefix.Substring(lastLtByte + 1);
+        if (body.Length == 0) { return ""; }
+        if (body.StartsWith("/") || body.StartsWith("!") || body.StartsWith("?")) { return ""; }
+        if (!IsXmlNameStartChar(body.Substring(0, 1))) { return ""; }
+
+        int nameEnd = 1;
+        while (nameEnd < body.Length && IsXmlNameChar(body.Substring(nameEnd, 1))) {
+            nameEnd += 1;
+        }
+        string tagName = body.Substring(0, nameEnd);
+        if (nameEnd < body.Length) {
+            string sep = body.Substring(nameEnd, 1);
+            if (sep != " " && sep != "\t" && sep != "\n" && sep != "\r") { return ""; }
+        }
+
+        bool inDq = false;
+        bool inSq = false;
+        string lastNonWs = "";
+        for (int bi = nameEnd; bi < body.Length; bi += 1) {
+            string ch = body.Substring(bi, 1);
+            if (!inSq && ch == "\"") { inDq = !inDq; continue; }
+            if (!inDq && ch == "'") { inSq = !inSq; continue; }
+            if (!inDq && !inSq) {
+                if (ch == ">" || ch == "<") { return ""; }
+                if (ch != " " && ch != "\t" && ch != "\n" && ch != "\r") {
+                    lastNonWs = ch;
+                }
+            }
+        }
+        if (inDq || inSq || lastNonWs == "/") { return ""; }
+
+        string rightTrim = LineTail(curLine, curCol).Trim();
+        if (rightTrim.StartsWith("</" + tagName + ">")) { return ""; }
+        return tagName;
+    }
+
+    private void InsertXmlAutoClosedTag(string tagName) {
+        string cur = _lines[_caretLine];
+        int curLen = LineLen(cur);
+        int col = EditorMath.Clampi(_caretCol, 0, curLen);
+        string left = LineSlice(cur, 0, col);
+        string right = LineTail(cur, col);
+        _lines[_caretLine] = left + "></" + tagName + ">" + right;
+        _caretCol = col + 1;
+        _anchorLine = _caretLine;
+        _anchorCol = _caretCol;
+        NotifyBufferEdited(_caretLine, 0);
         EnsureCaretScrolledIntoView();
         SyncCodeImeCaret();
         BumpPropEpoch();
@@ -3535,10 +4944,40 @@ public class CodeEditorView : Control {
         }
         string cur = _lines[_caretLine];
         int curLen = LineLen(cur);
+        int col = EditorMath.Clampi(_caretCol, 0, curLen);
         int spaces = 0;
         while (spaces < curLen && LineSlice(cur, spaces, 1) == " ") { spaces += 1; }
-        string trimmed = LineSlice(cur, 0, EditorMath.Clampi(_caretCol, 0, curLen)).Trim();
-        if (trimmed.EndsWith("{") || (trimmed.EndsWith(">") && !trimmed.EndsWith("/>") && !trimmed.StartsWith("</"))) {
+        string leftSlice = LineSlice(cur, 0, col);
+        string rightSlice = LineTail(cur, col);
+        string trimmedLeft = leftSlice.Trim();
+        string trimmedRight = rightSlice.Trim();
+
+        string baseIndent = "";
+        for (int bi = 0; bi < spaces; bi += 1) { baseIndent = baseIndent + " "; }
+
+        if ((_language == "xaml" || _language == "xml") &&
+            trimmedLeft.EndsWith(">") && !trimmedLeft.EndsWith("/>") && !trimmedLeft.StartsWith("</") &&
+            trimmedRight.StartsWith("</")) {
+            string innerIndent = baseIndent + "    ";
+            int origLine = _caretLine;
+            _lines[origLine] = leftSlice;
+            _lines.Insert(origLine + 1, innerIndent);
+            _lines.Insert(origLine + 2, baseIndent + rightSlice);
+            _caretLine = origLine + 1;
+            _caretCol = LineLen(innerIndent);
+            _anchorLine = _caretLine;
+            _anchorCol = _caretCol;
+            NotifyBufferEdited(origLine, 2);
+            EnsureCaretScrolledIntoView();
+            SyncCodeImeCaret();
+            BumpPropEpoch();
+            InvalidateEditor();
+            CaretMoved(this, EventArgs.Empty());
+            TextChanged(this, new TextChangedEventArgs(Text, this));
+            return;
+        }
+
+        if (trimmedLeft.EndsWith("{") || (trimmedLeft.EndsWith(">") && !trimmedLeft.EndsWith("/>") && !trimmedLeft.StartsWith("</"))) {
             spaces += 4;
         }
         string indent = "";
@@ -3553,6 +4992,8 @@ public class CodeEditorView : Control {
             return;
         }
         string cur = _lines[_caretLine];
+        int editLn = _caretLine;
+        int deltaLn = 0;
         if (_caretCol > 0) {
             _lines[_caretLine] = LineSlice(cur, 0, _caretCol - 1) + LineTail(cur, _caretCol);
             _caretCol -= 1;
@@ -3563,11 +5004,14 @@ public class CodeEditorView : Control {
             _lines.RemoveAt(_caretLine);
             _caretLine -= 1;
             _caretCol = joinCol;
+            editLn = _caretLine;
+            deltaLn = -1;
         } else {
             return;
         }
         _anchorLine = _caretLine;
         _anchorCol = _caretCol;
+        NotifyBufferEdited(editLn, deltaLn);
         EnsureCaretScrolledIntoView();
         SyncCodeImeCaret();
         BumpPropEpoch();
@@ -3584,16 +5028,19 @@ public class CodeEditorView : Control {
         }
         string cur = _lines[_caretLine];
         int curLen = LineLen(cur);
+        int deltaLn = 0;
         if (_caretCol < curLen) {
             _lines[_caretLine] = LineSlice(cur, 0, _caretCol) + LineTail(cur, _caretCol + 1);
         } else if (_caretLine + 1 < _lines.Length) {
             _lines[_caretLine] = cur + _lines[_caretLine + 1];
             _lines.RemoveAt(_caretLine + 1);
+            deltaLn = -1;
         } else {
             return;
         }
         _anchorLine = _caretLine;
         _anchorCol = _caretCol;
+        NotifyBufferEdited(_caretLine, deltaLn);
         EnsureCaretScrolledIntoView();
         SyncCodeImeCaret();
         BumpPropEpoch();
@@ -3609,32 +5056,137 @@ public class CodeEditorView : Control {
 
     public override void OnLostFocus() {
         base.OnLostFocus();
-        if (_isDragSelecting) {
+        if (_isDragSelecting || _draggingVScroll || _draggingHScroll) {
             _isDragSelecting = false;
+            _draggingVScroll = false;
+            _draggingHScroll = false;
             ReleaseMouseCapture();
         }
         SyncCodeImeCaret();
         InvalidateEditor();
     }
 
+    private void ApplyVScrollFromThumbY(float thumbY, float vTrackH, float vThumbH, int maxFirstVis) {
+        float travel = Math.Maxf(1.0f, vTrackH - vThumbH);
+        float norm = Math.Clampf(thumbY / travel, 0.0f, 1.0f);
+        int targetVis = EditorMath.Clampi(EditorMath.RoundToInt(norm * (float)maxFirstVis), 0, _visibleDocLines.Length - 1);
+        _scrollFirstLine = _visibleDocLines[targetVis];
+        SyncCodeImeCaret();
+        InvalidateEditor();
+    }
+
+    private void ApplyHScrollFromThumbX(float relThumbX, float hTrackW, float hThumbW, float maxOffX) {
+        float travel = Math.Maxf(1.0f, hTrackW - hThumbW);
+        float norm = Math.Clampf(relThumbX / travel, 0.0f, 1.0f);
+        _scrollOffsetX = Math.Clampf(norm * maxOffX, 0.0f, maxOffX);
+        SyncCodeImeCaret();
+        InvalidateEditor();
+    }
+
     public override void OnMouseLeftButtonDown(MouseButtonEventArgs e) {
         base.OnMouseLeftButtonDown(e);
+        if (e.Handled) { return; }
         Focus();
         if (_completionVisible) { _completionVisible = false; }
         float lx = ParseUtil.IsValidHandle(__nativeHandle) ? Visual_ScreenToLocal(__nativeHandle, e.X, e.Y, 0) : e.X;
         float ly = ParseUtil.IsValidHandle(__nativeHandle) ? Visual_ScreenToLocal(__nativeHandle, e.X, e.Y, 1) : e.Y;
-        int clickedLine = HitTestLineIndex(ly);
-        if (lx < _gutterWidth) {
-            ToggleBreakpoint(clickedLine + 1);
+
+        float w = Math.Maxf(120.0f, ActualWidth > 0.0f ? ActualWidth : 640.0f);
+        float h = Math.Maxf(60.0f, ActualHeight > 0.0f ? ActualHeight : 360.0f);
+        float vBarW = ComputeVScrollBarWidth(w, h);
+        float hBarH = ComputeHScrollBarHeight(w, h, vBarW);
+
+        // 1. Vertical scrollbar hit-test (right 10px edge)
+        if (vBarW > 0.0f && lx >= w - 10.0f && ly < h - hBarH) {
+            float vTrackH = Math.Maxf(20.0f, h - hBarH);
+            int fullRows = EditorMath.Maxi(1, (int)((vTrackH - 6.0f) / _lineHeight));
+            int totalVis = EditorMath.Maxi(1, _visibleDocLines.Length);
+            float vRatio = Math.Clampf((float)fullRows / (float)totalVis, 0.05f, 1.0f);
+            float vThumbH = Math.Clampf(vTrackH * vRatio, 22.0f, vTrackH);
+            int maxFirstVis = EditorMath.Maxi(1, totalVis - fullRows);
+            int startVis = DocLineToVisibleRowIndex(_scrollFirstLine);
+            float vNorm = Math.Clampf((float)startVis / (float)maxFirstVis, 0.0f, 1.0f);
+            float vThumbY = vNorm * Math.Maxf(0.0f, vTrackH - vThumbH);
+
+            if (ly >= vThumbY && ly <= vThumbY + vThumbH) {
+                _draggingVScroll = true;
+                _vScrollGrabOffset = ly - vThumbY;
+            } else {
+                float jumpThumbY = Math.Clampf(ly - vThumbH * 0.5f, 0.0f, Math.Maxf(0.0f, vTrackH - vThumbH));
+                ApplyVScrollFromThumbY(jumpThumbY, vTrackH, vThumbH, maxFirstVis);
+                int jumpedVis = DocLineToVisibleRowIndex(_scrollFirstLine);
+                float jumpedThumbY = Math.Clampf((float)jumpedVis / (float)maxFirstVis, 0.0f, 1.0f) * Math.Maxf(0.0f, vTrackH - vThumbH);
+                _draggingVScroll = true;
+                _vScrollGrabOffset = ly - jumpedThumbY;
+            }
+            CaptureMouse();
             e.Handled = true;
             return;
         }
+
+        // 2. Horizontal scrollbar hit-test (bottom 10px edge)
+        if (hBarH > 0.0f && ly >= h - 10.0f && lx >= _gutterWidth && lx < w - vBarW) {
+            float hTrackW = Math.Maxf(20.0f, w - _gutterWidth - vBarW);
+            float textAreaW = Math.Maxf(40.0f, w - _gutterWidth - 8.0f - vBarW - 4.0f);
+            float maxOffX = Math.Maxf(1.0f, GetContentPixelWidth() + 28.0f - textAreaW);
+            float totalHorizW = textAreaW + maxOffX;
+            float hRatio = Math.Clampf(textAreaW / Math.Maxf(1.0f, totalHorizW), 0.05f, 1.0f);
+            float hThumbW = Math.Clampf(hTrackW * hRatio, 22.0f, hTrackW);
+            float hNorm = Math.Clampf(_scrollOffsetX / maxOffX, 0.0f, 1.0f);
+            float hThumbRelX = hNorm * Math.Maxf(0.0f, hTrackW - hThumbW);
+            float relClickX = lx - _gutterWidth;
+
+            if (relClickX >= hThumbRelX && relClickX <= hThumbRelX + hThumbW) {
+                _draggingHScroll = true;
+                _hScrollGrabOffset = relClickX - hThumbRelX;
+            } else {
+                float jumpThumbX = Math.Clampf(relClickX - hThumbW * 0.5f, 0.0f, Math.Maxf(0.0f, hTrackW - hThumbW));
+                ApplyHScrollFromThumbX(jumpThumbX, hTrackW, hThumbW, maxOffX);
+                float jumpedThumbX = Math.Clampf(_scrollOffsetX / maxOffX, 0.0f, 1.0f) * Math.Maxf(0.0f, hTrackW - hThumbW);
+                _draggingHScroll = true;
+                _hScrollGrabOffset = relClickX - jumpedThumbX;
+            }
+            CaptureMouse();
+            e.Handled = true;
+            return;
+        }
+
+        if (vBarW > 0.0f && hBarH > 0.0f && lx >= w - 10.0f && ly >= h - 10.0f) {
+            e.Handled = true;
+            return;
+        }
+
+        // 3. Gutter hit-test: [34..46px] fold toggle vs breakpoint toggle
+        int clickedLine = HitTestLineIndex(ly);
+        if (lx < _gutterWidth) {
+            if (lx >= 34.0f && HasFoldAtLine(clickedLine)) {
+                ToggleFoldAtLine(clickedLine);
+            } else {
+                ToggleBreakpoint(clickedLine + 1);
+            }
+            e.Handled = true;
+            return;
+        }
+
+        // 4. Code text column hit-testing with horizontal _scrollOffsetX
         string lnText = _lines[clickedLine];
         int lineLen = LineLen(lnText);
-        int col = HitTestColumnInLine(lnText, lx - (_gutterWidth + 8.0f));
+        int col = HitTestColumnInLine(lnText, lx - (_gutterWidth + 8.0f) + _scrollOffsetX);
         if (e.ClickCount >= 3) {
-            if (clickedLine + 1 < _lines.Length) {
-                SetSelection(clickedLine, 0, clickedLine + 1, 0);
+            int endSelLine = (IsLineFolded(clickedLine) && _foldEndByStart.ContainsKey(clickedLine)) ? _foldEndByStart[clickedLine] : clickedLine;
+            if (endSelLine + 1 < _lines.Length) {
+                int nextVisIdx = DocLineToVisibleRowIndex(clickedLine) + 1;
+                if (nextVisIdx < _visibleDocLines.Length) {
+                    _anchorLine = clickedLine;
+                    _anchorCol = 0;
+                    _caretLine = _visibleDocLines[nextVisIdx];
+                    _caretCol = 0;
+                    SyncCodeImeCaret();
+                    InvalidateEditor();
+                    CaretMoved(this, EventArgs.Empty());
+                } else {
+                    SetSelection(clickedLine, 0, clickedLine, lineLen);
+                }
             } else {
                 SetSelection(clickedLine, 0, clickedLine, lineLen);
             }
@@ -3647,11 +5199,11 @@ public class CodeEditorView : Control {
                 while (wEnd < lineLen && IsWordChar(LineSlice(lnText, wEnd, 1))) { wEnd += 1; }
                 SetSelection(clickedLine, wStart, clickedLine, wEnd);
             } else {
-                MoveCaretInternal(clickedLine, col, false);
+                MoveCaretVisibleRowInternal(clickedLine, col, false);
             }
         } else {
             bool shift = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
-            MoveCaretInternal(clickedLine, col, shift);
+            MoveCaretVisibleRowInternal(clickedLine, col, shift);
             _isDragSelecting = true;
             CaptureMouse();
         }
@@ -3660,46 +5212,150 @@ public class CodeEditorView : Control {
 
     public override void OnMouseMove(MouseEventArgs e) {
         base.OnMouseMove(e);
-        if (!_isDragSelecting) { return; }
         float lx = ParseUtil.IsValidHandle(__nativeHandle) ? Visual_ScreenToLocal(__nativeHandle, e.X, e.Y, 0) : e.X;
         float ly = ParseUtil.IsValidHandle(__nativeHandle) ? Visual_ScreenToLocal(__nativeHandle, e.X, e.Y, 1) : e.Y;
-        if (ly < 4.0f && _scrollFirstLine > 0) {
-            _scrollFirstLine -= 1;
-        } else if (ActualHeight > 20.0f && ly > ActualHeight - 4.0f && _scrollFirstLine < _lines.Length - 1) {
-            _scrollFirstLine += 1;
+        float w = Math.Maxf(120.0f, ActualWidth > 0.0f ? ActualWidth : 640.0f);
+        float h = Math.Maxf(60.0f, ActualHeight > 0.0f ? ActualHeight : 360.0f);
+        float vBarW = ComputeVScrollBarWidth(w, h);
+        float hBarH = ComputeHScrollBarHeight(w, h, vBarW);
+
+        if (_draggingVScroll) {
+            float vTrackH = Math.Maxf(20.0f, h - hBarH);
+            int fullRows = EditorMath.Maxi(1, (int)((vTrackH - 6.0f) / _lineHeight));
+            int totalVis = EditorMath.Maxi(1, _visibleDocLines.Length);
+            float vRatio = Math.Clampf((float)fullRows / (float)totalVis, 0.05f, 1.0f);
+            float vThumbH = Math.Clampf(vTrackH * vRatio, 22.0f, vTrackH);
+            int maxFirstVis = EditorMath.Maxi(1, totalVis - fullRows);
+            ApplyVScrollFromThumbY(ly - _vScrollGrabOffset, vTrackH, vThumbH, maxFirstVis);
+            e.Handled = true;
+            return;
+        }
+
+        if (_draggingHScroll) {
+            float hTrackW = Math.Maxf(20.0f, w - _gutterWidth - vBarW);
+            float textAreaW = Math.Maxf(40.0f, w - _gutterWidth - 8.0f - vBarW - 4.0f);
+            float maxOffX = Math.Maxf(1.0f, GetContentPixelWidth() + 28.0f - textAreaW);
+            float totalHorizW = textAreaW + maxOffX;
+            float hRatio = Math.Clampf(textAreaW / Math.Maxf(1.0f, totalHorizW), 0.05f, 1.0f);
+            float hThumbW = Math.Clampf(hTrackW * hRatio, 22.0f, hTrackW);
+            ApplyHScrollFromThumbX((lx - _gutterWidth) - _hScrollGrabOffset, hTrackW, hThumbW, maxOffX);
+            e.Handled = true;
+            return;
+        }
+
+        bool hovV = vBarW > 0.0f && lx >= w - 10.0f && lx <= w && ly >= 0.0f && ly < h - hBarH;
+        bool hovH = hBarH > 0.0f && ly >= h - 10.0f && ly <= h && lx >= _gutterWidth && lx < w - vBarW;
+        if (hovV != _hoverVScroll || hovH != _hoverHScroll) {
+            _hoverVScroll = hovV;
+            _hoverHScroll = hovH;
+            InvalidateEditor();
+        }
+
+        if (!_isDragSelecting) { return; }
+        int curFirstVis = DocLineToVisibleRowIndex(_scrollFirstLine);
+        if (ly < 4.0f && curFirstVis > 0) {
+            _scrollFirstLine = _visibleDocLines[curFirstVis - 1];
+        } else if (ly > h - hBarH - 4.0f && curFirstVis + 1 < _visibleDocLines.Length) {
+            _scrollFirstLine = _visibleDocLines[curFirstVis + 1];
+        }
+        float maxDragOffX = ComputeMaxScrollOffsetX(w, h);
+        if (lx < _gutterWidth + 6.0f && _scrollOffsetX > 0.0f) {
+            _scrollOffsetX = Math.Maxf(0.0f, _scrollOffsetX - 24.0f);
+        } else if (lx > w - vBarW - 6.0f && _scrollOffsetX < maxDragOffX) {
+            _scrollOffsetX = Math.Minf(maxDragOffX, _scrollOffsetX + 24.0f);
         }
         int line = HitTestLineIndex(ly);
-        int col = HitTestColumnInLine(_lines[line], lx - (_gutterWidth + 8.0f));
-        MoveCaretInternal(line, col, true);
+        int col = HitTestColumnInLine(_lines[line], lx - (_gutterWidth + 8.0f) + _scrollOffsetX);
+        MoveCaretVisibleRowInternal(line, col, true);
         e.Handled = true;
+    }
+
+    public override void OnMouseLeave(MouseEventArgs e) {
+        base.OnMouseLeave(e);
+        if (_hoverVScroll || _hoverHScroll) {
+            _hoverVScroll = false;
+            _hoverHScroll = false;
+            InvalidateEditor();
+        }
     }
 
     public override void OnMouseLeftButtonUp(MouseButtonEventArgs e) {
         base.OnMouseLeftButtonUp(e);
-        if (_isDragSelecting) {
+        if (_draggingVScroll || _draggingHScroll || _isDragSelecting) {
+            _draggingVScroll = false;
+            _draggingHScroll = false;
             _isDragSelecting = false;
             ReleaseMouseCapture();
+            InvalidateEditor();
             e.Handled = true;
         }
     }
 
     public override void OnMouseWheel(MouseWheelEventArgs e) {
         base.OnMouseWheel(e);
-        int deltaLines = e.Delta > 0.0f ? -3 : 3;
-        ScrollFirstLine = _scrollFirstLine + deltaLines;
+        float w = Math.Maxf(120.0f, ActualWidth > 0.0f ? ActualWidth : 640.0f);
+        float h = Math.Maxf(60.0f, ActualHeight > 0.0f ? ActualHeight : 360.0f);
+        bool shift = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
+        float maxOffX = ComputeMaxScrollOffsetX(w, h);
+
+        if (Math.Absf(e.DeltaX) > 0.001f) {
+            float dxPx = -e.DeltaX * 48.0f;
+            _scrollOffsetX = Math.Clampf(_scrollOffsetX + dxPx, 0.0f, maxOffX);
+        }
+        if (shift && Math.Absf(e.DeltaY) > 0.001f) {
+            float shiftPx = (e.DeltaY > 0.0f ? -1.0f : 1.0f) * 56.0f;
+            _scrollOffsetX = Math.Clampf(_scrollOffsetX + shiftPx, 0.0f, maxOffX);
+            SyncCodeImeCaret();
+            InvalidateEditor();
+            e.Handled = true;
+            return;
+        }
+        if (Math.Absf(e.DeltaY) > 0.001f || e.Delta != 0) {
+            int deltaVis = e.Delta > 0 ? -3 : 3;
+            int curVis = DocLineToVisibleRowIndex(_scrollFirstLine);
+            int nextVis = EditorMath.Clampi(curVis + deltaVis, 0, _visibleDocLines.Length - 1);
+            _scrollFirstLine = _visibleDocLines[nextVis];
+        }
+        SyncCodeImeCaret();
+        InvalidateEditor();
         e.Handled = true;
     }
 
     public override void OnKeyDown(KeyEventArgs e) {
         base.OnKeyDown(e);
-        if (!IsEnabled) { return; }
+        if (!IsEnabled || e.Handled) { return; }
         bool shift = e.IsShiftDown;
 
+        if (e.IsControlDown && e.Key == KeyCode.F) {
+            OpenFindBar(false);
+            e.Handled = true;
+            return;
+        }
+        if (e.IsControlDown && e.Key == KeyCode.H) {
+            OpenFindBar(true);
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == KeyCode.F3 && (_findBarOpen || _findQuery.Length > 0)) {
+            if (shift) { FindPrevious(); }
+            else { FindNext(); }
+            e.Handled = true;
+            return;
+        }
         if (e.IsControlDown && e.Key == KeyCode.S) {
             SaveRequested(this, EventArgs.Empty());
             e.Handled = true;
             return;
         }
+
+        if (IsFindInputFocused()) {
+            if (e.Key == KeyCode.Escape) {
+                CloseFindBar();
+                e.Handled = true;
+            }
+            return;
+        }
+
         if (e.IsControlDown && e.Key == KeyCode.A) {
             SelectAll();
             e.Handled = true;
@@ -3749,6 +5405,11 @@ public class CodeEditorView : Control {
             }
         }
 
+        if (e.Key == KeyCode.Escape && _findBarOpen) {
+            CloseFindBar();
+            e.Handled = true;
+            return;
+        }
         if (e.Key == KeyCode.Escape && HasSelection) {
             ClearSelection();
             e.Handled = true;
@@ -3759,8 +5420,12 @@ public class CodeEditorView : Control {
                 MoveCaretInternal(SelectionStartLine, SelectionStartColumn, false);
             } else if (_caretCol > 0) {
                 MoveCaretInternal(_caretLine, _caretCol - 1, shift);
-            } else if (_caretLine > 0) {
-                MoveCaretInternal(_caretLine - 1, LineLen(_lines[_caretLine - 1]), shift);
+            } else {
+                int curVisL = DocLineToVisibleRowIndex(_caretLine);
+                if (curVisL > 0) {
+                    int prevDocLn = _visibleDocLines[curVisL - 1];
+                    MoveCaretVisibleRowInternal(prevDocLn, LineLen(_lines[prevDocLn]), shift);
+                }
             }
             e.Handled = true;
             return;
@@ -3770,16 +5435,55 @@ public class CodeEditorView : Control {
                 MoveCaretInternal(SelectionEndLine, SelectionEndColumn, false);
             } else if (_caretCol < LineLen(_lines[_caretLine])) {
                 MoveCaretInternal(_caretLine, _caretCol + 1, shift);
-            } else if (_caretLine + 1 < _lines.Length) {
-                MoveCaretInternal(_caretLine + 1, 0, shift);
+            } else {
+                int curVisR = DocLineToVisibleRowIndex(_caretLine);
+                if (curVisR + 1 < _visibleDocLines.Length) {
+                    MoveCaretVisibleRowInternal(_visibleDocLines[curVisR + 1], 0, shift);
+                }
             }
             e.Handled = true;
             return;
         }
-        if (e.Key == KeyCode.Up) { MoveCaretInternal(_caretLine - 1, _caretCol, shift); e.Handled = true; return; }
-        if (e.Key == KeyCode.Down) { MoveCaretInternal(_caretLine + 1, _caretCol, shift); e.Handled = true; return; }
-        if (e.Key == KeyCode.Home) { MoveCaretInternal(_caretLine, 0, shift); e.Handled = true; return; }
-        if (e.Key == KeyCode.End) { MoveCaretInternal(_caretLine, LineLen(_lines[_caretLine]), shift); e.Handled = true; return; }
+        if (e.Key == KeyCode.Up) {
+            int curVisUp = DocLineToVisibleRowIndex(_caretLine);
+            if (curVisUp > 0) {
+                MoveCaretVisibleRowInternal(_visibleDocLines[curVisUp - 1], _caretCol, shift);
+            } else {
+                MoveCaretVisibleRowInternal(_caretLine, 0, shift);
+            }
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == KeyCode.Down) {
+            int curVisDn = DocLineToVisibleRowIndex(_caretLine);
+            if (curVisDn + 1 < _visibleDocLines.Length) {
+                MoveCaretVisibleRowInternal(_visibleDocLines[curVisDn + 1], _caretCol, shift);
+            } else {
+                MoveCaretVisibleRowInternal(_caretLine, LineLen(_lines[_caretLine]), shift);
+            }
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == KeyCode.PageUp) {
+            float vh = ActualHeight > 20.0f ? ActualHeight : 400.0f;
+            int stepRows = EditorMath.Maxi(1, (int)(vh / _lineHeight) - 2);
+            int curVisPgUp = DocLineToVisibleRowIndex(_caretLine);
+            int targetVisUp = EditorMath.Clampi(curVisPgUp - stepRows, 0, _visibleDocLines.Length - 1);
+            MoveCaretVisibleRowInternal(_visibleDocLines[targetVisUp], _caretCol, shift);
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == KeyCode.PageDown) {
+            float vh = ActualHeight > 20.0f ? ActualHeight : 400.0f;
+            int stepRows = EditorMath.Maxi(1, (int)(vh / _lineHeight) - 2);
+            int curVisPgDn = DocLineToVisibleRowIndex(_caretLine);
+            int targetVisDn = EditorMath.Clampi(curVisPgDn + stepRows, 0, _visibleDocLines.Length - 1);
+            MoveCaretVisibleRowInternal(_visibleDocLines[targetVisDn], _caretCol, shift);
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == KeyCode.Home) { MoveCaretVisibleRowInternal(_caretLine, 0, shift); e.Handled = true; return; }
+        if (e.Key == KeyCode.End) { MoveCaretVisibleRowInternal(_caretLine, LineLen(_lines[_caretLine]), shift); e.Handled = true; return; }
         if (e.Key == KeyCode.Backspace) { BackspaceAtCaret(); e.Handled = true; return; }
         if (e.Key == KeyCode.Delete) { DeleteAtCaret(); e.Handled = true; return; }
         if (e.Key == KeyCode.Enter) { InsertSmartNewline(); e.Handled = true; return; }
@@ -3788,18 +5492,32 @@ public class CodeEditorView : Control {
 
     public override void OnTextInput(TextCompositionEventArgs e) {
         base.OnTextInput(e);
-        if (!IsEnabled || _isReadOnly || e.Text == null || e.Text.Length == 0) { return; }
+        if (!IsEnabled || _isReadOnly || e.Handled || IsFindInputFocused() || e.Text == null || e.Text.Length == 0) { return; }
         string clean = e.Text.Replace("\r", "").Replace("\n", "");
-        if (clean.Length > 0) {
-            InsertTextAtCaret(clean);
-            e.Handled = true;
+        if (clean.Length <= 0) { return; }
+
+        if (clean == ">" && (_language == "xaml" || _language == "xml")) {
+            if (HasSelection) {
+                DeleteSelectionInternal(false);
+            }
+            string openTag = TryExtractXmlOpenTagForAutoClose();
+            if (openTag.Length > 0) {
+                InsertXmlAutoClosedTag(openTag);
+                e.Handled = true;
+                return;
+            }
         }
+
+        InsertTextAtCaret(clean);
+        e.Handled = true;
     }
 
     public override bool SetPropertyValue(string propName, DependencyObject value) {
         if (propName == "Text") { Text = DependencyObject.UnboxString(value, ""); return true; }
         if (propName == "Language") { Language = DependencyObject.UnboxString(value, "rs"); return true; }
         if (propName == "IsReadOnly") { IsReadOnly = DependencyObject.UnboxBool(value, false); return true; }
+        if (propName == "ScrollFirstLine") { ScrollFirstLine = DependencyObject.UnboxInt(value, 0); return true; }
+        if (propName == "ScrollOffsetX") { ScrollOffsetX = DependencyObject.UnboxFloat(value, 0.0f); return true; }
         return base.SetPropertyValue(propName, value);
     }
 
@@ -3807,6 +5525,8 @@ public class CodeEditorView : Control {
         if (propName == "Text") { return DependencyObject.BoxString(Text); }
         if (propName == "Language") { return DependencyObject.BoxString(_language); }
         if (propName == "IsReadOnly") { return DependencyObject.BoxBool(_isReadOnly); }
+        if (propName == "ScrollFirstLine") { return DependencyObject.BoxInt(_scrollFirstLine); }
+        if (propName == "ScrollOffsetX") { return DependencyObject.BoxFloat(_scrollOffsetX); }
         return base.GetPropertyValue(propName);
     }
 }

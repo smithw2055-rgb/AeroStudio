@@ -91,6 +91,23 @@ struct XamlMarginAnchorState {
     float refH = 0.0f;
 };
 
+struct XamlArtboardDesignSize {
+    float width = 800.0f;
+    float height = 450.0f;
+    bool hasExplicitSize = false;
+    bool isResourceDictionary = false;
+};
+
+struct XamlFlowInsertSlot {
+    std::int32_t parentId = -1;
+    int domInsertIndex = 0;
+    int visualSlotIndex = 0;
+    bool horizontal = false;
+    float indicatorPos = 0.0f;
+    float indicatorStart = 0.0f;
+    float indicatorEnd = 0.0f;
+};
+
 enum class XamlAlignMode : std::uint8_t {
     Left = 0,
     CenterH = 1,
@@ -160,6 +177,18 @@ public:
     [[nodiscard]] std::optional<SelectionAdornerRect> GetSelectionAdorner() const;
     [[nodiscard]] int HitTestAdornerHandle(float localX, float localY) const noexcept;
 
+    // Design Size & ResourceDictionary Detection
+    [[nodiscard]] bool IsResourceDictionaryRoot() const noexcept;
+    [[nodiscard]] XamlArtboardDesignSize ResolveArtboardDesignSize(
+        float fallbackW = 800.0f,
+        float fallbackH = 450.0f) const noexcept;
+
+    // Template Scope Isolation
+    bool EnterIsolationScope(std::int32_t elemId) noexcept;
+    void ExitIsolationScope() noexcept;
+    [[nodiscard]] std::int32_t IsolatedScopeElementId() const noexcept { return isolatedScopeElementId_; }
+    [[nodiscard]] std::string IsolatedScopeTitle() const;
+
     // Surgical Undoable Resize / Move (handleIndex: -1 = Move, 0..7 = Resize handle)
     bool ResizeOrMoveSelectedElement(
         float dx,
@@ -168,7 +197,19 @@ public:
         std::string mergeKey = {},
         bool snapToGuides = false,
         float canvasWidth = 800.0f,
-        float canvasHeight = 600.0f);
+        float canvasHeight = 600.0f,
+        bool altMoveCell = false);
+
+    // Container-Aware Flow Slot Feedback & Sibling Reorder (StackPanel / WrapPanel)
+    [[nodiscard]] std::optional<XamlFlowInsertSlot> ComputeFlowInsertSlot(
+        std::int32_t parentId,
+        float localX,
+        float localY,
+        std::int32_t movingElementId = -1) const;
+    bool ReorderElementToIndex(
+        std::int32_t elementId,
+        int targetChildIndex,
+        std::string mergeKey = {});
 
     // Alignment / Snap Guides (Edges, Centers, Text Baselines & Equal Spacing)
     void ComputeAlignmentGuides(
@@ -209,6 +250,61 @@ public:
         int trackIndex,
         float canvasW = 800.0f,
         float canvasH = 600.0f);
+    bool ResizeGridTrack(
+        std::int32_t gridElementId,
+        bool isColumn,
+        int trackIndex,
+        float newLengthPx,
+        float canvasW = 800.0f,
+        float canvasH = 600.0f,
+        std::string mergeKey = {});
+    bool SetGridTrackSpec(
+        std::int32_t gridElementId,
+        bool isColumn,
+        int trackIndex,
+        std::string_view rawSpec,
+        float canvasW = 800.0f,
+        float canvasH = 600.0f);
+    bool DeleteGridTrack(
+        std::int32_t gridElementId,
+        bool isColumn,
+        int trackIndex);
+    bool MoveElementToGridCell(
+        std::int32_t elemId,
+        float localX,
+        float localY,
+        float canvasW = 800.0f,
+        float canvasH = 600.0f,
+        std::string mergeKey = {});
+
+    // 2D Rotate & Pivot (RenderTransformOrigin)
+    bool SetElementRotationAndPivot(
+        std::int32_t elemId,
+        float angleDeg,
+        float pivotNormX = 0.5f,
+        float pivotNormY = 0.5f,
+        std::string mergeKey = {});
+    bool GetElementRotationAndPivot(
+        std::int32_t elemId,
+        float& outAngleDeg,
+        float& outPivotNormX,
+        float& outPivotNormY) const noexcept;
+
+    // Eyedropper Brush Sampling
+    [[nodiscard]] std::optional<std::string> PickElementBrushAtPoint(
+        float localX,
+        float localY) const;
+
+    // Hierarchy Drag Reparent / Reorder & x:Name Rename
+    bool ReparentOrReorderElement(
+        std::int32_t elemId,
+        std::int32_t newParentId,
+        int insertIndex = -1,
+        float canvasW = 800.0f,
+        float canvasH = 600.0f);
+    bool RenameElementXName(
+        std::int32_t elemId,
+        std::string_view newName);
 
     // Blend Margin & Alignment Anchor Chains (0=Left, 1=Top, 2=Right, 3=Bottom)
     [[nodiscard]] std::optional<XamlMarginAnchorState> GetMarginAnchorState(
@@ -281,6 +377,7 @@ private:
     std::int32_t selectedElementId_ = -1;
     std::vector<std::int32_t> selectedElementIds_;
     std::int32_t keyObjectElementId_ = -1;
+    std::int32_t isolatedScopeElementId_ = -1;
     std::unordered_set<std::int32_t> lockedElementIds_;
     float snapGridStep_ = 1.0f;
     std::vector<DesignerElementBounds> elementBounds_;

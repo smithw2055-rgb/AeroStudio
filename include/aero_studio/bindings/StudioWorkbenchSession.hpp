@@ -18,7 +18,11 @@
 #include "aero_studio/editors/SpriteSheetSlicer.hpp"
 #include "aero_studio/editors/TimelineClip.hpp"
 #include "aero_studio/editors/VisualGraphEditorController.hpp"
+#include "aero_studio/editors/XamlDesignDataSynthesizer.hpp"
 #include "aero_studio/editors/XamlDesignerController.hpp"
+#include "aero_studio/editors/XamlLanguageService.hpp"
+#include "aero_studio/editors/XamlTemplateAndResourceService.hpp"
+#include "aero_studio/editors/XamlVsmAndStoryboardCodec.hpp"
 #include "aero_studio/lang/LanguageWorkbenchBridge.hpp"
 #include "aero_studio/lang/XamlDomEditorOps.hpp"
 #include "aero_studio/plugins/EditorPluginRegistry.hpp"
@@ -311,6 +315,14 @@ public:
     [[nodiscard]] bridge::AssetPreviewRegistry& PreviewRegistry() noexcept { return previewRegistry_; }
     [[nodiscard]] const bridge::AssetPreviewRegistry& PreviewRegistry() const noexcept { return previewRegistry_; }
     [[nodiscard]] LanguageWorkbenchBridge& Language() noexcept { return langBridge_; }
+    [[nodiscard]] XamlLanguageService& XamlLanguage() noexcept { return xamlLanguageService_; }
+    [[nodiscard]] const XamlLanguageService& XamlLanguage() const noexcept { return xamlLanguageService_; }
+    [[nodiscard]] XamlTemplateAndResourceService& XamlTemplatesAndResources() noexcept { return xamlTemplateService_; }
+    [[nodiscard]] const XamlTemplateAndResourceService& XamlTemplatesAndResources() const noexcept { return xamlTemplateService_; }
+    [[nodiscard]] XamlVsmAndStoryboardCodec& XamlVsmCodec() noexcept { return xamlVsmCodec_; }
+    [[nodiscard]] const XamlVsmAndStoryboardCodec& XamlVsmCodec() const noexcept { return xamlVsmCodec_; }
+    [[nodiscard]] XamlDesignDataSynthesizer& XamlDesignData() noexcept { return xamlDataSynth_; }
+    [[nodiscard]] const XamlDesignDataSynthesizer& XamlDesignData() const noexcept { return xamlDataSynth_; }
     [[nodiscard]] XamlSplitDesignerSession& XamlDesigner() noexcept { return xamlController_.Session(); }
     [[nodiscard]] XamlDesignerController& XamlController() noexcept { return xamlController_; }
     [[nodiscard]] const XamlDesignerController& XamlController() const noexcept { return xamlController_; }
@@ -388,6 +400,8 @@ public:
     [[nodiscard]] const std::filesystem::path& ActiveXamlPath() const noexcept { return activeXamlPath_; }
     [[nodiscard]] const std::filesystem::path& ActiveScenePath() const noexcept { return activeScenePath_; }
     [[nodiscard]] const std::vector<std::filesystem::path>& OpenScriptTabs() const noexcept { return openScriptTabs_; }
+    [[nodiscard]] const std::vector<std::filesystem::path>& OpenXamlTabs() const noexcept { return openXamlTabs_; }
+    [[nodiscard]] bool IsXamlSampleDataEnabled() const noexcept { return xamlSampleDataEnabled_; }
     [[nodiscard]] const StudioGizmoDrawList& LastPluginGizmos() const noexcept { return lastPluginGizmos_; }
 
 private:
@@ -406,6 +420,10 @@ private:
     void DrainRuntimeDiagnosticsToConsole();
     void OpenScriptInTab(const std::filesystem::path& absPath, bool activatePane);
     void SyncScriptTabsToUi();
+    void OpenXamlInTab(const std::filesystem::path& absPath, bool activatePane);
+    void SyncXamlTabsToUi();
+    [[nodiscard]] std::string BuildActiveXamlPreviewMarkup() const;
+    [[nodiscard]] std::filesystem::path ResolvePairedXamlCodeBehindPath() const;
     void SyncSceneViewportOverlaysToUi();
     void HandleViewportPointerDown(float normX, float normY, int button, int modifiers);
     void HandleViewportPointerMove(float normX, float normY, int modifiers);
@@ -505,8 +523,18 @@ private:
     std::filesystem::path activeSequencerPath_;
     std::vector<std::filesystem::path> openScriptTabs_;
     std::unordered_map<std::string, std::string> scriptBuffersByPath_;
+    std::vector<std::filesystem::path> openXamlTabs_;
+    std::unordered_map<std::string, std::string> xamlBuffersByPath_;
+    std::unordered_map<std::string, std::string> xamlSavedBuffersByPath_;
+    bool xamlSampleDataEnabled_ = true;
+    std::string activePreviewVsmGroup_;
+    std::string activePreviewVsmState_;
 
     LanguageWorkbenchBridge langBridge_;
+    XamlLanguageService xamlLanguageService_;
+    XamlTemplateAndResourceService xamlTemplateService_;
+    XamlVsmAndStoryboardCodec xamlVsmCodec_;
+    XamlDesignDataSynthesizer xamlDataSynth_;
     XamlDesignerController xamlController_;
     VisualGraphEditorController graphEditor_;
     SequencerEditorController sequencerEditor_;
@@ -580,6 +608,7 @@ private:
     bool lastCompiledGraphIsGlsl_ = false;
     std::unordered_set<std::string> lastGraphRuntimeNodes_;
     std::string lastSyncedXamlSource_;
+    std::string lastValidatedXamlSource_;
     bool xamlBoundsDirty_ = false;
     bool xamlAlignmentGuidesEnabled_ = true;
     std::size_t diffBaselineSnapshotIndex_ = 0u;
@@ -691,6 +720,7 @@ private:
 
     // UI deduplication state
     bool xamlStoryboardPlaying_ = false;
+    std::string lastSyncedXamlStatusSummary_;
     std::string lastSyncedStatusText_;
     std::string lastSyncedStatusMode_;
     std::string lastSyncedVpBadge_;

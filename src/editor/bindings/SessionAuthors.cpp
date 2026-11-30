@@ -237,16 +237,260 @@ void StudioWorkbenchSession::RefreshXamlVisualBounds() {
     }
 }
 
+std::string StudioWorkbenchSession::BuildActiveXamlPreviewMarkup() const {
+    const std::string& rawSrc = xamlController_.SourceText();
+    if (rawSrc.empty() || xamlController_.IsResourceDictionaryRoot()) {
+        return rawSrc;
+    }
+
+    const auto& baseDom = xamlController_.Dom();
+    std::string workingXaml = rawSrc;
+    if (!activePreviewVsmState_.empty() && activePreviewVsmState_ != "Normal") {
+        workingXaml = XamlVsmAndStoryboardCodec::BuildPreviewXamlForVisualState(
+            baseDom, activePreviewVsmGroup_, activePreviewVsmState_);
+    }
+
+    const std::int32_t isoScopeId = xamlController_.IsolatedScopeElementId();
+    if (isoScopeId >= 0) {
+        aero::XamlDomDocument isoDom;
+        if (aero::XamlDomDocument::Parse(workingXaml, isoDom, nullptr)) {
+            std::int32_t targetIsoId = -1;
+            if (isoDom.GetElement(isoScopeId) != nullptr &&
+                isoDom.ElementCount() == baseDom.ElementCount()) {
+                targetIsoId = isoScopeId;
+            } else if (const auto* origEl = baseDom.GetElement(isoScopeId)) {
+                if (const auto xk = baseDom.GetAttributeValue(isoScopeId, "x:Key"); xk && !xk->empty()) {
+                    for (const auto& cand : isoDom.Elements()) {
+                        if (const auto ck = isoDom.GetAttributeValue(cand.id, "x:Key"); ck && *ck == *xk) {
+                            targetIsoId = cand.id;
+                            break;
+                        }
+                    }
+                }
+                if (targetIsoId < 0) {
+                    if (const auto xn = baseDom.GetAttributeValue(isoScopeId, "x:Name"); xn && !xn->empty()) {
+                        targetIsoId = isoDom.FindElementByName(*xn);
+                    }
+                }
+                if (targetIsoId < 0) {
+                    const std::string origTag = origEl->localName.empty() ? origEl->rawName : origEl->localName;
+                    for (const auto& cand : isoDom.Elements()) {
+                        const std::string cTag = cand.localName.empty() ? cand.rawName : cand.localName;
+                        if (cTag == origTag) {
+                            targetIsoId = cand.id;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (const auto* isoEl = isoDom.GetElement(targetIsoId)) {
+                const std::string isoTag = isoEl->localName.empty() ? isoEl->rawName : isoEl->localName;
+                std::unordered_map<std::string, std::string> styleSetterDefaults = {
+                    {"Background", "#FF1E293B"},
+                    {"Foreground", "#FFF8FAFC"},
+                    {"BorderBrush", "#FF475569"},
+                    {"BorderThickness", "1"},
+                    {"Padding", "12,6"},
+                    {"CornerRadius", "6"},
+                    {"Content", "Template Preview"},
+                };
+                for (std::int32_t p = isoEl->parentId, depth = 0; p >= 0 && depth < 6; ++depth) {
+                    const auto* pEl = isoDom.GetElement(p);
+                    if (!pEl) break;
+                    const std::string pTag = pEl->localName.empty() ? pEl->rawName : pEl->localName;
+                    if (pTag == "Style") {
+                        for (const std::int32_t sc : pEl->children) {
+                            const auto* sEl = isoDom.GetElement(sc);
+                            if (!sEl) continue;
+                            const std::string sTag = sEl->localName.empty() ? sEl->rawName : sEl->localName;
+                            if (sTag == "Setter") {
+                                const auto sp = isoDom.GetAttributeValue(sc, "Property");
+                                const auto sv = isoDom.GetAttributeValue(sc, "Value");
+                                if (sp && sv && !sp->empty() && !sv->empty()) {
+                                    styleSetterDefaults[std::string(*sp)] = std::string(*sv);
+                                }
+                            }
+                        }
+                        break;
+                    }
+                    p = pEl->parentId;
+                }
+
+                std::int32_t visualSubtreeRoot = targetIsoId;
+                if (isoTag == "ControlTemplate" || isoTag == "DataTemplate") {
+                    visualSubtreeRoot = -1;
+                    for (const std::int32_t cid : isoEl->children) {
+                        const auto* ch = isoDom.GetElement(cid);
+                        if (!ch) continue;
+                        const std::string cTag = ch->localName.empty() ? ch->rawName : ch->localName;
+                        if (cTag.find('.') != std::string::npos ||
+                            cTag == "VisualStateGroup" || cTag == "Trigger" || cTag == "DataTrigger") {
+                            continue;
+                        }
+                        visualSubtreeRoot = cid;
+                        break;
+                    }
+                }
+
+                if (visualSubtreeRoot >= 0) {
+                    std::string snippet = xaml_ops::ExtractElementNormalizedSnippet(isoDom, visualSubtreeRoot);
+                    if (!snippet.empty()) {
+                        // Replace `{TemplateBinding Prop}` with style setter defaults for standalone preview parsing
+                        std::size_t searchPos = 0u;
+                        while (searchPos < snippet.size()) {
+                            const std::size_t tbStart = snippet.find("{TemplateBinding", searchPos);
+                            if (tbStart == std::string::npos) break;
+                            const std::size_t tbEnd = snippet.find('}', tbStart);
+                            if (tbEnd == std::string::npos) break;
+                            std::string propExpr = snippet.substr(tbStart + 16u, tbEnd - (tbStart + 16u));
+                            while (!propExpr.empty() && std::isspace(static_cast<unsigned char>(propExpr.front()))) {
+                                propExpr.erase(propExpr.begin());
+                            }
+                            while (!propExpr.empty() && std::isspace(static_cast<unsigned char>(propExpr.back()))) {
+                                propExpr.pop_back();
+                            }
+                            if (const std::size_t comma = propExpr.find(','); comma != std::string::npos) {
+                                propExpr = propExpr.substr(0u, comma);
+                            }
+                            std::string replacement = "1";
+                            if (const auto dit = styleSetterDefaults.find(propExpr); dit != styleSetterDefaults.end()) {
+                                replacement = dit->second;
+                            }
+                            snippet.replace(tbStart, (tbEnd - tbStart) + 1u, replacement);
+                            searchPos = tbStart + replacement.size();
+                        }
+
+                        // Ensure standard XAML namespaces on isolated root element
+                        const std::size_t firstGt = snippet.find('>');
+                        if (firstGt != std::string::npos && snippet.substr(0u, firstGt).find("xmlns=") == std::string::npos) {
+                            std::size_t insAt = firstGt;
+                            if (insAt > 0u && snippet[insAt - 1u] == '/') --insAt;
+                            snippet.insert(
+                                insAt,
+                                " xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\""
+                                " xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"");
+                        }
+                        workingXaml = std::move(snippet);
+                    }
+                }
+            }
+        }
+    }
+
+    std::string sampleJson;
+    if (xamlSampleDataEnabled_ && !assetDb_.ProjectRoot().empty() && !activeXamlPath_.empty()) {
+        sampleJson = XamlDesignDataSynthesizer::LoadSampleDataJson(
+            assetDb_.ProjectRoot(), activeXamlPath_.stem().string());
+    }
+    return XamlDesignDataSynthesizer::BuildDesignTimePreviewXaml(
+        workingXaml, sampleJson, xamlSampleDataEnabled_);
+}
+
 void StudioWorkbenchSession::SyncXamlDesignerToUi(bool pushSourceBuffer) {
     const aero::ObjectRef rootObj = appHost_.RootScriptObject();
     const std::string& src = xamlController_.SourceText();
+    if (!activeXamlPath_.empty()) {
+        xamlBuffersByPath_[activeXamlPath_.generic_string()] = src;
+    }
+
+    if (xamlController_.IsolatedScopeElementId() >= 0 &&
+        xamlController_.Dom().GetElement(xamlController_.IsolatedScopeElementId()) == nullptr) {
+        xamlController_.ExitIsolationScope();
+    }
+
+    xamlTemplateService_.ResourceIndex().RebuildFromProject(
+        assetDb_.ProjectRoot(), activeXamlPath_, src, xamlBuffersByPath_);
+
+    const std::string previewXaml = BuildActiveXamlPreviewMarkup();
     if (pushSourceBuffer) {
         lastSyncedXamlSource_ = src;
         xamlBoundsDirty_ = true;
         if (rootObj.valid()) {
             (void)appHost_.InvokeScriptMethod(
-                rootObj, "HostSetXamlBuffer",
-                {aero::UnifiedValue{aero::StringValue{std::string_view{src}}}});
+                rootObj, "HostSetXamlSourceAndPreview",
+                {aero::UnifiedValue{aero::StringValue{std::string_view{src}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{previewXaml}}}});
+        }
+    } else if (rootObj.valid()) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "MountLiveXamlPreviewTree",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{previewXaml}}}});
+    }
+
+    if (rootObj.valid()) {
+        SyncXamlTabsToUi();
+
+        const auto designSize = xamlController_.ResolveArtboardDesignSize(800.0f, 450.0f);
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostSetXamlDesignSize",
+            {aero::UnifiedValue{aero::FloatValue{designSize.width}},
+             aero::UnifiedValue{aero::FloatValue{designSize.height}},
+             aero::UnifiedValue{designSize.isResourceDictionary}});
+
+        const std::int32_t isoId = xamlController_.IsolatedScopeElementId();
+        const std::string isoTitle = xamlController_.IsolatedScopeTitle();
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostSetXamlIsolationScope",
+            {aero::UnifiedValue{isoId >= 0},
+             aero::UnifiedValue{static_cast<std::int64_t>(isoId)},
+             aero::UnifiedValue{aero::StringValue{std::string_view{isoTitle}}}});
+
+        (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlGalleryItems");
+        if (designSize.isResourceDictionary) {
+            const auto& dom = xamlController_.Dom();
+            for (const auto& el : dom.Elements()) {
+                if (el.id == dom.RootElementId()) continue;
+                const std::string& tag = el.localName.empty() ? el.rawName : el.localName;
+                if (tag.find('.') != std::string::npos || tag == "Setter" || tag == "GradientStop" ||
+                    tag == "VisualStateGroup" || tag == "VisualState" || tag == "VisualTransition" ||
+                    tag.find("KeyFrame") != std::string::npos) {
+                    continue;
+                }
+                std::string resKey;
+                std::string previewVal;
+                for (const auto& a : el.attributes) {
+                    if (a.rawName == "x:Key" || a.localName == "Key") resKey = a.value;
+                    else if (a.localName == "Color" && previewVal.empty()) previewVal = a.value;
+                    else if (a.localName == "TargetType" && previewVal.empty()) previewVal = a.value;
+                }
+                if (tag == "ControlTemplate" || (!resKey.empty() && el.parentId == dom.RootElementId())) {
+                    if (resKey.empty() && el.parentId >= 0) {
+                        for (std::int32_t p = el.parentId, d = 0; p >= 0 && d < 4; ++d) {
+                            const auto* pe = dom.GetElement(p);
+                            if (!pe) break;
+                            if (const auto pk = dom.GetAttributeValue(p, "x:Key"); pk && !pk->empty()) {
+                                resKey = std::string(*pk);
+                                break;
+                            }
+                            p = pe->parentId;
+                        }
+                    }
+                    (void)appHost_.InvokeScriptMethod(
+                        rootObj, "HostAddXamlGalleryItem",
+                        {aero::UnifiedValue{aero::StringValue{std::string_view{resKey}}},
+                         aero::UnifiedValue{aero::StringValue{std::string_view{tag}}},
+                         aero::UnifiedValue{aero::StringValue{std::string_view{previewVal}}},
+                         aero::UnifiedValue{static_cast<std::int64_t>(el.id)}});
+                }
+            }
+        }
+        (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitXamlGalleryItems");
+
+        if (pushSourceBuffer || src != lastValidatedXamlSource_) {
+            lastValidatedXamlSource_ = src;
+            const auto knownKeys = xamlTemplateService_.ResourceIndex().AllKeys();
+            const auto diags = xamlLanguageService_.ValidateXaml(src, knownKeys);
+            (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlDiagnostics");
+            for (const auto& d : diags) {
+                (void)appHost_.InvokeScriptMethod(
+                    rootObj, "HostAddXamlDiagnostic",
+                    {aero::UnifiedValue{static_cast<std::int64_t>(d.line1Based)},
+                     aero::UnifiedValue{static_cast<std::int64_t>(d.col1Based)},
+                     aero::UnifiedValue{static_cast<std::int64_t>(d.length)},
+                     aero::UnifiedValue{static_cast<std::int64_t>(d.severity)},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{d.message}}}});
+            }
         }
     }
 
@@ -383,6 +627,21 @@ void StudioWorkbenchSession::SyncXamlDesignerToUi(bool pushSourceBuffer) {
              aero::UnifiedValue{aero::StringValue{std::string_view{labelsCsv}}}});
     }
 
+    {
+        float rotDeg = 0.0f;
+        float pivX = 0.5f;
+        float pivY = 0.5f;
+        if (xamlController_.SelectedElementId() >= 0) {
+            (void)xamlController_.GetElementRotationAndPivot(
+                xamlController_.SelectedElementId(), rotDeg, pivX, pivY);
+        }
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostSetXamlSelectionTransform",
+            {aero::UnifiedValue{aero::FloatValue{rotDeg}},
+             aero::UnifiedValue{aero::FloatValue{pivX}},
+             aero::UnifiedValue{aero::FloatValue{pivY}}});
+    }
+
     const auto adorner = xamlController_.GetSelectionAdorner();
     if (adorner.has_value()) {
         int startLine1 = 1;
@@ -457,10 +716,24 @@ void StudioWorkbenchSession::SyncXamlContextInspectorToUi() {
     if (relPath.empty()) relPath = "(Unsaved XAML)";
 
     const auto& dom = xamlController_.Dom();
+    const std::int32_t isoScopeId = xamlController_.IsolatedScopeElementId();
     std::int32_t selId = xamlController_.SelectedElementId();
     if (selId < 0 || dom.GetElement(selId) == nullptr) {
-        selId = dom.RootElementId();
+        selId = (isoScopeId >= 0 && dom.GetElement(isoScopeId) != nullptr)
+            ? isoScopeId
+            : dom.RootElementId();
     }
+
+    auto isInIsolatedSubtree = [&](std::int32_t candidateId) -> bool {
+        if (isoScopeId < 0 || dom.GetElement(isoScopeId) == nullptr) return true;
+        std::int32_t cur = candidateId;
+        for (int depth = 0; depth < 64 && cur >= 0; ++depth) {
+            if (cur == isoScopeId) return true;
+            const auto* ce = dom.GetElement(cur);
+            cur = ce ? ce->parentId : -1;
+        }
+        return false;
+    };
 
     (void)appHost_.InvokeScriptMethod(
         rootObj, "HostSetXamlContextHeader",
@@ -470,6 +743,7 @@ void StudioWorkbenchSession::SyncXamlContextInspectorToUi() {
 
     (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlDomTree");
     for (const auto& el : dom.Elements()) {
+        if (!isInIsolatedSubtree(el.id)) continue;
         const std::string& tagName = el.localName.empty() ? el.rawName : el.localName;
         std::string xName;
         std::string snippet;
@@ -496,7 +770,8 @@ void StudioWorkbenchSession::SyncXamlContextInspectorToUi() {
             tagName == "VisualStateGroup" || tagName == "VisualState" || tagName == "VisualTransition" ||
             tagName == "Storyboard" || tagName.find("Animation") != std::string::npos ||
             tagName.find("KeyFrame") != std::string::npos ||
-            tagName == "SolidColorBrush" || tagName == "LinearGradientBrush" || tagName == "GradientStop";
+            tagName == "SolidColorBrush" || tagName == "LinearGradientBrush" ||
+            tagName == "RadialGradientBrush" || tagName == "GradientStop";
         std::int64_t visualChildCount = 0;
         for (const auto cid : el.children) {
             if (const auto* cel = dom.GetElement(cid)) {
@@ -509,15 +784,16 @@ void StudioWorkbenchSession::SyncXamlContextInspectorToUi() {
                 }
             }
         }
+        const std::int32_t parentForTree = (isoScopeId >= 0 && el.id == isoScopeId) ? -1 : el.parentId;
         (void)appHost_.InvokeScriptMethod(
             rootObj, "HostAddXamlDomNodeEx",
             {aero::UnifiedValue{static_cast<std::int64_t>(el.id)},
-             aero::UnifiedValue{static_cast<std::int64_t>(el.parentId)},
+             aero::UnifiedValue{static_cast<std::int64_t>(parentForTree)},
              aero::UnifiedValue{aero::StringValue{std::string_view{tagName}}},
              aero::UnifiedValue{aero::StringValue{std::string_view{xName}}},
              aero::UnifiedValue{aero::StringValue{std::string_view{snippet}}},
              aero::UnifiedValue{static_cast<std::int64_t>(std::max(1, el.openTagSpan.startLine))},
-             aero::UnifiedValue{el.id == selId},
+             aero::UnifiedValue{xamlController_.IsElementSelected(el.id) || el.id == selId},
              aero::UnifiedValue{isVisible},
              aero::UnifiedValue{isLocked},
              aero::UnifiedValue{isNonVisual},
@@ -535,22 +811,174 @@ void StudioWorkbenchSession::SyncXamlContextInspectorToUi() {
         rootObj, "HostSetXamlParentContainerTag",
         {aero::UnifiedValue{aero::StringValue{std::string_view{parentTag}}}});
 
+    // Push Sample Data status & reflected MVVM ViewModel binding candidates
+    {
+        std::string datasetName;
+        int sampleFieldCount = 0;
+        if (!assetDb_.ProjectRoot().empty() && !activeXamlPath_.empty()) {
+            (void)XamlDesignDataSynthesizer::LoadSampleDataJson(
+                assetDb_.ProjectRoot(), activeXamlPath_.stem().string(), &datasetName, &sampleFieldCount);
+        }
+        if (datasetName.empty()) {
+            int inlineDAttrs = 0;
+            for (const auto& el : dom.Elements()) {
+                for (const auto& a : el.attributes) {
+                    if (a.prefix == "d") ++inlineDAttrs;
+                }
+            }
+            if (inlineDAttrs > 0) {
+                datasetName = "Inline d:*";
+                sampleFieldCount = inlineDAttrs;
+            }
+        }
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostSetXamlSampleDataState",
+            {aero::UnifiedValue{xamlSampleDataEnabled_},
+             aero::UnifiedValue{aero::StringValue{std::string_view{datasetName}}},
+             aero::UnifiedValue{static_cast<std::int64_t>(sampleFieldCount)}});
+
+        (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlBindingCandidates");
+        if (!assetDb_.ProjectRoot().empty()) {
+            const auto vmCandidates = XamlDesignDataSynthesizer::DiscoverViewModelBindingsInProject(
+                assetDb_.ProjectRoot(), scriptBuffersByPath_);
+            for (const auto& cand : vmCandidates) {
+                (void)appHost_.InvokeScriptMethod(
+                    rootObj, "HostAddXamlBindingCandidate",
+                    {aero::UnifiedValue{aero::StringValue{std::string_view{cand.vmClassName}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{cand.memberName}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{cand.memberKind}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{cand.valueTypeName}}}});
+            }
+        }
+    }
+
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlSchemaProps");
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlEvents");
     (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlElementProps");
+
     std::string selTag = "None";
     int selLine1 = 1;
+    const auto& multiIds = xamlController_.SelectedElementIds();
+    auto computePropMixed = [&](std::string_view propName, std::string& outVal) -> bool {
+        outVal.clear();
+        if (const auto v0 = dom.GetAttributeValue(selId, propName)) {
+            outVal = std::string(*v0);
+        }
+        if (multiIds.size() <= 1u) return false;
+        bool first = true;
+        std::string baseline;
+        for (const std::int32_t mid : multiIds) {
+            if (dom.GetElement(mid) == nullptr) continue;
+            const auto mv = dom.GetAttributeValue(mid, propName);
+            const std::string cur = mv ? std::string(*mv) : std::string{};
+            if (first) {
+                baseline = cur;
+                first = false;
+            } else if (cur != baseline) {
+                return true;
+            }
+        }
+        return false;
+    };
+
     if (const auto* selEl = dom.GetElement(selId)) {
         selTag = selEl->localName.empty() ? selEl->rawName : selEl->localName;
         selLine1 = std::max(1, selEl->openTagSpan.startLine);
 
+        // 1. Push Schema-Reflected Properties + Multi-Select `isMixed`
+        const auto typeSchema = xamlLanguageService_.InspectTypeSchema(selTag);
+        std::unordered_set<std::string> pushedSchemaProps;
+        for (const auto& sp : typeSchema.properties) {
+            if (sp.name.empty() || !pushedSchemaProps.insert(sp.name).second) continue;
+            std::string curVal;
+            const bool isMixed = computePropMixed(sp.name, curVal);
+            const auto srcKind = xamlController_.ClassifyPropertySource(selId, sp.name);
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostAddXamlSchemaProp",
+                {aero::UnifiedValue{aero::StringValue{std::string_view{sp.name}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{sp.kindStr}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{sp.enumOptionsCsv}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{isMixed ? "—" : curVal}}},
+                 aero::UnifiedValue{static_cast<std::int64_t>(srcKind)},
+                 aero::UnifiedValue{isMixed}});
+        }
+
+        // Supplement attached & layout properties for multi-select mixed detection
+        static constexpr const char* kAttachedLayoutProps[][2] = {
+            {"Width", "Float"}, {"Height", "Float"}, {"MinWidth", "Float"}, {"MaxWidth", "Float"},
+            {"Margin", "Thickness"}, {"Padding", "Thickness"}, {"Opacity", "Float"},
+            {"FontSize", "Float"}, {"Spacing", "Float"}, {"CornerRadius", "CornerRadius"},
+            {"Grid.Row", "Int"}, {"Grid.Column", "Int"}, {"Grid.RowSpan", "Int"}, {"Grid.ColumnSpan", "Int"},
+            {"Canvas.Left", "Float"}, {"Canvas.Top", "Float"}, {"Panel.ZIndex", "Int"},
+        };
+        for (const auto& lp : kAttachedLayoutProps) {
+            if (!pushedSchemaProps.insert(lp[0]).second) continue;
+            std::string curVal;
+            const bool isMixed = computePropMixed(lp[0], curVal);
+            const auto srcKind = xamlController_.ClassifyPropertySource(selId, lp[0]);
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostAddXamlSchemaProp",
+                {aero::UnifiedValue{aero::StringValue{std::string_view{lp[0]}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{lp[1]}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{""}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{isMixed ? "—" : curVal}}},
+                 aero::UnifiedValue{static_cast<std::int64_t>(srcKind)},
+                 aero::UnifiedValue{isMixed}});
+        }
+
+        // 2. Push Routed Events + Paired RealScript Line Lookup
+        std::string pairedRsCode;
+        const std::filesystem::path pairedRsPath = ResolvePairedXamlCodeBehindPath();
+        if (!pairedRsPath.empty()) {
+            const std::string rsKey = pairedRsPath.generic_string();
+            if (const auto bit = scriptBuffersByPath_.find(rsKey); bit != scriptBuffersByPath_.end()) {
+                pairedRsCode = bit->second;
+            } else {
+                pairedRsCode = ReadFileUtf8(pairedRsPath);
+            }
+        }
+        for (const auto& evName : typeSchema.events) {
+            std::string curHandler;
+            if (const auto hv = dom.GetAttributeValue(selId, evName)) {
+                curHandler = std::string(*hv);
+            }
+            const int line1 = (!curHandler.empty() && !pairedRsCode.empty())
+                ? XamlDesignDataSynthesizer::FindEventHandlerLineInScript(pairedRsCode, curHandler)
+                : 0;
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostAddXamlEventRow",
+                {aero::UnifiedValue{aero::StringValue{std::string_view{evName}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{curHandler}}},
+                 aero::UnifiedValue{static_cast<std::int64_t>(line1)}});
+        }
+
+        // 3. Sync Gradient Brush state if selected element has a property-element gradient brush
+        for (const char* bProp : {"Background", "BorderBrush", "Foreground"}) {
+            XamlGradientBrushSpec gradSpec{};
+            if (XamlTemplateAndResourceService::TryParseGradientBrushOnElement(dom, selId, bProp, gradSpec)) {
+                const std::string stopsSpec = XamlTemplateAndResourceService::FormatGradientStopsSpec(gradSpec.stops);
+                (void)appHost_.InvokeScriptMethod(
+                    rootObj, "HostSetXamlActiveGradientState",
+                    {aero::UnifiedValue{aero::StringValue{std::string_view{bProp}}},
+                     aero::UnifiedValue{gradSpec.isRadial},
+                     aero::UnifiedValue{aero::FloatValue{gradSpec.angleDeg}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{stopsSpec}}}});
+                break;
+            }
+        }
+
+        // 4. Push Base Element Props
         std::vector<std::string> emitted;
         for (const auto& attr : selEl->attributes) {
             if (attr.rawName.rfind("xmlns", 0) == 0) continue;
             emitted.push_back(attr.rawName);
+            std::string curVal;
+            const bool isMixed = computePropMixed(attr.rawName, curVal);
             const auto srcKind = xamlController_.ClassifyPropertySource(selId, attr.rawName);
             (void)appHost_.InvokeScriptMethod(
                 rootObj, "HostAddXamlElementPropEx",
                 {aero::UnifiedValue{aero::StringValue{std::string_view{attr.rawName}}},
-                 aero::UnifiedValue{aero::StringValue{std::string_view{attr.value}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{isMixed ? "—" : attr.value}}},
                  aero::UnifiedValue{true},
                  aero::UnifiedValue{static_cast<std::int64_t>(srcKind)}});
         }
@@ -572,11 +1000,13 @@ void StudioWorkbenchSession::SyncXamlContextInspectorToUi() {
         }
         for (const auto& defAttr : defaults) {
             if (std::find(emitted.begin(), emitted.end(), defAttr) != emitted.end()) continue;
+            std::string curVal;
+            const bool isMixed = computePropMixed(defAttr, curVal);
             const auto srcKind = xamlController_.ClassifyPropertySource(selId, defAttr);
             (void)appHost_.InvokeScriptMethod(
                 rootObj, "HostAddXamlElementPropEx",
                 {aero::UnifiedValue{aero::StringValue{std::string_view{defAttr}}},
-                 aero::UnifiedValue{aero::StringValue{std::string_view{""}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{isMixed ? "—" : ""}}},
                  aero::UnifiedValue{false},
                  aero::UnifiedValue{static_cast<std::int64_t>(srcKind)}});
         }
@@ -587,57 +1017,77 @@ void StudioWorkbenchSession::SyncXamlContextInspectorToUi() {
          aero::UnifiedValue{static_cast<std::int64_t>(selId)},
          aero::UnifiedValue{static_cast<std::int64_t>(selLine1)}});
 
-    // Sync States & Resources Pane (Left-Bottom)
-    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlResources");
-    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlStates");
-    std::size_t resourceCount = 0u;
-    for (const auto& el : dom.Elements()) {
-        const std::string& tagName = el.localName.empty() ? el.rawName : el.localName;
-        std::string xKey;
-        std::string xName;
-        std::string colorVal;
-        std::string targetType;
-        for (const auto& attr : el.attributes) {
-            if (attr.rawName == "x:Key" || attr.localName == "Key") xKey = attr.value;
-            else if (attr.rawName == "x:Name" || attr.localName == "Name") xName = attr.value;
-            else if (attr.localName == "Color") colorVal = attr.value;
-            else if (attr.localName == "TargetType") targetType = attr.value;
+    // Resolve enclosing <ControlTemplate> (from isolation scope or selected element) for PART_* validation & VSM
+    std::int32_t activeTemplateId = -1;
+    auto findEnclosingControlTemplate = [&](std::int32_t startId) -> std::int32_t {
+        std::int32_t cur = startId;
+        for (int depth = 0; depth < 32 && cur >= 0; ++depth) {
+            const auto* ce = dom.GetElement(cur);
+            if (!ce) break;
+            const std::string& ct = ce->localName.empty() ? ce->rawName : ce->localName;
+            if (ct == "ControlTemplate") return cur;
+            cur = ce->parentId;
         }
-        if (!xKey.empty()) {
-            std::string preview = !colorVal.empty() ? colorVal : (!targetType.empty() ? targetType : tagName);
-            (void)appHost_.InvokeScriptMethod(
-                rootObj, "HostAddXamlResourceItem",
-                {aero::UnifiedValue{aero::StringValue{std::string_view{xKey}}},
-                 aero::UnifiedValue{aero::StringValue{std::string_view{tagName}}},
-                 aero::UnifiedValue{aero::StringValue{std::string_view{preview}}}});
-            ++resourceCount;
-        }
-        if (tagName == "VisualState" && !xName.empty()) {
-            std::string groupName = "CommonStates";
-            std::int32_t curP = el.parentId;
-            for (int depth = 0; depth < 8 && curP >= 0; ++depth) {
-                const auto* pEl = dom.GetElement(curP);
-                if (!pEl) break;
-                const std::string& pTag = pEl->localName.empty() ? pEl->rawName : pEl->localName;
-                if (pTag == "VisualStateGroup") {
-                    for (const auto& pa : pEl->attributes) {
-                        if ((pa.rawName == "x:Name" || pa.localName == "Name") && !pa.value.empty()) {
-                            groupName = pa.value;
+        return -1;
+    };
+    if (isoScopeId >= 0) {
+        activeTemplateId = findEnclosingControlTemplate(isoScopeId);
+        if (activeTemplateId < 0) {
+            if (const auto* ie = dom.GetElement(isoScopeId)) {
+                for (const std::int32_t cid : ie->children) {
+                    if (const auto* ce = dom.GetElement(cid)) {
+                        const std::string& ct = ce->localName.empty() ? ce->rawName : ce->localName;
+                        if (ct == "ControlTemplate") {
+                            activeTemplateId = cid;
                             break;
                         }
                     }
-                    break;
                 }
-                curP = pEl->parentId;
             }
-            (void)appHost_.InvokeScriptMethod(
-                rootObj, "HostAddXamlStateItem",
-                {aero::UnifiedValue{aero::StringValue{std::string_view{groupName}}},
-                 aero::UnifiedValue{aero::StringValue{std::string_view{xName}}},
-                 aero::UnifiedValue{aero::StringValue{std::string_view{"0.18s"}}}});
         }
     }
-    if (resourceCount == 0u) {
+    if (activeTemplateId < 0 && selId >= 0) {
+        activeTemplateId = findEnclosingControlTemplate(selId);
+    }
+
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlTemplateParts");
+    if (activeTemplateId >= 0) {
+        const std::string targetCtrlType =
+            XamlTemplateAndResourceService::ResolveTemplateTargetType(dom, activeTemplateId);
+        const auto partStatuses =
+            XamlTemplateAndResourceService::ValidateTemplateParts(dom, activeTemplateId);
+        for (const auto& ps : partStatuses) {
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostAddXamlTemplatePart",
+                {aero::UnifiedValue{aero::StringValue{std::string_view{ps.partName}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{ps.expectedType}}},
+                 aero::UnifiedValue{ps.present},
+                 aero::UnifiedValue{ps.typeMatches}});
+        }
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostCommitXamlTemplateParts",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{targetCtrlType}}}});
+    } else {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostCommitXamlTemplateParts",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{""}}}});
+    }
+
+    // Sync Cross-File Resources (Local + App.xaml + MergedDictionaries), VSM States, Triggers & Storyboard 2.0
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlResources");
+    const auto& indexedResources = xamlTemplateService_.ResourceIndex().Entries();
+    for (const auto& res : indexedResources) {
+        const std::string& fileLabel = !res.relPath.empty() ? res.relPath : res.absPath;
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddXamlResourceItemEx",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{res.key}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{res.kind}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{res.previewValue}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{res.scopeLabel}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{fileLabel}}},
+             aero::UnifiedValue{static_cast<std::int64_t>(res.line1Based)}});
+    }
+    if (indexedResources.empty()) {
         static constexpr const char* kDefaultTokens[][3] = {
             {"Theme.Accent", "SolidColorBrush", "#2563EB"},
             {"Theme.Cyan", "SolidColorBrush", "#06B6D4"},
@@ -646,54 +1096,57 @@ void StudioWorkbenchSession::SyncXamlContextInspectorToUi() {
         };
         for (const auto& tok : kDefaultTokens) {
             (void)appHost_.InvokeScriptMethod(
-                rootObj, "HostAddXamlResourceItem",
+                rootObj, "HostAddXamlResourceItemEx",
                 {aero::UnifiedValue{aero::StringValue{std::string_view{tok[0]}}},
                  aero::UnifiedValue{aero::StringValue{std::string_view{tok[1]}}},
-                 aero::UnifiedValue{aero::StringValue{std::string_view{tok[2]}}}});
+                 aero::UnifiedValue{aero::StringValue{std::string_view{tok[2]}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{"Theme"}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{""}}},
+                 aero::UnifiedValue{static_cast<std::int64_t>(1)}});
         }
     }
-    // Sync Storyboard / DoubleAnimation tracks from active XAML DOM
-    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlStoryboardDomTracks");
-    for (const auto& el : dom.Elements()) {
-        const std::string& tagName = el.localName.empty() ? el.rawName : el.localName;
-        if (tagName != "DoubleAnimation") continue;
-        std::string sbName = "Normal_Transition";
-        std::int32_t curP = el.parentId;
-        for (int depth = 0; depth < 6 && curP >= 0; ++depth) {
-            const auto* pEl = dom.GetElement(curP);
-            if (!pEl) break;
-            const std::string& pTag = pEl->localName.empty() ? pEl->rawName : pEl->localName;
-            if (pTag == "Storyboard" || pTag == "VisualState") {
-                for (const auto& pa : pEl->attributes) {
-                    if ((pa.rawName == "x:Key" || pa.rawName == "x:Name" || pa.localName == "Name") && !pa.value.empty()) {
-                        sbName = pa.value;
-                        break;
-                    }
-                }
-                break;
-            }
-            curP = pEl->parentId;
-        }
-        std::string targetName;
-        std::string targetProp = "Opacity";
-        std::string fromStr = "0";
-        std::string toStr = "1";
-        std::string durStr = "0:0:0.25";
-        for (const auto& a : el.attributes) {
-            if (a.rawName == "Storyboard.TargetName" || a.localName == "TargetName") targetName = a.value;
-            else if (a.rawName == "Storyboard.TargetProperty" || a.localName == "TargetProperty") targetProp = a.value;
-            else if (a.localName == "From") fromStr = a.value;
-            else if (a.localName == "To") toStr = a.value;
-            else if (a.localName == "Duration") durStr = a.value;
-        }
+
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlStates");
+    const auto vsmStates = XamlVsmAndStoryboardCodec::ListVisualStates(dom, activeTemplateId);
+    for (const auto& vs : vsmStates) {
         (void)appHost_.InvokeScriptMethod(
-            rootObj, "HostAddXamlStoryboardDomTrack",
-            {aero::UnifiedValue{aero::StringValue{std::string_view{sbName}}},
-             aero::UnifiedValue{aero::StringValue{std::string_view{targetName}}},
-             aero::UnifiedValue{aero::StringValue{std::string_view{targetProp}}},
-             aero::UnifiedValue{aero::StringValue{std::string_view{fromStr}}},
-             aero::UnifiedValue{aero::StringValue{std::string_view{toStr}}},
-             aero::UnifiedValue{aero::StringValue{std::string_view{durStr}}}});
+            rootObj, "HostAddXamlStateItem",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{vs.groupName}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{vs.stateName}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{vs.transitionLabel}}}});
+    }
+
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlTriggers");
+    const std::int32_t trigScope = (selId >= 0) ? selId : activeTemplateId;
+    auto domTriggers = XamlVsmAndStoryboardCodec::ListTriggers(dom, trigScope);
+    if (domTriggers.empty() && trigScope != -1) {
+        domTriggers = XamlVsmAndStoryboardCodec::ListTriggers(dom, -1);
+    }
+    for (const auto& trig : domTriggers) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddXamlTriggerItem",
+            {aero::UnifiedValue{static_cast<std::int64_t>(trig.triggerIndex)},
+             aero::UnifiedValue{aero::StringValue{std::string_view{trig.kind}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{trig.conditionText}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{trig.settersSummary}}}});
+    }
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitXamlTriggers");
+
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlStoryboardDomTracks");
+    const auto sbTracks = XamlVsmAndStoryboardCodec::ParseAllTracksFromDom(dom);
+    for (const auto& tr : sbTracks) {
+        const char* kindStr = XamlVsmAndStoryboardCodec::TrackValueKindToString(tr.valueKind);
+        const std::string keysSpec = XamlVsmAndStoryboardCodec::FormatTrackKeysSpec(tr);
+        const std::string splineSpec = XamlVsmAndStoryboardCodec::FormatKeySplineSpec(tr.trackSpline);
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddXamlStoryboardTrackEx",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{tr.storyboardName}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{tr.targetName}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{tr.targetProperty}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{kindStr}}},
+             aero::UnifiedValue{static_cast<std::int64_t>(tr.keyFrames.size())},
+             aero::UnifiedValue{aero::StringValue{std::string_view{keysSpec}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{splineSpec}}}});
     }
     (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitXamlStatesAndResources");
 

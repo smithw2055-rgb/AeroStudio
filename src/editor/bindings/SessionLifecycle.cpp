@@ -61,6 +61,7 @@ StudioWorkbenchSession::StudioWorkbenchSession(const WorkbenchConfig& config)
     });
 
     langBridge_.InjectAmbientStubText(uiPreviewRunner_->AmbientScriptStubs());
+    xamlLanguageService_.RebuildSchema(AEROGUI_STDLIB_DIR, config.studioRootDir, {});
     sequencerEditor_.NewClip("MainTimeline", 2.0, true);
 
     dragDrop_.SetCustomValidator([this](
@@ -824,7 +825,14 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
     openScriptTabs_.clear();
     scriptBuffersByPath_.clear();
     activeScriptPath_.clear();
+    openXamlTabs_.clear();
+    xamlBuffersByPath_.clear();
+    xamlSavedBuffersByPath_.clear();
     activeXamlPath_.clear();
+    activePreviewVsmGroup_.clear();
+    activePreviewVsmState_.clear();
+    xamlController_.ExitIsolationScope();
+    lastSyncedXamlStatusSummary_.clear();
     activeGraphPath_.clear();
     activeSequencerPath_.clear();
     selectedGraphNodeId_.clear();
@@ -837,6 +845,7 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
     lastGraphRuntimeNodes_.clear();
     graphEditor_.ClearLivePieHighlight();
     lastSyncedXamlSource_.clear();
+    lastValidatedXamlSource_.clear();
     xamlBoundsDirty_ = false;
     selectedEntityIds_.clear();
     selectedEntityId_ = 0u;
@@ -994,7 +1003,8 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
         SyncScriptTabsToUi();
     }
 
-    // Populate XAML Designer with startupXamlPath or first .xaml asset
+    // Populate XAML Language Service schema & XAML Designer with startupXamlPath or first .xaml asset
+    xamlLanguageService_.RebuildSchema(AEROGUI_STDLIB_DIR, config_.studioRootDir, assetDb_.ProjectRoot());
     const auto xamls = assetDb_.AssetsOfKind(AssetKind::Xaml);
     const AssetRecord* chosenXaml = nullptr;
     if (!projectSettings_.startupXamlPath.empty()) {
@@ -1004,10 +1014,10 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
         chosenXaml = &xamls.front();
     }
     if (chosenXaml) {
-        activeXamlPath_ = chosenXaml->absolutePath;
-        const std::string xamlText = ReadFileUtf8(activeXamlPath_);
-        (void)xamlController_.LoadSource(xamlText, nullptr);
-        SyncXamlDesignerToUi(true);
+        OpenXamlInTab(chosenXaml->absolutePath, false);
+    } else {
+        xamlTemplateService_.ResourceIndex().RebuildFromProject(assetDb_.ProjectRoot());
+        SyncXamlTabsToUi();
     }
     UpdateUiPreviewRunnerContext();
 
@@ -1672,6 +1682,52 @@ void StudioWorkbenchSession::SyncStatusBarToUi() {
     const std::string docTitle = !activeXamlPath_.empty() && activeScenePath_.empty()
         ? activeXamlPath_.filename().string()
         : schemaDoc_.GetDocumentName();
+
+    {
+        bool xamlDirty = false;
+        if (!activeXamlPath_.empty()) {
+            const std::string xKey = activeXamlPath_.generic_string();
+            const auto savedIt = xamlSavedBuffersByPath_.find(xKey);
+            xamlDirty = (savedIt != xamlSavedBuffersByPath_.end())
+                ? (xamlController_.SourceText() != savedIt->second)
+                : IsActiveSceneDirty();
+        }
+        const std::string xamlDocName = activeXamlPath_.empty()
+            ? std::string("(Unsaved XAML)")
+            : (activeXamlPath_.filename().string() + (xamlDirty ? "*" : ""));
+        const auto& xDom = xamlController_.Dom();
+        const int xElemCount = static_cast<int>(xDom.ElementCount());
+        const int xSelCount = static_cast<int>(xamlController_.SelectedElementIds().size());
+        std::string xPrimarySel;
+        if (xSelCount > 0) {
+            const std::int32_t pId = xamlController_.KeyObjectElementId() >= 0
+                ? xamlController_.KeyObjectElementId()
+                : xamlController_.SelectedElementId();
+            if (const auto* pEl = xDom.GetElement(pId)) {
+                for (const auto& attr : pEl->attributes) {
+                    if ((attr.rawName == "x:Name" || attr.localName == "Name") && !attr.value.empty()) {
+                        xPrimarySel = "#" + attr.value;
+                        break;
+                    }
+                }
+                if (xPrimarySel.empty()) {
+                    const std::string& t = pEl->localName.empty() ? pEl->rawName : pEl->localName;
+                    xPrimarySel = "<" + t + ">";
+                }
+            }
+        }
+        const std::string xamlSummaryKey =
+            xamlDocName + "|" + std::to_string(xElemCount) + "|" + std::to_string(xSelCount) + "|" + xPrimarySel;
+        if (xamlSummaryKey != lastSyncedXamlStatusSummary_) {
+            lastSyncedXamlStatusSummary_ = xamlSummaryKey;
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostSetXamlStatusSummary",
+                {aero::UnifiedValue{aero::StringValue{std::string_view{xamlDocName}}},
+                 aero::UnifiedValue{static_cast<std::int64_t>(xElemCount)},
+                 aero::UnifiedValue{static_cast<std::int64_t>(xSelCount)},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{xPrimarySel}}}});
+        }
+    }
 
     const std::string status =
         "Doc: " + docTitle + dirtyTag +

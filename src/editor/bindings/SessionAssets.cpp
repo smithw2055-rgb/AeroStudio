@@ -215,6 +215,9 @@ void StudioWorkbenchSession::PollBackgroundAssetChanges() {
 
     if (activeXamlChanged) {
         const std::string diskXaml = ReadFileUtf8(activeXamlPath_);
+        const std::string xKey = activeXamlPath_.generic_string();
+        xamlBuffersByPath_[xKey] = diskXaml;
+        xamlSavedBuffersByPath_[xKey] = diskXaml;
         (void)xamlController_.LoadSource(diskXaml, nullptr);
         UpdateUiPreviewRunnerContext();
         if (ActiveRuntimeBridge().IsRunning()) {
@@ -331,6 +334,145 @@ void StudioWorkbenchSession::SyncScriptTabsToUi() {
     (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitScriptTabs");
 }
 
+void StudioWorkbenchSession::OpenXamlInTab(const std::filesystem::path& absPath, bool activatePane) {
+    if (absPath.empty()) return;
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+
+    if (!activeXamlPath_.empty()) {
+        xamlBuffersByPath_[activeXamlPath_.generic_string()] = xamlController_.SourceText();
+    }
+
+    xamlController_.ExitIsolationScope();
+    activePreviewVsmGroup_.clear();
+    activePreviewVsmState_.clear();
+
+    activeXamlPath_ = absPath;
+    bool alreadyOpen = false;
+    for (const auto& p : openXamlTabs_) {
+        if (p == absPath) {
+            alreadyOpen = true;
+            break;
+        }
+    }
+    if (!alreadyOpen) {
+        openXamlTabs_.push_back(absPath);
+    }
+
+    const std::string key = absPath.generic_string();
+    std::string xamlText;
+    if (const auto it = xamlBuffersByPath_.find(key); it != xamlBuffersByPath_.end()) {
+        xamlText = it->second;
+    } else {
+        xamlText = ReadFileUtf8(absPath);
+        xamlBuffersByPath_[key] = xamlText;
+        xamlSavedBuffersByPath_[key] = xamlText;
+    }
+    if (xamlSavedBuffersByPath_.find(key) == xamlSavedBuffersByPath_.end()) {
+        xamlSavedBuffersByPath_[key] = ReadFileUtf8(absPath);
+    }
+
+    (void)xamlController_.LoadSource(xamlText, nullptr);
+    UpdateUiPreviewRunnerContext();
+
+    if (activatePane) {
+        inspectorShowingAsset_ = false;
+        inspectorShowingGraphNode_ = false;
+        activeEditorMode_ = EditorContextMode::Xaml;
+        if (rootObj.valid()) {
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostSyncWorkflowDockContext",
+                {aero::UnifiedValue{aero::StringValue{std::string_view{"xaml"}}}});
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostActivateDockPane",
+                {aero::UnifiedValue{aero::StringValue{std::string_view{"xaml"}}}});
+        }
+    }
+    SyncXamlDesignerToUi(true);
+    SyncStatusBarToUi();
+}
+
+void StudioWorkbenchSession::SyncXamlTabsToUi() {
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+    if (!rootObj.valid()) return;
+    if (!activeXamlPath_.empty()) {
+        xamlBuffersByPath_[activeXamlPath_.generic_string()] = xamlController_.SourceText();
+    }
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlTabs");
+    for (const auto& tabPath : openXamlTabs_) {
+        std::string rel = tabPath.generic_string();
+        if (!assetDb_.ProjectRoot().empty()) {
+            std::error_code ec;
+            const auto relPath = std::filesystem::relative(tabPath, assetDb_.ProjectRoot(), ec);
+            if (!ec) rel = relPath.generic_string();
+        }
+        const std::string title = tabPath.filename().string();
+        const bool isActive = (tabPath == activeXamlPath_);
+        const std::string key = tabPath.generic_string();
+        bool isDirty = false;
+        const auto curIt = xamlBuffersByPath_.find(key);
+        const auto savIt = xamlSavedBuffersByPath_.find(key);
+        if (curIt != xamlBuffersByPath_.end() && savIt != xamlSavedBuffersByPath_.end()) {
+            isDirty = (curIt->second != savIt->second);
+        }
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddXamlTab",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{rel}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{title}}},
+             aero::UnifiedValue{isActive},
+             aero::UnifiedValue{isDirty}});
+    }
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitXamlTabs");
+}
+
+std::filesystem::path StudioWorkbenchSession::ResolvePairedXamlCodeBehindPath() const {
+    const auto& dom = xamlController_.Dom();
+    std::string xClass;
+    if (dom.RootElementId() >= 0) {
+        if (const auto clsAttr = dom.GetAttributeValue(dom.RootElementId(), "x:Class")) {
+            xClass = std::string(*clsAttr);
+        }
+    }
+    std::string shortClass = xClass;
+    if (const std::size_t dot = shortClass.rfind('.'); dot != std::string::npos && dot + 1u < shortClass.size()) {
+        shortClass = shortClass.substr(dot + 1u);
+    }
+
+    const auto scripts = assetDb_.AssetsOfKind(AssetKind::RealScript);
+    if (!shortClass.empty()) {
+        for (const auto& rec : scripts) {
+            if (rec.absolutePath.stem().string() == shortClass) {
+                return rec.absolutePath;
+            }
+            std::string content;
+            const std::string key = rec.absolutePath.generic_string();
+            if (const auto it = scriptBuffersByPath_.find(key); it != scriptBuffersByPath_.end()) {
+                content = it->second;
+            } else {
+                content = ReadFileUtf8(rec.absolutePath);
+            }
+            if (content.find("class " + shortClass) != std::string::npos) {
+                return rec.absolutePath;
+            }
+        }
+    }
+    if (!activeXamlPath_.empty()) {
+        const std::string xStem = activeXamlPath_.stem().string();
+        for (const auto& rec : scripts) {
+            const std::string sStem = rec.absolutePath.stem().string();
+            if (sStem == xStem || sStem == xStem + "ViewModel" || sStem == xStem + "Controller") {
+                return rec.absolutePath;
+            }
+        }
+    }
+    if (!activeScriptPath_.empty()) {
+        return activeScriptPath_;
+    }
+    if (!scripts.empty()) {
+        return scripts.front().absolutePath;
+    }
+    return {};
+}
+
 bool StudioWorkbenchSession::SaveAndHotReloadActiveScript(
     const std::string& newCode,
     ScriptReloadStats* outStats) {
@@ -405,6 +547,8 @@ bool StudioWorkbenchSession::SaveAndHotReloadActiveScript(
     AppendConsoleLog(lastReloadStats_.succeeded ? ConsoleSeverity::Info : ConsoleSeverity::Error, "HotReload", msg);
 
     RefreshDebugProgramBinding();
+    xamlLanguageService_.RebuildSchema(AEROGUI_STDLIB_DIR, config_.studioRootDir, assetDb_.ProjectRoot());
+    xamlLanguageService_.IngestProjectScriptsMap(scriptBuffersByPath_);
     ScanAndLoadEditorPlugins();
     (void)pluginRegistry_.DispatchLifecycleEvent(PluginLifecycleEvent::OnAfterHotReload);
     RefreshGitStatus();
@@ -447,6 +591,11 @@ bool StudioWorkbenchSession::SaveActiveXaml(const std::string& newXaml, std::str
     std::string parseErr;
     const bool parsedOk = xamlController_.LoadSource(newXaml, &parseErr);
     if (!parsedOk && outError) *outError = parseErr;
+    {
+        const std::string xKey = activeXamlPath_.generic_string();
+        xamlBuffersByPath_[xKey] = newXaml;
+        xamlSavedBuffersByPath_[xKey] = newXaml;
+    }
 
     UpdateUiPreviewRunnerContext();
     if (ActiveRuntimeBridge().IsRunning()) {

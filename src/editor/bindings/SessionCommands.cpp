@@ -952,6 +952,45 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     regScriptTab("open_script_tab");
     regScriptTab("close_script_tab");
 
+    auto regXamlTab = [this, &reg](std::string cmdId) {
+        reg(cmdId, [this, op = cmdId](const EditorCommandPayload& payload) {
+            const std::string rawTarget = !payload.assetPath.empty() ? payload.assetPath : payload.textPayload;
+            if (rawTarget.empty()) return false;
+            const AssetRecord* rec = assetDb_.FindByRelativePath(rawTarget);
+            std::filesystem::path absTarget;
+            if (rec) {
+                absTarget = rec->absolutePath;
+            } else {
+                std::filesystem::path p(rawTarget);
+                if (!p.is_absolute() && !assetDb_.ProjectRoot().empty()) {
+                    p = assetDb_.ProjectRoot() / p;
+                }
+                absTarget = p;
+            }
+            if (op == "open_xaml_tab") {
+                activeEditorMode_ = EditorContextMode::Xaml;
+                inspectorShowingAsset_ = false;
+                inspectorShowingGraphNode_ = false;
+                OpenXamlInTab(absTarget, true);
+                return true;
+            }
+            if (openXamlTabs_.size() > 1u) {
+                openXamlTabs_.erase(
+                    std::remove(openXamlTabs_.begin(), openXamlTabs_.end(), absTarget),
+                    openXamlTabs_.end());
+                if (activeXamlPath_ == absTarget && !openXamlTabs_.empty()) {
+                    OpenXamlInTab(openXamlTabs_.back(), true);
+                } else {
+                    SyncXamlTabsToUi();
+                }
+                return true;
+            }
+            return false;
+        });
+    };
+    regXamlTab("open_xaml_tab");
+    regXamlTab("close_xaml_tab");
+
     // Game Viewport PIE Input
     auto regGameInput = [this, &reg](std::string cmdId, bool isDown) {
         reg(std::move(cmdId), [this, isDown](const EditorCommandPayload& payload) {
@@ -1454,6 +1493,49 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         return false;
     });
 
+    reg("new_xaml", [this, resolveTargetFolderPrefix](const EditorCommandPayload& payload) {
+        if (assetDb_.ProjectRoot().empty()) return false;
+        const std::string idxStr = std::to_string(newAssetCounter_++);
+        const bool isResDict = (payload.textPayload == "ResourceDictionary") ||
+                               (payload.GetExtraString("kind") == "ResourceDictionary");
+        const std::string stemName = (isResDict ? "DesignTokens" : "NewView") + idxStr;
+        const std::string relPath = resolveTargetFolderPrefix(payload, "ui") + stemName + ".xaml";
+        realscript::text::AssetGuid guid{};
+        std::string err;
+        const bool wasWatching = assetDb_.IsWatcherRunning();
+        if (wasWatching) assetDb_.StopBackgroundWatcher();
+        const bool created = assetDb_.CreateNewAsset(AssetKind::Xaml, relPath, "usercontrol", &guid, &err);
+        if (created && isResDict) {
+            const std::filesystem::path absDict = assetDb_.ProjectRoot() / relPath;
+            const std::string dictContent =
+                "<!-- @aero-asset guid=" + guid.toString() + " -->\n"
+                "<ResourceDictionary xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"\n"
+                "                    xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\">\n"
+                "    <SolidColorBrush x:Key=\"Brand.Primary\" Color=\"#FF2563EB\" />\n"
+                "    <SolidColorBrush x:Key=\"Brand.Accent\" Color=\"#FF06B6D4\" />\n"
+                "    <SolidColorBrush x:Key=\"Surface.Card\" Color=\"#FF1E293B\" />\n"
+                "</ResourceDictionary>\n";
+            (void)WriteFileUtf8(absDict, dictContent);
+            (void)assetDb_.ScanWorkspace();
+        }
+        if (created) {
+            if (assetDb_.BakeAssetThumbnailToCache(guid, nullptr)) ++bakedThumbnailCount_;
+        }
+        if (wasWatching) assetDb_.StartBackgroundWatcher();
+        if (created) {
+            const AssetRecord* rec = assetDb_.FindByGuid(guid);
+            const std::filesystem::path absPath = rec ? rec->absolutePath : (assetDb_.ProjectRoot() / relPath);
+            RefreshGitStatus();
+            OpenXamlInTab(absPath, true);
+            SyncAssetBrowserToUi();
+            SyncStatusBarToUi();
+            AppendConsoleLog(ConsoleSeverity::Info, "Assets", "Created new XAML document: " + relPath);
+            return true;
+        }
+        if (!err.empty()) AppendConsoleLog(ConsoleSeverity::Error, "Assets", err);
+        return false;
+    });
+
     reg("new_scene", [this, resolveTargetFolderPrefix](const EditorCommandPayload& payload) {
         if (assetDb_.ProjectRoot().empty()) return false;
         const std::string idxStr = std::to_string(newAssetCounter_++);
@@ -1782,15 +1864,10 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             inspectorShowingAsset_ = false;
             inspectorShowingGraphNode_ = false;
             activeEditorMode_ = EditorContextMode::Xaml;
-            activeXamlPath_ = rec->absolutePath;
-            const std::string xamlText = ReadFileUtf8(activeXamlPath_);
-            (void)xamlController_.LoadSource(xamlText, nullptr);
+            OpenXamlInTab(rec->absolutePath, true);
             if (rootObj.valid()) {
-                (void)appHost_.InvokeScriptMethod(rootObj, "HostSyncWorkflowDockContext", {aero::UnifiedValue{aero::StringValue{std::string_view{"xaml"}}}});
-                (void)appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"xaml"}}}});
                 (void)appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"inspector"}}}});
             }
-            SyncXamlDesignerToUi(true);
             return true;
         }
         if (rec->kind == AssetKind::StateGraph) {
@@ -3222,10 +3299,44 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         }
         return false;
     });
+    auto resolvePayloadXamlElemId = [this](const EditorCommandPayload& payload, std::int32_t fallbackId) -> std::int32_t {
+        if (payload.extras.count("elementId") > 0u) {
+            return static_cast<std::int32_t>(payload.GetExtraInt("elementId", fallbackId));
+        }
+        if (payload.entityId > 0u) {
+            return static_cast<std::int32_t>(payload.entityId);
+        }
+        return fallbackId;
+    };
+
+    auto resolveActiveTemplateOrRootId = [this](std::int32_t hintElemId) -> std::int32_t {
+        const auto& dom = xamlController_.Dom();
+        auto findAncTemplate = [&](std::int32_t startId) -> std::int32_t {
+            for (std::int32_t cur = startId, d = 0; cur >= 0 && d < 32; ++d) {
+                const auto* ce = dom.GetElement(cur);
+                if (!ce) break;
+                const std::string& ct = ce->localName.empty() ? ce->rawName : ce->localName;
+                if (ct == "ControlTemplate") return cur;
+                cur = ce->parentId;
+            }
+            return -1;
+        };
+        if (xamlController_.IsolatedScopeElementId() >= 0) {
+            const std::int32_t tIso = findAncTemplate(xamlController_.IsolatedScopeElementId());
+            if (tIso >= 0) return tIso;
+        }
+        if (hintElemId >= 0) {
+            const std::int32_t tHint = findAncTemplate(hintElemId);
+            if (tHint >= 0) return tHint;
+        }
+        return dom.RootElementId();
+    };
+
     reg("xaml_resize_selected", [this](const EditorCommandPayload& payload) {
         RefreshXamlVisualBounds();
         const std::string mergeKey = payload.GetExtraString("mergeKey");
         const bool snap = payload.GetExtraBool("snapToGuides", false);
+        const bool altMoveCell = payload.GetExtraBool("altMoveCell", false);
         const float canvasW = static_cast<float>(payload.GetExtraDouble("canvasW", 800.0));
         const float canvasH = static_cast<float>(payload.GetExtraDouble("canvasH", 600.0));
         if (payload.extras.count("gridStep")) {
@@ -3236,7 +3347,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             : payload.editPhase;
         if (xamlController_.ResizeOrMoveSelectedElement(
                 payload.xamlResizeDx, payload.xamlResizeDy, payload.xamlHandleIndex,
-                mergeKey, snap, canvasW, canvasH)) {
+                mergeKey, snap, canvasW, canvasH, altMoveCell)) {
             if (mergeKey.empty() || phase == 2) {
                 transactionBus_.BreakCoalesceChain();
                 xamlController_.ClearAlignmentGuides();
@@ -3254,15 +3365,35 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         const int col1 = std::max(1, payload.codeCol + 1);
         const std::int32_t selId = xamlController_.SyncSelectionFromCodeCursor(line1, col1);
         SyncXamlDesignerToUi(false);
+        SyncStatusBarToUi();
         return selId >= 0;
     });
-    reg("xaml_select_element", [this](const EditorCommandPayload& payload) {
-        const std::int32_t elemId = payload.entityId > 0u
-            ? static_cast<std::int32_t>(payload.entityId)
-            : static_cast<std::int32_t>(payload.GetExtraInt("elementId", -1));
+    reg("xaml_select_element", [this, resolvePayloadXamlElemId](const EditorCommandPayload& payload) {
+        const std::int32_t elemId = resolvePayloadXamlElemId(payload, -1);
         if (elemId < 0 || xamlController_.Dom().GetElement(elemId) == nullptr) return false;
         const bool ctrlToggle = payload.GetExtraBool("ctrlToggle", false);
-        if (ctrlToggle) {
+        const bool shiftRange = payload.GetExtraBool("shiftRange", false);
+        if (shiftRange && xamlController_.SelectedElementId() >= 0) {
+            const std::int32_t anchorId = xamlController_.KeyObjectElementId() >= 0
+                ? xamlController_.KeyObjectElementId()
+                : xamlController_.SelectedElementId();
+            const std::int32_t lo = std::min(anchorId, elemId);
+            const std::int32_t hi = std::max(anchorId, elemId);
+            xamlController_.SelectElement(anchorId);
+            for (std::int32_t id = lo; id <= hi; ++id) {
+                const auto* el = xamlController_.Dom().GetElement(id);
+                if (!el || id == anchorId) continue;
+                const std::string& t = el->localName.empty() ? el->rawName : el->localName;
+                if (t.find('.') != std::string::npos || t == "RowDefinition" || t == "ColumnDefinition" ||
+                    t == "Setter" || t == "VisualState" || t == "VisualStateGroup") {
+                    continue;
+                }
+                if (!xamlController_.IsElementSelected(id)) {
+                    xamlController_.ToggleSelectElement(id);
+                }
+            }
+            xamlController_.PromoteKeyObject(anchorId);
+        } else if (ctrlToggle) {
             if (xamlController_.IsElementSelected(elemId) && xamlController_.SelectedElementIds().size() >= 2u &&
                 xamlController_.KeyObjectElementId() != elemId) {
                 xamlController_.PromoteKeyObject(elemId);
@@ -3273,15 +3404,72 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             xamlController_.SelectElement(elemId);
         }
         SyncXamlDesignerToUi(false);
+        SyncStatusBarToUi();
         return true;
     });
-    reg("xaml_set_attr", [this](const EditorCommandPayload& payload) {
+    reg("xaml_set_attr", [this, resolvePayloadXamlElemId, resolveActiveTemplateOrRootId](const EditorCommandPayload& payload) {
         if (payload.propPath.empty()) return false;
-        std::int32_t elemId = payload.entityId > 0u
-            ? static_cast<std::int32_t>(payload.entityId)
-            : static_cast<std::int32_t>(payload.GetExtraInt("elementId", xamlController_.SelectedElementId()));
+        std::int32_t elemId = resolvePayloadXamlElemId(payload, xamlController_.SelectedElementId());
         if (elemId < 0) elemId = xamlController_.Dom().RootElementId();
         if (elemId < 0) return false;
+
+        // VSM Red-Frame Delta Recorder Intercept (`extra.vsmRecording == 1`)
+        const bool vsmRec = payload.GetExtraBool("vsmRecording", false);
+        const std::string vsmState = payload.GetExtraString("vsmState", activePreviewVsmState_);
+        const std::string vsmGroup = payload.GetExtraString(
+            "vsmGroup", activePreviewVsmGroup_.empty() ? "CommonStates" : activePreviewVsmGroup_);
+        const float vsmTransSec = static_cast<float>(payload.GetExtraDouble("vsmTransitionSec", 0.18));
+        if (vsmRec && !vsmState.empty() && vsmState != "Normal") {
+            aero::XamlDomDocument working = xamlController_.Dom();
+            const std::int32_t vsmHostId = resolveActiveTemplateOrRootId(elemId);
+            std::string vsmErr;
+            if (XamlVsmAndStoryboardCodec::RecordVisualStateProperty(
+                    working, vsmHostId, vsmGroup, vsmState, vsmTransSec,
+                    elemId, payload.propPath, payload.textPayload, &vsmErr)) {
+                activePreviewVsmGroup_ = vsmGroup;
+                activePreviewVsmState_ = vsmState;
+                if (xamlController_.Session().ApplySourcePatchFromDesigner(
+                        working.SourceText(),
+                        "Record VSM [" + vsmState + "] " + payload.propPath)) {
+                    transactionBus_.BreakCoalesceChain();
+                    SyncXamlDesignerToUi(true);
+                    SyncUndoHistoryToUi();
+                    SyncStatusBarToUi();
+                    return true;
+                }
+            }
+            if (!vsmErr.empty()) {
+                AppendConsoleLog(ConsoleSeverity::Warn, "VSM", vsmErr);
+            }
+            return false;
+        }
+
+        // Multi-Select Batch Property Write (except unique x:Name / Name)
+        const auto& selIds = xamlController_.SelectedElementIds();
+        if (selIds.size() > 1u &&
+            xamlController_.IsElementSelected(elemId) &&
+            payload.propPath != "x:Name" && payload.propPath != "Name") {
+            aero::XamlDomDocument working = xamlController_.Dom();
+            bool anyChanged = false;
+            for (const std::int32_t mid : selIds) {
+                if (working.GetElement(mid) != nullptr) {
+                    if (working.SetAttributeInPlace(mid, payload.propPath, payload.textPayload, nullptr)) {
+                        anyChanged = true;
+                    }
+                }
+            }
+            if (anyChanged && xamlController_.Session().ApplySourcePatchFromDesigner(
+                                  working.SourceText(), "Batch Set XAML " + payload.propPath)) {
+                transactionBus_.BreakCoalesceChain();
+                SyncXamlDesignerToUi(true);
+                SyncGameViewportHudToUi();
+                SyncUndoHistoryToUi();
+                SyncStatusBarToUi();
+                return true;
+            }
+            return false;
+        }
+
         if (xamlController_.Session().SetAttributeFromDesigner(elemId, payload.propPath, payload.textPayload)) {
             transactionBus_.BreakCoalesceChain();
             SyncXamlDesignerToUi(true);
@@ -3535,6 +3723,18 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         const aero::ObjectRef rootObj = appHost_.RootScriptObject();
         if (!aero::XamlDomDocument::Parse(nextText, probeDoc, &parseErr)) {
             if (rootObj.valid()) {
+                const auto diags = xamlLanguageService_.ValidateXaml(
+                    nextText, xamlTemplateService_.ResourceIndex().AllKeys());
+                (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlDiagnostics");
+                for (const auto& d : diags) {
+                    (void)appHost_.InvokeScriptMethod(
+                        rootObj, "HostAddXamlDiagnostic",
+                        {aero::UnifiedValue{static_cast<std::int64_t>(d.line1Based)},
+                         aero::UnifiedValue{static_cast<std::int64_t>(d.col1Based)},
+                         aero::UnifiedValue{static_cast<std::int64_t>(d.length)},
+                         aero::UnifiedValue{static_cast<std::int64_t>(d.severity)},
+                         aero::UnifiedValue{aero::StringValue{std::string_view{d.message}}}});
+                }
                 (void)appHost_.InvokeScriptMethod(
                     rootObj, "HostSetXamlLiveParseStatus",
                     {aero::UnifiedValue{false},
@@ -3548,9 +3748,10 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         lastSyncedXamlSource_ = xamlController_.SourceText();
         xamlBoundsDirty_ = true;
         if (rootObj.valid()) {
+            const std::string previewXaml = BuildActiveXamlPreviewMarkup();
             (void)appHost_.InvokeScriptMethod(
                 rootObj, "MountLiveXamlPreviewTree",
-                {aero::UnifiedValue{aero::StringValue{std::string_view{lastSyncedXamlSource_}}}});
+                {aero::UnifiedValue{aero::StringValue{std::string_view{previewXaml}}}});
             (void)appHost_.InvokeScriptMethod(
                 rootObj, "HostSetXamlLiveParseStatus",
                 {aero::UnifiedValue{true},
@@ -3569,86 +3770,20 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     reg("xaml_commit_storyboard", [this](const EditorCommandPayload& payload) {
         const std::string sbName = payload.textPayload.empty() ? std::string("Normal_Transition") : payload.textPayload;
         const std::string tracksSpec = payload.GetExtraString("tracksSpec");
+        const std::string defaultSplineSpec = payload.GetExtraString("splineSpec", "0.22,1.00,0.36,1.00");
         if (tracksSpec.empty() || xamlController_.Dom().RootElementId() < 0) {
             return false;
         }
+        const auto tracks = XamlVsmAndStoryboardCodec::DecodeTracksSpec(tracksSpec, defaultSplineSpec);
+        if (tracks.empty()) {
+            return false;
+        }
         aero::XamlDomDocument working = xamlController_.Dom();
-        const std::int32_t rootId = working.RootElementId();
-        const auto* rootEl = working.GetElement(rootId);
-        if (!rootEl) return false;
-        const std::string rootTag = rootEl->localName.empty() ? rootEl->rawName : rootEl->localName;
-        const std::string resPropTag = rootTag + ".Resources";
-
-        std::string animLines;
-        std::size_t pos = 0u;
-        while (pos < tracksSpec.size()) {
-            std::size_t semi = tracksSpec.find(';', pos);
-            if (semi == std::string::npos) semi = tracksSpec.size();
-            const std::string item = tracksSpec.substr(pos, semi - pos);
-            pos = semi + 1u;
-            if (item.empty()) continue;
-            std::vector<std::string> fields;
-            std::size_t fp = 0u;
-            while (fp <= item.size()) {
-                std::size_t bar = item.find('|', fp);
-                if (bar == std::string::npos) {
-                    fields.push_back(item.substr(fp));
-                    break;
-                }
-                fields.push_back(item.substr(fp, bar - fp));
-                fp = bar + 1u;
-            }
-            if (fields.size() < 5u) continue;
-            animLines += "      <DoubleAnimation";
-            if (!fields[0].empty()) {
-                animLines += " Storyboard.TargetName=\"" + fields[0] + "\"";
-            }
-            animLines += " Storyboard.TargetProperty=\"" + fields[1] + "\"";
-            animLines += " From=\"" + fields[2] + "\" To=\"" + fields[3] + "\"";
-            animLines += " Duration=\"0:0:" + fields[4] + "\" />\n";
+        std::string sbErr;
+        if (!XamlVsmAndStoryboardCodec::UpsertStoryboardInDom(working, sbName, tracks, &sbErr)) {
+            if (!sbErr.empty()) AppendConsoleLog(ConsoleSeverity::Warn, "Storyboard", sbErr);
+            return false;
         }
-        if (animLines.empty()) return false;
-
-        const std::string sbXml =
-            "<Storyboard x:Key=\"" + sbName + "\">\n" + animLines + "    </Storyboard>";
-
-        // Find existing <Root.Resources> or existing <Storyboard x:Key="sbName">
-        std::int32_t existingSbId = -1;
-        std::int32_t existingResPropId = -1;
-        for (const auto& el : working.Elements()) {
-            const std::string t = el.localName.empty() ? el.rawName : el.localName;
-            if (el.parentId == rootId && el.rawName == resPropTag) {
-                existingResPropId = el.id;
-            }
-            if (t == "Storyboard") {
-                const auto k = working.GetAttributeValue(el.id, "x:Key");
-                const auto n = working.GetAttributeValue(el.id, "x:Name");
-                if ((k && *k == sbName) || (n && *n == sbName)) {
-                    existingSbId = el.id;
-                }
-            }
-        }
-        if (existingSbId >= 0) {
-            const auto* sbEl = working.GetElement(existingSbId);
-            const std::int32_t sbParent = sbEl ? sbEl->parentId : -1;
-            if (sbParent >= 0) {
-                (void)working.RemoveElementInPlace(existingSbId, nullptr);
-                if (!working.InsertChildInPlace(sbParent, sbXml, 2u, nullptr)) {
-                    return false;
-                }
-            }
-        } else if (existingResPropId >= 0) {
-            if (!working.InsertChildInPlace(existingResPropId, sbXml, 2u, nullptr)) {
-                return false;
-            }
-        } else {
-            const std::string fullResBlock =
-                "<" + resPropTag + ">\n    " + sbXml + "\n  </" + resPropTag + ">";
-            if (!xaml_ops::InsertChildAtIndexInPlace(working, rootId, 0u, fullResBlock, 2u, nullptr)) {
-                return false;
-            }
-        }
-
         if (xamlController_.Session().ApplySourcePatchFromDesigner(
                 working.SourceText(), "Save UI Storyboard '" + sbName + "'")) {
             transactionBus_.BreakCoalesceChain();
@@ -3658,6 +3793,759 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             return true;
         }
         return false;
+    });
+
+    // =========================================================================
+    // XAML Designer 4.0 — Template Scope, Direct Manipulation, Brushes, VSM,
+    //                     MVVM Sample Data & Native XAML Language Service
+    // =========================================================================
+    reg("xaml_enter_template_scope", [this, resolvePayloadXamlElemId](const EditorCommandPayload& payload) {
+        std::int32_t elemId = resolvePayloadXamlElemId(payload, xamlController_.SelectedElementId());
+        const auto& dom = xamlController_.Dom();
+        if (elemId < 0 && !payload.textPayload.empty()) {
+            for (const auto& el : dom.Elements()) {
+                const auto xk = dom.GetAttributeValue(el.id, "x:Key");
+                if (xk && *xk == payload.textPayload) {
+                    elemId = el.id;
+                    break;
+                }
+            }
+        }
+        // If pointing at a <Style>, drill directly into its <ControlTemplate> child if present
+        if (const auto* el = dom.GetElement(elemId)) {
+            const std::string tag = el->localName.empty() ? el->rawName : el->localName;
+            if (tag == "Style") {
+                for (const auto& cand : dom.Elements()) {
+                    const std::string cTag = cand.localName.empty() ? cand.rawName : cand.localName;
+                    if (cTag != "ControlTemplate") continue;
+                    for (std::int32_t p = cand.parentId, d = 0; p >= 0 && d < 6; ++d) {
+                        if (p == elemId) {
+                            elemId = cand.id;
+                            break;
+                        }
+                        const auto* pe = dom.GetElement(p);
+                        p = pe ? pe->parentId : -1;
+                    }
+                }
+            }
+        }
+        if (!xamlController_.EnterIsolationScope(elemId)) {
+            return false;
+        }
+        xamlBoundsDirty_ = true;
+        SyncXamlDesignerToUi(false);
+        SyncStatusBarToUi();
+        return true;
+    });
+
+    reg("xaml_exit_template_scope", [this](const EditorCommandPayload&) {
+        xamlController_.ExitIsolationScope();
+        xamlBoundsDirty_ = true;
+        SyncXamlDesignerToUi(false);
+        SyncStatusBarToUi();
+        return true;
+    });
+
+    reg("xaml_edit_template_copy", [this, resolvePayloadXamlElemId](const EditorCommandPayload& payload) {
+        std::int32_t elemId = resolvePayloadXamlElemId(payload, xamlController_.SelectedElementId());
+        if (elemId < 0 || xamlController_.Dom().GetElement(elemId) == nullptr) {
+            return false;
+        }
+        aero::XamlDomDocument working = xamlController_.Dom();
+        std::int32_t injectedTemplateId = -1;
+        std::string err;
+        if (!XamlTemplateAndResourceService::InjectControlTemplateCopy(
+                working, elemId, payload.textPayload, &injectedTemplateId, &err)) {
+            if (!err.empty()) AppendConsoleLog(ConsoleSeverity::Warn, "Template", err);
+            return false;
+        }
+        std::string injectedStyleKey;
+        if (injectedTemplateId >= 0) {
+            for (std::int32_t p = injectedTemplateId, d = 0; p >= 0 && d < 6; ++d) {
+                const auto* pe = working.GetElement(p);
+                if (!pe) break;
+                if ((pe->localName.empty() ? pe->rawName : pe->localName) == "Style") {
+                    if (const auto sk = working.GetAttributeValue(p, "x:Key")) {
+                        injectedStyleKey = std::string(*sk);
+                    }
+                    break;
+                }
+                p = pe->parentId;
+            }
+        }
+        if (!xamlController_.Session().ApplySourcePatchFromDesigner(
+                working.SourceText(), "Edit ControlTemplate Copy")) {
+            return false;
+        }
+        transactionBus_.BreakCoalesceChain();
+
+        // Locate the newly created <ControlTemplate> in the refreshed DOM and enter isolation scope
+        std::int32_t targetTemplateId = injectedTemplateId;
+        const auto& refreshedDom = xamlController_.Dom();
+        if (!injectedStyleKey.empty()) {
+            for (const auto& el : refreshedDom.Elements()) {
+                if ((el.localName.empty() ? el.rawName : el.localName) != "ControlTemplate") continue;
+                for (std::int32_t p = el.parentId, d = 0; p >= 0 && d < 6; ++d) {
+                    const auto* pe = refreshedDom.GetElement(p);
+                    if (!pe) break;
+                    if (const auto sk = refreshedDom.GetAttributeValue(p, "x:Key"); sk && *sk == injectedStyleKey) {
+                        targetTemplateId = el.id;
+                        break;
+                    }
+                    p = pe->parentId;
+                }
+            }
+        }
+        if (targetTemplateId >= 0 && refreshedDom.GetElement(targetTemplateId) != nullptr) {
+            (void)xamlController_.EnterIsolationScope(targetTemplateId);
+        }
+        SyncXamlDesignerToUi(true);
+        SyncUndoHistoryToUi();
+        SyncStatusBarToUi();
+        AppendConsoleLog(ConsoleSeverity::Info, "Template", "Generated ControlTemplate copy and entered isolation scope");
+        return true;
+    });
+
+    reg("xaml_fix_missing_template_part", [this, resolveActiveTemplateOrRootId](const EditorCommandPayload& payload) {
+        if (payload.textPayload.empty()) return false;
+        const std::int32_t templateId = resolveActiveTemplateOrRootId(xamlController_.SelectedElementId());
+        if (templateId < 0) return false;
+        const auto* tplEl = xamlController_.Dom().GetElement(templateId);
+        if (!tplEl || (tplEl->localName.empty() ? tplEl->rawName : tplEl->localName) != "ControlTemplate") {
+            return false;
+        }
+        aero::XamlDomDocument working = xamlController_.Dom();
+        std::string err;
+        if (!XamlTemplateAndResourceService::FixMissingTemplatePart(working, templateId, payload.textPayload, &err)) {
+            if (!err.empty()) AppendConsoleLog(ConsoleSeverity::Warn, "Template", err);
+            return false;
+        }
+        if (xamlController_.Session().ApplySourcePatchFromDesigner(
+                working.SourceText(), "Insert Missing Template Part " + payload.textPayload)) {
+            transactionBus_.BreakCoalesceChain();
+            SyncXamlDesignerToUi(true);
+            SyncUndoHistoryToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        return false;
+    });
+
+    reg("xaml_reparent_or_reorder", [this, resolvePayloadXamlElemId](const EditorCommandPayload& payload) {
+        RefreshXamlVisualBounds();
+        const std::int32_t elemId = resolvePayloadXamlElemId(payload, xamlController_.SelectedElementId());
+        std::int32_t newParentId = -1;
+        if (payload.extras.count("newParentId") > 0u) {
+            newParentId = static_cast<std::int32_t>(payload.GetExtraInt("newParentId", -1));
+        } else if (payload.extras.count("parentEntityId") > 0u) {
+            newParentId = static_cast<std::int32_t>(payload.GetExtraInt("parentEntityId", -1));
+        } else if (payload.parentEntityId > 0u) {
+            newParentId = static_cast<std::int32_t>(payload.parentEntityId);
+        }
+        const int insertIdx = static_cast<int>(payload.GetExtraInt("insertIndex", -1));
+        const auto designSz = xamlController_.ResolveArtboardDesignSize(800.0f, 450.0f);
+        const float canvasW = static_cast<float>(payload.GetExtraDouble("canvasW", designSz.width));
+        const float canvasH = static_cast<float>(payload.GetExtraDouble("canvasH", designSz.height));
+        if (elemId < 0 || newParentId < 0) return false;
+        if (xamlController_.ReparentOrReorderElement(elemId, newParentId, insertIdx, canvasW, canvasH)) {
+            transactionBus_.BreakCoalesceChain();
+            SyncXamlDesignerToUi(true);
+            SyncGameViewportHudToUi();
+            SyncUndoHistoryToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        return false;
+    });
+
+    reg("xaml_rename_element", [this, resolvePayloadXamlElemId](const EditorCommandPayload& payload) {
+        const std::int32_t elemId = resolvePayloadXamlElemId(payload, xamlController_.SelectedElementId());
+        if (elemId < 0) return false;
+        if (xamlController_.RenameElementXName(elemId, payload.textPayload)) {
+            transactionBus_.BreakCoalesceChain();
+            SyncXamlDesignerToUi(true);
+            SyncUndoHistoryToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        return false;
+    });
+
+    reg("xaml_resize_grid_track", [this](const EditorCommandPayload& payload) {
+        RefreshXamlVisualBounds();
+        const auto designSz = xamlController_.ResolveArtboardDesignSize(800.0f, 450.0f);
+        const float canvasW = static_cast<float>(payload.GetExtraDouble("canvasW", designSz.width));
+        const float canvasH = static_cast<float>(payload.GetExtraDouble("canvasH", designSz.height));
+        std::int32_t gridId = static_cast<std::int32_t>(payload.GetExtraInt("gridId", -1));
+        if (gridId < 0) gridId = xamlController_.FindActiveGridContainerId(canvasW, canvasH);
+        const bool isCol = payload.GetExtraBool("isColumn", true);
+        const int trackIdx = static_cast<int>(payload.GetExtraInt("trackIndex", 0));
+        const float newLen = payload.extras.count("newLengthPx") > 0u
+            ? static_cast<float>(payload.GetExtraDouble("newLengthPx", 120.0))
+            : payload.floatVal;
+        if (gridId < 0) return false;
+        const bool ok = (!payload.textPayload.empty() && newLen < 0.0f)
+            ? xamlController_.SetGridTrackSpec(gridId, isCol, trackIdx, payload.textPayload, canvasW, canvasH)
+            : xamlController_.ResizeGridTrack(gridId, isCol, trackIdx, newLen, canvasW, canvasH);
+        if (ok) {
+            transactionBus_.BreakCoalesceChain();
+            SyncXamlDesignerToUi(true);
+            SyncGameViewportHudToUi();
+            SyncUndoHistoryToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        return false;
+    });
+
+    reg("xaml_delete_grid_track", [this](const EditorCommandPayload& payload) {
+        RefreshXamlVisualBounds();
+        const auto designSz = xamlController_.ResolveArtboardDesignSize(800.0f, 450.0f);
+        std::int32_t gridId = static_cast<std::int32_t>(payload.GetExtraInt("gridId", -1));
+        if (gridId < 0) gridId = xamlController_.FindActiveGridContainerId(designSz.width, designSz.height);
+        const bool isCol = payload.GetExtraBool("isColumn", true);
+        const int trackIdx = static_cast<int>(payload.GetExtraInt("trackIndex", 0));
+        if (gridId < 0) return false;
+        if (xamlController_.DeleteGridTrack(gridId, isCol, trackIdx)) {
+            transactionBus_.BreakCoalesceChain();
+            SyncXamlDesignerToUi(true);
+            SyncGameViewportHudToUi();
+            SyncUndoHistoryToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        return false;
+    });
+
+    reg("xaml_set_rotate_transform", [this, resolvePayloadXamlElemId](const EditorCommandPayload& payload) {
+        const std::int32_t elemId = resolvePayloadXamlElemId(payload, xamlController_.SelectedElementId());
+        if (elemId < 0) return false;
+        const float angleDeg = payload.extras.count("angleDeg") > 0u
+            ? static_cast<float>(payload.GetExtraDouble("angleDeg", 0.0))
+            : payload.floatVal;
+        const float pivotX = static_cast<float>(payload.GetExtraDouble("pivotX", 0.5));
+        const float pivotY = static_cast<float>(payload.GetExtraDouble("pivotY", 0.5));
+        if (xamlController_.SetElementRotationAndPivot(elemId, angleDeg, pivotX, pivotY)) {
+            transactionBus_.BreakCoalesceChain();
+            SyncXamlDesignerToUi(true);
+            SyncGameViewportHudToUi();
+            SyncUndoHistoryToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        return false;
+    });
+
+    reg("xaml_eyedropper_pick", [this, resolvePayloadXamlElemId](const EditorCommandPayload& payload) {
+        RefreshXamlVisualBounds();
+        const auto sampled = xamlController_.PickElementBrushAtPoint(payload.xamlClickX, payload.xamlClickY);
+        if (!sampled.has_value() || sampled->empty()) {
+            return false;
+        }
+        std::int32_t targetId = resolvePayloadXamlElemId(payload, xamlController_.SelectedElementId());
+        if (targetId < 0) targetId = xamlController_.SelectedElementId();
+        if (targetId < 0 || xamlController_.Dom().GetElement(targetId) == nullptr) {
+            return false;
+        }
+        const std::string targetProp = payload.propPath.empty() ? std::string("Background") : payload.propPath;
+        if (xamlController_.Session().SetAttributeFromDesigner(targetId, targetProp, *sampled)) {
+            transactionBus_.BreakCoalesceChain();
+            SyncXamlDesignerToUi(true);
+            SyncGameViewportHudToUi();
+            SyncUndoHistoryToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        return false;
+    });
+
+    reg("xaml_set_gradient_brush", [this, resolvePayloadXamlElemId](const EditorCommandPayload& payload) {
+        const std::int32_t elemId = resolvePayloadXamlElemId(payload, xamlController_.SelectedElementId());
+        if (elemId < 0 || xamlController_.Dom().GetElement(elemId) == nullptr) return false;
+        const std::string brushProp = payload.propPath.empty() ? std::string("Background") : payload.propPath;
+        const bool isRadial = payload.GetExtraBool("isRadial", false);
+        const float angleDeg = static_cast<float>(payload.GetExtraDouble("angleDeg", 90.0));
+        const auto stops = XamlTemplateAndResourceService::ParseGradientStopsSpec(
+            payload.GetExtraString("stopsSpec", "0.00:#FF2563EB;1.00:#FF06B6D4"));
+        aero::XamlDomDocument working = xamlController_.Dom();
+        std::string err;
+        if (!XamlTemplateAndResourceService::SetGradientBrushOnElement(
+                working, elemId, brushProp, isRadial, angleDeg, stops, &err)) {
+            if (!err.empty()) AppendConsoleLog(ConsoleSeverity::Warn, "Brush", err);
+            return false;
+        }
+        if (xamlController_.Session().ApplySourcePatchFromDesigner(
+                working.SourceText(), "Set Gradient Brush " + brushProp)) {
+            transactionBus_.BreakCoalesceChain();
+            SyncXamlDesignerToUi(true);
+            SyncGameViewportHudToUi();
+            SyncUndoHistoryToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        return false;
+    });
+
+    reg("xaml_extract_resource", [this, resolvePayloadXamlElemId](const EditorCommandPayload& payload) {
+        const std::int32_t elemId = resolvePayloadXamlElemId(payload, xamlController_.SelectedElementId());
+        if (elemId < 0 || payload.propPath.empty() || payload.textPayload.empty()) return false;
+        const bool useDyn = payload.GetExtraBool("useDynamic", true);
+        aero::XamlDomDocument working = xamlController_.Dom();
+        std::string err;
+        if (!XamlTemplateAndResourceService::ExtractAttributeToResource(
+                working, elemId, payload.propPath, payload.textPayload, useDyn, &err)) {
+            if (!err.empty()) AppendConsoleLog(ConsoleSeverity::Warn, "Resources", err);
+            return false;
+        }
+        if (xamlController_.Session().ApplySourcePatchFromDesigner(
+                working.SourceText(), "Extract Resource '" + payload.textPayload + "'")) {
+            transactionBus_.BreakCoalesceChain();
+            SyncXamlDesignerToUi(true);
+            SyncUndoHistoryToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        return false;
+    });
+
+    reg("xaml_extract_style", [this, resolvePayloadXamlElemId](const EditorCommandPayload& payload) {
+        const std::int32_t elemId = resolvePayloadXamlElemId(payload, xamlController_.SelectedElementId());
+        if (elemId < 0 || payload.textPayload.empty()) return false;
+        aero::XamlDomDocument working = xamlController_.Dom();
+        std::string err;
+        if (!XamlTemplateAndResourceService::ExtractElementToStyle(
+                working, elemId, payload.textPayload, &err)) {
+            if (!err.empty()) AppendConsoleLog(ConsoleSeverity::Warn, "Resources", err);
+            return false;
+        }
+        if (xamlController_.Session().ApplySourcePatchFromDesigner(
+                working.SourceText(), "Extract Style '" + payload.textPayload + "'")) {
+            transactionBus_.BreakCoalesceChain();
+            SyncXamlDesignerToUi(true);
+            SyncUndoHistoryToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        return false;
+    });
+
+    reg("xaml_goto_resource", [this](const EditorCommandPayload& payload) {
+        const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+        std::filesystem::path targetAbs;
+        int line1 = std::max(1, payload.codeLine);
+        std::int32_t elemId = -1;
+        if (!payload.textPayload.empty()) {
+            if (const XamlResourceEntry* entry = xamlTemplateService_.ResourceIndex().FindByKey(payload.textPayload)) {
+                if (!entry->absPath.empty()) targetAbs = std::filesystem::path(entry->absPath);
+                line1 = std::max(1, entry->line1Based);
+                elemId = entry->elementId;
+            }
+        }
+        if (targetAbs.empty() && !payload.assetPath.empty()) {
+            if (const AssetRecord* rec = assetDb_.FindByRelativePath(payload.assetPath)) {
+                targetAbs = rec->absolutePath;
+            } else {
+                std::filesystem::path p(payload.assetPath);
+                if (!p.is_absolute() && !assetDb_.ProjectRoot().empty()) p = assetDb_.ProjectRoot() / p;
+                targetAbs = p;
+            }
+        }
+        std::error_code ec;
+        if (!targetAbs.empty() && std::filesystem::exists(targetAbs, ec) &&
+            (activeXamlPath_.empty() || !std::filesystem::equivalent(targetAbs, activeXamlPath_, ec))) {
+            OpenXamlInTab(targetAbs, true);
+        }
+        if (elemId >= 0 && xamlController_.Dom().GetElement(elemId) != nullptr) {
+            xamlController_.SelectElement(elemId);
+            SyncXamlDesignerToUi(false);
+        }
+        if (rootObj.valid()) {
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostActivateDockPane",
+                {aero::UnifiedValue{aero::StringValue{std::string_view{"xaml"}}}});
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostGotoXamlLine",
+                {aero::UnifiedValue{static_cast<std::int64_t>(line1)},
+                 aero::UnifiedValue{static_cast<std::int64_t>(1)}});
+        }
+        return true;
+    });
+
+    reg("xaml_vsm_add_state", [this, resolveActiveTemplateOrRootId](const EditorCommandPayload& payload) {
+        if (payload.textPayload.empty()) return false;
+        const std::string grp = payload.GetExtraString("groupName", "CommonStates");
+        const float transSec = static_cast<float>(payload.GetExtraDouble("transitionSec", 0.18));
+        const std::int32_t hostId = resolveActiveTemplateOrRootId(xamlController_.SelectedElementId());
+        if (hostId < 0) return false;
+        aero::XamlDomDocument working = xamlController_.Dom();
+        std::string err;
+        if (!XamlVsmAndStoryboardCodec::AddVisualState(working, hostId, grp, payload.textPayload, transSec, &err)) {
+            if (!err.empty()) AppendConsoleLog(ConsoleSeverity::Warn, "VSM", err);
+            return false;
+        }
+        activePreviewVsmGroup_ = grp;
+        activePreviewVsmState_ = payload.textPayload;
+        if (xamlController_.Session().ApplySourcePatchFromDesigner(
+                working.SourceText(), "Add VisualState '" + payload.textPayload + "'")) {
+            transactionBus_.BreakCoalesceChain();
+            SyncXamlDesignerToUi(true);
+            SyncUndoHistoryToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        return false;
+    });
+
+    reg("xaml_vsm_remove_state", [this, resolveActiveTemplateOrRootId](const EditorCommandPayload& payload) {
+        if (payload.textPayload.empty()) return false;
+        const std::string grp = payload.GetExtraString("groupName", "CommonStates");
+        const std::int32_t hostId = resolveActiveTemplateOrRootId(xamlController_.SelectedElementId());
+        if (hostId < 0) return false;
+        aero::XamlDomDocument working = xamlController_.Dom();
+        std::string err;
+        if (!XamlVsmAndStoryboardCodec::RemoveVisualState(working, hostId, grp, payload.textPayload, &err)) {
+            if (!err.empty()) AppendConsoleLog(ConsoleSeverity::Warn, "VSM", err);
+            return false;
+        }
+        if (activePreviewVsmState_ == payload.textPayload) {
+            activePreviewVsmState_.clear();
+        }
+        if (xamlController_.Session().ApplySourcePatchFromDesigner(
+                working.SourceText(), "Remove VisualState '" + payload.textPayload + "'")) {
+            transactionBus_.BreakCoalesceChain();
+            SyncXamlDesignerToUi(true);
+            SyncUndoHistoryToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        return false;
+    });
+
+    reg("xaml_vsm_preview_state", [this](const EditorCommandPayload& payload) {
+        activePreviewVsmGroup_ = payload.GetExtraString("groupName", "CommonStates");
+        activePreviewVsmState_ = (payload.textPayload == "Normal") ? std::string{} : payload.textPayload;
+        xamlBoundsDirty_ = true;
+        SyncXamlDesignerToUi(false);
+        SyncStatusBarToUi();
+        return true;
+    });
+
+    reg("xaml_upsert_trigger", [this, resolvePayloadXamlElemId, resolveActiveTemplateOrRootId](const EditorCommandPayload& payload) {
+        std::int32_t elemId = resolvePayloadXamlElemId(payload, xamlController_.SelectedElementId());
+        if (elemId < 0) elemId = resolveActiveTemplateOrRootId(-1);
+        if (elemId < 0) return false;
+        const bool isData = payload.GetExtraBool("isDataTrigger", false);
+        const std::string propOrBind = payload.propPath.empty() ? std::string("IsMouseOver") : payload.propPath;
+        const std::string matchVal = payload.GetExtraString("matchValue", "True");
+        const std::string setterProp = payload.GetExtraString("setterProp", "Opacity");
+        const std::string setterVal = payload.textPayload.empty() ? std::string("0.9") : payload.textPayload;
+        aero::XamlDomDocument working = xamlController_.Dom();
+        std::string err;
+        if (!XamlVsmAndStoryboardCodec::UpsertTrigger(
+                working, elemId, isData, propOrBind, matchVal, setterProp, setterVal, &err)) {
+            if (!err.empty()) AppendConsoleLog(ConsoleSeverity::Warn, "Triggers", err);
+            return false;
+        }
+        if (xamlController_.Session().ApplySourcePatchFromDesigner(working.SourceText(), "Upsert XAML Trigger")) {
+            transactionBus_.BreakCoalesceChain();
+            SyncXamlDesignerToUi(true);
+            SyncUndoHistoryToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        return false;
+    });
+
+    reg("xaml_remove_trigger", [this, resolvePayloadXamlElemId](const EditorCommandPayload& payload) {
+        const std::int32_t elemId = resolvePayloadXamlElemId(payload, xamlController_.SelectedElementId());
+        const int trigIdx = static_cast<int>(payload.GetExtraInt("triggerIndex", -1));
+        if (trigIdx < 0) return false;
+        aero::XamlDomDocument working = xamlController_.Dom();
+        std::string err;
+        bool removed = XamlVsmAndStoryboardCodec::RemoveTrigger(working, elemId, trigIdx, &err);
+        if (!removed && elemId != -1) {
+            err.clear();
+            removed = XamlVsmAndStoryboardCodec::RemoveTrigger(working, -1, trigIdx, &err);
+        }
+        if (!removed) {
+            if (!err.empty()) AppendConsoleLog(ConsoleSeverity::Warn, "Triggers", err);
+            return false;
+        }
+        if (xamlController_.Session().ApplySourcePatchFromDesigner(working.SourceText(), "Remove XAML Trigger")) {
+            transactionBus_.BreakCoalesceChain();
+            SyncXamlDesignerToUi(true);
+            SyncUndoHistoryToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        return false;
+    });
+
+    reg("xaml_apply_binding", [this, resolvePayloadXamlElemId](const EditorCommandPayload& payload) {
+        const std::int32_t elemId = resolvePayloadXamlElemId(payload, xamlController_.SelectedElementId());
+        if (elemId < 0 || payload.propPath.empty()) return false;
+        const std::string bindPath = !payload.textPayload.empty()
+            ? payload.textPayload
+            : payload.GetExtraString("path");
+        if (bindPath.empty()) return false;
+        const std::string markup = XamlDesignDataSynthesizer::FormatBindingMarkup(
+            bindPath,
+            payload.GetExtraString("mode"),
+            payload.GetExtraString("fallbackValue"),
+            payload.GetExtraString("stringFormat"),
+            payload.GetExtraString("elementName"));
+        if (xamlController_.Session().SetAttributeFromDesigner(elemId, payload.propPath, markup)) {
+            transactionBus_.BreakCoalesceChain();
+            SyncXamlDesignerToUi(true);
+            SyncGameViewportHudToUi();
+            SyncUndoHistoryToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        return false;
+    });
+
+    reg("xaml_toggle_sample_data", [this](const EditorCommandPayload& payload) {
+        if (payload.extras.count("enabled") > 0u) {
+            xamlSampleDataEnabled_ = payload.GetExtraBool("enabled", !xamlSampleDataEnabled_);
+        } else {
+            xamlSampleDataEnabled_ = payload.boolVal;
+        }
+        xamlBoundsDirty_ = true;
+        SyncXamlDesignerToUi(false);
+        SyncStatusBarToUi();
+        return true;
+    });
+
+    reg("xaml_generate_sample_data", [this](const EditorCommandPayload&) {
+        if (assetDb_.ProjectRoot().empty()) return false;
+        const std::string docStem = activeXamlPath_.empty()
+            ? std::string("HudWorkbench")
+            : activeXamlPath_.stem().string();
+        const auto vmCands = XamlDesignDataSynthesizer::DiscoverViewModelBindingsInProject(
+            assetDb_.ProjectRoot(), scriptBuffersByPath_);
+        const std::string mockJson =
+            XamlDesignDataSynthesizer::GenerateDefaultSampleJson(xamlController_.Dom(), vmCands);
+        std::filesystem::path savedPath;
+        std::string err;
+        if (!XamlDesignDataSynthesizer::SaveSampleDataJson(
+                assetDb_.ProjectRoot(), docStem, mockJson, &savedPath, &err)) {
+            if (!err.empty()) AppendConsoleLog(ConsoleSeverity::Warn, "SampleData", err);
+            return false;
+        }
+        xamlSampleDataEnabled_ = true;
+        xamlBoundsDirty_ = true;
+        SyncXamlDesignerToUi(false);
+        SyncStatusBarToUi();
+        AppendConsoleLog(ConsoleSeverity::Info, "SampleData", "Generated sample dataset: " + savedPath.filename().string());
+        return true;
+    });
+
+    reg("xaml_bind_event_handler", [this, resolvePayloadXamlElemId](const EditorCommandPayload& payload) {
+        const std::int32_t elemId = resolvePayloadXamlElemId(payload, xamlController_.SelectedElementId());
+        const std::string eventName = payload.propPath.empty() ? std::string("Click") : payload.propPath;
+        std::string handlerName = payload.textPayload;
+        if (handlerName.empty() && elemId >= 0) {
+            std::string baseName = "Element";
+            if (const auto xn = xamlController_.Dom().GetAttributeValue(elemId, "x:Name"); xn && !xn->empty()) {
+                baseName = std::string(*xn);
+            } else if (const auto* el = xamlController_.Dom().GetElement(elemId)) {
+                baseName = el->localName.empty() ? el->rawName : el->localName;
+            }
+            handlerName = "On" + baseName + eventName;
+        }
+        if (handlerName.empty()) return false;
+
+        if (elemId >= 0 && xamlController_.Dom().GetElement(elemId) != nullptr) {
+            const auto cur = xamlController_.Dom().GetAttributeValue(elemId, eventName);
+            if (!cur.has_value() || *cur != handlerName) {
+                if (xamlController_.Session().SetAttributeFromDesigner(elemId, eventName, handlerName)) {
+                    transactionBus_.BreakCoalesceChain();
+                }
+            }
+        }
+
+        std::filesystem::path rsPath = ResolvePairedXamlCodeBehindPath();
+        if (rsPath.empty() && !assetDb_.ProjectRoot().empty()) {
+            const std::string stem = activeXamlPath_.empty() ? std::string("HudController") : (activeXamlPath_.stem().string() + "Controller");
+            const std::string relRs = "scripts/" + stem + ".rs";
+            realscript::text::AssetGuid guid{};
+            const bool wasWatching = assetDb_.IsWatcherRunning();
+            if (wasWatching) assetDb_.StopBackgroundWatcher();
+            const bool created = assetDb_.CreateNewAsset(AssetKind::RealScript, relRs, "component", &guid, nullptr);
+            if (wasWatching) assetDb_.StartBackgroundWatcher();
+            if (created) {
+                rsPath = assetDb_.ProjectRoot() / relRs;
+                SyncAssetBrowserToUi();
+            }
+        }
+        if (rsPath.empty()) {
+            SyncXamlDesignerToUi(true);
+            return false;
+        }
+
+        const std::string rsKey = rsPath.generic_string();
+        std::string rsCode;
+        if (const auto bit = scriptBuffersByPath_.find(rsKey); bit != scriptBuffersByPath_.end()) {
+            rsCode = bit->second;
+        } else {
+            rsCode = ReadFileUtf8(rsPath);
+        }
+
+        const auto gen = XamlDesignDataSynthesizer::EnsureEventHandlerInScript(rsCode, eventName, handlerName);
+        if (gen.inserted) {
+            scriptBuffersByPath_[rsKey] = gen.updatedCode;
+            const bool wasWatching = assetDb_.IsWatcherRunning();
+            if (wasWatching) assetDb_.StopBackgroundWatcher();
+            (void)WriteFileUtf8(rsPath, gen.updatedCode);
+            if (wasWatching) assetDb_.StartBackgroundWatcher();
+            const auto allSources = GatherProjectScriptsAndGraphs();
+            lastReloadStats_ = uiPreviewRunner_->HotReloadScripts(allSources);
+            if (HasExternalRuntimeConnected()) {
+                lastReloadStats_ = externalRuntimeBridge_->HotReloadScripts(allSources);
+            }
+            xamlLanguageService_.IngestProjectScriptsMap(scriptBuffersByPath_);
+        }
+
+        OpenScriptInTab(rsPath, true);
+        if (const aero::ObjectRef rootObj = appHost_.RootScriptObject(); rootObj.valid()) {
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostGotoScriptLine",
+                {aero::UnifiedValue{static_cast<std::int64_t>(std::max(1, gen.line1Based))},
+                 aero::UnifiedValue{static_cast<std::int64_t>(1)}});
+        }
+        return true;
+    });
+
+    reg("xaml_code_complete", [this](const EditorCommandPayload& payload) {
+        const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+        if (!rootObj.valid()) return false;
+        const std::string xamlText = !payload.xamlPayload.empty()
+            ? payload.xamlPayload
+            : (!payload.textPayload.empty() ? payload.textPayload : xamlController_.SourceText());
+        const std::size_t line0 = static_cast<std::size_t>(std::max(0, payload.codeLine));
+        const std::size_t col0 = static_cast<std::size_t>(std::max(0, payload.codeCol));
+
+        const auto resKeys = xamlTemplateService_.ResourceIndex().AllKeys();
+        std::vector<std::string> bindPaths;
+        if (!assetDb_.ProjectRoot().empty()) {
+            for (const auto& cand : XamlDesignDataSynthesizer::DiscoverViewModelBindingsInProject(
+                     assetDb_.ProjectRoot(), scriptBuffersByPath_)) {
+                bindPaths.push_back(cand.memberName);
+            }
+        }
+        const auto items = xamlLanguageService_.CompleteXamlAt(xamlText, line0, col0, resKeys, bindPaths);
+        (void)appHost_.InvokeScriptMethod(rootObj, "HostBeginXamlCompletions");
+        std::set<std::string> seen;
+        std::size_t count = 0u;
+        for (const auto& it : items) {
+            const std::string& token = !it.insertText.empty() ? it.insertText : it.label;
+            if (!token.empty() && seen.insert(token).second) {
+                (void)appHost_.InvokeScriptMethod(
+                    rootObj, "HostAddXamlCompletion",
+                    {aero::UnifiedValue{aero::StringValue{std::string_view{token}}}});
+                if (++count >= 32u) break;
+            }
+        }
+        (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitXamlCompletions");
+        return count > 0u;
+    });
+
+    reg("xaml_code_hover", [this](const EditorCommandPayload& payload) {
+        const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+        if (!rootObj.valid()) return false;
+        const std::string xamlText = !payload.xamlPayload.empty()
+            ? payload.xamlPayload
+            : (!payload.textPayload.empty() ? payload.textPayload : xamlController_.SourceText());
+        const std::size_t line0 = static_cast<std::size_t>(std::max(0, payload.codeLine));
+        const std::size_t col0 = static_cast<std::size_t>(std::max(0, payload.codeCol));
+        const auto hov = xamlLanguageService_.HoverXamlAt(
+            xamlText, line0, col0, xamlTemplateService_.ResourceIndex());
+        std::string hoverLine;
+        if (hov.has_value() && !hov->title.empty()) {
+            hoverLine = hov->title;
+            if (!hov->detail.empty()) hoverLine += " — " + FlattenSingleLine(hov->detail);
+        }
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostSetXamlCodeHoverText",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{hoverLine}}}});
+        return hov.has_value();
+    });
+
+    reg("xaml_code_format", [this](const EditorCommandPayload& payload) {
+        const std::string xamlText = !payload.xamlPayload.empty()
+            ? payload.xamlPayload
+            : (!payload.textPayload.empty() ? payload.textPayload : xamlController_.SourceText());
+        if (xamlText.empty()) return false;
+        const std::string formatted = xamlLanguageService_.FormatXamlDocument(xamlText, 4, 4);
+        if (formatted.empty() || formatted == xamlController_.SourceText()) {
+            return true;
+        }
+        if (xamlController_.Session().ApplySourcePatchFromDesigner(formatted, "Format XAML Document")) {
+            transactionBus_.BreakCoalesceChain();
+            SyncXamlDesignerToUi(true);
+            SyncUndoHistoryToUi();
+            SyncStatusBarToUi();
+            AppendConsoleLog(ConsoleSeverity::Info, "XAML", "Formatted XAML document");
+            return true;
+        }
+        return false;
+    });
+
+    reg("xaml_goto_definition", [this](const EditorCommandPayload& payload) {
+        const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+        if (!rootObj.valid()) return false;
+        const std::string xamlText = !payload.xamlPayload.empty()
+            ? payload.xamlPayload
+            : (!payload.textPayload.empty() ? payload.textPayload : xamlController_.SourceText());
+        const std::size_t line0 = static_cast<std::size_t>(std::max(0, payload.codeLine));
+        const std::size_t col0 = static_cast<std::size_t>(std::max(0, payload.codeCol));
+
+        std::vector<XamlScriptSourceRef> projScripts;
+        for (const auto& rec : assetDb_.AssetsOfKind(AssetKind::RealScript)) {
+            const std::string key = rec.absolutePath.generic_string();
+            std::string code;
+            if (const auto bit = scriptBuffersByPath_.find(key); bit != scriptBuffersByPath_.end()) {
+                code = bit->second;
+            } else {
+                code = ReadFileUtf8(rec.absolutePath);
+            }
+            projScripts.push_back(XamlScriptSourceRef{key, std::move(code)});
+        }
+
+        const auto loc = xamlLanguageService_.LocateDefinition(
+            xamlText,
+            line0,
+            col0,
+            xamlTemplateService_.ResourceIndex(),
+            projScripts,
+            activeXamlPath_.generic_string());
+        if (!loc.has_value()) {
+            return false;
+        }
+
+        const std::filesystem::path targetPath(loc->filePath);
+        std::string ext = targetPath.extension().string();
+        for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (ext == ".rs" || ext == ".cs") {
+            OpenScriptInTab(targetPath, true);
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostGotoScriptLine",
+                {aero::UnifiedValue{static_cast<std::int64_t>(std::max(1, loc->line1Based))},
+                 aero::UnifiedValue{static_cast<std::int64_t>(std::max(1, loc->col1Based))}});
+            return true;
+        }
+
+        std::error_code ec;
+        if (!targetPath.empty() && std::filesystem::exists(targetPath, ec) &&
+            (activeXamlPath_.empty() || !std::filesystem::equivalent(targetPath, activeXamlPath_, ec))) {
+            OpenXamlInTab(targetPath, true);
+        }
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostGotoXamlLine",
+            {aero::UnifiedValue{static_cast<std::int64_t>(std::max(1, loc->line1Based))},
+             aero::UnifiedValue{static_cast<std::int64_t>(std::max(1, loc->col1Based))}});
+        return true;
     });
     reg("code_goto_line", [this](const EditorCommandPayload& payload) {
         const aero::ObjectRef rootObj = appHost_.RootScriptObject();

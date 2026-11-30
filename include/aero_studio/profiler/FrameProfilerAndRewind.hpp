@@ -1,6 +1,6 @@
 #pragma once
 
-#include "aero_engine/runtime/EngineWorld.hpp"
+#include "aero_studio/bridge/ISchemaInspector.hpp"
 #include "realscript/game/GameplayStateCodec.h"
 
 #include <cstddef>
@@ -44,7 +44,7 @@ struct ProfilerStatsSummary {
 };
 
 struct FieldDiff {
-    std::string path;      // e.g. "Transform/Position.X" or "Chrono::Runner/StepCounter"
+    std::string path;
     std::string beforeVal;
     std::string afterVal;
 };
@@ -70,12 +70,12 @@ struct SnapshotDiffReport {
 struct TimeTravelSnapshot {
     std::uint64_t tickNumber = 0;
     double timestampSeconds = 0.0;
-    std::vector<std::uint8_t> rsbsBytes; // Deterministic RealScript-GamePack RSBS binary scene snapshot
-    bool isTextFallback = false;
+    std::vector<std::uint8_t> rsbsBytes;
+    bool isTextFallback = true;
     std::string sceneTextFallback;
 };
 
-// Phase 4.2 + Phase 8.3: Built-in Frame Profiler Telemetry Aggregates + RSBS Time-Travel Rewind & Snapshot Diff Engine
+// Engine-agnostic Frame Profiler Telemetry Aggregates + Document / RSBS Time-Travel Rewind & Snapshot Diff Engine.
 class FrameProfilerAndRewind {
 public:
     explicit FrameProfilerAndRewind(std::size_t maxFrames = 600u);
@@ -87,24 +87,34 @@ public:
     [[nodiscard]] FrameProfileSample LatestProfile() const noexcept;
     [[nodiscard]] std::string FormatSummaryReport() const;
 
-    // Captures deterministic RSBS snapshot of live EngineWorld
-    bool CaptureWorldSnapshot(
-        const aero_engine::EngineWorld& world,
+    // Captures deterministic snapshot of active SchemaDocumentHost (or external runtime state text)
+    bool CaptureDocumentSnapshot(
+        const bridge::ISchemaDocumentHost& doc,
         std::uint64_t tickNumber,
         double timestampSeconds,
         std::string* outError = nullptr);
 
-    // Rewinds live EngineWorld to any recorded historical snapshot index!
-    bool RewindWorldToSnapshotIndex(
+    // Rewinds active SchemaDocumentHost to any recorded historical snapshot index
+    bool RewindDocumentToSnapshotIndex(
         std::size_t snapshotIndex,
-        aero_engine::EngineWorld& world,
+        bridge::ISchemaDocumentHost& doc,
         std::string* outError = nullptr) const;
 
-    // Decodes two historical RSBS snapshots into isolated temporary runtimes and diffs every entity's Transform & Script fields
+    // Diffs two historical snapshots across all nodes and schema card properties
     [[nodiscard]] SnapshotDiffReport DiffSnapshots(
         std::size_t indexA,
         std::size_t indexB,
-        const aero_engine::EngineWorld& referenceWorldTemplate,
+        std::string* outError = nullptr) const;
+
+    // Optional direct RealScript SceneScriptRuntime RSBS binary snapshot & rewind
+    bool CaptureSceneRuntimeSnapshot(
+        const realscript::game::SceneScriptRuntime& sceneRt,
+        std::uint64_t tickNumber,
+        double timestampSeconds,
+        std::string* outError = nullptr);
+    bool RewindSceneRuntimeToSnapshotIndex(
+        std::size_t snapshotIndex,
+        realscript::game::SceneScriptRuntime& sceneRt,
         std::string* outError = nullptr) const;
 
     void ClearSnapshots() noexcept { snapshots_.clear(); }

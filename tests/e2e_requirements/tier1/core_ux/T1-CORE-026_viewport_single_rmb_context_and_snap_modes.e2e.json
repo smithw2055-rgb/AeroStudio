@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "id": "T1-CORE-026",
+  "title": "Viewport Single-RMB Context Menu and Snap Step/Surface/Pivot-Center",
+  "tier": 1,
+  "suite": "core_ux",
+  "feature_area": "Viewport 2.0 Navigation, Picking, Bookmarks & Snap",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "PROJECT.md#9"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 120,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "single_rmb_context_menu_and_snap",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "select_entity", "entity_id": 2 },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "before_rmb" },
+        { "action": "inject_pointer_button", "element": "SceneViewport", "norm_x": 0.5, "norm_y": 0.5, "button": "right", "down": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "inject_pointer_button", "element": "SceneViewport", "norm_x": 0.5, "norm_y": 0.5, "button": "right", "down": false },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "after_single_rmb" },
+        { "action": "inject_key", "key": "escape", "down": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "inject_key", "key": "escape", "down": false },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "execute_command", "command": "gizmo_toggle_snap", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true }
+      ]
+    },
+    {
+      "name": "verify_single_rmb_opened_context_menu",
+      "type": "python_check",
+      "script": "fixtures/core_ux/area3_4/verify_state.py",
+      "args": ["viewport_single_rmb_menu", "${TEMP_DIR}/step_0_state.json"],
+      "expected_exit_code": 0
+    },
+    {
+      "name": "run_snap_and_pivot_tests",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/viewport_interaction_tests.exe",
+      "args": [],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"] }
+  ]
+}

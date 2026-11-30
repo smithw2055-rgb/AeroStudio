@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "id": "T1-CORE-035",
+  "title": "Content Drawer 2.0 Folder Tree, Breadcrumbs and .aerocache/thumbs Grid",
+  "tier": 1,
+  "suite": "core_ux",
+  "feature_area": "Outliner 2.0, Content Drawer 2.0 & Cross-Panel DnD",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "PROJECT.md#11"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "examples/3d_physics_playground",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "content_drawer_tree_breadcrumbs_and_thumb_grid",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "bake_asset_thumbnails", "expect_ok": true },
+        { "action": "execute_command", "command": "refresh_assets", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "target": "AssetFolderTree", "member": "Visibility", "save_as": "tree_vis" },
+        { "action": "read_member", "target": "AssetBreadcrumbs", "member": "Text", "save_as": "breadcrumbs" },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "drawer_rgba" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_contains", "json_path": "variables.breadcrumbs", "contains": "Assets" }
+      ]
+    },
+    {
+      "name": "verify_no_console_errors",
+      "type": "python_check",
+      "script": "fixtures/core_ux/area3_4/verify_state.py",
+      "args": ["no_console_errors", "${TEMP_DIR}/step_0_state.json"],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground"] }
+  ]
+}

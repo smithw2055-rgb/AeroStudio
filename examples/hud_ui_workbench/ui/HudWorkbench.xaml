@@ -1,0 +1,38 @@
+<!-- @aero-asset guid=d9b4893d-a1b0-58ab-b99d-221d0014343c -->
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="AeroSample.HudWorkbench"
+        Title="AeroStudio UI Workbench Preview"
+        Width="800"
+        Height="450"
+        Background="#FF0B1120">
+    <Grid Margin="24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <Border Grid.Row="0" x:Name="HeaderCard" Background="#FF1E293B" CornerRadius="8" Padding="16,12" BorderBrush="#FF334155" BorderThickness="1">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <TextBlock x:Name="TitleText" Text="AERO HUD WORKBENCH" FontSize="18" FontWeight="Bold" Foreground="#FFF8FAFC"/>
+                <TextBlock x:Name="SubtitleText" Text="Standalone AeroGUI2 + RealScript Live Sandbox" FontSize="12" Foreground="#FF94A3B8" VerticalAlignment="Center"/>
+            </StackPanel>
+        </Border>
+
+        <Border Grid.Row="1" x:Name="MainStatsCard" Margin="0,16,0,16" Background="#FF111827" CornerRadius="8" Padding="20" BorderBrush="#FF1F2937" BorderThickness="1">
+            <StackPanel Orientation="Vertical" Spacing="14">
+                <TextBlock x:Name="ScoreLabel" Text="Boost Count: 0" FontSize="22" FontWeight="Bold" Foreground="#FF38BDF8"/>
+                <ProgressBar x:Name="EnergyBar" Minimum="0" Maximum="100" Value="40" Height="14"/>
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <Button x:Name="BoostButton" Content="+ Boost Energy" Width="150" Height="36"/>
+                    <Button x:Name="ResetButton" Content="Reset Counter" Width="140" Height="36"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <Border Grid.Row="2" x:Name="FooterCard" Background="#FF0F172A" CornerRadius="6" Padding="12,8">
+            <TextBlock x:Name="StatusFooter" Text="Ready - Click buttons in Play Mode to test live RealScript UI bindings." FontSize="12" Foreground="#FF64748B"/>
+        </Border>
+    </Grid>
+</Window>

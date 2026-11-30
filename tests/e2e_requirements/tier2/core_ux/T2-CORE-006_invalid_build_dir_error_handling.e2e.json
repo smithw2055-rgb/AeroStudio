@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "T2-CORE-006",
+  "title": "Missing or invalid build directory fails cleanly with diagnostic error in CMake, CTest, and E2E runner",
+  "tier": 2,
+  "suite": "core_ux",
+  "feature_area": "Cross-Repo Build, RTTI & AeroGUI2 Preservation",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R5", "SCOPE.md#E2E-Infra"],
+  "kind": "cli_process",
+  "requires_driver": false,
+  "pending_feature": false,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": null,
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "cmake_build_missing_dir_exits_1",
+      "type": "exec",
+      "executable": "${CMAKE_BIN_DIR}/cmake.exe",
+      "args": [
+        "--build",
+        "${WORKSPACE}/nonexistent_build_dir",
+        "--config",
+        "Release"
+      ],
+      "expected_exit_code": 1,
+      "assert_stderr_contains": [
+        "is not a directory"
+      ]
+    },
+    {
+      "name": "ctest_missing_build_dir_exits_nonzero",
+      "type": "exec",
+      "executable": "${CMAKE_BIN_DIR}/ctest.exe",
+      "args": [
+        "--test-dir",
+        "${WORKSPACE}/nonexistent_build_dir",
+        "-C",
+        "Release",
+        "--output-on-failure"
+      ],
+      "expected_exit_codes": [1, 8],
+      "assert_stderr_contains": [
+        "No such file or directory"
+      ]
+    },
+    {
+      "name": "e2e_runner_missing_builddir_reports_missing_executable",
+      "type": "python_check",
+      "code": "import json, os, sys; from pathlib import Path\nsr = Path(os.environ['AERO_STUDIO_ROOT'])\ne2e = sr / 'tests' / 'e2e_requirements'\nsys.path.insert(0, str(e2e / 'runner'))\nfrom e2e_runner import _run_single_test\nfrom schema import validate_manifest\nmpath = e2e / 'tier1' / 'infra' / 'T1-INFRA-001_cli_headless_smoke.e2e.json'\nseen = {}\nmanifest, errs = validate_manifest(mpath, sr, e2e, seen)\nassert not errs and manifest is not None, errs\nres = _run_single_test(manifest, mpath, 't2core006', sr, e2e, Path(os.environ['AERO_WORKSPACE']) / 'missing_release_bin', Path(os.environ['AERO_E2E_BUILD_DIR']), Path(r'${CMAKE_BIN_DIR}'), False)\nassert res['status'] == 'failed', f'Expected failed, got {res}'\njoined = ' | '.join(res['errors'])\nassert 'Target executable missing' in joined, f'Unexpected error: {joined}'\nprint('[PASS] Missing BuildDir error:', joined)",
+      "expected_exit_code": 0,
+      "assert_stdout_contains": [
+        "[PASS] Missing BuildDir error:",
+        "Target executable missing"
+      ]
+    }
+  ]
+}

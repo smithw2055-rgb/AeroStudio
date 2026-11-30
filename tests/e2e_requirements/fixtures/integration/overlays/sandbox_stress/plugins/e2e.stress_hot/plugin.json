@@ -1,0 +1,10 @@
+{
+  "id": "e2e.stress_hot",
+  "name": "E2E Stress Hot",
+  "version": "1.0.0",
+  "entry": "main.rs",
+  "scripts": ["main.rs"],
+  "permissions": ["scene.read", "ui.menu", "ui.dock"],
+  "budget": 100000,
+  "enabled": true
+}

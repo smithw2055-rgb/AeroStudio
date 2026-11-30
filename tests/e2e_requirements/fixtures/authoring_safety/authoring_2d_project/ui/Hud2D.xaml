@@ -1,0 +1,14 @@
+<!-- @aero-asset guid=44444444-3333-4000-8000-000000000040 -->
+<Window xmlns="http://schemas.aerogui.dev/2026/xaml"
+        xmlns:x="http://schemas.aerogui.dev/2026/xaml"
+        Title="Hud2D"
+        Width="640"
+        Height="400">
+    <!-- Preserved 2D HUD comment -->
+    <Grid x:Name="Hud2DRoot" Background="#0F172A">
+        <StackPanel x:Name="Hud2DPanel" Orientation="Horizontal" Margin="16,16,16,16" Spacing="12">
+            <TextBlock x:Name="ScoreLbl" Text="Score: 0" Width="140" Height="28" Foreground="#FACC15" />
+            <Button x:Name="RetryBtn" Content="Retry" Width="100" Height="32" Margin="8,8,0,0" />
+        </StackPanel>
+    </Grid>
+</Window>

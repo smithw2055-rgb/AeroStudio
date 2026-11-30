@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "id": "T2-AUTH-003",
+  "title": "SpriteSheetSlicer rejects degenerate negative/zero/oversized grid and 9-slice bounds without corrupting .import",
+  "tier": 2,
+  "suite": "authoring_safety",
+  "feature_area": "Specialized Asset Inspectors (.amat, Texture/Sprite, Audio, glTF)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R3", "PROJECT.md#16"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/authoring_safety/inspector_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "reject_degenerate_spritesheet_slicer_bounds",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "invoke_script", "target": "root", "method": "HostSetPendingAssetPath", "args": ["textures/HeroSheet.png"] },
+        { "action": "execute_command", "command": "open_asset", "expect_ok": true },
+        { "action": "execute_command", "command": "focus_pane_texture_inspector", "expect_ok": true },
+        { "action": "execute_command", "command": "texture_slice_grid:0,0,0,0", "expect_ok": false },
+        { "action": "execute_command", "command": "texture_slice_nine_patch:50,50,20,20", "expect_ok": false },
+        { "action": "console_entries", "save_as": "console" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "action_results[2].command_returned", "expected": true },
+        { "type": "state_equals", "json_path": "action_results[3].command_returned", "expected": false },
+        { "type": "state_equals", "json_path": "action_results[4].command_returned", "expected": false },
+        { "type": "text_contains", "path": "textures/HeroSheet.png.import", "value": "guid=44444444-1111-4000-8000-000000000020" },
+        { "type": "text_not_contains", "path": "textures/HeroSheet.png.import", "value": "@aero-spritesheet" }
+      ]
+    },
+    {
+      "name": "verify_slicer_rejection_diagnostic",
+      "type": "python_check",
+      "code": "import json, os\nst = json.load(open(os.path.join(r'${TEMP_DIR}', 'step_0_state.json'), encoding='utf-8'))\nmsgs = '\\n'.join(e.get('message', '') for e in st.get('console_entries', []))\nlow = msgs.lower()\nassert any(tok in low for tok in ('slice', 'grid', '9-slice', 'nine', 'bounds', 'invalid')), f'Expected slicer rejection diagnostic in console: {msgs}'\n"
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/authoring_safety/inspector_project"] }
+  ]
+}

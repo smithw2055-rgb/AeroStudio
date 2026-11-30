@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "T1-AUTH-007",
+  "title": "Baseline Phase 8 authoring controllers C++ unit suite passes",
+  "tier": 1,
+  "suite": "authoring_safety",
+  "feature_area": "Phase 8 Direct Manipulation 2.0 (NodeGraph, Sequencer, Tilemap, XAML)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R3", "PROJECT.md#17"],
+  "kind": "cli_process",
+  "requires_driver": false,
+  "pending_feature": false,
+  "timeout_sec": 60,
+  "workspace": null,
+  "steps": [
+    {
+      "name": "run_phase8_controllers_tests",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/phase8_authoring_controllers_tests.exe",
+      "args": [],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[PASS] phase8_authoring_controllers_tests"]
+    }
+  ],
+  "assertions": []
+}

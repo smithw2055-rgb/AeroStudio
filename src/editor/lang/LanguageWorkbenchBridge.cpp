@@ -1,7 +1,11 @@
 #include "aero_studio/lang/LanguageWorkbenchBridge.hpp"
+#include "aero_studio/lang/XamlDomEditorOps.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cerrno>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -185,7 +189,16 @@ std::string BehaviorTreeDocument::SerializeToText() const {
             if (i > 0) out.push_back(',');
             out += n.childIds[i];
         }
-        out += "\"\n";
+        out += "\"";
+        if (!n.blackboardKey.empty()) {
+            out += " bb_key=\"" + n.blackboardKey + "\"";
+        }
+        if (n.kind == BtNodeKind::Condition || std::fabs(n.threshold - 0.5f) > 1e-4f) {
+            char tBuf[48];
+            std::snprintf(tBuf, sizeof(tBuf), " threshold=%.4f", n.threshold);
+            out += tBuf;
+        }
+        out += "\n";
     }
     return out;
 }
@@ -219,6 +232,17 @@ bool BehaviorTreeDocument::ParseFromText(std::string_view text, std::string* out
             else if (k == "Action") spec.kind = BtNodeKind::Action;
             else spec.kind = BtNodeKind::Sequence;
             spec.hookName = ExtractAttr(line, "hook");
+            spec.blackboardKey = ExtractAttr(line, "bb_key");
+            {
+                const std::size_t tp = line.find("threshold=");
+                if (tp != std::string_view::npos) {
+                    std::string_view rest = line.substr(tp + 10u);
+                    const std::size_t sp = rest.find_first_of(" \t\r\n");
+                    if (sp != std::string_view::npos) rest = rest.substr(0u, sp);
+                    const float parsed = static_cast<float>(std::atof(std::string(rest).c_str()));
+                    if (std::isfinite(parsed)) spec.threshold = parsed;
+                }
+            }
             const std::string ch = ExtractAttr(line, "children");
             if (!ch.empty()) {
                 std::size_t s = 0;
@@ -246,7 +270,9 @@ std::string BehaviorTreeDocument::EmitRealScriptCode() const {
     rs += "module " + moduleName + ";\n\n";
     rs += "public class " + className + " {\n";
     rs += "    public string LastAction = \"\";\n";
-    rs += "    public bool BlackboardFlag = false;\n\n";
+    rs += "    public bool BlackboardFlag = false;\n";
+    rs += "    public string LastBlackboardKey = \"\";\n";
+    rs += "    public double LastThreshold = 0.5;\n\n";
     rs += "    public string GetLastAction() {\n";
     rs += "        return this.LastAction;\n";
     rs += "    }\n\n";
@@ -268,6 +294,12 @@ std::string BehaviorTreeDocument::EmitRealScriptCode() const {
             }
             rs += "        return 1;\n";
         } else if (n.kind == BtNodeKind::Condition) {
+            if (!n.blackboardKey.empty()) {
+                char tBuf[48];
+                std::snprintf(tBuf, sizeof(tBuf), "%.4f", n.threshold);
+                rs += "        this.LastBlackboardKey = \"" + n.blackboardKey + "\";\n";
+                rs += std::string("        this.LastThreshold = ") + tBuf + ";\n";
+            }
             rs += "        return this.BlackboardFlag ? 1 : 0;\n";
         } else {
             rs += "        this.LastAction = \"" + n.hookName + "\";\n";
@@ -315,11 +347,66 @@ bool ShaderGraphDocument::ParseFromText(std::string_view text, std::string* outE
             ShaderNodeSpec sn{};
             sn.id = ExtractAttr(line, "id");
             sn.inputA = ExtractAttr(line, "inA");
+            if (sn.inputA.empty()) sn.inputA = ExtractAttr(line, "a");
             sn.inputB = ExtractAttr(line, "inB");
+            if (sn.inputB.empty()) sn.inputB = ExtractAttr(line, "b");
             sn.inputT = ExtractAttr(line, "inT");
-            const std::size_t opPos = line.find("op=");
+            if (sn.inputT.empty()) sn.inputT = ExtractAttr(line, "t");
+            std::size_t opPos = std::string_view::npos;
+            {
+                std::size_t searchPos = 0u;
+                while ((searchPos = line.find("op=", searchPos)) != std::string_view::npos) {
+                    if (searchPos == 0u || line[searchPos - 1u] == ' ' || line[searchPos - 1u] == '\t') {
+                        opPos = searchPos;
+                        break;
+                    }
+                    searchPos += 3u;
+                }
+            }
             if (opPos != std::string_view::npos) {
-                sn.op = static_cast<ShaderNodeOp>(std::atoi(std::string(line.substr(opPos + 3u, 2u)).c_str()));
+                std::string_view rest = line.substr(opPos + 3u);
+                std::string opToken;
+                if (!rest.empty() && rest.front() == '"') {
+                    const std::size_t endQ = rest.find('"', 1u);
+                    if (endQ == std::string_view::npos) {
+                        if (outError) *outError = "Unterminated ShaderGraph op quote";
+                        return false;
+                    }
+                    opToken = std::string(rest.substr(1u, endQ - 1u));
+                } else {
+                    const std::size_t ws = rest.find_first_of(" \t\r\n");
+                    opToken = std::string(ws == std::string_view::npos ? rest : rest.substr(0u, ws));
+                }
+                if (opToken.empty()) {
+                    if (outError) *outError = "Empty ShaderGraph op";
+                    return false;
+                }
+                std::string lowOp = opToken;
+                for (char& ch : lowOp) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                if (lowOp == "uvcoord" || lowOp == "uv") sn.op = ShaderNodeOp::UvCoord;
+                else if (lowOp == "timescalar" || lowOp == "time") sn.op = ShaderNodeOp::TimeScalar;
+                else if (lowOp == "colorconst" || lowOp == "color") sn.op = ShaderNodeOp::ColorConst;
+                else if (lowOp == "floatconst" || lowOp == "float" || lowOp == "scalar") sn.op = ShaderNodeOp::FloatConst;
+                else if (lowOp == "multiply" || lowOp == "mul") sn.op = ShaderNodeOp::Multiply;
+                else if (lowOp == "add") sn.op = ShaderNodeOp::Add;
+                else if (lowOp == "lerp" || lowOp == "mix") sn.op = ShaderNodeOp::Lerp;
+                else if (lowOp == "fresnel") sn.op = ShaderNodeOp::Fresnel;
+                else if (lowOp == "pbrmaster" || lowOp == "master" || lowOp == "pbr") sn.op = ShaderNodeOp::PbrMaster;
+                else {
+                    if (std::isspace(static_cast<unsigned char>(opToken.front()))) {
+                        if (outError) *outError = "Unknown ShaderGraph op: " + opToken;
+                        return false;
+                    }
+                    errno = 0;
+                    char* endPtr = nullptr;
+                    const long opNum = std::strtol(opToken.c_str(), &endPtr, 10);
+                    if (errno != 0 || endPtr == opToken.c_str() || *endPtr != '\0' ||
+                        opNum < 0 || opNum > static_cast<long>(ShaderNodeOp::PbrMaster)) {
+                        if (outError) *outError = "Invalid ShaderGraph op: " + opToken;
+                        return false;
+                    }
+                    sn.op = static_cast<ShaderNodeOp>(opNum);
+                }
             }
             const std::size_t vp = line.find("val=");
             if (vp != std::string_view::npos) {
@@ -331,9 +418,37 @@ bool ShaderGraphDocument::ParseFromText(std::string_view text, std::string* outE
                 while (cs <= rest.size() && idx < 4) {
                     const std::size_t cm = rest.find(',', cs);
                     const std::string part = std::string(cm == std::string::npos ? rest.substr(cs) : rest.substr(cs, cm - cs));
-                    sn.values[idx++] = static_cast<float>(std::atof(part.c_str()));
+                    const float parsedVal = static_cast<float>(std::atof(part.c_str()));
+                    sn.values[idx++] = std::isfinite(parsedVal) ? parsedVal : 0.0f;
                     if (cm == std::string::npos) break;
                     cs = cm + 1u;
+                }
+            } else {
+                auto tryScalarField = [&](std::string_view keyName, int outIdx) {
+                    std::string needle(keyName);
+                    needle.push_back('=');
+                    std::size_t searchPos = 0u;
+                    while ((searchPos = line.find(needle, searchPos)) != std::string_view::npos) {
+                        if (searchPos == 0u || line[searchPos - 1u] == ' ' || line[searchPos - 1u] == '\t') {
+                            std::string_view rest = line.substr(searchPos + needle.size());
+                            if (!rest.empty() && rest.front() != '"') {
+                                const std::size_t sp = rest.find(' ');
+                                if (sp != std::string_view::npos) rest = rest.substr(0, sp);
+                                const float parsedVal = static_cast<float>(std::atof(std::string(rest).c_str()));
+                                sn.values[outIdx] = std::isfinite(parsedVal) ? parsedVal : 0.0f;
+                            }
+                            break;
+                        }
+                        searchPos += needle.size();
+                    }
+                };
+                if (sn.op == ShaderNodeOp::ColorConst) {
+                    tryScalarField("r", 0);
+                    tryScalarField("g", 1);
+                    tryScalarField("b", 2);
+                    tryScalarField("a", 3);
+                } else {
+                    tryScalarField("v", 0);
                 }
             }
             if (!sn.id.empty()) nodes.push_back(std::move(sn));
@@ -454,6 +569,24 @@ bool XamlSplitDesignerSession::SetAttributeFromDesigner(
         std::move(mergeKey)));
 }
 
+bool XamlSplitDesignerSession::RemoveAttributeFromDesigner(
+    std::int32_t elementId,
+    std::string_view attrName,
+    std::string mergeKey) {
+    const std::string beforeText = dom_.SourceText();
+    aero::XamlDomDocument working = dom_;
+    if (!working.RemoveAttributeInPlace(elementId, attrName, nullptr)) {
+        return false;
+    }
+    const std::string afterText = working.SourceText();
+    return transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+        "Reset XAML " + std::string(attrName),
+        beforeText,
+        afterText,
+        [this](const std::string& txt) { ApplyTextWithoutHistory(txt); },
+        std::move(mergeKey)));
+}
+
 bool XamlSplitDesignerSession::InsertChildControlFromPalette(
     std::int32_t parentElementId,
     std::string_view childTagSnippet) {
@@ -470,6 +603,79 @@ bool XamlSplitDesignerSession::InsertChildControlFromPalette(
         [this](const std::string& txt) { ApplyTextWithoutHistory(txt); }));
 }
 
+bool XamlSplitDesignerSession::InsertChildAtIndexFromDesigner(
+    std::int32_t parentElementId,
+    std::size_t childIndex,
+    std::string_view childTagSnippet,
+    std::string mergeKey) {
+    const std::string beforeText = dom_.SourceText();
+    aero::XamlDomDocument working = dom_;
+    if (!xaml_ops::InsertChildAtIndexInPlace(working, parentElementId, childIndex, childTagSnippet, 4u, nullptr)) {
+        return false;
+    }
+    const std::string afterText = working.SourceText();
+    return transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+        "Insert XAML Control at Slot",
+        beforeText,
+        afterText,
+        [this](const std::string& txt) { ApplyTextWithoutHistory(txt); },
+        std::move(mergeKey)));
+}
+
+bool XamlSplitDesignerSession::RemoveElementFromDesigner(
+    std::int32_t elementId,
+    std::string mergeKey) {
+    const std::string beforeText = dom_.SourceText();
+    aero::XamlDomDocument working = dom_;
+    if (!working.RemoveElementInPlace(elementId, nullptr)) {
+        return false;
+    }
+    const std::string afterText = working.SourceText();
+    return transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+        "Delete XAML Element",
+        beforeText,
+        afterText,
+        [this](const std::string& txt) { ApplyTextWithoutHistory(txt); },
+        std::move(mergeKey)));
+}
+
+bool XamlSplitDesignerSession::WrapElementsFromDesigner(
+    const std::vector<std::int32_t>& elementIds,
+    std::string_view wrapperTag,
+    std::string_view wrapperAttributes,
+    std::string mergeKey) {
+    const std::string beforeText = dom_.SourceText();
+    aero::XamlDomDocument working = dom_;
+    if (!xaml_ops::WrapElementsInPlace(working, elementIds, wrapperTag, wrapperAttributes, 4u, nullptr)) {
+        return false;
+    }
+    const std::string afterText = working.SourceText();
+    return transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+        "Wrap in <" + std::string(wrapperTag) + ">",
+        beforeText,
+        afterText,
+        [this](const std::string& txt) { ApplyTextWithoutHistory(txt); },
+        std::move(mergeKey)));
+}
+
+bool XamlSplitDesignerSession::ApplySourcePatchFromDesigner(
+    const std::string& nextText,
+    std::string description,
+    std::string mergeKey) {
+    const std::string beforeText = dom_.SourceText();
+    if (nextText == beforeText) return false;
+    aero::XamlDomDocument probe;
+    if (!aero::XamlDomDocument::Parse(nextText, probe, nullptr)) {
+        return false;
+    }
+    return transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+        std::move(description),
+        beforeText,
+        nextText,
+        [this](const std::string& txt) { ApplyTextWithoutHistory(txt); },
+        std::move(mergeKey)));
+}
+
 LanguageWorkbenchBridge::LanguageWorkbenchBridge() {
     realscript::compiler::CompilationOptions opts{};
     opts.allowDefaultBuiltinPacks = true;
@@ -479,6 +685,32 @@ LanguageWorkbenchBridge::LanguageWorkbenchBridge() {
 void LanguageWorkbenchBridge::InjectEngineAmbientStubs(const realscript::game::GameApi& api) {
     auto stubs = api.generatedSources();
     service_.setAmbientSources(std::move(stubs));
+}
+
+void LanguageWorkbenchBridge::InjectAmbientStubText(std::string_view stubSource) {
+    std::vector<realscript::compiler::SourceFile> files;
+    std::size_t idx = 0u;
+    std::string current;
+    std::size_t pos = 0u;
+    while (pos <= stubSource.size()) {
+        const std::size_t nl = stubSource.find('\n', pos);
+        const std::string_view line = (nl == std::string_view::npos)
+            ? stubSource.substr(pos)
+            : stubSource.substr(pos, nl - pos);
+        pos = (nl == std::string_view::npos) ? (stubSource.size() + 1u) : (nl + 1u);
+
+        const std::string_view trimmed = TrimSv(line);
+        if (trimmed.rfind("module ", 0) == 0 && !current.empty()) {
+            files.push_back({"__ambient_stub_" + std::to_string(idx++) + ".rscript", std::move(current)});
+            current.clear();
+        }
+        current.append(line.data(), line.size());
+        current.push_back('\n');
+    }
+    if (!TrimSv(current).empty()) {
+        files.push_back({"__ambient_stub_" + std::to_string(idx++) + ".rscript", std::move(current)});
+    }
+    service_.setAmbientSources(std::move(files));
 }
 
 std::vector<realscript::tooling::LanguageDiagnostic> LanguageWorkbenchBridge::OpenOrUpdateDocument(

@@ -1,0 +1,11 @@
+{
+  "id": "e2e.sandbox_escape_plugin",
+  "name": "E2E Sandbox Escape Plugin",
+  "version": "1.0.0",
+  "entry": "main.rs",
+  "scripts": ["main.rs"],
+  "permissions": [
+    "scene.read"
+  ],
+  "budget": 50000
+}

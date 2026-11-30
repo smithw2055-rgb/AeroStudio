@@ -1,0 +1,8 @@
+@aero-material guid=11111111-1111-4000-8000-000000000002 version=1 name="TestMat"
+albedo=0.8500,0.2500,0.2500,1.0000
+metallic=0.5000
+roughness=0.3500
+emissive=0.0000,0.0000,0.0000,1.0000
+double_sided=false
+alpha_blend=false
+unlit=false

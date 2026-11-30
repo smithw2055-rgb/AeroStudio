@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "id": "T3-INT-012",
+  "title": "XAML Split Designer 2.0 palette DnD/resize integrates with Arabic RTL localization and Game Viewport Stats HUD",
+  "tier": 3,
+  "suite": "integration",
+  "feature_area": "Phase 8 Direct Manipulation 2.0 (NodeGraph, Sequencer, Tilemap, XAML)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "ORIGINAL_REQUEST.md#R3", "PROJECT.md#14", "PROJECT.md#15", "PROJECT.md#17"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/authoring_safety/authoring_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "xaml_designer_and_game_viewport_hud_rtl",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "invoke_script", "target": "root", "method": "HostSetPendingAssetPath", "args": ["ui/StageHud.xaml"] },
+        { "action": "execute_command", "command": "open_asset", "expect_ok": true },
+        { "action": "execute_command", "command": "xaml_toggle_alignment_guides", "expect_ok": true },
+        { "action": "execute_command", "command": "xaml_palette_drag_drop:Slider,140,120", "expect_ok": true },
+        { "action": "execute_command", "command": "xaml_handle_drag_resize:7,40,24", "expect_ok": true },
+        { "action": "execute_command", "command": "save_xaml", "expect_ok": true },
+        { "action": "execute_command", "command": "focus_pane_game_viewport", "expect_ok": true },
+        { "action": "execute_command", "command": "game_toggle_stats_hud", "expect_ok": true },
+        { "action": "execute_command", "command": "play", "expect_ok": true },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "hud_en" },
+        { "action": "set_language", "lang": "ar" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "target": "LayoutRoot", "member": "FlowDirection", "save_as": "ar_flow" },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "hud_ar" },
+        { "action": "execute_command", "command": "stop", "expect_ok": true },
+        { "action": "console_entries" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ar_flow", "expected": "RightToLeft" },
+        { "type": "xml_utf8_valid", "path": "ui/StageHud.xaml" },
+        { "type": "text_contains", "path": "ui/StageHud.xaml", "values": ["<!-- Preserved designer comment -->", "<Slider"] }
+      ]
+    },
+    {
+      "name": "verify_xaml_slider_bounds_and_hud_rtl_render",
+      "type": "python_check",
+      "code": "import json, os, xml.etree.ElementTree as ET\nws = os.environ['AERO_WORKSPACE']\nroot = ET.parse(os.path.join(ws, 'ui', 'StageHud.xaml')).getroot()\nsliders = [el for el in root.iter() if el.tag.endswith('Slider')]\nassert len(sliders) >= 1, 'Expected <Slider> in StageHud.xaml'\nw = float(sliders[0].attrib.get('Width', '0'))\nh = float(sliders[0].attrib.get('Height', '0'))\nassert w > 0 and h > 0, (w, h)\nst = json.load(open(os.path.join(r'${TEMP_DIR}', 'step_0_state.json'), encoding='utf-8'))\nv = st['variables']\nassert v['hud_en']['fnv1a_hash'] != v['hud_ar']['fnv1a_hash'], 'Arabic RTL did not update GameViewport HUD render'\nassert v['hud_ar']['non_black_pixels_sampled'] > 100, v['hud_ar']\n",
+      "expected_exit_code": 0
+    },
+    {
+      "name": "verify_no_console_errors",
+      "type": "python_check",
+      "script": "fixtures/integration/verify_integration.py",
+      "args": ["--mode", "no_console_errors", "--state", "${TEMP_DIR}/step_0_state.json"],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/authoring_safety/authoring_project"] }
+  ]
+}

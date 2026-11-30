@@ -1,11 +1,11 @@
 #pragma once
 
-#include "aero_engine/world/SceneDocument.hpp"
 #include "realscript/text/AssetGuid.h"
 
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -31,6 +31,7 @@ enum class AssetKind : std::uint8_t {
     Material = 9,    // .amat
     Sequencer = 10,  // .aseq
     Folder = 11,     // Directory (for CreateNewAsset)
+    Custom = 12,     // Plugin [AssetImporter] custom asset
 };
 
 struct AssetRecord {
@@ -92,14 +93,16 @@ public:
         std::uint32_t& outH,
         std::vector<std::uint8_t>& outRgba) const;
 
-    // Prefab Isolation Mode stack (Phase 2.1: edit nested .ascene in isolation, then save & return to main scene)
-    bool EnterPrefabIsolation(
-        aero_engine::SceneDocument& activeEditorDoc,
-        realscript::text::AssetGuid prefabGuid,
+    // Document / Prefab Isolation Mode stack (edit nested document in isolation, then save & return to main)
+    bool EnterDocumentIsolation(
+        std::string currentMainDocText,
+        realscript::text::AssetGuid targetGuid,
+        std::string& outIsolatedDocText,
         std::string* outError = nullptr);
-    bool ExitPrefabIsolation(
-        aero_engine::SceneDocument& activeEditorDoc,
-        bool savePrefabChanges = true,
+    bool ExitDocumentIsolation(
+        std::string_view editedIsolatedDocText,
+        bool saveChanges,
+        std::string& outRestoredMainDocText,
         std::string* outError = nullptr);
     [[nodiscard]] bool IsInPrefabIsolation() const noexcept { return isolationActive_; }
     [[nodiscard]] realscript::text::AssetGuid IsolatedPrefabGuid() const noexcept { return isolatedPrefabGuid_; }
@@ -109,23 +112,39 @@ public:
         std::string_view oldRelPath,
         std::string_view newRelPath,
         std::string* outError = nullptr);
+    bool UpdateAssetPathReferences(
+        std::string_view oldRelPath,
+        std::string_view newRelPath,
+        std::vector<std::string>* outUpdatedFiles = nullptr);
+    bool DuplicateAsset(
+        std::string_view relPath,
+        std::string* outNewRelPath = nullptr,
+        std::string* outError = nullptr);
+    bool DeleteAssetFile(
+        std::string_view relPath,
+        std::string* outError = nullptr);
 
     [[nodiscard]] const AssetRecord* FindByGuid(realscript::text::AssetGuid guid) const noexcept;
     [[nodiscard]] const AssetRecord* FindByRelativePath(std::string_view relPath) const noexcept;
     [[nodiscard]] std::vector<AssetRecord> AllAssets() const;
     [[nodiscard]] std::vector<AssetRecord> AssetsOfKind(AssetKind kind) const;
+    [[nodiscard]] std::vector<std::string> AllFolders() const;
 
     // Bidirectional Reference Graph, Reference Viewer & Delete Impact Analysis
     [[nodiscard]] std::vector<realscript::text::AssetGuid> GetReferencers(realscript::text::AssetGuid targetGuid) const;
     [[nodiscard]] AssetReferenceReport GetAssetReferenceReport(realscript::text::AssetGuid guid) const;
     [[nodiscard]] DeleteImpactReport AnalyzeDeleteImpact(realscript::text::AssetGuid targetGuid) const;
 
-    // Cached Prefab / SceneDocument lookup for SceneDocument::Flatten & EngineWorld
-    [[nodiscard]] const aero_engine::SceneDocument* GetOrLoadSceneAsset(realscript::text::AssetGuid guid);
-    void InvalidateSceneCache(realscript::text::AssetGuid guid);
-    [[nodiscard]] aero_engine::PrefabResolverFn MakePrefabResolver();
-
     [[nodiscard]] const std::filesystem::path& ProjectRoot() const noexcept { return projectRoot_; }
+
+    // Plugin [AssetImporter] custom extension registry
+    void RegisterCustomExtension(std::string ext, std::string importerId);
+    void ClearCustomExtensions();
+    [[nodiscard]] bool HasCustomExtension(std::string_view ext) const;
+    [[nodiscard]] std::string ImporterIdForExtension(std::string_view ext) const;
+    [[nodiscard]] const std::unordered_map<std::string, std::string>& CustomExtensions() const noexcept {
+        return customExtensions_;
+    }
 
 private:
     static AssetKind ClassifyExtension(std::string_view ext) noexcept;
@@ -139,18 +158,21 @@ private:
     std::unordered_map<realscript::text::AssetGuid, AssetRecord> byGuid_;
     std::unordered_map<std::string, realscript::text::AssetGuid> pathToGuid_;
     std::unordered_map<realscript::text::AssetGuid, std::set<realscript::text::AssetGuid>> reverseRefs_;
-    std::unordered_map<realscript::text::AssetGuid, std::unique_ptr<aero_engine::SceneDocument>> sceneCache_;
 
     // Background OS watcher & .aerocache state
     std::atomic<bool> watcherRunning_{false};
     std::thread watcherThread_;
     std::mutex watcherMutex_;
+    bool watcherPendingRescan_ = false;
     std::vector<realscript::text::AssetGuid> pendingWatcherChanges_;
 
     // Prefab Isolation Mode snapshot
     bool isolationActive_ = false;
     realscript::text::AssetGuid isolatedPrefabGuid_{};
     std::string savedMainSceneText_;
+
+    // Plugin [AssetImporter] custom extensions (lowercase ".ext" -> importer/plugin ID)
+    std::unordered_map<std::string, std::string> customExtensions_;
 };
 
 } // namespace aero_studio

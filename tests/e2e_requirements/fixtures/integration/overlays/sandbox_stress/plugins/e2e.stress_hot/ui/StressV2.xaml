@@ -1,0 +1,6 @@
+<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Name="StressPaneV2Root"
+        Padding="6">
+  <TextBlock Text="Stress Hot Reload V2" FontSize="12" Foreground="#FF38BDF8"/>
+</Border>

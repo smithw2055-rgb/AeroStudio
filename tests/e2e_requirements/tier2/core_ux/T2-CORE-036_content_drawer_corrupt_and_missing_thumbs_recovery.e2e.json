@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "T2-CORE-036",
+  "title": "Missing and Corrupt .aerocache/thumbs RGBA Cache Clean Recovery",
+  "tier": 2,
+  "suite": "core_ux",
+  "feature_area": "Outliner 2.0, Content Drawer 2.0 & Cross-Panel DnD",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "PROJECT.md#11"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": false,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {
+      ".aerocache/thumbs/11111111-1111-4000-8000-000000000001.rgba": "CORRUPT_HEADER_ONLY",
+      ".aerocache/thumbs/11111111-1111-4000-8000-000000000002.rgba": "ATHM",
+      ".aerocache/thumbs/deadbeef-0000-0000-0000-000000000000.rgba": "BAD"
+    }
+  },
+  "steps": [
+    {
+      "name": "recover_corrupt_and_missing_thumbnails",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "refresh_assets", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "bake_asset_thumbnails", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "after_recovery" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true }
+      ]
+    },
+    {
+      "name": "verify_corrupt_thumbs_repaired_and_no_errors",
+      "type": "python_check",
+      "script": "fixtures/core_ux/area3_4/verify_state.py",
+      "args": ["thumbs_corrupt_recovered", "${TEMP_DIR}/step_0_state.json"],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"] }
+  ]
+}

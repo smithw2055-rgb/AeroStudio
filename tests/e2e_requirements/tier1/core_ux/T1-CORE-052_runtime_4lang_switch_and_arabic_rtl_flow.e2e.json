@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "id": "T1-CORE-052",
+  "title": "Runtime switching across en/zh/jp/ar updates LocText and LayoutRoot RightToLeft FlowDirection",
+  "tier": 1,
+  "suite": "core_ux",
+  "feature_area": "Semantic Themes, Vector Icons & 4-Lang Localization / RTL",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "ORIGINAL_REQUEST.md#Acceptance", "PROJECT.md#14"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": false,
+  "timeout_sec": 30,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "cycle_all_4_languages_and_verify_rtl",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "target": "LayoutRoot", "member": "FlowDirection", "save_as": "flow_en" },
+        { "action": "invoke_script", "target": "root", "method": "LocText", "args": ["BtnPlay", ""], "save_as": "play_en" },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "en_rgba" },
+        { "action": "set_language", "lang": "zh" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "target": "LayoutRoot", "member": "FlowDirection", "save_as": "flow_zh" },
+        { "action": "invoke_script", "target": "root", "method": "LocText", "args": ["BtnPlay", ""], "save_as": "play_zh" },
+        { "action": "set_language", "lang": "jp" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "target": "LayoutRoot", "member": "FlowDirection", "save_as": "flow_jp" },
+        { "action": "invoke_script", "target": "root", "method": "LocText", "args": ["BtnPlay", ""], "save_as": "play_jp" },
+        { "action": "set_language", "lang": "ar" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "target": "LayoutRoot", "member": "FlowDirection", "save_as": "flow_ar" },
+        { "action": "invoke_script", "target": "root", "method": "LocText", "args": ["BtnPlay", ""], "save_as": "play_ar" },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "ar_rgba" },
+        { "action": "set_language", "lang": "en" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "target": "LayoutRoot", "member": "FlowDirection", "save_as": "flow_restored" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "language", "expected": "en" },
+        { "type": "state_equals", "json_path": "flow_direction", "expected": "LeftToRight" },
+        { "type": "state_equals", "json_path": "variables.flow_en", "expected": "LeftToRight" },
+        { "type": "state_equals", "json_path": "variables.flow_zh", "expected": "LeftToRight" },
+        { "type": "state_equals", "json_path": "variables.flow_jp", "expected": "LeftToRight" },
+        { "type": "state_equals", "json_path": "variables.flow_ar", "expected": "RightToLeft" },
+        { "type": "state_equals", "json_path": "variables.flow_restored", "expected": "LeftToRight" },
+        { "type": "state_equals", "json_path": "variables.play_en", "expected": "Play" },
+        { "type": "state_equals", "json_path": "variables.play_ar", "expected": "تشغيل" }
+      ]
+    },
+    {
+      "name": "verify_4lang_strings_and_distinct_rtl_render",
+      "type": "python_check",
+      "script": "fixtures/core_ux/area5_6/check_driver_state.py",
+      "args": ["--state", "${TEMP_DIR}/step_0_state.json", "--mode", "lang_switch_4"],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"] }
+  ]
+}

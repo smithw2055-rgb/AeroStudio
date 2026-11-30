@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "id": "T1-CORE-025",
+  "title": "Viewport Camera Bookmarks (Ctrl+1/1) and Shift+Space Maximize",
+  "tier": 1,
+  "suite": "core_ux",
+  "feature_area": "Viewport 2.0 Navigation, Picking, Bookmarks & Snap",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "PROJECT.md#9"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "camera_bookmarks_and_shift_space_maximize",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "inject_pointer_button", "element": "SceneViewport", "norm_x": 0.05, "norm_y": 0.05, "button": "left", "down": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "inject_pointer_button", "element": "SceneViewport", "norm_x": 0.05, "norm_y": 0.05, "button": "left", "down": false },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "bm1_saved" },
+        { "action": "inject_key", "key": "1", "down": true, "modifiers": ["Ctrl"] },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "inject_key", "key": "1", "down": false, "modifiers": ["Ctrl"] },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "cam_fly_fwd", "expect_ok": true },
+        { "action": "execute_command", "command": "cam_fly_fwd", "expect_ok": true },
+        { "action": "execute_command", "command": "snap_camera_top", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "moved_away" },
+        { "action": "inject_key", "key": "1", "down": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "inject_key", "key": "1", "down": false },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "bm1_restored" },
+        { "action": "inject_key", "key": "space", "down": true, "modifiers": ["Shift"] },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "inject_key", "key": "space", "down": false, "modifiers": ["Shift"] },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "target": "MainDock", "member": "IsPaneMaximized", "save_as": "max_after_toggle" },
+        { "action": "inject_key", "key": "space", "down": true, "modifiers": ["Shift"] },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "inject_key", "key": "space", "down": false, "modifiers": ["Shift"] },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "target": "MainDock", "member": "IsPaneMaximized", "save_as": "max_after_restore" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.max_after_toggle", "expected": true },
+        { "type": "state_equals", "json_path": "variables.max_after_restore", "expected": false }
+      ]
+    },
+    {
+      "name": "verify_bookmark_restore_hash",
+      "type": "python_check",
+      "script": "fixtures/core_ux/area3_4/verify_state.py",
+      "args": ["viewport_bookmarks", "${TEMP_DIR}/step_0_state.json"],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"] }
+  ]
+}

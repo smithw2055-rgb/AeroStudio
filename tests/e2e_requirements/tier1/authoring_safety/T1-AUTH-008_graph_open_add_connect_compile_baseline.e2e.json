@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "id": "T1-AUTH-008",
+  "title": "Baseline Visual Graph open, add node, connect pins, save and ShaderGraph GLSL compile",
+  "tier": 1,
+  "suite": "authoring_safety",
+  "feature_area": "Phase 8 Direct Manipulation 2.0 (NodeGraph, Sequencer, Tilemap, XAML)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R3", "PROJECT.md#17"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": false,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/authoring_safety/authoring_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "graph_open_add_connect_save",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "invoke_script", "target": "root", "method": "HostSetPendingAssetPath", "args": ["shaders/Neon.agraph"] },
+        { "action": "execute_command", "command": "open_asset", "expect_ok": true },
+        { "action": "invoke_script", "target": "root", "method": "IsGraphShaderPreviewVisible", "args": [], "save_as": "preview_visible" },
+        { "action": "invoke_script", "target": "root", "method": "GraphVisibleNodeCount", "args": [], "save_as": "nodes_before" },
+        { "action": "invoke_script", "target": "root", "method": "HostSetPendingGraphNode", "args": ["FloatConst", ""] },
+        { "action": "execute_command", "command": "graph_add_node", "expect_ok": true },
+        { "action": "invoke_script", "target": "root", "method": "GraphVisibleNodeCount", "args": [], "save_as": "nodes_after" },
+        { "action": "invoke_script", "target": "root", "method": "HostSetPendingGraphLink", "args": ["base_col", "Out", "master", "Albedo", ""] },
+        { "action": "execute_command", "command": "graph_connect", "expect_ok": true },
+        { "action": "execute_command", "command": "graph_save_compile", "expect_ok": true }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.preview_visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.nodes_before", "expected": 3 },
+        { "type": "state_equals", "json_path": "variables.nodes_after", "expected": 4 },
+        { "type": "text_contains", "path": "shaders/Neon.agraph", "value": "shader_node id=\"FloatConst\"" }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/authoring_safety/authoring_project"] }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "id": "e2e.stress_perm_deny",
+  "name": "E2E Stress Perm Deny",
+  "version": "1.0.0",
+  "entry": "main.rs",
+  "scripts": ["main.rs"],
+  "permissions": ["scene.read", "ui.menu"],
+  "budget": 100000,
+  "enabled": true
+}

@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "T1-PLUG-009",
+  "title": "Automatic BatchCompositeCommand single-step Undo and Redo for multi-mutation plugin callback",
+  "tier": 1,
+  "suite": "plugins_sandbox",
+  "feature_area": "Plugin System (plugin.json, 8 Ext Points, Lifecycle, SDK, Sandbox, Undo, Example)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R4", "PROJECT.md#18"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/plugins_sandbox/project_base",
+    "overlay_dir": "fixtures/plugins_sandbox/overlays/batch_undo",
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "run_multi_mutation_and_single_step_undo_redo",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "active_scene_summary", "save_as": "before" },
+        { "action": "rescan_plugins" },
+        { "action": "run_plugin_menu", "menu_path": "Tools/Batch Mutate Scene", "expect_ok": true },
+        { "action": "active_scene_summary", "save_as": "mutated" },
+        { "action": "execute_command", "command": "undo", "expect_ok": true },
+        { "action": "active_scene_summary", "save_as": "undone" },
+        { "action": "execute_command", "command": "redo", "expect_ok": true },
+        { "action": "active_scene_summary", "save_as": "redone" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[aero_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.before.entity_count", "expected": 3 },
+        { "type": "state_equals", "json_path": "variables.mutated.entity_count", "expected": 5 },
+        { "type": "state_equals", "json_path": "variables.mutated.entities[1].pos[0]", "expected": 5.0 },
+        { "type": "state_equals", "json_path": "variables.undone.entity_count", "expected": 3 },
+        { "type": "state_equals", "json_path": "variables.undone.entities[1].pos[0]", "expected": 0.0 },
+        { "type": "state_equals", "json_path": "variables.redone.entity_count", "expected": 5 },
+        { "type": "state_equals", "json_path": "variables.redone.entities[1].pos[0]", "expected": 5.0 }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["tests/e2e_requirements/fixtures/plugins_sandbox/overlays/batch_undo"]
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "aero_engine/anim/Sequencer.hpp"
+#include "aero_studio/editors/TimelineClip.hpp"
 #include "aero_studio/core/EditorTransactionBus.hpp"
 
 #include <cstddef>
@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -20,7 +21,7 @@ struct KeyframeClipboardEntry {
     float value = 0.0f;
     float inTangent = 0.0f;
     float outTangent = 0.0f;
-    aero_engine::KeyframeInterpMode mode = aero_engine::KeyframeInterpMode::Linear;
+    KeyframeInterpMode mode = KeyframeInterpMode::Linear;
 };
 
 struct BezierTangentHandles {
@@ -30,6 +31,11 @@ struct BezierTangentHandles {
     float inHandleValue = 0.0f;
     double outHandleTime = 0.0;
     float outHandleValue = 0.0f;
+};
+
+struct KeyframeRef {
+    std::size_t trackIdx = 0;
+    std::size_t keyIdx = 0;
 };
 
 class SequencerEditorController {
@@ -43,22 +49,20 @@ public:
     [[nodiscard]] std::string SerializeToText() const;
     bool SaveToFile(const std::filesystem::path& path = {}, std::string* outError = nullptr) const;
 
-    [[nodiscard]] const aero_engine::SequencerClip& Clip() const noexcept { return clip_; }
+    [[nodiscard]] const TimelineClip& Clip() const noexcept { return clip_; }
     [[nodiscard]] const std::filesystem::path& ActiveFilePath() const noexcept { return activeFilePath_; }
 
     // Playhead & preview playback
     void SetCurrentTime(double timeSeconds) noexcept;
     void Seek(
         double timeSeconds,
-        aero_engine::SceneDocument* editDoc = nullptr,
-        aero_engine::EngineWorld* liveWorld = nullptr);
+        const TimelineSampleSinkFn& onSample = {});
     void Play() noexcept { player_.Play(); }
     void Pause() noexcept { player_.Pause(); }
     void Stop() noexcept { player_.Stop(); currentTime_ = 0.0; }
     std::size_t Advance(
         double deltaSeconds,
-        aero_engine::SceneDocument* editDoc = nullptr,
-        aero_engine::EngineWorld* liveWorld = nullptr,
+        const TimelineSampleSinkFn& onSample = {},
         std::vector<std::string>* outFiredEventNames = nullptr);
     [[nodiscard]] double CurrentTime() const noexcept { return currentTime_; }
     [[nodiscard]] bool IsPlaying() const noexcept { return player_.IsPlaying(); }
@@ -73,21 +77,42 @@ public:
         std::string_view propPath,
         double time,
         float value,
-        aero_engine::KeyframeInterpMode interpMode = aero_engine::KeyframeInterpMode::Linear,
+        KeyframeInterpMode interpMode = KeyframeInterpMode::Linear,
         std::string mergeKey = {});
     bool DeleteFloatKey(std::size_t trackIdx, std::size_t keyIdx);
+    bool DeleteFloatKeys(const std::vector<KeyframeRef>& keys);
     bool MoveFloatKey(
         std::size_t trackIdx,
         std::size_t keyIdx,
         double newTime,
         float newValue,
         std::string mergeKey = {});
+    bool MoveFloatKeys(
+        const std::vector<KeyframeRef>& keys,
+        double deltaTime,
+        float deltaValue,
+        std::string mergeKey = {},
+        std::vector<KeyframeRef>* outRemappedKeys = nullptr);
+    bool BeginKeyDrag(std::vector<KeyframeRef> keys);
+    bool UpdateKeyDrag(double deltaTime, float deltaValue);
+    bool EndKeyDrag();
+    void CancelKeyDrag();
+    [[nodiscard]] bool IsKeyDragActive() const noexcept { return keyDragActive_; }
+    [[nodiscard]] const std::vector<KeyframeRef>& RemappedDragKeys() const noexcept { return remappedDragKeys_; }
+    [[nodiscard]] std::vector<KeyframeRef> RemapFromDragStart(const std::vector<KeyframeRef>& startKeys) const;
     bool SetKeyTangents(
         std::size_t trackIdx,
         std::size_t keyIdx,
         float inTangent,
         float outTangent,
-        aero_engine::KeyframeInterpMode mode = aero_engine::KeyframeInterpMode::CubicBezier,
+        KeyframeInterpMode mode = KeyframeInterpMode::CubicBezier,
+        std::string mergeKey = {});
+    bool SetKeyTangentFromHandle(
+        std::size_t trackIdx,
+        std::size_t keyIdx,
+        bool isOutHandle,
+        double handleTime,
+        float handleValue,
         std::string mergeKey = {});
 
     // Clipboard Copy / Paste (multi-key single Undo transaction)
@@ -137,18 +162,23 @@ public:
 private:
     bool CommitClipChange(
         std::string description,
-        const aero_engine::SequencerClip& beforeClip,
-        const aero_engine::SequencerClip& afterClip,
+        const TimelineClip& beforeClip,
+        const TimelineClip& afterClip,
         std::string mergeKey = {});
-    void ApplyClipWithoutHistory(const aero_engine::SequencerClip& nextClip);
+    void ApplyClipWithoutHistory(const TimelineClip& nextClip);
 
     EditorTransactionBus& transactionBus_;
-    aero_engine::SequencerClip clip_{};
-    aero_engine::SequencerPlayer player_{};
+    TimelineClip clip_{};
+    TimelinePlayer player_{};
     std::filesystem::path activeFilePath_;
     double currentTime_ = 0.0;
     bool autoKeyEnabled_ = false;
     std::vector<KeyframeClipboardEntry> clipboard_;
+    bool keyDragActive_ = false;
+    TimelineClip dragStartClip_{};
+    std::vector<KeyframeRef> dragKeys_;
+    std::vector<KeyframeRef> remappedDragKeys_;
+    std::unordered_map<std::size_t, std::vector<std::size_t>> dragTrackOldToNew_;
 };
 
 } // namespace aero_studio

@@ -1,0 +1,10 @@
+{
+  "id": "e2e.stress_budget",
+  "name": "E2E Stress Budget",
+  "version": "1.0.0",
+  "entry": "main.rs",
+  "scripts": ["main.rs"],
+  "permissions": ["ui.menu"],
+  "budget": 32,
+  "enabled": true
+}

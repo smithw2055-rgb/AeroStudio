@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "id": "T1-CORE-044",
+  "title": "Inspector 2.0 collapsible cards, rich editors, and multi-select mixed batch edit",
+  "tier": 1,
+  "suite": "core_ux",
+  "feature_area": "Inspector 2.0, PropertyGrid 2.0, Docking v2 & Tear-Off",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "PROJECT.md#4", "PROJECT.md#13"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 30,
+  "workspace": {
+    "clone_from": "examples/3d_physics_playground",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "cards_rich_editors_and_multiselect_batch",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "select_entity", "entity_id": 4 },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "EntityInspector", "method": "GetRowEditor", "args": ["MeshRenderer3D/MaterialPath"], "save_as": "asset_slot_editor" },
+        { "action": "invoke_script", "target": "EntityInspector", "method": "GetRowEditor", "args": ["MeshRenderer3D/Albedo"], "save_as": "color_editor" },
+        { "action": "invoke_script", "target": "EntityInspector", "method": "GetRowEditor", "args": ["Collider3D/LayerMask"], "save_as": "layermask_editor" },
+        { "action": "invoke_script", "target": "EntityInspector", "method": "SetCardExpanded", "args": ["Collider3D", false] },
+        { "action": "invoke_script", "target": "EntityInspector", "method": "IsCardExpanded", "args": ["Collider3D"], "save_as": "card_collapsed" },
+        { "action": "active_scene_summary", "save_as": "before_reset" },
+        { "action": "invoke_script", "target": "EntityInspector", "method": "TriggerCardAction", "args": ["Transform", "Copy"] },
+        { "action": "invoke_script", "target": "EntityInspector", "method": "TriggerCardAction", "args": ["Transform", "Reset"] },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "active_scene_summary", "save_as": "after_reset" },
+        { "action": "invoke_script", "target": "EntityInspector", "method": "TriggerCardAction", "args": ["Transform", "Paste"] },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "active_scene_summary", "save_as": "after_paste" },
+        { "action": "invoke_script", "target": "EntityInspector", "method": "set_FilterText", "args": ["Position Y"] },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "single_posy_rgba" },
+        { "action": "set_selected_entities", "entity_ids": [3, 4] },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "EntityInspector", "method": "GetRowEditor", "args": ["Transform/Position.Y"], "save_as": "mixed_posy_editor" },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "mixed_posy_rgba" },
+        { "action": "inject_pointer_button", "element": "EntityInspector", "norm_x": 0.70, "norm_y": 0.125, "button": "left", "down": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "inject_pointer_move", "element": "EntityInspector", "norm_x": 0.85, "norm_y": 0.125 },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "inject_pointer_button", "element": "EntityInspector", "norm_x": 0.85, "norm_y": 0.125, "button": "left", "down": false },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "EntityInspector", "method": "set_FilterText", "args": [""] },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "active_scene_summary", "save_as": "after_batch_edit" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.card_collapsed", "expected": false },
+        { "type": "state_equals", "json_path": "variables.asset_slot_editor.object_ref_valid", "expected": true },
+        { "type": "state_equals", "json_path": "variables.color_editor.object_ref_valid", "expected": true },
+        { "type": "state_equals", "json_path": "variables.layermask_editor.object_ref_valid", "expected": true },
+        { "type": "state_equals", "json_path": "variables.mixed_posy_editor.object_ref_valid", "expected": true },
+        { "type": "state_equals", "json_path": "variables.after_reset.entities[3].pos[1]", "expected": 0.0 },
+        { "type": "state_equals", "json_path": "variables.after_paste.entities[3].pos[1]", "expected": 1.0 }
+      ]
+    },
+    {
+      "name": "verify_card_reset_paste_mixed_and_batch_edit",
+      "type": "python_check",
+      "script": "fixtures/core_ux/area5_6/check_driver_state.py",
+      "args": ["--state", "${TEMP_DIR}/step_0_state.json", "--mode", "inspector_cards_and_mixed"],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground"] }
+  ]
+}

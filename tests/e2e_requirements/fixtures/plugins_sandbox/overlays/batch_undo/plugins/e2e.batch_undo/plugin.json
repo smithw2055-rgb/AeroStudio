@@ -1,0 +1,10 @@
+{
+  "id": "e2e.batch_undo",
+  "name": "E2E Batch Undo",
+  "version": "1.0.0",
+  "entry": "main.rs",
+  "scripts": ["main.rs"],
+  "permissions": ["scene.read", "scene.write", "ui.menu"],
+  "budget": 100000,
+  "enabled": true
+}

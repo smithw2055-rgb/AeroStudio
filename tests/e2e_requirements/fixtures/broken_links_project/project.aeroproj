@@ -1,0 +1,10 @@
+{
+  "format": "aeroproj-v1",
+  "projectName": "BrokenLinksProject",
+  "engineVersion": "0.1.0",
+  "startupScenePath": "scenes/Broken.ascene",
+  "useTextOfpaShards": false,
+  "defaultRenderMode": "3D",
+  "targetWidth": 1280,
+  "targetHeight": 720
+}

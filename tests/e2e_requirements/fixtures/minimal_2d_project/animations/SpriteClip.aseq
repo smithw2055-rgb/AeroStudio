@@ -1,0 +1,6 @@
+@aero-seq guid=22222222-1111-4000-8000-000000000011 name="SpriteClip" duration=1.0000 loop=true
+
+[float_track entity=2 path="Transform/Position.Y"]
+key t=0.0000 v=0.0000 in=0.0000 out=0.5000 mode=2
+key t=0.5000 v=1.0000 in=0.0000 out=0.0000 mode=2
+key t=1.0000 v=0.0000 in=-0.5000 out=0.0000 mode=2

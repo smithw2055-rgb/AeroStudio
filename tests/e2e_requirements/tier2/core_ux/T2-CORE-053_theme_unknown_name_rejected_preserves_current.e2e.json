@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "id": "T2-CORE-053",
+  "title": "Switching to an unknown or empty semantic theme name rejects cleanly and preserves active theme",
+  "tier": 2,
+  "suite": "core_ux",
+  "feature_area": "Semantic Themes, Vector Icons & 4-Lang Localization / RTL",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "PROJECT.md#14"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 30,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "unknown_theme_rejected_preserves_midnight",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "theme_midnight", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "before" },
+        { "action": "execute_command", "command": "theme_nonexistent_99", "expect_ok": false },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "after" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "action_results[4].command_returned", "expected": false }
+      ]
+    },
+    {
+      "name": "verify_theme_rgba_preserved",
+      "type": "python_check",
+      "script": "fixtures/core_ux/area5_6/check_driver_state.py",
+      "args": ["--state", "${TEMP_DIR}/step_0_state.json", "--mode", "theme_unchanged"],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"] }
+  ]
+}

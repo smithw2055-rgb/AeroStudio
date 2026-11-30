@@ -1,0 +1,7 @@
+{
+  "name": "Aero.UI.Workbench",
+  "version": "3.0.0",
+  "description": "AeroGUI Workbench & Studio Editor Controls (DockingWorkspace, PropertyGrid, CodeEditorView, NodeGraphCanvas, ViewportSurface, ColorPicker, NumericScrubber)",
+  "sources": ["src"],
+  "resources": "Resources"
+}

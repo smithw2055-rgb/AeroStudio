@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "id": "T3-INT-011",
+  "title": "TearOffWindowManager, DockingWorkspace v2 Scripting preset, and plugin [EditorPane] hot-reload UnregisterPane",
+  "tier": 3,
+  "suite": "integration",
+  "feature_area": "Inspector 2.0, PropertyGrid 2.0, Docking v2 & Tear-Off",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "ORIGINAL_REQUEST.md#R4", "ORIGINAL_REQUEST.md#Acceptance Criteria", "PROJECT.md#5", "PROJECT.md#13", "PROJECT.md#18"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/plugins_sandbox/project_base",
+    "overlay_dir": "fixtures/plugins_sandbox/overlays/hotreload_v1",
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "tearoff_preset_and_plugin_editorpane_hot_reload",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "rescan_plugins" },
+        { "action": "execute_command", "command": "layout_preset_scripting", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "MainDock", "method": "SerializeLayout", "args": [], "save_as": "dock_v1" },
+        { "action": "invoke_script", "target": "root", "method": "HostSerializeFullLayout", "args": [], "save_as": "full_v1" },
+        { "action": "execute_command", "command": "tearoff_pane:inspector", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "redock_pane:inspector", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "run_plugin_menu", "menu_path": "Tools/Mutate Target V2", "expect_ok": true },
+        { "action": "execute_command", "command": "plugin_rescan", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "MainDock", "method": "SerializeLayout", "args": [], "save_as": "dock_v2" },
+        { "action": "invoke_script", "target": "root", "method": "HostSerializeFullLayout", "args": [], "save_as": "full_v2" },
+        { "action": "console_entries" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[aero_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "plugins.editor_pane_count", "expected": 1 }
+      ]
+    },
+    {
+      "name": "verify_dock_v2_and_pane_unregister_by_id",
+      "type": "python_check",
+      "code": "import json\nfrom pathlib import Path\nst = json.loads(Path(r'${TEMP_DIR}/step_0_state.json').read_text(encoding='utf-8'))\nv = st['variables']\nd1 = str(v['dock_v1'])\nd2 = str(v['dock_v2'])\nf1 = str(v['full_v1'])\nf2 = str(v['full_v2'])\nassert d1.startswith('aero-dock-v2:') and d2.startswith('aero-dock-v2:'), (d1, d2)\nassert 'hot_pane_v1' in f1, f1\nassert 'hot_pane_v1' not in f2, f2\nassert 'hot_pane_v2' in f2, f2\nassert 'inspector' in f2, f2\n",
+      "expected_exit_code": 0
+    },
+    {
+      "name": "verify_no_console_errors",
+      "type": "python_check",
+      "script": "fixtures/integration/verify_integration.py",
+      "args": ["--mode", "no_console_errors", "--state", "${TEMP_DIR}/step_0_state.json"],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": [
+        "tests/e2e_requirements/fixtures/plugins_sandbox/project_base",
+        "tests/e2e_requirements/fixtures/plugins_sandbox/overlays/hotreload_v1"
+      ]
+    }
+  ]
+}

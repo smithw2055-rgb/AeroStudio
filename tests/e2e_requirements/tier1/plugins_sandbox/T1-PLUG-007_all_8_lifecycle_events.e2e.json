@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "T1-PLUG-007",
+  "title": "All 8 plugin lifecycle events triggered in deterministic sequence",
+  "tier": 1,
+  "suite": "plugins_sandbox",
+  "feature_area": "Plugin System (plugin.json, 8 Ext Points, Lifecycle, SDK, Sandbox, Undo, Example)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R4", "PROJECT.md#18"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/plugins_sandbox/project_base",
+    "overlay_dir": "fixtures/plugins_sandbox/overlays/lifecycle_probe",
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "trigger_all_8_lifecycle_events",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "select_entity", "entity_id": 2 },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "save_scene" },
+        { "action": "execute_command", "command": "play", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "stop", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "execute_command", "command": "plugin_import:assets/dummy.casset", "expect_ok": true },
+        { "action": "execute_command", "command": "plugin_rescan", "expect_ok": true },
+        { "action": "console_entries" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[aero_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true }
+      ]
+    },
+    {
+      "name": "verify_all_8_lifecycle_hooks_logged_in_order",
+      "type": "python_check",
+      "code": "import json\nfrom pathlib import Path\nstate = json.loads(Path(r'${TEMP_DIR}/step_0_state.json').read_text(encoding='utf-8'))\nmsgs = '\\n'.join(e.get('message', '') for e in state['console_entries'])\nrequired = [\n  'LIFE:OnPluginLoad',\n  'LIFE:OnSelectionChanged',\n  'LIFE:OnSceneSaved',\n  'LIFE:BeforePlay',\n  'LIFE:AfterPlay',\n  'LIFE:OnAssetImported',\n  'LIFE:OnPluginUnload',\n  'LIFE:AfterHotReload'\n]\npositions = []\nfor marker in required:\n    idx = msgs.find(marker)\n    assert idx >= 0, f'Missing lifecycle marker {marker} in:\\n{msgs}'\n    positions.append((marker, idx))\nassert positions[0][0] == 'LIFE:OnPluginLoad', positions\nassert positions == sorted(positions, key=lambda p: p[1]), positions\nassert len({p[1] for p in positions}) == len(required), positions\n"
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["tests/e2e_requirements/fixtures/plugins_sandbox/overlays/lifecycle_probe"]
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "T2-CORE-012",
+  "title": "CLI rejects invalid --preset and out-of-range/non-numeric --dap-port with exit code 2",
+  "tier": 2,
+  "suite": "core_ux",
+  "feature_area": "Core Services, Keybindings & Headless CLI",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R1", "PROJECT.md#8"],
+  "kind": "cli_process",
+  "requires_driver": false,
+  "pending_feature": false,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "invalid_preset_exits_2",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/aero_studio.exe",
+      "args": ["--export-aot", "${TEMP_DIR}/aot_bad_preset", "--project", "${WORKSPACE}", "--preset", "bogus"],
+      "expected_exit_code": 2,
+      "assert_stderr_contains": [
+        "Invalid --preset value 'bogus'"
+      ]
+    },
+    {
+      "name": "dap_port_out_of_range_exits_2",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/aero_studio.exe",
+      "args": ["--project", "${WORKSPACE}", "--dap-port", "99999"],
+      "expected_exit_code": 2,
+      "assert_stderr_contains": [
+        "Invalid --dap-port value"
+      ]
+    },
+    {
+      "name": "dap_port_non_numeric_exits_2",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/aero_studio.exe",
+      "args": ["--project", "${WORKSPACE}", "--dap-port", "abc"],
+      "expected_exit_code": 2,
+      "assert_stderr_contains": [
+        "Invalid --dap-port value"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "id": "T3-INT-003",
+  "title": "Plugin SceneGizmo draws on unlocked entity, locked entity skips box-select, and BatchCompositeCommand undoes in one step",
+  "tier": 3,
+  "suite": "integration",
+  "feature_area": "Plugin System (plugin.json, 8 Ext Points, Lifecycle, SDK, Sandbox, Undo, Example)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R1", "ORIGINAL_REQUEST.md#R2", "ORIGINAL_REQUEST.md#R4", "PROJECT.md#6", "PROJECT.md#9", "PROJECT.md#18"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/plugins_sandbox/project_base",
+    "overlay_dir": "fixtures/integration/overlays/gizmo_locked_batch",
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "gizmo_render_and_locked_box_select",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "rescan_plugins" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "no_sel" },
+        { "action": "select_entity", "entity_id": 3 },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "with_gizmo" },
+        { "action": "execute_command", "command": "toggle_entity_locked", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "set_selected_entities", "entity_ids": [] },
+        { "action": "inject_pointer_button", "element": "SceneViewport", "norm_x": 0.05, "norm_y": 0.05, "button": "left", "down": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "inject_pointer_move", "element": "SceneViewport", "norm_x": 0.95, "norm_y": 0.95 },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "inject_pointer_button", "element": "SceneViewport", "norm_x": 0.95, "norm_y": 0.95, "button": "left", "down": false },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "console_entries" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[aero_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "active_scene.entities[2].locked", "expected": true },
+        { "type": "state_contains", "json_path": "selected_entity_ids", "contains": 2 }
+      ]
+    },
+    {
+      "name": "plugin_batch_composite_undo_redo",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "rescan_plugins" },
+        { "action": "active_scene_summary", "save_as": "before_batch" },
+        { "action": "run_plugin_menu", "menu_path": "Tools/Int Batch Mutate", "expect_ok": true },
+        { "action": "active_scene_summary", "save_as": "after_batch" },
+        { "action": "execute_command", "command": "undo", "expect_ok": true },
+        { "action": "active_scene_summary", "save_as": "after_undo" },
+        { "action": "execute_command", "command": "redo", "expect_ok": true },
+        { "action": "active_scene_summary", "save_as": "after_redo" },
+        { "action": "console_entries" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[aero_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.before_batch.entity_count", "expected": 3 },
+        { "type": "state_equals", "json_path": "variables.after_batch.entity_count", "expected": 5 },
+        { "type": "state_equals", "json_path": "variables.after_batch.entities[1].pos[0]", "expected": 4.0 },
+        { "type": "state_equals", "json_path": "variables.after_undo.entity_count", "expected": 3 },
+        { "type": "state_equals", "json_path": "variables.after_undo.entities[1].pos[0]", "expected": 0.0 },
+        { "type": "state_equals", "json_path": "variables.after_redo.entity_count", "expected": 5 }
+      ]
+    },
+    {
+      "name": "verify_gizmo_render_locked_exclusion_and_batch_undo",
+      "type": "python_check",
+      "code": "import json\nfrom pathlib import Path\nst = json.loads(Path(r'${TEMP_DIR}/step_0_state.json').read_text(encoding='utf-8'))\nmsgs = '\\n'.join(e.get('message', '') for e in st['console_entries'])\nassert 'INT_GIZMO:OnSceneGui' in msgs, msgs\nv = st['variables']\nassert v['no_sel']['fnv1a_hash'] != v['with_gizmo']['fnv1a_hash'], 'SceneGizmo selection did not change render'\nsel = st.get('selected_entity_ids') or []\nassert 2 in sel and 3 not in sel, f'Expected unlocked entity 2 selected and locked entity 3 excluded from box-select: {sel}'\n",
+      "expected_exit_code": 0
+    },
+    {
+      "name": "verify_no_console_errors_step0",
+      "type": "python_check",
+      "script": "fixtures/integration/verify_integration.py",
+      "args": ["--mode", "no_console_errors", "--state", "${TEMP_DIR}/step_0_state.json"],
+      "expected_exit_code": 0
+    },
+    {
+      "name": "verify_no_console_errors_step1",
+      "type": "python_check",
+      "script": "fixtures/integration/verify_integration.py",
+      "args": ["--mode", "no_console_errors", "--state", "${TEMP_DIR}/step_1_state.json"],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": [
+        "tests/e2e_requirements/fixtures/plugins_sandbox/project_base",
+        "tests/e2e_requirements/fixtures/integration/overlays/gizmo_locked_batch"
+      ]
+    }
+  ]
+}

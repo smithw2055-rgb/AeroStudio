@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "T1-AUTH-018",
+  "title": "ProjectValidator detects moved material link, locates offending entity, and Quick Fix repairs scene on disk",
+  "tier": 1,
+  "suite": "authoring_safety",
+  "feature_area": "Safety Net (Undo History, AutoSave, ProjectValidator, Game Viewport)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R3", "PROJECT.md#15"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/authoring_safety/fixable_links_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "validate_moved_links_locate_and_quickfix",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "execute_command", "command": "project_validate", "expect_ok": true },
+        { "action": "console_entries", "save_as": "before_fix_console" },
+        { "action": "execute_command", "command": "validator_locate_first", "expect_ok": true },
+        { "action": "execute_command", "command": "validator_quick_fix_all", "expect_ok": true },
+        { "action": "save_scene" },
+        { "action": "execute_command", "command": "project_validate", "expect_ok": true },
+        { "action": "active_scene_summary", "save_as": "scene_after_fix" },
+        { "action": "console_entries", "save_as": "after_fix_console" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_contains", "json_path": "selected_entity_ids", "contains": 2 },
+        { "type": "state_equals", "json_path": "variables.scene_after_fix.entity_count", "expected": 2 },
+        { "type": "text_contains", "path": "scenes/MovedRefs.ascene", "value": "materials/sub/MovedMat.amat" },
+        { "type": "text_not_contains", "path": "scenes/MovedRefs.ascene", "value": "\"materials/MovedMat.amat\"" }
+      ]
+    },
+    {
+      "name": "verify_validator_diagnostics_recorded_moved_link",
+      "type": "python_check",
+      "code": "import json, os\nst = json.load(open(os.path.join(r'${TEMP_DIR}', 'step_0_state.json'), encoding='utf-8'))\nbef_msgs = '\\n'.join(e.get('message', '') for e in st['variables']['before_fix_console'])\nassert 'MovedMat.amat' in bef_msgs, f'Expected MovedMat.amat diagnostic before fix, got: {bef_msgs}'\n"
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/authoring_safety/fixable_links_project"] }
+  ]
+}

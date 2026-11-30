@@ -60,6 +60,8 @@ struct BehaviorTreeNodeSpec {
     std::vector<std::string> childIds;
     float x = 40.0f;
     float y = 40.0f;
+    std::string blackboardKey;
+    float threshold = 0.5f;
 };
 
 struct BehaviorTreeDocument {
@@ -119,6 +121,7 @@ public:
 
     // Code Editor Cursor -> Selected Visual Element Sync
     std::int32_t SyncSelectionFromCodeCursor(std::int32_t line1Based, std::int32_t col1Based) noexcept;
+    void SetSelectedElementId(std::int32_t elementId) noexcept { selectedElementId_ = elementId; }
     [[nodiscard]] std::int32_t SelectedElementId() const noexcept { return selectedElementId_; }
 
     // Visual Canvas Inspector/Palette -> Surgical Undoable XAML Text Patch
@@ -127,9 +130,30 @@ public:
         std::string_view attrName,
         std::string_view newValue,
         std::string mergeKey = {});
+    bool RemoveAttributeFromDesigner(
+        std::int32_t elementId,
+        std::string_view attrName,
+        std::string mergeKey = {});
     bool InsertChildControlFromPalette(
         std::int32_t parentElementId,
         std::string_view childTagSnippet);
+    bool InsertChildAtIndexFromDesigner(
+        std::int32_t parentElementId,
+        std::size_t childIndex,
+        std::string_view childTagSnippet,
+        std::string mergeKey = {});
+    bool RemoveElementFromDesigner(
+        std::int32_t elementId,
+        std::string mergeKey = {});
+    bool WrapElementsFromDesigner(
+        const std::vector<std::int32_t>& elementIds,
+        std::string_view wrapperTag,
+        std::string_view wrapperAttributes = {},
+        std::string mergeKey = {});
+    bool ApplySourcePatchFromDesigner(
+        const std::string& nextText,
+        std::string description = "Edit XAML",
+        std::string mergeKey = {});
 
 private:
     void ApplyTextWithoutHistory(const std::string& nextText);
@@ -147,6 +171,7 @@ public:
     LanguageWorkbenchBridge();
 
     void InjectEngineAmbientStubs(const realscript::game::GameApi& api);
+    void InjectAmbientStubText(std::string_view stubSource);
 
     std::vector<realscript::tooling::LanguageDiagnostic> OpenOrUpdateDocument(
         const std::string& virtualOrAbsPath,

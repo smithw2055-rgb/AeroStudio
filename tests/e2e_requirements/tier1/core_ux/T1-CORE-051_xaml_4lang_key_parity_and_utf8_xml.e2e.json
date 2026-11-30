@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "T1-CORE-051",
+  "title": "All 4 Language-{en,zh,jp,ar}.xaml dictionaries are valid UTF-8 XML with 100% key parity and RTL Flow",
+  "tier": 1,
+  "suite": "core_ux",
+  "feature_area": "Semantic Themes, Vector Icons & 4-Lang Localization / RTL",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "ORIGINAL_REQUEST.md#Acceptance", "PROJECT.md#14"],
+  "kind": "static_check",
+  "requires_driver": false,
+  "pending_feature": false,
+  "timeout_sec": 30,
+  "workspace": {
+    "clone_from": null,
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "validate_xaml_utf8_xml",
+      "type": "file_assert",
+      "assertions": [
+        {
+          "type": "xml_utf8_valid",
+          "paths": [
+            "${STUDIO_ROOT}/ui/Language-en.xaml",
+            "${STUDIO_ROOT}/ui/Language-zh.xaml",
+            "${STUDIO_ROOT}/ui/Language-jp.xaml",
+            "${STUDIO_ROOT}/ui/Language-ar.xaml"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "verify_4lang_key_parity_and_flow",
+      "type": "python_check",
+      "script": "fixtures/core_ux/area5_6/check_xaml_parity.py",
+      "expected_exit_code": 0,
+      "assert_stdout_contains": [
+        "[PASS] 4-language XAML parity verified",
+        "RTL verified for ar"
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": [
+        "ui/Language-en.xaml",
+        "ui/Language-zh.xaml",
+        "ui/Language-jp.xaml",
+        "ui/Language-ar.xaml"
+      ]
+    }
+  ]
+}

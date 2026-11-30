@@ -1,7 +1,5 @@
 #include "aero_studio/project/ProjectManager.hpp"
 
-#include "aero_engine/world/SceneDocument.hpp"
-#include "aero_studio/lang/LanguageWorkbenchBridge.hpp"
 #include "realscript/text/AssetGuid.h"
 #include "realscript/tooling/Json.h"
 
@@ -227,10 +225,13 @@ std::string ProjectSettings::SerializeToJson() const {
     };
 
     Json::Object root{
-        {"format", "aeroproj-v1"},
+        {"format", "aeroproj-v2"},
         {"projectName", projectName},
         {"engineVersion", engineVersion},
+        {"startupXamlPath", startupXamlPath},
         {"startupScenePath", startupScenePath},
+        {"runtimeExecutable", runtimeExecutable},
+        {"runtimeArgs", runtimeArgs},
         {"useTextOfpaShards", useTextOfpaShards},
         {"defaultRenderMode", defaultRenderMode},
         {"targetWidth", static_cast<std::int64_t>(targetWidth)},
@@ -252,7 +253,10 @@ bool ProjectSettings::ParseFromJson(std::string_view jsonText, std::string* outE
     const auto& obj = *parsed;
     if (const auto* v = obj.find("projectName"); v && v->isString()) projectName = v->stringValue();
     if (const auto* v = obj.find("engineVersion"); v && v->isString()) engineVersion = v->stringValue();
+    if (const auto* v = obj.find("startupXamlPath"); v && v->isString()) startupXamlPath = v->stringValue();
     if (const auto* v = obj.find("startupScenePath"); v && v->isString()) startupScenePath = v->stringValue();
+    if (const auto* v = obj.find("runtimeExecutable"); v && v->isString()) runtimeExecutable = v->stringValue();
+    if (const auto* v = obj.find("runtimeArgs"); v && v->isString()) runtimeArgs = v->stringValue();
     if (const auto* v = obj.find("useTextOfpaShards"); v && v->isBool()) useTextOfpaShards = v->boolValue();
     if (const auto* v = obj.find("defaultRenderMode"); v && v->isString()) defaultRenderMode = v->stringValue();
     if (const auto* v = obj.find("targetWidth"); v && v->isNumber()) {
@@ -465,199 +469,78 @@ bool ProjectHubService::CreateProjectFromTemplate(
 
     ProjectSettings settings{};
     settings.projectName = projName;
+    settings.startupXamlPath = "ui/MainHud.xaml";
     settings.startupScenePath = "scenes/Main.ascene";
     settings.targetWidth = 1280u;
     settings.targetHeight = 720u;
 
-    aero_engine::SceneDocument scene;
-    scene.SetSceneName(projName + "_Main");
-    scene.SetGuid(realscript::text::AssetGuid::fromAssetPath("scenes/Main.ascene"));
+    const auto sceneGuid = realscript::text::AssetGuid::fromAssetPath("scenes/Main.ascene");
+    std::string sceneText =
+        "@aero-scene guid=" + sceneGuid.toString() + " name=\"" + projName + "_Main\" version=1\n"
+        "[entity id=1 parent=0 name=\"UiAppRoot\" active=true locked=false]\n"
+        "transform.pos=0.0000,0.0000,0.0000\n"
+        "transform.rot=0.0000,0.0000,0.0000\n"
+        "transform.scale=1.0000,1.0000,1.0000\n";
 
-    std::string scriptRelPath;
-    std::string scriptCode;
-    std::string xamlCode;
-    StateGraphDocument graph;
-    graph.guid = realscript::text::AssetGuid::fromAssetPath("graphs/MainState.agraph");
-    graph.moduleName = "Game.AI";
-    graph.className = "MainStateMachine";
-    graph.states.push_back({"Boot", "Boot", 40.0f, 40.0f, true, "", ""});
-    graph.states.push_back({"Playing", "Playing", 240.0f, 40.0f, false, "", ""});
-    graph.transitions.push_back({"Boot", "Playing", "StartGame"});
+    std::string scriptRelPath = "scripts/UiAppController.rs";
+    const auto scriptGuid = realscript::text::AssetGuid::fromAssetPath(scriptRelPath);
+    std::string scriptCode =
+        "// @aero-asset guid=" + scriptGuid.toString() + "\n"
+        "module App;\n\n"
+        "public class UiAppController {\n"
+        "    public int ClickCount = 0;\n\n"
+        "    public void OnAction() {\n"
+        "        this.ClickCount = this.ClickCount + 1;\n"
+        "    }\n"
+        "}\n";
 
     switch (kind) {
-    case TemplateKind::Blank: {
-        settings.defaultRenderMode = "3D";
+    case TemplateKind::Blank:
+        settings.defaultRenderMode = "UI";
         settings.inputActions.push_back({"Confirm", {"Enter", "Space"}, {"Left"}, "", 1.0f});
-
-        auto& cam = scene.CreateEntity("MainCamera");
-        cam.localTransform.position = {0.0f, 2.0f, 6.0f};
-        cam.camera.emplace();
-
-        auto& ctrl = scene.CreateEntity("GameController");
-        aero_engine::ScriptComponentData sc{};
-        sc.canonicalTypeName = "Game::Bootstrap";
-        ctrl.scripts.push_back(sc);
-
-        scriptRelPath = "scripts/Bootstrap.rs";
-        const auto scriptGuid = realscript::text::AssetGuid::fromAssetPath(scriptRelPath);
-        scriptCode =
-            "// @aero-asset guid=" + scriptGuid.toString() + "\n"
-            "module Game;\n"
-            "import Aero.Engine;\n\n"
-            "public class Bootstrap {\n"
-            "    public void OnStart() {\n"
-            "        Log(\"Blank project started\");\n"
-            "    }\n"
-            "}\n";
         break;
-    }
-    case TemplateKind::Platformer2D: {
+    case TemplateKind::Platformer2D:
         settings.defaultRenderMode = "2D";
         settings.inputActions.push_back({"MoveLeft", {"A", "Left"}, {}, "MoveX", -1.0f});
         settings.inputActions.push_back({"MoveRight", {"D", "Right"}, {}, "MoveX", 1.0f});
         settings.inputActions.push_back({"Jump", {"Space", "W", "Up"}, {}, "", 1.0f});
-        settings.physicsLayers.SetLayersCollide(1, 3, true); // Player vs World
-
-        auto& cam = scene.CreateEntity("Camera2D");
-        aero_engine::CameraComponent cc{};
-        cc.projection = aero_engine::CameraProjectionKind::Orthographic2D;
-        cc.orthoHalfHeight = 6.0f;
-        cc.isPrimary = true;
-        cam.camera = cc;
-
-        auto& ground = scene.CreateEntity("TilemapGround");
-        aero_engine::Tilemap2D tm{};
-        tm.width = 12;
-        tm.height = 4;
-        tm.tileSize = 1.0f;
-        tm.cells.assign(48u, 0);
-        for (int x = 0; x < 12; ++x) tm.cells[static_cast<std::size_t>(x)] = 1;
-        ground.tilemap2D = tm;
-
-        auto& player = scene.CreateEntity("Hero2D");
-        player.localTransform.position = {0.0f, 2.0f, 0.0f};
-        player.sprite2D.emplace();
-        player.collider2D.emplace();
-        aero_engine::ScriptComponentData sc{};
-        sc.canonicalTypeName = "Game::PlatformerController";
-        sc.properties["MoveSpeed"] = aero_engine::ScenePropertyValue(5.5);
-        player.scripts.push_back(sc);
-
-        scriptRelPath = "scripts/PlatformerController.rs";
-        const auto scriptGuid = realscript::text::AssetGuid::fromAssetPath(scriptRelPath);
-        scriptCode =
-            "// @aero-asset guid=" + scriptGuid.toString() + "\n"
-            "module Game;\n"
-            "import Aero.Engine;\n\n"
-            "public class PlatformerController {\n"
-            "    public double MoveSpeed = 5.5;\n\n"
-            "    public void OnStart() {\n"
-            "        Log(\"Platformer2D hero ready\");\n"
-            "    }\n\n"
-            "    public void OnUpdate(double dt) {\n"
-            "        if (IsActionPressed(\"MoveRight\")) {\n"
-            "            TranslateEntity(3, this.MoveSpeed * dt, 0.0, 0.0);\n"
-            "        }\n"
-            "        if (IsActionPressed(\"MoveLeft\")) {\n"
-            "            TranslateEntity(3, -this.MoveSpeed * dt, 0.0, 0.0);\n"
-            "        }\n"
-            "    }\n"
-            "}\n";
         break;
-    }
-    case TemplateKind::Action3D: {
+    case TemplateKind::Action3D:
         settings.defaultRenderMode = "3D";
         settings.inputActions.push_back({"MoveForward", {"W", "Up"}, {}, "MoveZ", -1.0f});
         settings.inputActions.push_back({"MoveBack", {"S", "Down"}, {}, "MoveZ", 1.0f});
-        settings.inputActions.push_back({"Attack", {"J"}, {"Left"}, "", 1.0f});
-
-        auto& cam = scene.CreateEntity("Camera3D");
-        cam.localTransform.position = {0.0f, 4.0f, 9.0f};
-        cam.camera.emplace();
-
-        auto& sun = scene.CreateEntity("SunLight");
-        sun.localTransform.rotationEulerDeg = {-45.0f, 35.0f, 0.0f};
-        sun.dirLight3D.emplace();
-
-        auto& floor = scene.CreateEntity("ArenaFloor");
-        floor.localTransform.scale = {12.0f, 0.25f, 12.0f};
-        aero_engine::MeshRenderer3D floorMesh{};
-        floorMesh.primitive = aero_engine::MeshPrimitiveKind::Plane;
-        floor.mesh3D = floorMesh;
-
-        auto& actor = scene.CreateEntity("Hero3D");
-        actor.localTransform.position = {0.0f, 1.0f, 0.0f};
-        actor.mesh3D.emplace();
-        actor.collider3D.emplace();
-        aero_engine::ScriptComponentData sc{};
-        sc.canonicalTypeName = "Game::ActionHero3D";
-        sc.properties["MoveSpeed"] = aero_engine::ScenePropertyValue(6.0);
-        actor.scripts.push_back(sc);
-
-        scriptRelPath = "scripts/ActionHero3D.rs";
-        const auto scriptGuid = realscript::text::AssetGuid::fromAssetPath(scriptRelPath);
-        scriptCode =
-            "// @aero-asset guid=" + scriptGuid.toString() + "\n"
-            "module Game;\n"
-            "import Aero.Engine;\n\n"
-            "public class ActionHero3D {\n"
-            "    public double MoveSpeed = 6.0;\n\n"
-            "    public void OnStart() {\n"
-            "        Log(\"Action3D arena ready\");\n"
-            "    }\n\n"
-            "    public void OnUpdate(double dt) {\n"
-            "        if (IsActionPressed(\"MoveForward\")) {\n"
-            "            TranslateEntity(4, 0.0, 0.0, -this.MoveSpeed * dt);\n"
-            "        }\n"
-            "    }\n"
-            "}\n";
         break;
-    }
-    case TemplateKind::UiApp: {
-        settings.defaultRenderMode = "2D";
+    case TemplateKind::UiApp:
+        settings.defaultRenderMode = "UI";
         settings.inputActions.push_back({"Submit", {"Enter"}, {"Left"}, "", 1.0f});
-
-        auto& cam = scene.CreateEntity("UiCamera");
-        aero_engine::CameraComponent cc{};
-        cc.projection = aero_engine::CameraProjectionKind::Orthographic2D;
-        cam.camera = cc;
-
-        auto& appHost = scene.CreateEntity("UiAppHost");
-        aero_engine::ScriptComponentData sc{};
-        sc.canonicalTypeName = "Game::UiAppController";
-        appHost.scripts.push_back(sc);
-
-        scriptRelPath = "scripts/UiAppController.rs";
-        const auto scriptGuid = realscript::text::AssetGuid::fromAssetPath(scriptRelPath);
-        scriptCode =
-            "// @aero-asset guid=" + scriptGuid.toString() + "\n"
-            "module Game;\n"
-            "import Aero.Engine;\n\n"
-            "public class UiAppController {\n"
-            "    public int ClickCount = 0;\n\n"
-            "    public void OnStart() {\n"
-            "        Log(\"UiApp initialized\");\n"
-            "    }\n"
-            "}\n";
         break;
     }
-    }
+
+    const auto graphGuid = realscript::text::AssetGuid::fromAssetPath("graphs/MainState.agraph");
+    const std::string graphText =
+        "@aero-graph guid=" + graphGuid.toString() + " module=\"App.State\" class=\"MainStateMachine\" version=1\n"
+        "state id=\"Boot\" title=\"Boot\" x=40.0 y=40.0 initial=true\n"
+        "state id=\"Active\" title=\"Active\" x=240.0 y=40.0 initial=false\n"
+        "transition from=\"Boot\" to=\"Active\" trigger=\"Start\"\n";
 
     const auto xamlGuid = realscript::text::AssetGuid::fromAssetPath("ui/MainHud.xaml");
-    xamlCode =
+    const std::string xamlCode =
         "<!-- @aero-asset guid=" + xamlGuid.toString() + " -->\n"
         "<Border xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"\n"
         "        xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"\n"
-        "        x:Name=\"HudRoot\" Padding=\"12\">\n"
-        "    <StackPanel Spacing=\"6\">\n"
-        "        <TextBlock x:Name=\"TitleText\" Text=\"" + projName + "\" />\n"
-        "        <Button x:Name=\"PrimaryActionBtn\" Content=\"Start\" />\n"
+        "        x:Name=\"HudRoot\" Background=\"#FF111827\" Padding=\"16\" CornerRadius=\"8\">\n"
+        "    <StackPanel Spacing=\"8\">\n"
+        "        <TextBlock x:Name=\"TitleText\" Text=\"" + projName + "\" FontSize=\"18\" Foreground=\"#FFF8FAFC\" />\n"
+        "        <Button x:Name=\"PrimaryActionBtn\" Content=\"Launch Action\" Width=\"160\" Height=\"32\" />\n"
         "    </StackPanel>\n"
         "</Border>\n";
 
     const std::filesystem::path aeroProjPath = destDir / (projStem + ".aeroproj");
     if (!settings.SaveToFile(aeroProjPath, outError)) return false;
-    if (!scene.SaveToFile(destDir / "scenes" / "Main.ascene", outError)) return false;
+    if (!WriteWholeFile(destDir / "scenes" / "Main.ascene", sceneText)) {
+        if (outError) *outError = "Failed to write starter scene";
+        return false;
+    }
     if (!WriteWholeFile(destDir / scriptRelPath, scriptCode)) {
         if (outError) *outError = "Failed to write starter script";
         return false;
@@ -666,7 +549,7 @@ bool ProjectHubService::CreateProjectFromTemplate(
         if (outError) *outError = "Failed to write starter XAML";
         return false;
     }
-    if (!WriteWholeFile(destDir / "graphs" / "MainState.agraph", graph.SerializeToText())) {
+    if (!WriteWholeFile(destDir / "graphs" / "MainState.agraph", graphText)) {
         if (outError) *outError = "Failed to write starter state graph";
         return false;
     }

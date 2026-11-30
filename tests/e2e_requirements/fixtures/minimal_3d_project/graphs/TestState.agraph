@@ -1,0 +1,6 @@
+@aero-graph guid=11111111-1111-4000-8000-000000000004 version=1 module="Fixture.AI" class="TestFsm"
+
+state id="Idle" title="Idle" pos=40.0,60.0 initial=true
+state id="Run" title="Run" pos=240.0,60.0 initial=false
+
+transition from="Idle" to="Run" trigger="Start"

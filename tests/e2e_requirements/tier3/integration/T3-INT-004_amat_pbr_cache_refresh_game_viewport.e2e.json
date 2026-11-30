@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "id": "T3-INT-004",
+  "title": ".amat PBR material edit hot-refreshes WorldRenderer materialCache inside Game Viewport PIE",
+  "tier": 3,
+  "suite": "integration",
+  "feature_area": "Specialized Asset Inspectors (.amat, Texture/Sprite, Audio, glTF)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R1", "ORIGINAL_REQUEST.md#R3", "PROJECT.md#6", "PROJECT.md#15", "PROJECT.md#16"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/authoring_safety/inspector_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "amat_pbr_hot_refresh_in_game_viewport_pie",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "execute_command", "command": "focus_pane_game_viewport", "expect_ok": true },
+        { "action": "execute_command", "command": "game_preset_16_9", "expect_ok": true },
+        { "action": "execute_command", "command": "game_toggle_stats_hud", "expect_ok": true },
+        { "action": "execute_command", "command": "play", "expect_ok": true },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "game_before" },
+        { "action": "execute_command", "command": "stop", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "HostSetPendingAssetPath", "args": ["materials/HeroPbr.amat"] },
+        { "action": "execute_command", "command": "open_asset", "expect_ok": true },
+        { "action": "execute_command", "command": "material_set_pbr:albedo=0.95,0.10,0.10,1.0", "expect_ok": true },
+        { "action": "execute_command", "command": "material_set_pbr:metallic=0.05", "expect_ok": true },
+        { "action": "execute_command", "command": "material_set_pbr:roughness=0.95", "expect_ok": true },
+        { "action": "execute_command", "command": "material_save", "expect_ok": true },
+        { "action": "execute_command", "command": "focus_pane_game_viewport", "expect_ok": true },
+        { "action": "execute_command", "command": "play", "expect_ok": true },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "game_after" },
+        { "action": "execute_command", "command": "stop", "expect_ok": true },
+        { "action": "console_entries" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "text_contains", "path": "materials/HeroPbr.amat", "value": "@aero-material" }
+      ]
+    },
+    {
+      "name": "verify_game_viewport_render_delta_and_saved_pbr",
+      "type": "python_check",
+      "code": "import json, os, re\nws = os.environ['AERO_WORKSPACE']\nst = json.load(open(os.path.join(r'${TEMP_DIR}', 'step_0_state.json'), encoding='utf-8'))\nbef = st['variables']['game_before']\naft = st['variables']['game_after']\nassert aft['non_black_pixels_sampled'] > 100, aft\nassert bef['fnv1a_hash'] != aft['fnv1a_hash'], f'GameViewport render did not reflect materialCache hot-refresh: {bef} vs {aft}'\ntxt = open(os.path.join(ws, 'materials', 'HeroPbr.amat'), encoding='utf-8').read()\nm = float(re.search(r'^metallic=([0-9.-]+)', txt, re.M).group(1))\nr = float(re.search(r'^roughness=([0-9.-]+)', txt, re.M).group(1))\nalb = [float(x) for x in re.search(r'^albedo=([0-9.,-]+)', txt, re.M).group(1).split(',')]\nassert abs(m - 0.05) < 0.02 and abs(r - 0.95) < 0.02 and alb[0] > 0.85, (m, r, alb)\n",
+      "expected_exit_code": 0
+    },
+    {
+      "name": "verify_no_console_errors",
+      "type": "python_check",
+      "script": "fixtures/integration/verify_integration.py",
+      "args": ["--mode", "no_console_errors", "--state", "${TEMP_DIR}/step_0_state.json"],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/authoring_safety/inspector_project"] }
+  ]
+}

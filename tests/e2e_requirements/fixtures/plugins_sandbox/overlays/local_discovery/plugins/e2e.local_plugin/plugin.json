@@ -1,0 +1,10 @@
+{
+  "id": "e2e.local_plugin",
+  "name": "E2E Local Plugin",
+  "version": "1.2.0",
+  "entry": "main.rs",
+  "scripts": ["main.rs"],
+  "permissions": ["scene.read", "ui.menu"],
+  "budget": 100000,
+  "enabled": true
+}

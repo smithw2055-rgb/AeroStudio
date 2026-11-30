@@ -1,0 +1,6 @@
+{
+  "id": "e2e.missing_entry",
+  "name": "Missing Entry Plugin",
+  "version": "1.0.0",
+  "permissions": ["scene.read"]
+}

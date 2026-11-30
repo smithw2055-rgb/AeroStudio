@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "T1-PLUG-003",
+  "title": "UI extension points: MenuItem, ToolbarButton, ContextMenu, and DockingWorkspace EditorPane",
+  "tier": 1,
+  "suite": "plugins_sandbox",
+  "feature_area": "Plugin System (plugin.json, 8 Ext Points, Lifecycle, SDK, Sandbox, Undo, Example)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R4", "PROJECT.md#5", "PROJECT.md#18"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/plugins_sandbox/project_base",
+    "overlay_dir": "fixtures/plugins_sandbox/overlays/ui_extensions",
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "exercise_ui_extension_points",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "rescan_plugins" },
+        { "action": "invoke_script", "target": "root", "method": "HostSerializeFullLayout", "save_as": "dock_layout" },
+        { "action": "invoke_script", "target": "root", "method": "HostActivateDockPane", "args": ["e2e_custom_pane"] },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "run_plugin_menu", "menu_path": "Tools/UI Ext Menu", "expect_ok": true },
+        { "action": "execute_command", "command": "plugin_toolbar:E2E Toolbar Action", "expect_ok": true },
+        { "action": "execute_command", "command": "plugin_context:E2E Context Action", "expect_ok": true },
+        { "action": "console_entries" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[aero_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "plugins.menu_item_count", "expected": 1 },
+        { "type": "state_equals", "json_path": "plugins.editor_pane_count", "expected": 1 },
+        { "type": "state_contains", "json_path": "variables.dock_layout", "contains": "e2e_custom_pane" }
+      ]
+    },
+    {
+      "name": "verify_ui_extension_callbacks_logged",
+      "type": "python_check",
+      "code": "import json\nfrom pathlib import Path\nstate = json.loads(Path(r'${TEMP_DIR}/step_0_state.json').read_text(encoding='utf-8'))\nmsgs = '\\n'.join(e.get('message', '') for e in state['console_entries'])\nfor marker in ('UIEXT:OnPaneOpen', 'UIEXT:MenuItem', 'UIEXT:ToolbarButton', 'UIEXT:ContextMenu'):\n    assert marker in msgs, f'Missing {marker} in {msgs}'\n"
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["tests/e2e_requirements/fixtures/plugins_sandbox/overlays/ui_extensions"]
+    }
+  ]
+}

@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace aero_studio {
@@ -55,6 +56,66 @@ struct PaletteControlTemplate {
     std::string xamlSnippet;
 };
 
+struct XamlAlignmentGuide {
+    bool vertical = false;
+    float position = 0.0f;
+    float start = 0.0f;
+    float end = 0.0f;
+    std::string kind;
+    std::string label;
+};
+
+// Blend Grid Rail Track Info (RowDefinitions / ColumnDefinitions)
+struct XamlGridTrackInfo {
+    bool isColumn = true;
+    int index = 0;
+    std::int32_t defElementId = -1;
+    std::string rawSpec = "1*";
+    float startPx = 0.0f;
+    float lengthPx = 0.0f;
+};
+
+// Blend Margin & Alignment 4-Edge Anchor Chains
+struct XamlMarginAnchorState {
+    bool leftLocked = true;
+    bool topLocked = true;
+    bool rightLocked = false;
+    bool bottomLocked = false;
+    float distLeft = 0.0f;
+    float distTop = 0.0f;
+    float distRight = 0.0f;
+    float distBottom = 0.0f;
+    float refX = 0.0f;
+    float refY = 0.0f;
+    float refW = 0.0f;
+    float refH = 0.0f;
+};
+
+enum class XamlAlignMode : std::uint8_t {
+    Left = 0,
+    CenterH = 1,
+    Right = 2,
+    Top = 3,
+    CenterV = 4,
+    Bottom = 5,
+};
+
+enum class SingleChildConflictMode : std::uint8_t {
+    AutoWrapInGrid = 0,
+    ReplaceExisting = 1,
+    Reject = 2,
+};
+
+// 8x8 Property Peg Value Provenance
+enum class XamlValueSourceKind : std::uint8_t {
+    DefaultInherited = 0, // Hollow grey
+    LocalValue = 1,       // Solid white
+    ResourceRef = 2,      // Solid green ({StaticResource}/{DynamicResource})
+    DataBinding = 3,      // Solid gold ({Binding})
+    TemplateBinding = 4,  // Solid cyan ({TemplateBinding})
+    AnimatedOrVsm = 5,    // Solid purple/red (VSM / Storyboard)
+};
+
 class XamlDesignerController {
 public:
     explicit XamlDesignerController(EditorTransactionBus& transactionBus);
@@ -66,10 +127,15 @@ public:
     [[nodiscard]] XamlSplitDesignerSession& Session() noexcept { return session_; }
     [[nodiscard]] const XamlSplitDesignerSession& Session() const noexcept { return session_; }
 
-    // Bidirectional selection
+    // Bidirectional single & multi-selection + Key Object
     std::int32_t SyncSelectionFromCodeCursor(std::int32_t line1Based, std::int32_t col1Based) noexcept;
-    void SelectElement(std::int32_t elementId) noexcept { selectedElementId_ = elementId; }
+    void SelectElement(std::int32_t elementId) noexcept;
+    void ToggleSelectElement(std::int32_t elementId) noexcept;
+    void PromoteKeyObject(std::int32_t elementId) noexcept;
     [[nodiscard]] std::int32_t SelectedElementId() const noexcept { return selectedElementId_; }
+    [[nodiscard]] const std::vector<std::int32_t>& SelectedElementIds() const noexcept { return selectedElementIds_; }
+    [[nodiscard]] std::int32_t KeyObjectElementId() const noexcept { return keyObjectElementId_; }
+    [[nodiscard]] bool IsElementSelected(std::int32_t elementId) const noexcept;
 
     // Live Visual Canvas Layout Synchronization
     std::size_t SyncVisualBoundsFromAppHost(
@@ -84,12 +150,13 @@ public:
     }
     [[nodiscard]] const DesignerElementBounds* FindElementBounds(std::int32_t elementId) const noexcept;
 
-    // Hit-testing & Selection Adorner
+    // Hit-testing & Selection Adorner (directLeafOnly = A tool leaf piercing)
     [[nodiscard]] bool HitTestCanvasPoint(
         float localX,
         float localY,
         std::int32_t& outElementId,
-        SelectionAdornerRect* outAdorner = nullptr) const;
+        SelectionAdornerRect* outAdorner = nullptr,
+        bool directLeafOnly = false) const;
     [[nodiscard]] std::optional<SelectionAdornerRect> GetSelectionAdorner() const;
     [[nodiscard]] int HitTestAdornerHandle(float localX, float localY) const noexcept;
 
@@ -98,11 +165,109 @@ public:
         float dx,
         float dy,
         int handleIndex = -1,
-        std::string mergeKey = {});
+        std::string mergeKey = {},
+        bool snapToGuides = false,
+        float canvasWidth = 800.0f,
+        float canvasHeight = 600.0f);
 
-    // Control Palette
+    // Alignment / Snap Guides (Edges, Centers, Text Baselines & Equal Spacing)
+    void ComputeAlignmentGuides(
+        std::int32_t elementId,
+        float x,
+        float y,
+        float w,
+        float h,
+        float canvasW = 800.0f,
+        float canvasH = 600.0f,
+        float threshold = 6.0f,
+        float* outSnappedX = nullptr,
+        float* outSnappedY = nullptr,
+        bool checkLeft = true,
+        bool checkRight = true,
+        bool checkTop = true,
+        bool checkBottom = true);
+    [[nodiscard]] const std::vector<XamlAlignmentGuide>& ActiveAlignmentGuides() const noexcept {
+        return activeGuides_;
+    }
+    void ClearAlignmentGuides() noexcept { activeGuides_.clear(); }
+
+    // Blend Grid Track Rails (Inspect, Split & 1* / px / Auto Cycling)
+    [[nodiscard]] std::int32_t FindActiveGridContainerId(float canvasW = 800.0f, float canvasH = 600.0f) const noexcept;
+    [[nodiscard]] std::vector<XamlGridTrackInfo> InspectGridTracks(
+        std::int32_t gridElementId,
+        float canvasW = 800.0f,
+        float canvasH = 600.0f) const;
+    bool SplitGridTrackAt(
+        std::int32_t gridElementId,
+        bool isColumn,
+        float localOffsetPx,
+        float canvasW = 800.0f,
+        float canvasH = 600.0f);
+    bool CycleGridTrackMode(
+        std::int32_t gridElementId,
+        bool isColumn,
+        int trackIndex,
+        float canvasW = 800.0f,
+        float canvasH = 600.0f);
+
+    // Blend Margin & Alignment Anchor Chains (0=Left, 1=Top, 2=Right, 3=Bottom)
+    [[nodiscard]] std::optional<XamlMarginAnchorState> GetMarginAnchorState(
+        std::int32_t elementId,
+        float canvasW = 800.0f,
+        float canvasH = 600.0f) const;
+    bool ToggleMarginAnchorChain(
+        std::int32_t elementId,
+        int edgeIndex,
+        float canvasW = 800.0f,
+        float canvasH = 600.0f);
+
+    // Dual-Mode Semantic Alignment (Single vs. Multi-Select Key Object) & Equal Distribution
+    bool AlignSelectedElements(
+        XamlAlignMode mode,
+        float canvasW = 800.0f,
+        float canvasH = 600.0f,
+        std::string* outHint = nullptr);
+    bool DistributeSelectedElements(
+        bool horizontal,
+        std::string* outHint = nullptr);
+
+    // Control Palette, Container-Aware Drop/Draw Insertion & Zero-Jump Ctrl+G Wrap
     [[nodiscard]] static const std::vector<PaletteControlTemplate>& PaletteControlTemplates();
     bool InsertPaletteControl(std::int32_t parentElementId, std::string_view controlKind);
+    bool InsertPaletteControlAt(
+        float localX,
+        float localY,
+        std::string_view controlKind,
+        std::int32_t explicitParentId = -1);
+    bool InsertPaletteControlRect(
+        float localX,
+        float localY,
+        float drawW,
+        float drawH,
+        std::string_view controlKind,
+        std::int32_t explicitParentId = -1,
+        SingleChildConflictMode conflictMode = SingleChildConflictMode::AutoWrapInGrid,
+        float canvasW = 800.0f,
+        float canvasH = 600.0f);
+    bool WrapSelectedInContainer(
+        std::string_view wrapperTag = "Grid",
+        float canvasW = 800.0f,
+        float canvasH = 600.0f);
+    bool UnwrapSelectedContainer();
+    bool DuplicateSelectedElement();
+    bool ReorderSelectedElement(int siblingDelta);
+
+    // Snap Grid & Design-Time Element Lock
+    void SetSnapGridStep(float stepPx) noexcept { snapGridStep_ = stepPx >= 0.0f ? stepPx : 0.0f; }
+    [[nodiscard]] float SnapGridStep() const noexcept { return snapGridStep_; }
+    [[nodiscard]] bool IsElementLocked(std::int32_t elementId) const noexcept;
+    void SetElementLocked(std::int32_t elementId, bool locked);
+    bool ToggleElementLocked(std::int32_t elementId);
+
+    // 8x8 Property Peg Value Provenance
+    [[nodiscard]] XamlValueSourceKind ClassifyPropertySource(
+        std::int32_t elementId,
+        std::string_view attrName) const noexcept;
 
     [[nodiscard]] static SelectionAdornerRect BuildAdornerForBounds(
         const DesignerElementBounds& bounds,
@@ -114,7 +279,12 @@ private:
     EditorTransactionBus& transactionBus_;
     XamlSplitDesignerSession session_;
     std::int32_t selectedElementId_ = -1;
+    std::vector<std::int32_t> selectedElementIds_;
+    std::int32_t keyObjectElementId_ = -1;
+    std::unordered_set<std::int32_t> lockedElementIds_;
+    float snapGridStep_ = 1.0f;
     std::vector<DesignerElementBounds> elementBounds_;
+    std::vector<XamlAlignmentGuide> activeGuides_;
     std::uint64_t transformOpSeq_ = 0u;
 };
 

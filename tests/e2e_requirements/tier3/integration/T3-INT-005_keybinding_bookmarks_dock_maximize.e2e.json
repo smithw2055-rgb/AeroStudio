@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "id": "T3-INT-005",
+  "title": "Blender KeybindingRegistry preset persists and pairs with Camera Bookmarks 1..9 and Shift+Space Dock Maximize",
+  "tier": 3,
+  "suite": "integration",
+  "feature_area": "Viewport 2.0 Navigation, Picking, Bookmarks & Snap",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R1", "ORIGINAL_REQUEST.md#R2", "PROJECT.md#5", "PROJECT.md#8", "PROJECT.md#9"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "persist_blender_keybinding_preset",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "keybinding_preset_blender", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "file_exists", "path": ".aerocache/keybindings.json" },
+        { "type": "text_contains", "path": ".aerocache/keybindings.json", "value": "Blender" }
+      ]
+    },
+    {
+      "name": "reopen_and_exercise_bookmarks_with_shift_space_maximize",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "inject_pointer_button", "element": "SceneViewport", "norm_x": 0.05, "norm_y": 0.05, "button": "left", "down": true },
+        { "action": "inject_pointer_button", "element": "SceneViewport", "norm_x": 0.05, "norm_y": 0.05, "button": "left", "down": false },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "bm1" },
+        { "action": "inject_key", "key": "1", "down": true, "modifiers": ["Ctrl"] },
+        { "action": "inject_key", "key": "1", "down": false, "modifiers": ["Ctrl"] },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "cam_fly_fwd", "expect_ok": true },
+        { "action": "execute_command", "command": "cam_fly_fwd", "expect_ok": true },
+        { "action": "execute_command", "command": "snap_camera_top", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "moved" },
+        { "action": "inject_key", "key": "space", "down": true, "modifiers": ["Shift"] },
+        { "action": "inject_key", "key": "space", "down": false, "modifiers": ["Shift"] },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "target": "MainDock", "member": "IsPaneMaximized", "save_as": "max_on" },
+        { "action": "inject_key", "key": "1", "down": true },
+        { "action": "inject_key", "key": "1", "down": false },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "inject_key", "key": "space", "down": true, "modifiers": ["Shift"] },
+        { "action": "inject_key", "key": "space", "down": false, "modifiers": ["Shift"] },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "target": "MainDock", "member": "IsPaneMaximized", "save_as": "max_off" },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "restored" },
+        { "action": "console_entries" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.max_on", "expected": true },
+        { "type": "state_equals", "json_path": "variables.max_off", "expected": false }
+      ]
+    },
+    {
+      "name": "verify_bookmark_restore_across_maximize_and_clean_console",
+      "type": "python_check",
+      "code": "import json\nfrom pathlib import Path\nst = json.loads(Path(r'${TEMP_DIR}/step_1_state.json').read_text(encoding='utf-8'))\nv = st['variables']\nassert v['bm1']['fnv1a_hash'] != v['moved']['fnv1a_hash'], 'Camera did not move away from bookmark'\nassert v['bm1']['fnv1a_hash'] == v['restored']['fnv1a_hash'], 'Bookmark 1 recall while maximized did not restore camera'\n",
+      "expected_exit_code": 0
+    },
+    {
+      "name": "verify_no_console_errors",
+      "type": "python_check",
+      "script": "fixtures/integration/verify_integration.py",
+      "args": ["--mode", "no_console_errors", "--state", "${TEMP_DIR}/step_1_state.json"],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"] }
+  ]
+}

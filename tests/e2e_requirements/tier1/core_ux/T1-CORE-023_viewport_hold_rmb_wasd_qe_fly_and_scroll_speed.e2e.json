@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "id": "T1-CORE-023",
+  "title": "Viewport Hold-RMB Smooth WASD/QE Fly, Free Look and Scroll Speed",
+  "tier": 1,
+  "suite": "core_ux",
+  "feature_area": "Viewport 2.0 Navigation, Picking, Bookmarks & Snap",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "PROJECT.md#9"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 120,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "hold_rmb_wasd_qe_fly_and_wheel_speed",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "before_fly" },
+        { "action": "inject_pointer_button", "element": "SceneViewport", "norm_x": 0.5, "norm_y": 0.5, "button": "right", "down": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "inject_mouse_wheel", "element": "SceneViewport", "norm_x": 0.5, "norm_y": 0.5, "dx": 0.0, "dy": 3.0 },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "inject_pointer_move", "element": "SceneViewport", "norm_x": 0.6, "norm_y": 0.45 },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "inject_key", "key": "w", "down": true },
+        { "action": "step_frames", "count": 5, "dt": 0.016 },
+        { "action": "inject_key", "key": "w", "down": false },
+        { "action": "inject_key", "key": "e", "down": true },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "inject_key", "key": "e", "down": false },
+        { "action": "inject_pointer_button", "element": "SceneViewport", "norm_x": 0.6, "norm_y": 0.45, "button": "right", "down": false },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "after_fly" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true }
+      ]
+    },
+    {
+      "name": "verify_fly_visual_delta",
+      "type": "python_check",
+      "script": "fixtures/core_ux/area3_4/verify_state.py",
+      "args": ["viewport_fly_hash_diff", "${TEMP_DIR}/step_0_state.json"],
+      "expected_exit_code": 0
+    },
+    {
+      "name": "run_viewport_interaction_ctest",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/viewport_interaction_tests.exe",
+      "args": [],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"] }
+  ]
+}

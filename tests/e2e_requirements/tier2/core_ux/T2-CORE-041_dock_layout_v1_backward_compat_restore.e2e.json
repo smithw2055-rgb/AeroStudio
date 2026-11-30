@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "T2-CORE-041",
+  "title": "DockingWorkspace v2 restores legacy aero-dock-v1 layout files with backward compatibility",
+  "tier": 2,
+  "suite": "core_ux",
+  "feature_area": "Inspector 2.0, PropertyGrid 2.0, Docking v2 & Tear-Off",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "PROJECT.md#5", "PROJECT.md#13"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": false,
+  "timeout_sec": 30,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {
+      ".aerocache/v1_layout.cfg": "aero-dock-v1:250,700,680|left=outliner|center=script|right=inspector|bottom=assets"
+    }
+  },
+  "steps": [
+    {
+      "name": "restore_legacy_v1_layout",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "restore_dock_layout", "path": "${WORKSPACE}/.aerocache/v1_layout.cfg" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "HostGetActiveCenterPaneId", "args": [], "save_as": "center_after" },
+        { "action": "invoke_script", "target": "MainDock", "method": "SerializeLayout", "args": [], "save_as": "dock_after" },
+        { "action": "invoke_script", "target": "root", "method": "HostDeserializeFullLayout", "args": ["aero-dock-v1:250,700,680"], "save_as": "v1_ok" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.v1_ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.center_after", "expected": "script" }
+      ]
+    },
+    {
+      "name": "verify_v1_ratios_upgraded_to_v2",
+      "type": "python_check",
+      "script": "fixtures/core_ux/area5_6/check_driver_state.py",
+      "args": ["--state", "${TEMP_DIR}/step_0_state.json", "--mode", "dock_v1_compat"],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"] }
+  ]
+}

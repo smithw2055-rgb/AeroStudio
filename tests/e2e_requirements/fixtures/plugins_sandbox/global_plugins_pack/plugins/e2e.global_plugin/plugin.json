@@ -1,0 +1,10 @@
+{
+  "id": "e2e.global_plugin",
+  "name": "E2E Global Plugin",
+  "version": "1.0.0",
+  "entry": "main.rs",
+  "scripts": ["main.rs"],
+  "permissions": ["scene.read", "ui.menu"],
+  "budget": 100000,
+  "enabled": true
+}

@@ -1,12 +1,11 @@
 #pragma once
 
-#include "aero_engine/rhi/LightRhi.hpp"
-#include "aero_engine/runtime/EngineWorld.hpp"
 #include "aero_studio/core/EditorTransactionBus.hpp"
 #include "aero_studio/lang/LanguageWorkbenchBridge.hpp"
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -43,6 +42,13 @@ struct VisualGraphViewLink {
     bool isHotRuntime = false;
 };
 
+struct GraphNodeCatalogEntry {
+    std::string kind;
+    std::string displayName;
+    std::string category;
+    std::string description;
+};
+
 class VisualGraphEditorController {
 public:
     explicit VisualGraphEditorController(EditorTransactionBus& transactionBus);
@@ -61,9 +67,17 @@ public:
     [[nodiscard]] const ShaderGraphDocument& ShaderGraph() const noexcept { return shaderDoc_; }
 
     // Unified view projection for UI rendering
+    [[nodiscard]] static std::vector<GraphNodeCatalogEntry> NodeCatalog(VisualGraphDomain domain);
     [[nodiscard]] std::vector<VisualGraphViewNode> BuildViewNodes() const;
     [[nodiscard]] std::vector<VisualGraphViewLink> BuildViewLinks() const;
+    [[nodiscard]] std::optional<VisualGraphViewNode> FindViewNodeById(std::string_view nodeId) const;
     [[nodiscard]] bool HasNode(std::string_view nodeId) const noexcept;
+    [[nodiscard]] bool CanConnectPins(
+        std::string_view fromNode,
+        std::string_view fromPin,
+        std::string_view toNode,
+        std::string_view toPin,
+        std::string* outReason = nullptr) const;
 
     // Undoable mutations via EditorTransactionBus
     std::string AddNode(
@@ -72,7 +86,11 @@ public:
         float y,
         std::string explicitId = {});
     bool RemoveNode(std::string_view nodeId);
+    bool RemoveNodes(const std::vector<std::string>& nodeIds);
     bool MoveNode(std::string_view nodeId, float x, float y); // Coalesced in EditorTransactionBus
+    bool MoveNodes(
+        const std::vector<std::pair<std::string, std::pair<float, float>>>& nodePositions,
+        std::string mergeKey = "VisualGraph.MoveNodes");
     bool ConnectPins(
         std::string_view fromNode,
         std::string_view fromPin,
@@ -95,18 +113,18 @@ public:
         bool& outIsGlsl,
         std::string* outError = nullptr) const;
 
-    // PIE Live Runtime Debug Highlighting
-    bool UpdateLivePieHighlight(
-        const aero_engine::EngineWorld& playWorld,
-        std::uint64_t entityId);
+    // Runtime Debug Highlighting (fed by IRuntimeSessionBridge / DAP state)
+    bool SetActiveRuntimeStateOrNode(std::string_view activeStateOrNodeId);
     void ClearLivePieHighlight() noexcept;
     [[nodiscard]] const std::unordered_set<std::string>& ActiveRuntimeNodeIds() const noexcept {
         return activeRuntimeNodeIds_;
     }
 
-    // Live Material Preview Sphere rendering into LightRhiTarget
-    bool RenderShaderPreview(
-        aero_engine::LightRhiTarget& previewTarget,
+    // Engine-free analytical sphere preview generator for ShaderGraph ("viewport://shader_preview")
+    bool RenderShaderPreviewRgba(
+        std::uint32_t width,
+        std::uint32_t height,
+        std::vector<std::uint8_t>& outRgba,
         float elapsedTimeSeconds = 0.0f,
         float yawDegrees = 25.0f,
         std::string* outError = nullptr) const;
@@ -132,7 +150,7 @@ private:
     [[nodiscard]] std::pair<float, float> GetNodePosition(std::string_view nodeId, std::size_t fallbackIndex) const noexcept;
     void SyncPositionsFromDocs();
     void ParsePositionComments(std::string_view text);
-    void ExtractPreviewMaterialFallback(aero_engine::RhiMaterial& outMat) const noexcept;
+    void ExtractPreviewPbrColors(float (&outBaseRgb)[3], float& outRoughness) const noexcept;
 
     EditorTransactionBus& transactionBus_;
     VisualGraphDomain domain_ = VisualGraphDomain::StateMachine;

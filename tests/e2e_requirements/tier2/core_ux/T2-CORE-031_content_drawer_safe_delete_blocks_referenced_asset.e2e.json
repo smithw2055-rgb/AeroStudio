@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "id": "T2-CORE-031",
+  "title": "Content Drawer Safe Delete Blocks Referenced Asset and Allows Unreferenced Delete",
+  "tier": 2,
+  "suite": "core_ux",
+  "feature_area": "Outliner 2.0, Content Drawer 2.0 & Cross-Panel DnD",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "PROJECT.md#11"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": false,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "examples/3d_physics_playground",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "safe_delete_referenced_then_unreferenced",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "HostSetPendingAssetPath", "args": ["prefabs/CratePrefab.ascene"] },
+        { "action": "execute_command", "command": "safe_delete_asset", "expect_ok": false },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "read_member", "target": "AssetImpactBanner", "member": "Text", "save_as": "blocked_banner" },
+        { "action": "console_entries", "save_as": "logs_after_block" },
+        { "action": "execute_command", "command": "new_material", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "HostSetPendingAssetPath", "args": ["materials/NewMaterial1.amat"] },
+        { "action": "execute_command", "command": "safe_delete_asset", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "read_member", "target": "AssetImpactBanner", "member": "Text", "save_as": "deleted_banner" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "action_results[2].command_returned", "expected": false },
+        { "type": "state_contains", "json_path": "variables.blocked_banner", "contains": "Blocked safe delete of prefabs/CratePrefab.ascene" },
+        { "type": "state_equals", "json_path": "action_results[9].command_returned", "expected": true },
+        { "type": "state_contains", "json_path": "variables.deleted_banner", "contains": "Safe-deleted unreferenced asset: materials/NewMaterial1.amat" },
+        { "type": "file_exists", "path": "prefabs/CratePrefab.ascene" },
+        { "type": "file_not_exists", "path": "materials/NewMaterial1.amat" }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground"] }
+  ]
+}

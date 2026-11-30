@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "id": "T1-CORE-034",
+  "title": "Outliner t:/c:/p:/s: Structured Filter Syntax and Component Icons",
+  "tier": 1,
+  "suite": "core_ux",
+  "feature_area": "Outliner 2.0, Content Drawer 2.0 & Cross-Panel DnD",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "PROJECT.md#10"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "examples/3d_physics_playground",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "outliner_structured_filters_t_c_p_s",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "OutlinerRootCount", "save_as": "count_all" },
+        { "action": "invoke_script", "target": "OutlinerSearchBox", "method": "set_Text", "args": ["t:Camera"] },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "OutlinerRootCount", "save_as": "count_t_camera" },
+        { "action": "invoke_script", "target": "OutlinerSearchBox", "method": "set_Text", "args": ["c:Collider3D"] },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "OutlinerRootCount", "save_as": "count_c_collider" },
+        { "action": "invoke_script", "target": "OutlinerSearchBox", "method": "set_Text", "args": ["p:CratePrefab"] },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "OutlinerRootCount", "save_as": "count_p_prefab" },
+        { "action": "invoke_script", "target": "OutlinerSearchBox", "method": "set_Text", "args": ["s:CrateMover"] },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "OutlinerRootCount", "save_as": "count_s_script" },
+        { "action": "invoke_script", "target": "OutlinerSearchBox", "method": "set_Text", "args": [""] },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "OutlinerRootCount", "save_as": "count_cleared" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.count_all", "expected": 5 },
+        { "type": "state_equals", "json_path": "variables.count_t_camera", "expected": 1 },
+        { "type": "state_equals", "json_path": "variables.count_c_collider", "expected": 1 },
+        { "type": "state_equals", "json_path": "variables.count_p_prefab", "expected": 1 },
+        { "type": "state_equals", "json_path": "variables.count_s_script", "expected": 1 },
+        { "type": "state_equals", "json_path": "variables.count_cleared", "expected": 5 }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground"] }
+  ]
+}

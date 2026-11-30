@@ -1,0 +1,25 @@
+module E2E.HotReloadTarget;
+
+import Aero.Editor;
+
+[CustomEditor(target = "E2E.Fixture::HotTargetV2")]
+public class HotTargetV2Editor {
+    public string OnInspectorGui() {
+        return "HotEditorV2";
+    }
+}
+
+[EditorPane(id = "hot_pane_v2", title = "Hot Pane V2", zone = "Right", xaml = "ui/HotPaneV2.xaml")]
+public class HotPaneV2 {
+    public void OnPaneOpen() {
+        Log("HOT_PANE_V2");
+    }
+}
+
+public class HotReloadCommands {
+    [MenuItem(path = "Tools/HotV2", priority = 10)]
+    public static string RunV2() {
+        Log("HOT_V2_RUN");
+        return "v2";
+    }
+}

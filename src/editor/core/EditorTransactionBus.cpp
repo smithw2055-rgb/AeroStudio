@@ -1,47 +1,45 @@
 #include "aero_studio/core/EditorTransactionBus.hpp"
+#include "aero_studio/assets/AssetDatabase.hpp"
 
 #include <algorithm>
 #include <utility>
 
 namespace aero_studio {
 
-// ============================================================================
-// SelectionSet
-// ============================================================================
-void SelectionSet::SelectSingle(std::uint64_t entityId) {
+void SelectionSet::SelectSingle(std::uint64_t nodeId) {
     selectedIds_.clear();
     primaryId_ = 0;
-    if (entityId != 0) {
-        selectedIds_.push_back(entityId);
-        primaryId_ = entityId;
+    if (nodeId != 0) {
+        selectedIds_.push_back(nodeId);
+        primaryId_ = nodeId;
     }
 }
 
-void SelectionSet::Add(std::uint64_t entityId) {
-    if (entityId == 0) return;
-    if (!Contains(entityId)) {
-        selectedIds_.push_back(entityId);
+void SelectionSet::Add(std::uint64_t nodeId) {
+    if (nodeId == 0) return;
+    if (!Contains(nodeId)) {
+        selectedIds_.push_back(nodeId);
     }
-    primaryId_ = entityId;
+    primaryId_ = nodeId;
 }
 
-bool SelectionSet::Remove(std::uint64_t entityId) {
-    const auto it = std::find(selectedIds_.begin(), selectedIds_.end(), entityId);
+bool SelectionSet::Remove(std::uint64_t nodeId) {
+    const auto it = std::find(selectedIds_.begin(), selectedIds_.end(), nodeId);
     if (it == selectedIds_.end()) return false;
     selectedIds_.erase(it);
-    if (primaryId_ == entityId) {
+    if (primaryId_ == nodeId) {
         primaryId_ = selectedIds_.empty() ? 0 : selectedIds_.back();
     }
     return true;
 }
 
-bool SelectionSet::Toggle(std::uint64_t entityId) {
-    if (entityId == 0) return false;
-    if (Contains(entityId)) {
-        Remove(entityId);
+bool SelectionSet::Toggle(std::uint64_t nodeId) {
+    if (nodeId == 0) return false;
+    if (Contains(nodeId)) {
+        Remove(nodeId);
         return false;
     }
-    Add(entityId);
+    Add(nodeId);
     return true;
 }
 
@@ -76,15 +74,15 @@ void SelectionSet::SelectRange(
     primaryId_ = targetId;
 }
 
-void SelectionSet::SetPrimary(std::uint64_t entityId) {
-    if (entityId == 0) {
+void SelectionSet::SetPrimary(std::uint64_t nodeId) {
+    if (nodeId == 0) {
         primaryId_ = 0;
         return;
     }
-    if (!Contains(entityId)) {
-        selectedIds_.push_back(entityId);
+    if (!Contains(nodeId)) {
+        selectedIds_.push_back(nodeId);
     }
-    primaryId_ = entityId;
+    primaryId_ = nodeId;
 }
 
 void SelectionSet::Clear() noexcept {
@@ -92,8 +90,8 @@ void SelectionSet::Clear() noexcept {
     primaryId_ = 0;
 }
 
-bool SelectionSet::Contains(std::uint64_t entityId) const noexcept {
-    return std::find(selectedIds_.begin(), selectedIds_.end(), entityId) != selectedIds_.end();
+bool SelectionSet::Contains(std::uint64_t nodeId) const noexcept {
+    return std::find(selectedIds_.begin(), selectedIds_.end(), nodeId) != selectedIds_.end();
 }
 
 std::vector<std::uint64_t> SelectionSet::SortedIds() const {
@@ -102,493 +100,19 @@ std::vector<std::uint64_t> SelectionSet::SortedIds() const {
     return sorted;
 }
 
-// ============================================================================
-// SetScenePropertyCommand
-// ============================================================================
-SetScenePropertyCommand::SetScenePropertyCommand(
-    aero_engine::SceneDocument& doc,
-    std::uint64_t entityId,
-    std::uint64_t prefabSubEntityId,
-    std::string componentPropPath,
-    aero_engine::ScenePropertyValue newValue,
-    std::string mergeKey)
-    : doc_(doc),
-      entityId_(entityId),
-      prefabSubEntityId_(prefabSubEntityId),
-      path_(std::move(componentPropPath)),
-      newValue_(std::move(newValue)),
-      mergeKey_(std::move(mergeKey)) {}
-
-bool SetScenePropertyCommand::Execute() {
-    aero_engine::EntityRecord* ent = doc_.FindEntity(entityId_);
-    if (!ent) return false;
-
-    if (prefabSubEntityId_ != 0 && ent->prefabInstance.has_value()) {
-        const std::string ovKey = std::to_string(prefabSubEntityId_) + "/" + path_;
-        if (!capturedOld_) {
-            const auto it = ent->prefabInstance->overrides.find(ovKey);
-            if (it != ent->prefabInstance->overrides.end()) {
-                hadPrevOverride_ = true;
-                oldValue_ = it->second;
-            } else {
-                hadPrevOverride_ = false;
-            }
-            capturedOld_ = true;
-        }
-        return doc_.SetPrefabOverride(entityId_, prefabSubEntityId_, path_, newValue_);
-    }
-
-    if (!capturedOld_) {
-        (void)aero_engine::SceneDocument::GetEntityProperty(*ent, path_, oldValue_);
-        capturedOld_ = true;
-    }
-    return aero_engine::SceneDocument::SetEntityProperty(*ent, path_, newValue_);
-}
-
-void SetScenePropertyCommand::Undo() {
-    aero_engine::EntityRecord* ent = doc_.FindEntity(entityId_);
-    if (!ent || !capturedOld_) return;
-
-    if (prefabSubEntityId_ != 0 && ent->prefabInstance.has_value()) {
-        if (hadPrevOverride_) {
-            (void)doc_.SetPrefabOverride(entityId_, prefabSubEntityId_, path_, oldValue_);
-        } else {
-            (void)doc_.RevertPrefabOverride(entityId_, prefabSubEntityId_, path_);
-        }
-        return;
-    }
-
-    (void)aero_engine::SceneDocument::SetEntityProperty(*ent, path_, oldValue_);
-}
-
-std::string SetScenePropertyCommand::Description() const {
-    return "Set " + path_;
-}
-
-bool SetScenePropertyCommand::TryMergeWith(const IEditorCommand& newerCmd) {
-    if (mergeKey_.empty() || newerCmd.MergeKey() != mergeKey_) {
-        return false;
-    }
-    const auto* other = dynamic_cast<const SetScenePropertyCommand*>(&newerCmd);
-    if (!other || other->entityId_ != entityId_ || other->prefabSubEntityId_ != prefabSubEntityId_ || other->path_ != path_) {
-        return false;
-    }
-    newValue_ = other->newValue_;
-    return true;
-}
-
-// ============================================================================
-// CreateEntityCommand & DeleteEntityCommand
-// ============================================================================
-CreateEntityCommand::CreateEntityCommand(
-    aero_engine::SceneDocument& doc,
-    std::string name,
-    std::uint64_t parentId,
-    std::optional<aero_engine::EntityRecord> templateRecord)
-    : doc_(doc), name_(std::move(name)), parentId_(parentId), templateRecord_(std::move(templateRecord)) {}
-
-bool CreateEntityCommand::Execute() {
-    if (hasSnapshot_) {
-        auto& rec = doc_.CreateEntity(snapshot_.name, snapshot_.parentId, snapshot_.id);
-        rec = snapshot_;
-        createdId_ = rec.id;
-        return true;
-    }
-    auto& rec = doc_.CreateEntity(name_, parentId_);
-    createdId_ = rec.id;
-    if (templateRecord_.has_value()) {
-        rec = *templateRecord_;
-        rec.id = createdId_;
-        rec.name = name_;
-        rec.parentId = parentId_;
-        if (!rec.uniqueName.empty() && doc_.FindByUniqueName(rec.uniqueName) != &rec) {
-            rec.uniqueName.clear();
-        }
-    }
-    snapshot_ = rec;
-    hasSnapshot_ = true;
-    return true;
-}
-
-void CreateEntityCommand::Undo() {
-    if (createdId_ != 0) {
-        if (const auto* rec = doc_.FindEntity(createdId_)) {
-            snapshot_ = *rec;
-        }
-        (void)doc_.DestroyEntitySubtree(createdId_);
-    }
-}
-
-DeleteEntityCommand::DeleteEntityCommand(aero_engine::SceneDocument& doc, std::uint64_t entityId)
-    : doc_(doc), rootEntityId_(entityId) {}
-
-bool DeleteEntityCommand::Execute() {
-    if (doc_.FindEntity(rootEntityId_) == nullptr) return false;
-    fullSceneBefore_ = doc_.Entities();
-    return doc_.DestroyEntitySubtree(rootEntityId_);
-}
-
-void DeleteEntityCommand::Undo() {
-    if (fullSceneBefore_.empty()) return;
-    doc_.EntitiesMutable().clear();
-    for (const auto& rec : fullSceneBefore_) {
-        auto& restored = doc_.CreateEntity(rec.name, rec.parentId, rec.id);
-        restored = rec;
-    }
-}
-
-// ============================================================================
-// ReparentEntityCommand
-// ============================================================================
-ReparentEntityCommand::ReparentEntityCommand(
-    aero_engine::SceneDocument& doc,
-    std::uint64_t entityId,
-    std::uint64_t newParentId)
-    : doc_(doc), entityId_(entityId), newParentId_(newParentId) {}
-
-bool ReparentEntityCommand::Execute() {
-    const aero_engine::EntityRecord* ent = doc_.FindEntity(entityId_);
-    if (!ent) return false;
-    const std::uint64_t prevParent = ent->parentId;
-    if (!doc_.ReparentEntity(entityId_, newParentId_)) {
-        return false;
-    }
-    if (!capturedOld_) {
-        oldParentId_ = prevParent;
-        capturedOld_ = true;
-    }
-    return true;
-}
-
-void ReparentEntityCommand::Undo() {
-    if (!capturedOld_) return;
-    (void)doc_.ReparentEntity(entityId_, oldParentId_);
-}
-
-// ============================================================================
-// AttachScriptCommand & DetachScriptCommand
-// ============================================================================
-AttachScriptCommand::AttachScriptCommand(
-    aero_engine::SceneDocument& doc,
-    std::uint64_t entityId,
-    aero_engine::ScriptComponentData scriptData)
-    : doc_(doc), entityId_(entityId), scriptData_(std::move(scriptData)) {}
-
-AttachScriptCommand::AttachScriptCommand(
-    aero_engine::SceneDocument& doc,
-    std::uint64_t entityId,
-    std::string canonicalTypeName)
-    : doc_(doc), entityId_(entityId) {
-    scriptData_.canonicalTypeName = std::move(canonicalTypeName);
-    scriptData_.enabled = true;
-}
-
-bool AttachScriptCommand::Execute() {
-    if (scriptData_.canonicalTypeName.empty()) return false;
-    aero_engine::EntityRecord* ent = doc_.FindEntity(entityId_);
-    if (!ent) return false;
-    for (const auto& existing : ent->scripts) {
-        if (existing.canonicalTypeName == scriptData_.canonicalTypeName) {
-            return false;
-        }
-    }
-    ent->scripts.push_back(scriptData_);
-    attached_ = true;
-    return true;
-}
-
-void AttachScriptCommand::Undo() {
-    if (!attached_) return;
-    aero_engine::EntityRecord* ent = doc_.FindEntity(entityId_);
-    if (!ent) return;
-    for (auto it = ent->scripts.rbegin(); it != ent->scripts.rend(); ++it) {
-        if (it->canonicalTypeName == scriptData_.canonicalTypeName) {
-            scriptData_ = *it;
-            ent->scripts.erase(std::next(it).base());
-            attached_ = false;
-            return;
-        }
-    }
-}
-
-DetachScriptCommand::DetachScriptCommand(
-    aero_engine::SceneDocument& doc,
-    std::uint64_t entityId,
-    std::string canonicalTypeName)
-    : doc_(doc), entityId_(entityId), canonicalTypeName_(std::move(canonicalTypeName)) {}
-
-bool DetachScriptCommand::Execute() {
-    aero_engine::EntityRecord* ent = doc_.FindEntity(entityId_);
-    if (!ent) return false;
-    for (std::size_t i = 0; i < ent->scripts.size(); ++i) {
-        if (ent->scripts[i].canonicalTypeName == canonicalTypeName_) {
-            removedScript_ = ent->scripts[i];
-            removedIndex_ = i;
-            capturedRemoved_ = true;
-            ent->scripts.erase(ent->scripts.begin() + static_cast<std::ptrdiff_t>(i));
-            return true;
-        }
-    }
-    return false;
-}
-
-void DetachScriptCommand::Undo() {
-    if (!capturedRemoved_) return;
-    aero_engine::EntityRecord* ent = doc_.FindEntity(entityId_);
-    if (!ent) return;
-    for (const auto& existing : ent->scripts) {
-        if (existing.canonicalTypeName == removedScript_.canonicalTypeName) {
-            return;
-        }
-    }
-    const std::size_t insertPos = std::min(removedIndex_, ent->scripts.size());
-    ent->scripts.insert(ent->scripts.begin() + static_cast<std::ptrdiff_t>(insertPos), removedScript_);
-}
-
-// ============================================================================
-// TilemapPaintCommand
-// ============================================================================
-TilemapPaintCommand::TilemapPaintCommand(
-    aero_engine::SceneDocument& doc,
-    std::uint64_t entityId,
-    std::vector<TileCellDelta> cellDeltas,
-    std::string mergeKey)
-    : doc_(doc),
-      entityId_(entityId),
-      deltas_(std::move(cellDeltas)),
-      mergeKey_(std::move(mergeKey)) {}
-
-std::unique_ptr<TilemapPaintCommand> TilemapPaintCommand::FromTargetCells(
-    aero_engine::SceneDocument& doc,
-    std::uint64_t entityId,
-    const std::vector<TileCellDelta>& targetCells,
-    std::string mergeKey) {
-    return std::make_unique<TilemapPaintCommand>(doc, entityId, targetCells, std::move(mergeKey));
-}
-
-bool TilemapPaintCommand::Execute() {
-    aero_engine::EntityRecord* ent = doc_.FindEntity(entityId_);
-    if (!ent || !ent->tilemap2D.has_value() || deltas_.empty()) return false;
-
-    auto& tm = *ent->tilemap2D;
-    if (tm.width <= 0 || tm.height <= 0) return false;
-    const std::size_t requiredCells = static_cast<std::size_t>(tm.width) * static_cast<std::size_t>(tm.height);
-    if (tm.cells.size() < requiredCells) {
-        tm.cells.resize(requiredCells, 0);
-    }
-
-    bool appliedAny = false;
-    for (auto& d : deltas_) {
-        if (d.x < 0 || d.y < 0 || d.x >= tm.width || d.y >= tm.height) continue;
-        const std::size_t idx = static_cast<std::size_t>(d.y) * static_cast<std::size_t>(tm.width) +
-                                static_cast<std::size_t>(d.x);
-        if (!capturedOld_) {
-            d.oldTile = tm.cells[idx];
-        }
-        tm.cells[idx] = d.newTile;
-        appliedAny = true;
-    }
-    capturedOld_ = true;
-    return appliedAny;
-}
-
-void TilemapPaintCommand::Undo() {
-    aero_engine::EntityRecord* ent = doc_.FindEntity(entityId_);
-    if (!ent || !ent->tilemap2D.has_value() || !capturedOld_) return;
-    auto& tm = *ent->tilemap2D;
-    if (tm.width <= 0 || tm.height <= 0) return;
-
-    for (auto it = deltas_.rbegin(); it != deltas_.rend(); ++it) {
-        if (it->x < 0 || it->y < 0 || it->x >= tm.width || it->y >= tm.height) continue;
-        const std::size_t idx = static_cast<std::size_t>(it->y) * static_cast<std::size_t>(tm.width) +
-                                static_cast<std::size_t>(it->x);
-        if (idx < tm.cells.size()) {
-            tm.cells[idx] = it->oldTile;
-        }
-    }
-}
-
-bool TilemapPaintCommand::TryMergeWith(const IEditorCommand& newerCmd) {
-    if (mergeKey_.empty() || newerCmd.MergeKey() != mergeKey_) return false;
-    const auto* other = dynamic_cast<const TilemapPaintCommand*>(&newerCmd);
-    if (!other || other->entityId_ != entityId_) return false;
-
-    for (const auto& incoming : other->deltas_) {
-        auto it = std::find_if(deltas_.begin(), deltas_.end(), [&](const TileCellDelta& existing) {
-            return existing.x == incoming.x && existing.y == incoming.y;
-        });
-        if (it != deltas_.end()) {
-            // Preserve original oldTile from start of brush stroke!
-            it->newTile = incoming.newTile;
-        } else {
-            deltas_.push_back(incoming);
-        }
-    }
-    return true;
-}
-
-// ============================================================================
-// MultiEntityPropertyCommand
-// ============================================================================
-MultiEntityPropertyCommand::MultiEntityPropertyCommand(
-    aero_engine::SceneDocument& doc,
-    std::vector<std::uint64_t> entityIds,
-    std::string componentPropPath,
-    aero_engine::ScenePropertyValue newValue,
-    std::string mergeKey)
-    : doc_(doc),
-      entityIds_(std::move(entityIds)),
-      path_(std::move(componentPropPath)),
-      newValue_(std::move(newValue)),
-      mergeKey_(std::move(mergeKey)) {}
-
-bool MultiEntityPropertyCommand::Execute() {
-    if (entityIds_.empty()) return false;
-
-    if (!capturedOld_) {
-        entries_.clear();
-        entries_.reserve(entityIds_.size());
-        for (const std::uint64_t id : entityIds_) {
-            aero_engine::EntityRecord* ent = doc_.FindEntity(id);
-            if (!ent) continue;
-            Entry entry{};
-            entry.entityId = id;
-            entry.captured = aero_engine::SceneDocument::GetEntityProperty(*ent, path_, entry.oldValue);
-            entries_.push_back(std::move(entry));
-        }
-        capturedOld_ = true;
-    }
-
-    bool appliedAny = false;
-    for (const auto& entry : entries_) {
-        if (aero_engine::EntityRecord* ent = doc_.FindEntity(entry.entityId)) {
-            if (aero_engine::SceneDocument::SetEntityProperty(*ent, path_, newValue_)) {
-                appliedAny = true;
-            }
-        }
-    }
-    return appliedAny;
-}
-
-void MultiEntityPropertyCommand::Undo() {
-    if (!capturedOld_) return;
-    for (const auto& entry : entries_) {
-        if (!entry.captured) continue;
-        if (aero_engine::EntityRecord* ent = doc_.FindEntity(entry.entityId)) {
-            (void)aero_engine::SceneDocument::SetEntityProperty(*ent, path_, entry.oldValue);
-        }
-    }
-}
-
-std::string MultiEntityPropertyCommand::Description() const {
-    return "Set " + path_ + " (" + std::to_string(entityIds_.size()) + " entities)";
-}
-
-bool MultiEntityPropertyCommand::TryMergeWith(const IEditorCommand& newerCmd) {
-    if (mergeKey_.empty() || newerCmd.MergeKey() != mergeKey_) return false;
-    const auto* other = dynamic_cast<const MultiEntityPropertyCommand*>(&newerCmd);
-    if (!other || other->path_ != path_ || other->entityIds_ != entityIds_) return false;
-    newValue_ = other->newValue_;
-    return true;
-}
-
-// ============================================================================
-// ToggleBuiltInComponentCommand
-// ============================================================================
-ToggleBuiltInComponentCommand::ToggleBuiltInComponentCommand(
-    aero_engine::SceneDocument& doc,
-    std::uint64_t entityId,
-    BuiltInComponentKind kind,
-    bool addComponent)
-    : doc_(doc), entityId_(entityId), kind_(kind), addComponent_(addComponent) {}
-
-const char* ToggleBuiltInComponentCommand::KindName(BuiltInComponentKind kind) noexcept {
-    switch (kind) {
-    case BuiltInComponentKind::Camera: return "Camera";
-    case BuiltInComponentKind::Sprite2D: return "Sprite2D";
-    case BuiltInComponentKind::Tilemap2D: return "Tilemap2D";
-    case BuiltInComponentKind::Mesh3D: return "Mesh3D";
-    case BuiltInComponentKind::DirLight3D: return "DirLight3D";
-    case BuiltInComponentKind::Collider2D: return "Collider2D";
-    case BuiltInComponentKind::Collider3D: return "Collider3D";
-    }
-    return "Component";
-}
-
-std::string ToggleBuiltInComponentCommand::Description() const {
-    return std::string(addComponent_ ? "Add " : "Remove ") + KindName(kind_);
-}
-
-bool ToggleBuiltInComponentCommand::Execute() {
-    aero_engine::EntityRecord* ent = doc_.FindEntity(entityId_);
-    if (!ent) return false;
-
-    auto applyToggle = [&](auto& field, auto& snapshotField) -> bool {
-        if (addComponent_) {
-            if (field.has_value()) return false;
-            if (hasSnapshot_ || hasCustomInitial_) {
-                field = snapshotField;
-            } else {
-                field.emplace();
-            }
-            snapshotField = field;
-            hasSnapshot_ = true;
-            return true;
-        }
-        if (!field.has_value()) return false;
-        snapshotField = field;
-        hasSnapshot_ = true;
-        field.reset();
-        return true;
-    };
-
-    switch (kind_) {
-    case BuiltInComponentKind::Camera: return applyToggle(ent->camera, cameraSnapshot_);
-    case BuiltInComponentKind::Sprite2D: return applyToggle(ent->sprite2D, spriteSnapshot_);
-    case BuiltInComponentKind::Tilemap2D: return applyToggle(ent->tilemap2D, tilemapSnapshot_);
-    case BuiltInComponentKind::Mesh3D: return applyToggle(ent->mesh3D, meshSnapshot_);
-    case BuiltInComponentKind::DirLight3D: return applyToggle(ent->dirLight3D, lightSnapshot_);
-    case BuiltInComponentKind::Collider2D: return applyToggle(ent->collider2D, col2dSnapshot_);
-    case BuiltInComponentKind::Collider3D: return applyToggle(ent->collider3D, col3dSnapshot_);
-    }
-    return false;
-}
-
-void ToggleBuiltInComponentCommand::Undo() {
-    aero_engine::EntityRecord* ent = doc_.FindEntity(entityId_);
-    if (!ent || !hasSnapshot_) return;
-
-    auto revertToggle = [&](auto& field, auto& snapshotField) {
-        if (addComponent_) {
-            if (field.has_value()) {
-                snapshotField = field;
-            }
-            field.reset();
-        } else {
-            field = snapshotField;
-        }
-    };
-
-    switch (kind_) {
-    case BuiltInComponentKind::Camera: revertToggle(ent->camera, cameraSnapshot_); break;
-    case BuiltInComponentKind::Sprite2D: revertToggle(ent->sprite2D, spriteSnapshot_); break;
-    case BuiltInComponentKind::Tilemap2D: revertToggle(ent->tilemap2D, tilemapSnapshot_); break;
-    case BuiltInComponentKind::Mesh3D: revertToggle(ent->mesh3D, meshSnapshot_); break;
-    case BuiltInComponentKind::DirLight3D: revertToggle(ent->dirLight3D, lightSnapshot_); break;
-    case BuiltInComponentKind::Collider2D: revertToggle(ent->collider2D, col2dSnapshot_); break;
-    case BuiltInComponentKind::Collider3D: revertToggle(ent->collider3D, col3dSnapshot_); break;
-    }
-}
-
-// ============================================================================
-// BatchCompositeCommand & LambdaTextPatchCommand
-// ============================================================================
 BatchCompositeCommand::BatchCompositeCommand(
     std::string description,
-    std::vector<std::unique_ptr<IEditorCommand>> commands)
-    : description_(std::move(description)), commands_(std::move(commands)) {}
+    std::vector<std::unique_ptr<IEditorCommand>> commands,
+    bool alreadyExecutedOnce)
+    : description_(std::move(description)),
+      commands_(std::move(commands)),
+      alreadyExecutedOnce_(alreadyExecutedOnce) {}
 
 bool BatchCompositeCommand::Execute() {
+    if (alreadyExecutedOnce_) {
+        alreadyExecutedOnce_ = false;
+        return true;
+    }
     std::size_t executed = 0;
     for (auto& cmd : commands_) {
         if (!cmd || !cmd->Execute()) {
@@ -603,6 +127,7 @@ bool BatchCompositeCommand::Execute() {
 }
 
 void BatchCompositeCommand::Undo() {
+    alreadyExecutedOnce_ = false;
     for (auto it = commands_.rbegin(); it != commands_.rend(); ++it) {
         if (*it) (*it)->Undo();
     }
@@ -640,9 +165,6 @@ bool LambdaTextPatchCommand::TryMergeWith(const IEditorCommand& newerCmd) {
     return true;
 }
 
-// ============================================================================
-// EditorTransactionBus
-// ============================================================================
 EditorTransactionBus::EditorTransactionBus(std::chrono::milliseconds coalesceWindow)
     : coalesceWindow_(coalesceWindow) {}
 
@@ -652,18 +174,28 @@ bool EditorTransactionBus::Commit(std::unique_ptr<IEditorCommand> command) {
     }
 
     const auto now = std::chrono::steady_clock::now();
+    const auto epochMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
     redoStack_.clear();
     ++revision_;
 
     if (allowMergeNext_ && !undoStack_.empty() && !command->MergeKey().empty()) {
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastCommitTime_);
-        if (elapsed <= coalesceWindow_ && undoStack_.back()->TryMergeWith(*command)) {
+        if (elapsed <= coalesceWindow_ && undoStack_.back().command &&
+            undoStack_.back().command->TryMergeWith(*command)) {
+            undoStack_.back().revision = revision_;
+            undoStack_.back().timestampEpochMs = epochMs;
             lastCommitTime_ = now;
             return true;
         }
     }
 
-    undoStack_.push_back(std::move(command));
+    HistoryEntry entry{};
+    entry.command = std::move(command);
+    entry.commandId = nextCommandId_++;
+    entry.revision = revision_;
+    entry.timestampEpochMs = epochMs;
+    undoStack_.push_back(std::move(entry));
     lastCommitTime_ = now;
     allowMergeNext_ = true;
     return true;
@@ -671,10 +203,12 @@ bool EditorTransactionBus::Commit(std::unique_ptr<IEditorCommand> command) {
 
 bool EditorTransactionBus::Undo() {
     if (undoStack_.empty()) return false;
-    auto cmd = std::move(undoStack_.back());
+    HistoryEntry entry = std::move(undoStack_.back());
     undoStack_.pop_back();
-    cmd->Undo();
-    redoStack_.push_back(std::move(cmd));
+    if (entry.command) {
+        entry.command->Undo();
+    }
+    redoStack_.push_back(std::move(entry));
     allowMergeNext_ = false;
     ++revision_;
     return true;
@@ -682,12 +216,14 @@ bool EditorTransactionBus::Undo() {
 
 bool EditorTransactionBus::Redo() {
     if (redoStack_.empty()) return false;
-    auto cmd = std::move(redoStack_.back());
+    HistoryEntry entry = std::move(redoStack_.back());
     redoStack_.pop_back();
-    if (!cmd->Execute()) {
+    if (!entry.command || !entry.command->Execute()) {
+        redoStack_.push_back(std::move(entry));
+        allowMergeNext_ = false;
         return false;
     }
-    undoStack_.push_back(std::move(cmd));
+    undoStack_.push_back(std::move(entry));
     allowMergeNext_ = false;
     ++revision_;
     return true;
@@ -701,7 +237,102 @@ void EditorTransactionBus::Clear() {
 }
 
 std::string EditorTransactionBus::TopUndoDescription() const {
-    return undoStack_.empty() ? std::string{} : undoStack_.back()->Description();
+    return (undoStack_.empty() || !undoStack_.back().command)
+        ? std::string{}
+        : undoStack_.back().command->Description();
+}
+
+std::uint64_t EditorTransactionBus::CurrentTopCommandId() const noexcept {
+    return undoStack_.empty() ? 0u : undoStack_.back().commandId;
+}
+
+std::vector<UndoHistoryEntry> EditorTransactionBus::HistoryEntries() const {
+    std::vector<UndoHistoryEntry> out;
+    out.reserve(undoStack_.size() + redoStack_.size());
+    const std::size_t uCount = undoStack_.size();
+    for (std::size_t i = 0; i < uCount; ++i) {
+        const auto& e = undoStack_[i];
+        UndoHistoryEntry dto{};
+        dto.index = out.size();
+        dto.commandId = e.commandId;
+        dto.description = e.command ? e.command->Description() : std::string{};
+        dto.mergeKey = e.command ? e.command->MergeKey() : std::string{};
+        dto.revision = e.revision;
+        dto.timestampEpochMs = e.timestampEpochMs;
+        dto.isUndone = false;
+        dto.isCurrent = (i + 1u == uCount);
+        out.push_back(std::move(dto));
+    }
+    for (std::size_t r = redoStack_.size(); r > 0u; --r) {
+        const auto& e = redoStack_[r - 1u];
+        UndoHistoryEntry dto{};
+        dto.index = out.size();
+        dto.commandId = e.commandId;
+        dto.description = e.command ? e.command->Description() : std::string{};
+        dto.mergeKey = e.command ? e.command->MergeKey() : std::string{};
+        dto.revision = e.revision;
+        dto.timestampEpochMs = e.timestampEpochMs;
+        dto.isUndone = true;
+        dto.isCurrent = false;
+        out.push_back(std::move(dto));
+    }
+    return out;
+}
+
+bool EditorTransactionBus::JumpToHistoryCount(std::size_t targetUndoCount) {
+    if (targetUndoCount > TotalHistoryCount()) {
+        return false;
+    }
+    BreakCoalesceChain();
+    if (targetUndoCount == undoStack_.size()) {
+        return true;
+    }
+    while (undoStack_.size() > targetUndoCount) {
+        if (!Undo()) return false;
+    }
+    while (undoStack_.size() < targetUndoCount) {
+        if (!Redo()) return false;
+    }
+    return true;
+}
+
+bool EditorTransactionBus::JumpToHistoryIndex(int targetIndex) {
+    if (targetIndex < 0) {
+        return JumpToHistoryCount(0u);
+    }
+    return JumpToHistoryCount(static_cast<std::size_t>(targetIndex) + 1u);
+}
+
+MoveAssetCommand::MoveAssetCommand(
+    AssetDatabase& assetDb,
+    std::string oldRelPath,
+    std::string newRelPath,
+    PathRewriteCallback onMovedCallback)
+    : assetDb_(assetDb),
+      oldRelPath_(std::move(oldRelPath)),
+      newRelPath_(std::move(newRelPath)),
+      onMovedCallback_(std::move(onMovedCallback)) {}
+
+bool MoveAssetCommand::PerformMove(const std::string& fromRel, const std::string& toRel) {
+    const bool wasWatching = assetDb_.IsWatcherRunning();
+    if (wasWatching) assetDb_.StopBackgroundWatcher();
+    const bool moved = assetDb_.MoveAsset(fromRel, toRel, nullptr);
+    if (moved) {
+        (void)assetDb_.UpdateAssetPathReferences(fromRel, toRel, nullptr);
+        if (onMovedCallback_) {
+            onMovedCallback_(fromRel, toRel);
+        }
+    }
+    if (wasWatching) assetDb_.StartBackgroundWatcher();
+    return moved;
+}
+
+bool MoveAssetCommand::Execute() {
+    return PerformMove(oldRelPath_, newRelPath_);
+}
+
+void MoveAssetCommand::Undo() {
+    (void)PerformMove(newRelPath_, oldRelPath_);
 }
 
 } // namespace aero_studio

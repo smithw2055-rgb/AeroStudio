@@ -1,0 +1,10 @@
+{
+  "id": "e2e.stress_escape",
+  "name": "E2E Stress Escape",
+  "version": "1.0.0",
+  "entry": "main.rs",
+  "scripts": ["main.rs"],
+  "permissions": ["assets.read", "assets.write", "ui.menu"],
+  "budget": 100000,
+  "enabled": true
+}

@@ -111,6 +111,23 @@ const char* CursorShapeName(StudioCursorShape shape) noexcept {
     return "Arrow";
 }
 
+StudioCursorShape StudioCursorManager::FromAeroCursorKind(aero::CursorKind kind) noexcept {
+    switch (kind) {
+        case aero::CursorKind::Arrow:     return StudioCursorShape::Arrow;
+        case aero::CursorKind::IBeam:     return StudioCursorShape::IBeam;
+        case aero::CursorKind::Hand:      return StudioCursorShape::Hand;
+        case aero::CursorKind::Crosshair: return StudioCursorShape::Crosshair;
+        case aero::CursorKind::Wait:      return StudioCursorShape::Wait;
+        case aero::CursorKind::SizeNS:    return StudioCursorShape::ResizeVertical;
+        case aero::CursorKind::SizeWE:    return StudioCursorShape::ResizeHorizontal;
+        case aero::CursorKind::SizeNWSE:  return StudioCursorShape::ResizeNwSe;
+        case aero::CursorKind::SizeNESW:  return StudioCursorShape::ResizeNeSw;
+        case aero::CursorKind::SizeAll:   return StudioCursorShape::Move;
+        case aero::CursorKind::No:        return StudioCursorShape::NotAllowed;
+    }
+    return StudioCursorShape::Arrow;
+}
+
 StudioCursorManager::~StudioCursorManager() noexcept {
     Detach();
 }
@@ -184,6 +201,8 @@ StudioCursorShape StudioCursorManager::ResolveCursor(
     bool foundNodeGraph = false;
     bool inDockTabHeader = false;
 
+    bool foundExplicitCursor = false;
+    StudioCursorShape explicitCursor = StudioCursorShape::Arrow;
     std::int32_t lastRowBeforeGrid = -1;
     aero::VisualNodeId prevId{};
     aero::VisualNodeId curId = activeId;
@@ -191,6 +210,13 @@ StudioCursorShape StudioCursorManager::ResolveCursor(
     for (int depth = 0; depth < 32 && curId.IsValid(); ++depth) {
         const aero::VisualNode* node = world.GetNode(curId);
         if (!node || !node->alive) break;
+
+        if (!foundExplicitCursor && node->layout.hasExplicitCursor) {
+            foundExplicitCursor = true;
+            explicitCursor = node->layout.isEnabled
+                ? FromAeroCursorKind(node->cursor)
+                : StudioCursorShape::NotAllowed;
+        }
 
         ControlKind kind = ControlKind::Other;
         if (node->scriptOwner.valid()) {
@@ -279,6 +305,9 @@ StudioCursorShape StudioCursorManager::ResolveCursor(
     if (inDockTabHeader) {
         return StudioCursorShape::Hand;
     }
+    if (foundExplicitCursor) {
+        return explicitCursor;
+    }
     return StudioCursorShape::Arrow;
 }
 
@@ -309,6 +338,16 @@ bool StudioCursorManager::AttachToWindowHandle(void* nativeHwnd) noexcept {
     (void)nativeHwnd;
     return false;
 #endif
+}
+
+bool StudioCursorManager::AttachToWindowHost(const aero::NativeWindowHost& windowHost) noexcept {
+    if (const aero::IDisplaySurface* surface = windowHost.DisplaySurface()) {
+        const aero::NativeSurfaceHandle nh = surface->NativeHandle();
+        if (nh.kind == aero::DisplaySurfaceKind::Win32 && nh.windowHandle != nullptr) {
+            return AttachToWindowHandle(nh.windowHandle);
+        }
+    }
+    return AttachToCurrentWglWindow();
 }
 
 bool StudioCursorManager::AttachToCurrentWglWindow() noexcept {

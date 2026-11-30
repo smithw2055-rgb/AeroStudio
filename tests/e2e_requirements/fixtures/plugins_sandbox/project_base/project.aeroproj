@@ -1,0 +1,23 @@
+{
+  "format": "aeroproj-v1",
+  "projectName": "PluginsSandboxBase",
+  "engineVersion": "0.1.0",
+  "startupScenePath": "scenes/Main.ascene",
+  "useTextOfpaShards": false,
+  "defaultRenderMode": "3D",
+  "targetWidth": 1280,
+  "targetHeight": 720,
+  "inputActions": [
+    {
+      "actionName": "Jump",
+      "keys": ["Space"],
+      "mouseButtons": [],
+      "axisName": "",
+      "axisScale": 1.0
+    }
+  ],
+  "physicsLayers": {
+    "layerNames": ["Default","Player","Enemy","World","Projectile","Trigger","UI","Debris","Layer8","Layer9","Layer10","Layer11","Layer12","Layer13","Layer14","Layer15"],
+    "collisionMatrix": [65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535,65535]
+  }
+}

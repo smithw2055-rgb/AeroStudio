@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "id": "T2-CORE-055",
+  "title": "Rapid theme and 4-language switching leaves no stale resources or layout corruption",
+  "tier": 2,
+  "suite": "core_ux",
+  "feature_area": "Semantic Themes, Vector Icons & 4-Lang Localization / RTL",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "PROJECT.md#14"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 30,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "rapid_theme_and_language_toggle",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "theme_light", "expect_ok": true },
+        { "action": "set_language", "lang": "ar" },
+        { "action": "execute_command", "command": "theme_midnight", "expect_ok": true },
+        { "action": "set_language", "lang": "zh" },
+        { "action": "execute_command", "command": "theme_high_contrast", "expect_ok": true },
+        { "action": "set_language", "lang": "jp" },
+        { "action": "execute_command", "command": "theme_dark_slate", "expect_ok": true },
+        { "action": "set_language", "lang": "ar" },
+        { "action": "set_language", "lang": "en" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "target": "LayoutRoot", "member": "FlowDirection", "save_as": "final_flow" },
+        { "action": "invoke_script", "target": "root", "method": "LocText", "args": ["BtnPlay", ""], "save_as": "final_play" },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "final_rgba" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "language", "expected": "en" },
+        { "type": "state_equals", "json_path": "flow_direction", "expected": "LeftToRight" },
+        { "type": "state_equals", "json_path": "variables.final_flow", "expected": "LeftToRight" },
+        { "type": "state_equals", "json_path": "variables.final_play", "expected": "Play" },
+        { "type": "state_equals", "json_path": "window_width", "expected": 1440 },
+        { "type": "state_equals", "json_path": "window_height", "expected": 860 }
+      ]
+    },
+    {
+      "name": "verify_zero_console_errors",
+      "type": "python_check",
+      "script": "fixtures/core_ux/area5_6/check_driver_state.py",
+      "args": ["--state", "${TEMP_DIR}/step_0_state.json", "--mode", "no_console_errors"],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"] }
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "id": "T2-PLUG-011",
+  "title": "Baseline legacy scripts/*.rs 100k instruction budget trap and post-trap plugin execution",
+  "tier": 2,
+  "suite": "plugins_sandbox",
+  "feature_area": "Plugin System (plugin.json, 8 Ext Points, Lifecycle, SDK, Sandbox, Undo, Example)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R4", "PROJECT.md#18"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": false,
+  "timeout_sec": 30,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {
+      "scripts/e2e_runaway_compat.rs": "module E2E.LegacyBudgetTrap;\n\nimport Aero.Editor;\n\npublic class LegacyTrapCommands {\n    [MenuItem(path = \"Tools/Legacy Infinite Trap\", priority = 99)]\n    public static void InfiniteTrap() {\n        int i = 0;\n        while (true) {\n            i = i + 1;\n        }\n    }\n}\n",
+      "scripts/e2e_healthy_compat.rs": "module E2E.LegacyPostTrap;\n\nimport Aero.Editor;\n\npublic class LegacyHealthyCommands {\n    [MenuItem(path = \"Tools/Legacy Post Trap\", priority = 10)]\n    public static int HealthyAfterTrap() {\n        Log(\"Legacy Post Trap OK\");\n        return 99;\n    }\n}\n"
+    }
+  },
+  "steps": [
+    {
+      "name": "trigger_legacy_budget_trap_and_recover",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "rescan_plugins" },
+        { "action": "run_plugin_menu", "menu_path": "Tools/Legacy Infinite Trap", "expect_ok": false },
+        { "action": "run_plugin_menu", "menu_path": "Tools/Legacy Post Trap", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "console_entries" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[aero_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "action_results[2].command_returned", "expected": false },
+        { "type": "state_equals", "json_path": "action_results[2].succeeded", "expected": false },
+        { "type": "state_equals", "json_path": "action_results[2].budget_exceeded", "expected": true },
+        { "type": "state_equals", "json_path": "action_results[3].command_returned", "expected": true },
+        { "type": "state_equals", "json_path": "action_results[3].succeeded", "expected": true },
+        { "type": "state_equals", "json_path": "action_results[3].budget_exceeded", "expected": false },
+        { "type": "state_equals", "json_path": "action_results[3].return_value", "expected": "99" }
+      ]
+    },
+    {
+      "name": "verify_plugin_trap_logged_and_post_trap_ran",
+      "type": "python_check",
+      "code": "import json\nfrom pathlib import Path\nstate = json.loads(Path(r'${TEMP_DIR}/step_0_state.json').read_text(encoding='utf-8'))\nsources = [e.get('source', '') for e in state['console_entries']]\nassert 'PluginTrap' in sources, sources\nmsgs = '\\n'.join(e.get('message', '') for e in state['console_entries'])\nassert 'Legacy Post Trap OK' in msgs, msgs\n"
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"]
+    }
+  ]
+}

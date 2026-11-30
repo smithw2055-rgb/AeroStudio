@@ -1,0 +1,10 @@
+{
+  "id": "e2e.stress_sibling",
+  "name": "E2E Stress Sibling",
+  "version": "1.0.0",
+  "entry": "main.rs",
+  "scripts": ["main.rs"],
+  "permissions": ["ui.menu"],
+  "budget": 100000,
+  "enabled": true
+}

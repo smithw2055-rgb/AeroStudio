@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "T2-PLUG-002",
+  "title": "Duplicate plugin.json ID resolves deterministically with project overriding global",
+  "tier": 2,
+  "suite": "plugins_sandbox",
+  "feature_area": "Plugin System (plugin.json, 8 Ext Points, Lifecycle, SDK, Sandbox, Undo, Example)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R4", "PROJECT.md#18"],
+  "kind": "cli_process",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/plugins_sandbox/project_base",
+    "overlay_dir": "fixtures/plugins_sandbox/overlays/collision_override",
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "prepare_colliding_global_studio_root",
+      "type": "python_check",
+      "code": "import json, os, shutil\nfrom pathlib import Path\nws = Path(os.environ['AERO_WORKSPACE'])\nsr = Path(os.environ['AERO_STUDIO_ROOT'])\nfx = Path(os.environ['AERO_FIXTURES_DIR'])\nsyn_sr = ws / '_studio_root'\nshutil.copytree(sr / 'ui', syn_sr / 'ui', dirs_exist_ok=True)\nshutil.copytree(fx / 'plugins_sandbox' / 'global_plugins_pack' / 'plugins' / 'e2e.collision_plugin', syn_sr / 'plugins' / 'e2e.collision_plugin', dirs_exist_ok=True)\nactions = [\n  {'action': 'rescan_plugins'},\n  {'action': 'run_plugin_menu', 'menu_path': 'Tools/Collision Action', 'expect_ok': True},\n  {'action': 'console_entries'}\n]\n(ws / '_driver_actions.json').write_text(json.dumps(actions, indent=2), encoding='utf-8')\n"
+    },
+    {
+      "name": "run_driver_with_colliding_global_plugin",
+      "type": "exec",
+      "executable": "${E2E_BUILD_DIR}/aero_e2e_driver.exe",
+      "args": [
+        "--studio-root", "${WORKSPACE}/_studio_root",
+        "--project", "${WORKSPACE}",
+        "--actions", "${WORKSPACE}/_driver_actions.json",
+        "--out-state", "${WORKSPACE}/_driver_state.json"
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[aero_e2e_driver] OK"]
+    },
+    {
+      "name": "verify_project_override_wins_without_duplicate_menu",
+      "type": "file_assert",
+      "assertions": [
+        { "type": "json_match", "path": "_driver_state.json", "json_path": "ok", "equals": true },
+        { "type": "json_match", "path": "_driver_state.json", "json_path": "plugins.menu_item_count", "equals": 1 },
+        { "type": "json_match", "path": "_driver_state.json", "json_path": "last_plugin_result.succeeded", "equals": true },
+        { "type": "json_match", "path": "_driver_state.json", "json_path": "last_plugin_result.return_value", "equals": "project_override_v2" }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": [
+        "tests/e2e_requirements/fixtures/plugins_sandbox/global_plugins_pack",
+        "tests/e2e_requirements/fixtures/plugins_sandbox/overlays/collision_override"
+      ]
+    }
+  ]
+}

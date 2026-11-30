@@ -1,0 +1,10 @@
+{
+  "id": "e2e.hotreload_target",
+  "name": "E2E HotReload Target",
+  "version": "1.0.0",
+  "entry": "main.rs",
+  "scripts": ["main.rs"],
+  "permissions": ["scene.read", "ui.menu", "ui.dock"],
+  "budget": 100000,
+  "enabled": true
+}

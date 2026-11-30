@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "T1-AUTH-017",
+  "title": "AutoSaveService detects crash-recovery candidate on reopen and restores unsaved scene edits",
+  "tier": 1,
+  "suite": "authoring_safety",
+  "feature_area": "Safety Net (Undo History, AutoSave, ProjectValidator, Game Viewport)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R3", "PROJECT.md#15"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "session1_autosave_without_normal_save",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "execute_command", "command": "create_cube", "expect_ok": true },
+        { "action": "execute_command", "command": "autosave_now", "expect_ok": true },
+        { "action": "execute_command", "command": "autosave_simulate_crash", "expect_ok": true }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true }
+      ]
+    },
+    {
+      "name": "session2_reopen_and_restore_crash_recovery",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "execute_command", "command": "autosave_restore", "expect_ok": true },
+        { "action": "active_scene_summary", "save_as": "restored_scene" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.restored_scene.entity_count", "expected": 3 }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"] }
+  ]
+}

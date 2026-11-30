@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "id": "T2-AUTH-016",
+  "title": "ProjectValidator distinguishes fixable moved material link from unfixable missing external asset and passes clean project",
+  "tier": 2,
+  "suite": "authoring_safety",
+  "feature_area": "Safety Net (Undo History, AutoSave, ProjectValidator, Game Viewport)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R3", "PROJECT.md#15"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/authoring_safety/fixable_links_project",
+    "overlay_dir": null,
+    "extra_files": {
+      "scenes/MovedRefs.ascene": "@aero-scene guid=44444444-4444-4000-8000-000000000001 version=1 name=\"MovedRefs\"\n\n[entity id=1]\nname=\"MainCamera\"\nparent=0\nactive=true\npos=0.0000,2.0000,6.0000\nrot=0.0000,0.0000,0.0000\nscale=1.0000,1.0000,1.0000\ncamera.projection=0\ncamera.fov=60.0000\ncamera.ortho_half_h=6.0000\ncamera.near=0.1000\ncamera.far=400.0000\ncamera.primary=true\n\n[entity id=2]\nname=\"MovedMatCube\"\nparent=0\nactive=true\npos=0.0000,0.0000,0.0000\nrot=0.0000,0.0000,0.0000\nscale=1.0000,1.0000,1.0000\nmesh3d.primitive=0\nmesh3d.guid=00000000-0000-0000-0000-000000000000\nmesh3d.path=\"\"\nmesh3d.material=\"materials/MovedMat.amat\"\nmesh3d.albedo=0.8000,0.8000,0.8000,1.0000\nmesh3d.metallic=0.2000\nmesh3d.roughness=0.5000\nmesh3d.unlit=false\n\n[entity id=3]\nname=\"UnfixableExternalMesh\"\nparent=0\nactive=true\npos=2.0000,0.0000,0.0000\nrot=0.0000,0.0000,0.0000\nscale=1.0000,1.0000,1.0000\nmesh3d.primitive=3\nmesh3d.guid=99999999-9999-4000-8000-999999999977\nmesh3d.path=\"meshes/MissingExternal.glb\"\nmesh3d.material=\"materials/Unfixable.amat\"\n"
+    }
+  },
+  "steps": [
+    {
+      "name": "quickfix_moved_material_keep_unfixable_flagged",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "execute_command", "command": "project_validate", "expect_ok": true },
+        { "action": "console_entries", "save_as": "before_fix_console" },
+        { "action": "execute_command", "command": "validator_quick_fix_all", "expect_ok": true },
+        { "action": "save_scene" },
+        { "action": "execute_command", "command": "project_validate", "expect_ok": true },
+        { "action": "console_entries", "save_as": "after_fix_console" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "text_contains", "path": "scenes/MovedRefs.ascene", "value": "materials/sub/MovedMat.amat" },
+        { "type": "text_not_contains", "path": "scenes/MovedRefs.ascene", "value": "\"materials/MovedMat.amat\"" },
+        { "type": "text_contains", "path": "scenes/MovedRefs.ascene", "value": "meshes/MissingExternal.glb" }
+      ]
+    },
+    {
+      "name": "verify_unfixable_remains_flagged_and_clean_project_passes",
+      "type": "python_check",
+      "code": "import json, os, shutil, subprocess\nst = json.load(open(os.path.join(r'${TEMP_DIR}', 'step_0_state.json'), encoding='utf-8'))\nbef_len = len(st['variables']['before_fix_console'])\naft_all = st['variables']['after_fix_console']\naft_delta = aft_all[bef_len:] if len(aft_all) > bef_len else aft_all\naft_msgs = '\\n'.join(e.get('message', '') for e in aft_delta)\nassert ('MissingExternal.glb' in aft_msgs or 'Unfixable.amat' in aft_msgs), f'Expected unfixable asset still flagged after quick fix, got: {aft_msgs}'\nclean_dir = os.path.join(r'${TEMP_DIR}', 'clean_3d_proj')\nshutil.rmtree(clean_dir, ignore_errors=True)\nshutil.copytree(os.path.join(os.environ['AERO_FIXTURES_DIR'], 'minimal_3d_project'), clean_dir)\nact_p = os.path.join(r'${TEMP_DIR}', 'clean_actions.json')\nout_p = os.path.join(r'${TEMP_DIR}', 'clean_state.json')\nopen(act_p, 'w', encoding='utf-8').write(json.dumps([{'action':'execute_command','command':'project_validate','expect_ok':True},{'action':'console_entries','save_as':'console'}]))\nres = subprocess.run([os.path.join(os.environ['AERO_E2E_BUILD_DIR'], 'aero_e2e_driver.exe'), '--studio-root', os.environ['AERO_STUDIO_ROOT'], '--project', clean_dir, '--actions', act_p, '--out-state', out_p], capture_output=True, text=True)\nassert res.returncode == 0, f'Clean project validation failed: {res.stdout}\\n{res.stderr}'\nclean_st = json.load(open(out_p, encoding='utf-8'))\nassert clean_st['ok'] is True\nerrs = [e for e in clean_st.get('console_entries', []) if e.get('severity') == 'Error' or 'broken' in e.get('message', '').lower() or 'missing' in e.get('message', '').lower()]\nassert len(errs) == 0, f'Expected 0 broken-link errors on clean project, got: {errs}'\n"
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/authoring_safety/fixable_links_project", "tests/e2e_requirements/fixtures/minimal_3d_project"] }
+  ]
+}

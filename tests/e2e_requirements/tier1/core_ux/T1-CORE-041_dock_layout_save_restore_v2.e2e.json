@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "id": "T1-CORE-041",
+  "title": "DockingWorkspace v2 saves and restores layout to .aerocache/layout.cfg",
+  "tier": 1,
+  "suite": "core_ux",
+  "feature_area": "Inspector 2.0, PropertyGrid 2.0, Docking v2 & Tear-Off",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "PROJECT.md#5", "PROJECT.md#13"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": false,
+  "timeout_sec": 30,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "save_and_restore_dock_v2",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "focus_pane_script", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "HostGetActiveCenterPaneId", "args": [], "save_as": "center_before_save" },
+        { "action": "save_dock_layout", "path": "${WORKSPACE}/.aerocache/layout.cfg" },
+        { "action": "execute_command", "command": "focus_pane_viewport", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "HostGetActiveCenterPaneId", "args": [], "save_as": "center_after_switch" },
+        { "action": "restore_dock_layout", "path": "${WORKSPACE}/.aerocache/layout.cfg" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "HostGetActiveCenterPaneId", "args": [], "save_as": "center_restored" },
+        { "action": "invoke_script", "target": "root", "method": "HostSerializeFullLayout", "args": [], "save_as": "saved_layout" },
+        { "action": "invoke_script", "target": "MainDock", "method": "SerializeLayout", "args": [], "save_as": "dock_v2_spec" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.center_before_save", "expected": "script" },
+        { "type": "state_equals", "json_path": "variables.center_after_switch", "expected": "viewport" },
+        { "type": "state_equals", "json_path": "variables.center_restored", "expected": "script" },
+        { "type": "file_exists", "path": ".aerocache/layout.cfg" },
+        { "type": "text_contains", "path": ".aerocache/layout.cfg", "values": ["aero-dock-v2:", "|center=script"] }
+      ]
+    },
+    {
+      "name": "verify_v2_layout_format",
+      "type": "python_check",
+      "script": "fixtures/core_ux/area5_6/check_driver_state.py",
+      "args": ["--state", "${TEMP_DIR}/step_0_state.json", "--mode", "dock_v2"],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"] }
+  ]
+}

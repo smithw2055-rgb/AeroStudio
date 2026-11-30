@@ -1,0 +1,10 @@
+{
+  "id": "e2e.validator_importer",
+  "name": "E2E Validator Importer",
+  "version": "1.0.0",
+  "entry": "main.rs",
+  "scripts": ["main.rs"],
+  "permissions": ["scene.read", "assets.read", "assets.write", "importer"],
+  "budget": 100000,
+  "enabled": true
+}

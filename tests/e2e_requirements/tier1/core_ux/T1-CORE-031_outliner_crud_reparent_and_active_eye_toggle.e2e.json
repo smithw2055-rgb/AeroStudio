@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "id": "T1-CORE-031",
+  "title": "Outliner CRUD, Reparent and Active Eye Toggle",
+  "tier": 1,
+  "suite": "core_ux",
+  "feature_area": "Outliner 2.0, Content Drawer 2.0 & Cross-Panel DnD",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "PROJECT.md#10"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": false,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "outliner_crud_reparent_eye_toggle",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "create_cube", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "execute_command", "command": "duplicate_entity", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "execute_command", "command": "duplicate_entity", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "execute_command", "command": "delete_entity", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "set_selected_entities", "entity_ids": [3, 4] },
+        { "action": "execute_command", "command": "reparent_to_primary", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "SelectEntityFromOutliner", "args": [4] },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "execute_command", "command": "toggle_entity_active", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "save_scene" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "active_scene.entity_count", "expected": 4 },
+        { "type": "state_equals", "json_path": "active_scene.entities[3].id", "expected": 4 },
+        { "type": "state_equals", "json_path": "active_scene.entities[3].parent", "expected": 3 },
+        { "type": "state_equals", "json_path": "active_scene.entities[3].active", "expected": false }
+      ]
+    },
+    {
+      "name": "verify_scene_persisted_parent_and_active",
+      "type": "file_assert",
+      "assertions": [
+        {
+          "type": "text_contains",
+          "path": "scenes/Main.ascene",
+          "values": ["parent=3", "active=false"]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"] }
+  ]
+}

@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "id": "T2-CORE-017",
+  "title": "Unknown keybinding preset in .aerocache/keybindings.json falls back cleanly to Unity/UE defaults",
+  "tier": 2,
+  "suite": "core_ux",
+  "feature_area": "Core Services, Keybindings & Headless CLI",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "PROJECT.md#8", "PROJECT.md#9"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {
+      ".aerocache/keybindings.json": {
+        "preset": "NonExistentPresetXYZ"
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "fallback_to_unity_ue_on_unknown_preset",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "keybinding_preset_nonexistent", "expect_ok": false },
+        { "action": "inject_pointer_button", "element": "SceneViewport", "norm_x": 0.05, "norm_y": 0.05, "button": "left", "down": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "inject_pointer_button", "element": "SceneViewport", "norm_x": 0.05, "norm_y": 0.05, "button": "left", "down": false },
+        { "action": "select_entity", "entity_id": 2 },
+        { "action": "translate_selected", "dx": 2.0, "dy": 0.5, "dz": -1.0 },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "before_f_startup" },
+        { "action": "inject_key", "key": "F", "down": true },
+        { "action": "inject_key", "key": "F", "down": false },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "after_f_startup" },
+        { "action": "execute_command", "command": "keybinding_preset_blender", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "execute_command", "command": "keybinding_preset_nonexistent", "expect_ok": false },
+        { "action": "translate_selected", "dx": -4.0, "dy": 1.0, "dz": 2.0 },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "before_f" },
+        { "action": "inject_key", "key": "F", "down": true },
+        { "action": "inject_key", "key": "F", "down": false },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "after_f" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "action_results[1].command_returned", "expected": false },
+        { "type": "state_equals", "json_path": "action_results[13].command_returned", "expected": true },
+        { "type": "state_equals", "json_path": "action_results[15].command_returned", "expected": false },
+        { "type": "file_exists", "path": ".aerocache/keybindings.json" },
+        { "type": "text_contains", "path": ".aerocache/keybindings.json", "value": "Blender" }
+      ]
+    },
+    {
+      "name": "verify_startup_fallback_focus_delta",
+      "type": "python_check",
+      "code": "import json\nfrom pathlib import Path\nstate = json.loads(Path(r'${TEMP_DIR}/step_0_state.json').read_text(encoding='utf-8'))\nv = state.get('variables') or {}\nb = v.get('before_f_startup') or {}\na = v.get('after_f_startup') or {}\nh0 = str(b.get('fnv1a_hash', ''))\nh1 = str(a.get('fnv1a_hash', ''))\nif not h0 or not h1 or h0 == h1:\n    raise AssertionError(f'Expected startup fallback F focus delta: before={h0!r}, after={h1!r}')\nif int(a.get('distinct_colors_sampled', 0)) <= 16 or int(a.get('non_black_pixels_sampled', 0)) <= 100:\n    raise AssertionError(f'Unexpected startup after_f_startup RGBA stats: {a}')\nfor entry in state.get('console_entries') or []:\n    if str(entry.get('severity', '')).lower() in ('error', 'fatal'):\n        raise AssertionError(f'Unexpected console error: {entry}')\nprint('[PASS] startup unknown-preset fallback F focus delta verified')\n",
+      "expected_exit_code": 0
+    },
+    {
+      "name": "verify_fallback_focus_render_delta",
+      "type": "python_check",
+      "script": "${FIXTURES_DIR}/core_ux/area1_2/verify_area1_2_state.py",
+      "args": [
+        "--mode", "f_focus_delta",
+        "--state", "${TEMP_DIR}/step_0_state.json",
+        "--keybindings", ".aerocache/keybindings.json",
+        "--expect-preset", "Blender",
+        "--no-console-errors"
+      ],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"]
+    }
+  ]
+}

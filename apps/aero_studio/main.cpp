@@ -1,6 +1,6 @@
-#include "aero_engine/runtime/EngineWorld.hpp"
 #include "aero_studio/assets/AssetDatabase.hpp"
 #include "aero_studio/bindings/StudioWorkbenchSession.hpp"
+#include "aero_studio/bridge/IRuntimeSessionBridge.hpp"
 #include "aero_studio/debug/ScriptDebuggerSession.hpp"
 #include "aero_studio/lang/LanguageWorkbenchBridge.hpp"
 #include "aero_studio/project/ProjectManager.hpp"
@@ -43,6 +43,19 @@ namespace {
     std::ostringstream ss;
     ss << in.rdbuf();
     return ss.str();
+}
+
+void RegisterAmbientToolingStubs(realscript::game::GameApi& api) {
+    api.function("Aero.Runtime", "Log", [](std::string) {});
+    api.function("Aero.Runtime", "LogWarning", [](std::string) {});
+    api.function("Aero.Runtime", "LogError", [](std::string) {});
+    api.function("Aero.Engine", "Log", [](std::string) {});
+    api.function("Aero.Engine", "LogWarning", [](std::string) {});
+    api.function("Aero.Engine", "LogError", [](std::string) {});
+    api.function("Aero.Engine", "GetDeltaTime", []() -> double { return 1.0 / 60.0; });
+    api.function("Aero.Engine", "IsActionPressed", [](std::string) -> bool { return false; });
+    api.function("Aero.Engine", "TranslateEntity", [](std::int64_t, double, double, double) -> bool { return true; });
+    api.function("Aero.Engine", "SetEntityPosition", [](std::int64_t, double, double, double) -> bool { return true; });
 }
 
 [[nodiscard]] const char* PresetLabel(aero_studio::AotExportPreset preset) noexcept {
@@ -94,9 +107,14 @@ namespace {
     return std::nullopt;
 }
 
-[[nodiscard]] realscript::text::AssetGuid ResolveEntrySceneGuid(
+[[nodiscard]] realscript::text::AssetGuid ResolveEntryAssetGuid(
     const aero_studio::AssetDatabase& db,
     const std::optional<aero_studio::ProjectSettings>& settings) {
+    if (settings && !settings->startupXamlPath.empty()) {
+        if (const auto* rec = db.FindByRelativePath(settings->startupXamlPath)) {
+            return rec->guid;
+        }
+    }
     if (settings && !settings->startupScenePath.empty()) {
         if (const auto* rec = db.FindByRelativePath(settings->startupScenePath)) {
             return rec->guid;
@@ -110,6 +128,10 @@ namespace {
     }
     if (!scenes.empty()) {
         return scenes.front().guid;
+    }
+    const auto xamls = db.AssetsOfKind(aero_studio::AssetKind::Xaml);
+    if (!xamls.empty()) {
+        return xamls.front().guid;
     }
     return {};
 }
@@ -140,7 +162,7 @@ namespace {
     (void)_setmode(_fileno(stdout), _O_BINARY);
 #endif
     realscript::game::GameApi stubApi;
-    aero_engine::RegisterEngineScriptBindings(stubApi);
+    RegisterAmbientToolingStubs(stubApi);
 
     realscript::tooling::LspServer lsp;
     realscript::compiler::CompilationOptions opts{};
@@ -178,9 +200,9 @@ namespace {
     }
 
     const auto settings = TryLoadProjectSettings(projectDir);
-    const auto entryGuid = ResolveEntrySceneGuid(db, settings);
+    const auto entryGuid = ResolveEntryAssetGuid(db, settings);
     if (!entryGuid.valid()) {
-        std::fprintf(stderr, "[AeroStudio] --export-aot found no entry .ascene in '%s'\n",
+        std::fprintf(stderr, "[AeroStudio] --export-aot found no entry .xaml or .ascene in '%s'\n",
             projectDir.string().c_str());
         return 1;
     }
@@ -193,7 +215,7 @@ namespace {
         programName = projectDir.filename().string();
     }
     if (programName.empty()) {
-        programName = "AeroShippableGame";
+        programName = "AeroShippableApp";
     }
 
     aero_studio::ProjectAotPackager packager(db);
@@ -233,9 +255,22 @@ namespace {
         return 1;
     }
 
+    auto isEditorPluginScript = [](std::string rel, const std::string& src) -> bool {
+        for (char& ch : rel) {
+            if (ch == '\\') ch = '/';
+        }
+        return rel.rfind("plugins/", 0) == 0 ||
+               rel.find("/plugins/") != std::string::npos ||
+               src.find("Aero.Editor") != std::string::npos;
+    };
+
     std::vector<realscript::compiler::SourceFile> modScripts;
     for (const auto& rs : db.AssetsOfKind(aero_studio::AssetKind::RealScript)) {
-        modScripts.push_back({rs.relativePath, ReadFileUtf8(rs.absolutePath)});
+        std::string code = ReadFileUtf8(rs.absolutePath);
+        if (isEditorPluginScript(rs.relativePath, code)) {
+            continue;
+        }
+        modScripts.push_back({rs.relativePath, std::move(code)});
     }
 
     aero_studio::WorkshopModExportSpec spec{};
@@ -288,14 +323,25 @@ bool BindProjectProgramForDap(
         }
     }
     for (const auto& rs : db.AssetsOfKind(aero_studio::AssetKind::RealScript)) {
-        sources.push_back({rs.absolutePath.generic_string(), ReadFileUtf8(rs.absolutePath)});
+        std::string rel = rs.relativePath;
+        for (char& ch : rel) {
+            if (ch == '\\') ch = '/';
+        }
+        if (rel.rfind("plugins/", 0) == 0 || rel.find("/plugins/") != std::string::npos) {
+            continue;
+        }
+        std::string code = ReadFileUtf8(rs.absolutePath);
+        if (code.find("Aero.Editor") != std::string::npos) {
+            continue;
+        }
+        sources.push_back({rs.absolutePath.generic_string(), std::move(code)});
     }
     if (sources.empty()) {
         sources.push_back({"__dap_bootstrap.rs", "module Aero.DapBootstrap;\npublic class DapBootstrap {}\n"});
     }
 
     outDapApi = std::make_unique<realscript::game::GameApi>(realscript::game::createIsolatedGameApi());
-    aero_engine::RegisterEngineScriptBindings(*outDapApi);
+    RegisterAmbientToolingStubs(*outDapApi);
     realscript::game::GameScriptCompiler compiler(*outDapApi);
     const auto compiled = compiler.compile(sources);
     if (!compiled.succeeded()) {
@@ -311,14 +357,17 @@ bool BindProjectProgramForDap(
 
 void PrintCliUsage() {
     std::printf(
-        "AeroStudio Workbench & Headless CI CLI\n"
+        "AeroStudio Decoupled UI & RealScript Authoring Workbench CLI\n"
         "Usage: aero_studio [options]\n"
-        "  --project <dir>               Project directory (default: examples/3d_physics_playground)\n"
+        "  --project <dir>               Project directory (default: examples/hud_ui_workbench)\n"
+        "  --attach-pipe <pipeName>      Attach to external engine IPC pipe (e.g. aero_runtime_host)\n"
         "  --headless-smoke              Run headless workbench smoke test and exit\n"
         "  --dpi-scale <float>           Override UI DPI scale\n"
         "  --no-high-dpi                 Disable High-DPI scaling\n"
+        "  --stencil-jit                 Enable AeroGUI2 tiered StencilJIT execution\n"
         "  --lang <en|zh|jp|ar>          Initial UI language\n"
-        "  --rhi-backend <auto|gl|sw>    Viewport RHI backend preference\n"
+        "  --ui-backend <auto|d3d11|d3d12|vk|mtl|gl|webgl2|wgpu|sw>\n"
+        "                                AeroGUI2 UI render backend (alias: --backend, --rhi-backend)\n"
         "  --export-aot <outDir>         Headless CI native C++17 AOT cook + .aeropak packaging\n"
         "  --preset <debug|profile|release>  AOT export preset (default: release)\n"
         "  --program-name <name>         Override AOT executable/program name\n"
@@ -333,9 +382,14 @@ void PrintCliUsage() {
 
 int main(int argc, char** argv) {
     aero_studio::WorkbenchConfig cfg{};
-    std::filesystem::path projectDir = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples" / "3d_physics_playground";
+    std::error_code defaultEc;
+    std::filesystem::path projectDir = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples" / "hud_ui_workbench";
+    if (!std::filesystem::exists(projectDir, defaultEc)) {
+        projectDir = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples" / "3d_physics_playground";
+    }
     bool explicitProjectArg = false;
     bool headlessSmoke = false;
+    std::string attachPipeArg;
 
     bool runLspStdio = false;
     bool runExportAot = false;
@@ -362,6 +416,8 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) {
             projectDir = argv[++i];
             explicitProjectArg = true;
+        } else if (std::strcmp(argv[i], "--attach-pipe") == 0 && i + 1 < argc) {
+            attachPipeArg = argv[++i];
         } else if (std::strcmp(argv[i], "--dpi-scale") == 0 && i + 1 < argc) {
             char* endPtr = nullptr;
             const float parsed = std::strtof(argv[++i], &endPtr);
@@ -372,11 +428,16 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--no-high-dpi") == 0) {
             cfg.enableHighDpi = false;
             cfg.dpiScale = 1.0f;
+        } else if (std::strcmp(argv[i], "--stencil-jit") == 0) {
+            cfg.enableStencilJit = true;
         } else if (std::strcmp(argv[i], "--lang") == 0 && i + 1 < argc) {
             cfg.initialLanguage = argv[++i];
         } else if (std::strcmp(argv[i], "--rhi-backend") == 0 && i + 1 < argc) {
             const char* mode = argv[++i];
-            if (std::strcmp(mode, "gl") == 0 || std::strcmp(mode, "opengl") == 0 || std::strcmp(mode, "opengl33") == 0) {
+            if (std::strcmp(mode, "d3d11") == 0 || std::strcmp(mode, "dx11") == 0) {
+                cfg.rhiBackend = aero_studio::RhiBackendPreference::D3D11;
+                cfg.preferSoftwareRasterizer = false;
+            } else if (std::strcmp(mode, "gl") == 0 || std::strcmp(mode, "opengl") == 0 || std::strcmp(mode, "opengl33") == 0) {
                 cfg.rhiBackend = aero_studio::RhiBackendPreference::OpenGL33;
                 cfg.preferSoftwareRasterizer = false;
             } else if (std::strcmp(mode, "software") == 0 || std::strcmp(mode, "sw") == 0) {
@@ -384,6 +445,19 @@ int main(int argc, char** argv) {
                 cfg.preferSoftwareRasterizer = true;
             } else {
                 cfg.rhiBackend = aero_studio::RhiBackendPreference::Auto;
+            }
+        } else if ((std::strcmp(argv[i], "--ui-backend") == 0 || std::strcmp(argv[i], "--backend") == 0) && i + 1 < argc) {
+            const char* backendArg = argv[++i];
+            aero::RequestedBackend parsedBackend = aero::RequestedBackend::Auto;
+            if (!aero::ParseBackendName(backendArg, parsedBackend)) {
+                std::fprintf(stderr, "[AeroStudio] Invalid --ui-backend value '%s' (expected auto|d3d11|d3d12|vk|mtl|gl|webgl2|wgpu|sw)\n", backendArg);
+                return 2;
+            }
+            cfg.uiBackend = parsedBackend;
+            if (parsedBackend == aero::RequestedBackend::Software) {
+                cfg.preferSoftwareRasterizer = true;
+            } else if (parsedBackend != aero::RequestedBackend::Auto) {
+                cfg.preferSoftwareRasterizer = false;
             }
         } else if (std::strcmp(argv[i], "--lsp-stdio") == 0) {
             runLspStdio = true;
@@ -417,7 +491,6 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Headless pure-protocol / CI modes exit directly without launching desktop UI
     if (runLspStdio) {
         return RunLspStdioMode(explicitProjectArg ? projectDir : std::filesystem::path{});
     }
@@ -437,6 +510,13 @@ int main(int argc, char** argv) {
     if (!studio.OpenProject(projectDir, &err)) {
         std::fprintf(stderr, "[AeroStudio] Failed to open project '%s': %s\n", projectDir.string().c_str(), err.c_str());
         return 1;
+    }
+    if (!attachPipeArg.empty()) {
+        std::string attachErr;
+        if (!studio.AttachExternalRuntimePipe(attachPipeArg, &attachErr)) {
+            std::fprintf(stderr, "[AeroStudio] Warning: failed to attach external pipe '%s': %s\n",
+                attachPipeArg.c_str(), attachErr.c_str());
+        }
     }
 
     std::unique_ptr<realscript::game::GameApi> dapApi;
@@ -466,15 +546,18 @@ int main(int argc, char** argv) {
             if (dapSession) dapSession->StopDapServer();
             return 1;
         }
+        const char* bridgeLabel = studio.HasExternalRuntimeConnected() ? "ExternalHost" : "StandaloneUiRunner";
         std::printf(
-            "[AeroStudio] Headless smoke OK (%ux%u, dpi=%.0f%%, lang=%s, rhi=%s, project=%s, entities=%zu)\n",
+            "[AeroStudio] Headless smoke OK (%ux%u, dpi=%.0f%%, lang=%s, ui=%.*s, runtime=%s, project=%s, nodes=%zu)\n",
             cfg.windowWidth,
             cfg.windowHeight,
             studio.WindowDpiScale() * 100.0f,
             studio.ActiveLanguageCode().c_str(),
-            studio.ViewportRhi().BackendName(),
+            static_cast<int>(studio.ActiveUiBackendName().size()),
+            studio.ActiveUiBackendName().data(),
+            bridgeLabel,
             projectDir.filename().string().c_str(),
-            studio.ActiveScene().Entities().size());
+            studio.SchemaDoc().NodeCount());
         if (dapSession) dapSession->StopDapServer();
         return 0;
     }

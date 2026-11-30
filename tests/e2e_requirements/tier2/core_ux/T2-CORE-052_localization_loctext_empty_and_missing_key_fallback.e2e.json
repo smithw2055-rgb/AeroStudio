@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "T2-CORE-052",
+  "title": "LocText returns explicit fallback string for empty or missing localization keys across languages",
+  "tier": 2,
+  "suite": "core_ux",
+  "feature_area": "Semantic Themes, Vector Icons & 4-Lang Localization / RTL",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "PROJECT.md#14"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": false,
+  "timeout_sec": 30,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "loctext_empty_and_missing_key_fallback",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "LocText", "args": ["__Missing_Key_XYZ__", "FallbackValue"], "save_as": "en_missing" },
+        { "action": "invoke_script", "target": "root", "method": "LocText", "args": ["", "EmptyFallback"], "save_as": "en_empty" },
+        { "action": "set_language", "lang": "ar" },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "LocText", "args": ["__Missing_Key_XYZ__", "FallbackValue"], "save_as": "ar_missing" },
+        { "action": "invoke_script", "target": "root", "method": "LocText", "args": ["", "EmptyFallback"], "save_as": "ar_empty" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.en_missing", "expected": "FallbackValue" },
+        { "type": "state_equals", "json_path": "variables.en_empty", "expected": "EmptyFallback" },
+        { "type": "state_equals", "json_path": "variables.ar_missing", "expected": "FallbackValue" },
+        { "type": "state_equals", "json_path": "variables.ar_empty", "expected": "EmptyFallback" }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"] }
+  ]
+}

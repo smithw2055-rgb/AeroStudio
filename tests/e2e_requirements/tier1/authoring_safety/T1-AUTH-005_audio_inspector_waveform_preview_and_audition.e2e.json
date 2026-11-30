@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "id": "T1-AUTH-005",
+  "title": "Audio asset inspector decodes WAV waveform preview and supports preview play/stop",
+  "tier": 1,
+  "suite": "authoring_safety",
+  "feature_area": "Specialized Asset Inspectors (.amat, Texture/Sprite, Audio, glTF)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R3", "PROJECT.md#16"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/authoring_safety/inspector_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "open_audio_waveform_inspector",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "invoke_script", "target": "root", "method": "HostSetPendingAssetPath", "args": ["audio/Beep440.wav"] },
+        { "action": "execute_command", "command": "open_asset", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "audio_preview_play", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "audio_preview_stop", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "console_entries", "save_as": "console" },
+        { "action": "render_rgba_stats", "width": 640, "height": 400, "save_as": "waveform_rgba" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true }
+      ]
+    },
+    {
+      "name": "verify_audio_metadata_and_waveform_preview",
+      "type": "python_check",
+      "code": "import json, os\nst = json.load(open(os.path.join(r'${TEMP_DIR}', 'step_0_state.json'), encoding='utf-8'))\nrgba = st['variables']['waveform_rgba']\nassert rgba['non_black_pixels_sampled'] > 0, f'Blank waveform_rgba: {rgba}'\nassert rgba['distinct_colors_sampled'] > 1, f'Flat waveform_rgba: {rgba}'\nmsgs = '\\n'.join(e.get('message', '') for e in st.get('console_entries', []))\nassert '44100' in msgs, f'Expected 44100 Hz sample rate metadata in console: {msgs}'\nlow = msgs.lower()\nassert any(tok in low for tok in ('mono', '1 ch', '1ch', 'channels=1', '0.1', '4410', 'peak', 'waveform')), f'Expected channel/duration/peak metadata in console: {msgs}'\nassert any(tok in low for tok in ('stop', 'audition', 'preview')), f'Expected audio audition play/stop log in console: {msgs}'\n"
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/authoring_safety/inspector_project"] }
+  ]
+}

@@ -1,0 +1,6 @@
+@aero-seq guid=55555555-2222-4000-8000-000000000002 name="IntroFade" duration=1.5000 loop=false
+
+[float_track entity=1 path="UIViewModel/Opacity"]
+key t=0.0000 v=0.0000 in=0.0000 out=1.0000 mode=2
+key t=0.7500 v=0.8500 in=0.5000 out=0.5000 mode=2
+key t=1.5000 v=1.0000 in=0.2000 out=0.0000 mode=2

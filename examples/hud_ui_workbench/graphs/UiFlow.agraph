@@ -1,0 +1,10 @@
+@aero-graph guid=55555555-2222-4000-8000-000000000001 version=1 module="AeroSample.Flow" class="UiScreenFlow"
+
+state id="MainHud" title="Main HUD" pos=60.0,80.0 initial=true
+state id="Inventory" title="Inventory Modal" pos=280.0,80.0 initial=false
+state id="Settings" title="Settings Drawer" pos=500.0,140.0 initial=false
+
+transition from="MainHud" to="Inventory" trigger="OpenInventory"
+transition from="Inventory" to="MainHud" trigger="CloseModal"
+transition from="MainHud" to="Settings" trigger="OpenSettings"
+transition from="Settings" to="MainHud" trigger="CloseModal"

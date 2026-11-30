@@ -1,65 +1,106 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:noesis="clr-namespace:NoesisGUIExtensions"
+        xmlns:aero="clr-namespace:AeroGUIExtensions;assembly=Aero.GUI.Extensions"
+        xmlns:wb="clr-namespace:Aero.UI.Workbench;assembly=Aero.UI.Workbench"
         x:Class="AeroStudio.Shell.StudioShell"
         Title="AeroStudio — Self-Hosted RealScript + AeroGUI2 Workbench"
-        Background="#FF090D16"
-        FontFamily="Segoe UI, SimHei, Arial"
-        noesis:Loc.Source="{Binding SelectedLanguage.Source}">
+        Background="{DynamicResource Theme.BgCanvas}"
+        FontFamily="Inter, HarmonyOS Sans, Segoe UI, SimHei, Arial"
+        aero:Loc.Source="{Binding SelectedLanguage.Source}">
   <Window.Resources>
     <ResourceDictionary>
+      <SolidColorBrush x:Key="Theme.BgCanvas" Color="#FF0D1017"/>
+      <SolidColorBrush x:Key="Theme.BgPanel" Color="#FF141923"/>
+      <SolidColorBrush x:Key="Theme.BgHeader" Color="#FF19202E"/>
+      <SolidColorBrush x:Key="Theme.BgSurface" Color="#FF1E2636"/>
+      <SolidColorBrush x:Key="Theme.BgInput" Color="#FF252F42"/>
+      <SolidColorBrush x:Key="Theme.BgHover" Color="#FF2F3C54"/>
+      <SolidColorBrush x:Key="Theme.BgSelected" Color="#FF2563EB"/>
+      <SolidColorBrush x:Key="Theme.BgToolbarGroup" Color="#FF111620"/>
+      <SolidColorBrush x:Key="Theme.Border" Color="#FF293448"/>
+      <SolidColorBrush x:Key="Theme.BorderSubtle" Color="#FF20293A"/>
+      <SolidColorBrush x:Key="Theme.BorderStrong" Color="#FF3B82F6"/>
+      <SolidColorBrush x:Key="Theme.TextPrimary" Color="#FFF3F4F6"/>
+      <SolidColorBrush x:Key="Theme.TextSecondary" Color="#FFD1D5DB"/>
+      <SolidColorBrush x:Key="Theme.TextMuted" Color="#FF8B93A5"/>
+      <SolidColorBrush x:Key="Theme.TextOnAccent" Color="#FFFFFFFF"/>
+      <SolidColorBrush x:Key="Theme.Accent" Color="#FF2563EB"/>
+      <SolidColorBrush x:Key="Theme.AccentHover" Color="#FF60A5FA"/>
+      <SolidColorBrush x:Key="Theme.AccentSubtle" Color="#263B82F6"/>
+      <SolidColorBrush x:Key="Theme.Success" Color="#FF22C55E"/>
+      <SolidColorBrush x:Key="Theme.Warning" Color="#FFF59E0B"/>
+      <SolidColorBrush x:Key="Theme.Danger" Color="#FFEF4444"/>
+      <SolidColorBrush x:Key="Theme.Info" Color="#FF6366F1"/>
+      <SolidColorBrush x:Key="Theme.Purple" Color="#FFA855F7"/>
+      <SolidColorBrush x:Key="Theme.OverlayBg" Color="#E6141923"/>
+      <SolidColorBrush x:Key="Theme.Transparent" Color="#00000000"/>
       <DataTemplate x:Key="LanguageItemTemplate">
-        <TextBlock Text="{Binding Name}" FontSize="11" Foreground="#FFE2E8F0" VerticalAlignment="Center"/>
+        <TextBlock Text="{Binding Name}" FontSize="11" Foreground="{DynamicResource Theme.TextSecondary}" VerticalAlignment="Center"/>
       </DataTemplate>
     </ResourceDictionary>
   </Window.Resources>
 
-  <Grid x:Name="LayoutRoot" RowSpacing="0" FlowDirection="{noesis:Loc Flow}">
+  <Grid x:Name="LayoutRoot" RowSpacing="0" FlowDirection="{aero:Loc Flow}">
     <Grid.RowDefinitions>
       <RowDefinition Height="20"/>
-      <RowDefinition Height="32"/>
+      <RowDefinition Height="30"/>
       <RowDefinition Height="*"/>
-      <RowDefinition Height="20"/>
+      <RowDefinition Height="22"/>
     </Grid.RowDefinitions>
 
     <!-- Row 0: Top Menu Bar (20px) -->
-    <Menu x:Name="TopMenuBar" Grid.Row="0" Background="#FF0B1120" BorderBrush="#FF1E293B" BorderThickness="0,0,0,1" Padding="6,0,6,0"/>
+    <Menu x:Name="TopMenuBar" Grid.Row="0" Background="{DynamicResource Theme.BgPanel}" BorderBrush="{DynamicResource Theme.Border}" BorderThickness="0,0,0,1" Padding="4,0,4,0"/>
 
-    <!-- Row 1: Top Workbench Toolbar (32px) -->
-    <Border Grid.Row="1" ClipToBounds="True" Background="#FF111827" BorderBrush="#FF1E293B" BorderThickness="0,0,0,1" Padding="8,3">
-      <StackPanel Orientation="Horizontal" Spacing="4">
-        <TextBlock Text="{noesis:Loc ResourceKey=AppTitle}" FontSize="12" FontWeight="Bold" Foreground="#FF38BDF8" VerticalAlignment="Center" Margin="0,0,6,0"/>
-        <Button x:Name="BtnGizmoMove" Content="{noesis:Loc ResourceKey=BtnMove}" ToolTip="{noesis:Loc ResourceKey=TipMove}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF2563EB" Foreground="#FFFFFFFF"/>
-        <Button x:Name="BtnGizmoRotate" Content="{noesis:Loc ResourceKey=BtnRot}" ToolTip="{noesis:Loc ResourceKey=TipRot}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1E293B" Foreground="#FFE2E8F0"/>
-        <Button x:Name="BtnGizmoScale" Content="{noesis:Loc ResourceKey=BtnScale}" ToolTip="{noesis:Loc ResourceKey=TipScale}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1E293B" Foreground="#FFE2E8F0"/>
-        <Button x:Name="BtnGizmoSnap" Content="{noesis:Loc ResourceKey=BtnSnap}" ToolTip="{noesis:Loc ResourceKey=TipSnap}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1E293B" Foreground="#FFE2E8F0"/>
-        <Button x:Name="BtnUndo" Content="{noesis:Loc ResourceKey=BtnUndo}" ToolTip="{noesis:Loc ResourceKey=TipUndo}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1E293B" Foreground="#FFE2E8F0"/>
-        <Button x:Name="BtnRedo" Content="{noesis:Loc ResourceKey=BtnRedo}" ToolTip="{noesis:Loc ResourceKey=TipRedo}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1E293B" Foreground="#FFE2E8F0"/>
-        <Button x:Name="BtnSave" Content="{noesis:Loc ResourceKey=BtnSave}" ToolTip="{noesis:Loc ResourceKey=TipSave}" Height="24" Padding="8,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF0F766E" Foreground="#FFFFFFFF"/>
-        <Button x:Name="BtnPlay" Content="{noesis:Loc ResourceKey=BtnPlay}" ToolTip="{noesis:Loc ResourceKey=TipPlay}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF16A34A" Foreground="#FFFFFFFF"/>
-        <Button x:Name="BtnPause" Content="{noesis:Loc ResourceKey=BtnPause}" ToolTip="{noesis:Loc ResourceKey=TipPause}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FFD97706" Foreground="#FFFFFFFF"/>
-        <Button x:Name="BtnStep" Content="{noesis:Loc ResourceKey=BtnStep}" ToolTip="{noesis:Loc ResourceKey=TipStep}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF2563EB" Foreground="#FFFFFFFF"/>
-        <Button x:Name="BtnStop" Content="{noesis:Loc ResourceKey=BtnStop}" ToolTip="{noesis:Loc ResourceKey=TipStop}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FFDC2626" Foreground="#FFFFFFFF"/>
-        <Button x:Name="BtnKeepStop" Content="{noesis:Loc ResourceKey=BtnKeepStop}" ToolTip="{noesis:Loc ResourceKey=TipKeepStop}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF7C3AED" Foreground="#FFFFFFFF"/>
-        <Button x:Name="BtnToggle2D3D" Content="{noesis:Loc ResourceKey=BtnToggle2D3D}" ToolTip="{noesis:Loc ResourceKey=TipToggle2D3D}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF334155" Foreground="#FFE2E8F0"/>
-        <Button x:Name="BtnTearOff" Content="{noesis:Loc ResourceKey=BtnTearOff}" ToolTip="{noesis:Loc ResourceKey=TipTearOff}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1E293B" Foreground="#FFE2E8F0"/>
-        <Button x:Name="BtnExportAot" Content="{noesis:Loc ResourceKey=BtnExportAot}" ToolTip="{noesis:Loc ResourceKey=TipExportAot}" Height="24" Padding="7,2" FontSize="11.5" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Background="#FF1D4ED8" Foreground="#FFFFFFFF"/>
-        <ComboBox x:Name="LanguageSelector" Width="92" Height="24" Padding="6,1" FontSize="11.5" VerticalContentAlignment="Center"
-                  ToolTip="{noesis:Loc ResourceKey=TipLanguage}"
-                  Background="#FF1E293B" Foreground="#FFE2E8F0"
-                  ItemTemplate="{DynamicResource LanguageItemTemplate}"
-                  ItemsSource="{Binding Path=Languages}"
-                  SelectedItem="{Binding SelectedLanguage, Mode=TwoWay}"/>
-        <TextBlock x:Name="ModeBadge" Text="{noesis:Loc ResourceKey=ModeEdit}" FontSize="11" FontWeight="Bold" Foreground="#FF94A3B8" VerticalAlignment="Center" Margin="6,0,0,0"/>
-      </StackPanel>
-    </Border>
+    <!-- Row 1: Standard Top Workbench ToolBar (30px) -->
+    <ToolBar x:Name="MainToolBar" Grid.Row="1" Height="30" ClipToBounds="True"
+             Background="{DynamicResource Theme.BgHeader}"
+             BorderBrush="{DynamicResource Theme.Border}"
+             BorderThickness="0,0,0,1"
+             Padding="0,2,8,2">
+      <Button x:Name="BtnSave" ToolTip="{aero:Loc ResourceKey=TipSave}" Width="28" Height="24" Padding="0" CornerRadius="4" BorderThickness="1" BorderBrush="{DynamicResource Theme.BorderSubtle}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.BgInput}" Foreground="{DynamicResource Theme.Success}"/>
+      <Button x:Name="BtnUndo" ToolTip="{aero:Loc ResourceKey=TipUndo}" Width="26" Height="24" Padding="0" CornerRadius="4" BorderThickness="1" BorderBrush="{DynamicResource Theme.BorderSubtle}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.BgInput}" Foreground="{DynamicResource Theme.TextSecondary}"/>
+      <Button x:Name="BtnRedo" ToolTip="{aero:Loc ResourceKey=TipRedo}" Width="26" Height="24" Padding="0" CornerRadius="4" BorderThickness="1" BorderBrush="{DynamicResource Theme.BorderSubtle}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.BgInput}" Foreground="{DynamicResource Theme.TextSecondary}"/>
+      <Separator Width="1" Height="16" Margin="4,0,4,0" HorizontalAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.Border}"/>
+      <Button x:Name="BtnGizmoMove" ToolTip="{aero:Loc ResourceKey=TipMove}" Width="26" Height="24" Padding="0" CornerRadius="4" BorderThickness="1" BorderBrush="{DynamicResource Theme.BorderSubtle}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.Accent}" Foreground="{DynamicResource Theme.TextOnAccent}"/>
+      <Button x:Name="BtnGizmoRotate" ToolTip="{aero:Loc ResourceKey=TipRot}" Width="26" Height="24" Padding="0" CornerRadius="4" BorderThickness="1" BorderBrush="{DynamicResource Theme.BorderSubtle}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.BgInput}" Foreground="{DynamicResource Theme.TextSecondary}"/>
+      <Button x:Name="BtnGizmoScale" ToolTip="{aero:Loc ResourceKey=TipScale}" Width="26" Height="24" Padding="0" CornerRadius="4" BorderThickness="1" BorderBrush="{DynamicResource Theme.BorderSubtle}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.BgInput}" Foreground="{DynamicResource Theme.TextSecondary}"/>
+      <Button x:Name="BtnGizmoSnap" ToolTip="{aero:Loc ResourceKey=TipSnap}" Width="26" Height="24" Padding="0" CornerRadius="4" BorderThickness="1" BorderBrush="{DynamicResource Theme.BorderSubtle}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.BgInput}" Foreground="{DynamicResource Theme.TextSecondary}"/>
+      <Separator Width="1" Height="16" Margin="4,0,4,0" HorizontalAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.Border}"/>
+      <Button x:Name="BtnPlay" ToolTip="{aero:Loc ResourceKey=TipPlay}" Width="28" Height="24" Padding="0" CornerRadius="4" BorderThickness="1" BorderBrush="{DynamicResource Theme.BorderSubtle}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.BgInput}" Foreground="{DynamicResource Theme.Success}"/>
+      <Button x:Name="BtnPause" ToolTip="{aero:Loc ResourceKey=TipPause}" Width="26" Height="24" Padding="0" CornerRadius="4" BorderThickness="1" BorderBrush="{DynamicResource Theme.BorderSubtle}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.BgInput}" Foreground="{DynamicResource Theme.Warning}"/>
+      <Button x:Name="BtnStep" ToolTip="{aero:Loc ResourceKey=TipStep}" Width="26" Height="24" Padding="0" CornerRadius="4" BorderThickness="1" BorderBrush="{DynamicResource Theme.BorderSubtle}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.BgInput}" Foreground="{DynamicResource Theme.AccentHover}"/>
+      <Button x:Name="BtnStop" ToolTip="{aero:Loc ResourceKey=TipStop}" Width="26" Height="24" Padding="0" CornerRadius="4" BorderThickness="1" BorderBrush="{DynamicResource Theme.BorderSubtle}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.BgInput}" Foreground="{DynamicResource Theme.Danger}"/>
+      <Button x:Name="BtnKeepStop" ToolTip="{aero:Loc ResourceKey=TipKeepStop}" Width="26" Height="24" Padding="0" CornerRadius="4" BorderThickness="1" BorderBrush="{DynamicResource Theme.BorderSubtle}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.BgInput}" Foreground="{DynamicResource Theme.Purple}"/>
+      <Separator Width="1" Height="16" Margin="4,0,4,0" HorizontalAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.Border}"/>
+      <Button x:Name="BtnToggle2D3D" ToolTip="{aero:Loc ResourceKey=TipToggle2D3D}" Height="24" Padding="8,1" CornerRadius="4" BorderThickness="1" BorderBrush="{DynamicResource Theme.BorderSubtle}" FontSize="11" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.BgInput}" Foreground="{DynamicResource Theme.TextSecondary}"/>
+      <Button x:Name="BtnTearOff" ToolTip="{aero:Loc ResourceKey=TipTearOff}" Width="26" Height="24" Padding="0" CornerRadius="4" BorderThickness="1" BorderBrush="{DynamicResource Theme.BorderSubtle}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.BgInput}" Foreground="{DynamicResource Theme.TextSecondary}"/>
+      <Button x:Name="BtnExportAot" ToolTip="{aero:Loc ResourceKey=TipExportAot}" Height="24" Padding="8,1" CornerRadius="4" BorderThickness="1" BorderBrush="{DynamicResource Theme.BorderSubtle}" FontSize="11" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.BgInput}" Foreground="{DynamicResource Theme.TextSecondary}"/>
+      <StackPanel x:Name="PluginToolbarPanel" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center"/>
+      <Separator Width="1" Height="16" Margin="4,0,4,0" HorizontalAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.Border}"/>
+      <ComboBox x:Name="LanguageSelector" Width="120" Height="24" Padding="6,1" FontSize="11" VerticalAlignment="Center" VerticalContentAlignment="Center"
+                ToolTip="{aero:Loc ResourceKey=TipLanguage}"
+                Background="{DynamicResource Theme.BgInput}" Foreground="{DynamicResource Theme.TextSecondary}" BorderBrush="{DynamicResource Theme.Border}"
+                DisplayMemberPath="Name"
+                ItemsSource="{Binding Path=Languages}"
+                SelectedItem="{Binding SelectedLanguage, Mode=TwoWay}"/>
+      <Border x:Name="ModeBadgeBorder" CornerRadius="4" Margin="4,0,0,0" Padding="7,2" Background="{DynamicResource Theme.BgToolbarGroup}" BorderBrush="{DynamicResource Theme.Border}" BorderThickness="1" VerticalAlignment="Center">
+        <TextBlock x:Name="ModeBadge" Text="{aero:Loc ResourceKey=ModeEdit}" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource Theme.TextMuted}" VerticalAlignment="Center"/>
+      </Border>
+    </ToolBar>
 
     <!-- Row 2: Self-Hosted Docking Workspace (*) -->
-    <DockingWorkspace x:Name="MainDock" Grid.Row="2"/>
+    <wb:DockingWorkspace x:Name="MainDock" Grid.Row="2"/>
 
-    <!-- Row 3: Status Bar (20px) -->
-    <Border Grid.Row="3" ClipToBounds="True" Background="#FF0F172A" BorderBrush="#FF1E293B" BorderThickness="0,1,0,0" Padding="10,2">
-      <TextBlock x:Name="StatusText" Text="{noesis:Loc ResourceKey=StatusReady}" FontSize="11" Foreground="#FF94A3B8" VerticalAlignment="Center"/>
+    <!-- Row 3: Status Bar (22px) -->
+    <Border Grid.Row="3" ClipToBounds="True" Background="{DynamicResource Theme.BgSurface}" BorderBrush="{DynamicResource Theme.Border}" BorderThickness="0,1,0,0" Padding="10,2">
+      <Grid ColumnSpacing="8">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <TextBlock x:Name="StatusText" Grid.Column="0" Text="{aero:Loc ResourceKey=StatusReady}" FontSize="11" Foreground="{DynamicResource Theme.TextMuted}" VerticalAlignment="Center"/>
+        <TextBlock x:Name="StatusPerfText" Grid.Column="1" Text="60 FPS (16.6 ms) | RHI: Auto | AOT: Ready" FontSize="10.5" FontFamily="JetBrains Mono, Cascadia Code, Consolas" Foreground="{DynamicResource Theme.AccentHover}" VerticalAlignment="Center"/>
+      </Grid>
     </Border>
   </Grid>
 </Window>

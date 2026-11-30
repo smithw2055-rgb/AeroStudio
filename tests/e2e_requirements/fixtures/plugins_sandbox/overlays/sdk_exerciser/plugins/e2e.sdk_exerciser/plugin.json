@@ -1,0 +1,18 @@
+{
+  "id": "e2e.sdk_exerciser",
+  "name": "E2E SDK Exerciser",
+  "version": "1.0.0",
+  "entry": "main.rs",
+  "scripts": ["main.rs"],
+  "permissions": [
+    "scene.read",
+    "scene.write",
+    "assets.read",
+    "assets.write",
+    "ui.menu",
+    "viewport.gizmo",
+    "prefs.rw"
+  ],
+  "budget": 100000,
+  "enabled": true
+}

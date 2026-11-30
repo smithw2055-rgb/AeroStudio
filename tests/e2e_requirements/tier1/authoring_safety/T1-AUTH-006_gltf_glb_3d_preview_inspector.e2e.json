@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "T1-AUTH-006",
+  "title": "glTF and GLB 3D preview inspector loads mesh metadata and renders isolated 3D preview",
+  "tier": 1,
+  "suite": "authoring_safety",
+  "feature_area": "Specialized Asset Inspectors (.amat, Texture/Sprite, Audio, glTF)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R3", "PROJECT.md#16"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/authoring_safety/inspector_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "open_gltf_and_glb_3d_preview",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "invoke_script", "target": "root", "method": "HostSetPendingAssetPath", "args": ["meshes/Box.gltf"] },
+        { "action": "execute_command", "command": "open_asset", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "HostSetPendingAssetPath", "args": ["meshes/Box.glb"] },
+        { "action": "execute_command", "command": "open_asset", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "console_entries", "save_as": "console" },
+        { "action": "render_rgba_stats", "width": 640, "height": 400, "save_as": "preview_rgba" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true }
+      ]
+    },
+    {
+      "name": "verify_mesh_preview_pixels_and_metadata",
+      "type": "python_check",
+      "code": "import json, os\nst = json.load(open(os.path.join(r'${TEMP_DIR}', 'step_0_state.json'), encoding='utf-8'))\nrgba = st['variables']['preview_rgba']\nassert rgba['non_black_pixels_sampled'] > 0, f'Blank preview_rgba: {rgba}'\nassert rgba['distinct_colors_sampled'] > 4, f'Expected multi-shaded 3D preview (>4 distinct colors), got: {rgba}'\nmsgs = '\\n'.join(e.get('message', '') for e in st.get('console_entries', []))\nlow = msgs.lower()\nassert ('box.gltf' in low or 'box.glb' in low or 'unitbox' in low), f'Expected glTF/GLB asset metadata in console: {msgs}'\nassert any(tok in msgs for tok in ('24', '36', '12', 'bounds', 'vert', 'tri', 'mesh')), f'Expected vertex/index/bounds metadata in console: {msgs}'\n"
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/authoring_safety/inspector_project"] }
+  ]
+}

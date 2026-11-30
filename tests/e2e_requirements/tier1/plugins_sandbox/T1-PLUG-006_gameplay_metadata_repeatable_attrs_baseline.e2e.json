@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "id": "T1-PLUG-006",
+  "title": "RealScript-GamePack GameplayMetadata repeatable 8 plugin attributes and .rsbc round-trip",
+  "tier": 1,
+  "suite": "plugins_sandbox",
+  "feature_area": "Plugin System (plugin.json, 8 Ext Points, Lifecycle, SDK, Sandbox, Undo, Example)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R1", "ORIGINAL_REQUEST.md#R4", "PROJECT.md#2"],
+  "kind": "cli_process",
+  "requires_driver": false,
+  "pending_feature": false,
+  "timeout_sec": 30,
+  "workspace": {
+    "clone_from": null,
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "run_realscript_gameplay_metadata_tests",
+      "type": "exec",
+      "executable": "C:/Projects/RealScript-GamePack/build/Release/realscript_gameplay_metadata_tests.exe",
+      "args": [],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": [
+        "[PASS] Compiled InspectorFieldSchema, repeatable plugin attributes, snapshot/restore & .rsbc bytecode round-trip",
+        "All gameplay_metadata_tests passed!"
+      ],
+      "assert_stderr_not_contains": ["FAIL", "FATAL"]
+    }
+  ]
+}

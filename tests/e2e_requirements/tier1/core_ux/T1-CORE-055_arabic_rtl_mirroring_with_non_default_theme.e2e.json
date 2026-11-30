@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "id": "T1-CORE-055",
+  "title": "Arabic RTL layout mirroring combines cleanly with non-default Light theme",
+  "tier": 1,
+  "suite": "core_ux",
+  "feature_area": "Semantic Themes, Vector Icons & 4-Lang Localization / RTL",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "PROJECT.md#14"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 30,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "arabic_rtl_plus_light_theme",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "en_default" },
+        { "action": "execute_command", "command": "theme_light", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "en_light" },
+        { "action": "set_language", "lang": "ar" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "target": "LayoutRoot", "member": "FlowDirection", "save_as": "ar_flow" },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "ar_light" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "flow_direction", "expected": "RightToLeft" },
+        { "type": "state_equals", "json_path": "variables.ar_flow", "expected": "RightToLeft" }
+      ]
+    },
+    {
+      "name": "verify_rtl_and_theme_distinct_render",
+      "type": "python_check",
+      "script": "fixtures/core_ux/area5_6/check_driver_state.py",
+      "args": ["--state", "${TEMP_DIR}/step_0_state.json", "--mode", "rtl_theme_mirror"],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"] }
+  ]
+}

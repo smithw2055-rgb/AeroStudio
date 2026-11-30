@@ -1,0 +1,10 @@
+{
+  "id": "e2e.invalid_targets",
+  "name": "E2E Invalid Targets",
+  "version": "1.0.0",
+  "entry": "main.rs",
+  "scripts": ["main.rs"],
+  "permissions": ["scene.read", "ui.dock", "ui.menu"],
+  "budget": 100000,
+  "enabled": true
+}

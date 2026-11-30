@@ -1,0 +1,16 @@
+@aero-import version=1
+guid=44444444-1111-4000-8000-000000000020
+importer=texture2d
+filter=nearest
+wrap=clamp
+srgb=false
+ppu=32.0000
+@aero-spritesheet version=1 tex_w=64 tex_h=32
+slice name="sprite_0_0" px=0,0,16,16 uv=0.000000,0.000000,0.250000,0.500000
+slice name="sprite_0_1" px=16,0,16,16 uv=0.250000,0.000000,0.500000,0.500000
+slice name="sprite_0_2" px=32,0,16,16 uv=0.500000,0.000000,0.750000,0.500000
+slice name="sprite_0_3" px=48,0,16,16 uv=0.750000,0.000000,1.000000,0.500000
+slice name="sprite_1_0" px=0,16,16,16 uv=0.000000,0.500000,0.250000,1.000000
+slice name="sprite_1_1" px=16,16,16,16 uv=0.250000,0.500000,0.500000,1.000000
+slice name="sprite_1_2" px=32,16,16,16 uv=0.500000,0.500000,0.750000,1.000000
+slice name="sprite_1_3" px=48,16,16,16 uv=0.750000,0.500000,1.000000,1.000000

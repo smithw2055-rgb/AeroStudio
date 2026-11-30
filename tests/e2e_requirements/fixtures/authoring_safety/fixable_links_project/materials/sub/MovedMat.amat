@@ -1,0 +1,8 @@
+@aero-material guid=44444444-4444-4000-8000-000000000099 version=1 name="MovedMat"
+albedo=0.9000,0.4000,0.2000,1.0000
+metallic=0.6000
+roughness=0.3000
+emissive=0.0000,0.0000,0.0000,1.0000
+double_sided=false
+alpha_blend=false
+unlit=false

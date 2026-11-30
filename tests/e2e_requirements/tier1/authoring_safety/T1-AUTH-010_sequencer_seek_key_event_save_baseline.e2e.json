@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "id": "T1-AUTH-010",
+  "title": "Baseline Sequencer open, play/step/pause, keyframe insert, event key and .aseq save",
+  "tier": 1,
+  "suite": "authoring_safety",
+  "feature_area": "Phase 8 Direct Manipulation 2.0 (NodeGraph, Sequencer, Tilemap, XAML)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R3", "PROJECT.md#17"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": false,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/authoring_safety/authoring_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "sequencer_baseline_workflow",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "invoke_script", "target": "root", "method": "HostSetPendingAssetPath", "args": ["animations/Mover.aseq"] },
+        { "action": "execute_command", "command": "open_asset", "expect_ok": true },
+        { "action": "select_entity", "entity_id": 2 },
+        { "action": "execute_command", "command": "seq_play", "expect_ok": true },
+        { "action": "step_frames", "count": 30, "dt": 0.016 },
+        { "action": "execute_command", "command": "seq_pause", "expect_ok": true },
+        { "action": "execute_command", "command": "seq_add_key_pos_x", "expect_ok": true },
+        { "action": "execute_command", "command": "seq_add_event", "expect_ok": true },
+        { "action": "execute_command", "command": "seq_save", "expect_ok": true },
+        { "action": "read_member", "target": "SequencerStatsText", "member": "Text", "save_as": "seq_stats" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_contains", "json_path": "variables.seq_stats", "contains": "Events=2" },
+        { "type": "text_contains", "path": "animations/Mover.aseq", "value": "[float_track entity=2" },
+        { "type": "text_contains", "path": "animations/Mover.aseq", "value": "key t=0.4800" },
+        { "type": "text_contains", "path": "animations/Mover.aseq", "value": "event t=0.4800 entity=2" }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/authoring_safety/authoring_project"] }
+  ]
+}

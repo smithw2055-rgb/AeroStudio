@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "id": "T1-CORE-013",
+  "title": "Workbench shell compilation, 3D/2D headless smoke, multi-pane focus, and RGBA rendering",
+  "tier": 1,
+  "suite": "core_ux",
+  "feature_area": "Core Services, Keybindings & Headless CLI",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R1", "PROJECT.md#7"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": false,
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "headless_smoke_3d",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/aero_studio.exe",
+      "args": ["--headless-smoke", "--project", "${WORKSPACE}", "--lang", "en", "--rhi-backend", "sw"],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["Headless smoke OK", "lang=en", "rhi=Software", "entities=2"]
+    },
+    {
+      "name": "headless_smoke_2d",
+      "type": "python_check",
+      "script": "${FIXTURES_DIR}/core_ux/area1_2/run_2d_headless_smoke.py",
+      "args": [],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["Headless smoke OK", "lang=en", "rhi=Software", "entities=2"]
+    },
+    {
+      "name": "compile_and_render_workbench_multi_pane",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "execute_command", "command": "focus_pane_script", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "HostGetActiveCenterPaneId", "args": [], "save_as": "center_after_script" },
+        { "action": "execute_command", "command": "focus_pane_xaml", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "HostGetActiveCenterPaneId", "args": [], "save_as": "center_after_xaml" },
+        { "action": "execute_command", "command": "focus_pane_console", "expect_ok": true },
+        { "action": "execute_command", "command": "focus_pane_viewport", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "HostGetActiveCenterPaneId", "args": [], "save_as": "center_after_viewport" },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "rgba" },
+        { "action": "active_scene_summary", "save_as": "scene" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.scene.entity_count", "expected": 2 },
+        { "type": "state_equals", "json_path": "variables.center_after_script", "expected": "script" },
+        { "type": "state_equals", "json_path": "variables.center_after_xaml", "expected": "xaml" },
+        { "type": "state_equals", "json_path": "variables.center_after_viewport", "expected": "viewport" },
+        { "type": "state_equals", "json_path": "variables.rgba.width", "expected": 1440 }
+      ]
+    },
+    {
+      "name": "verify_rendered_rgba_non_blank",
+      "type": "python_check",
+      "script": "${FIXTURES_DIR}/core_ux/area1_2/verify_area1_2_state.py",
+      "args": [
+        "--mode", "rgba_stats",
+        "--state", "${TEMP_DIR}/step_2_state.json",
+        "--var", "rgba",
+        "--expected-width", "1440",
+        "--min-colors", "16",
+        "--min-non-black", "100",
+        "--no-console-errors"
+      ],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": [
+        "tests/e2e_requirements/fixtures/minimal_3d_project",
+        "tests/e2e_requirements/fixtures/minimal_2d_project"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "id": "T1-CORE-001",
+  "title": "RealScript-GamePack CTest passes all 3 suites including GameplayMetadata float/rich reflection",
+  "tier": 1,
+  "suite": "core_ux",
+  "feature_area": "Cross-Repo Build, RTTI & AeroGUI2 Preservation",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R1", "ORIGINAL_REQUEST.md#Acceptance", "PROJECT.md#1", "PROJECT.md#2"],
+  "kind": "cli_process",
+  "requires_driver": false,
+  "pending_feature": false,
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": null,
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "ctest_realscript_gamepack",
+      "type": "exec",
+      "executable": "${CMAKE_BIN_DIR}/ctest.exe",
+      "args": [
+        "--test-dir",
+        "C:/Projects/RealScript-GamePack/build",
+        "-C",
+        "Release",
+        "--output-on-failure"
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": [
+        "100% tests passed",
+        "0 tests failed out of 3",
+        "realscript.gamepack.sdk-and-scene",
+        "realscript.gamepack.metadata",
+        "realscript.gamepack.runtime-slim"
+      ],
+      "assert_stderr_not_contains": [
+        "FAILED",
+        "Errors while running CTest"
+      ]
+    },
+    {
+      "name": "verify_gameplay_metadata_test_exe",
+      "type": "exec",
+      "executable": "C:/Projects/RealScript-GamePack/build/Release/realscript_gameplay_metadata_tests.exe",
+      "args": [],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": [
+        "[PASS] Compiled InspectorFieldSchema, repeatable plugin attributes, snapshot/restore & .rsbc bytecode round-trip",
+        "All gameplay_metadata_tests passed!"
+      ]
+    }
+  ]
+}

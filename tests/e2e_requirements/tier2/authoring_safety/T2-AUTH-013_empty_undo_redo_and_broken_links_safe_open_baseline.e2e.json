@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "T2-AUTH-013",
+  "title": "Baseline broken_links_project opens safely without crash and empty Undo/Redo stack rejects cleanly",
+  "tier": 2,
+  "suite": "authoring_safety",
+  "feature_area": "Safety Net (Undo History, AutoSave, ProjectValidator, Game Viewport)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R3", "PROJECT.md#15"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": false,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/broken_links_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "safe_open_broken_links_and_empty_undo_redo",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "execute_command", "command": "undo", "expect_ok": false },
+        { "action": "execute_command", "command": "redo", "expect_ok": false },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "active_scene_summary", "save_as": "scene" },
+        { "action": "render_rgba_stats", "width": 640, "height": 400, "save_as": "rgba" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "action_results[0].command_returned", "expected": false },
+        { "type": "state_equals", "json_path": "action_results[1].command_returned", "expected": false },
+        { "type": "state_equals", "json_path": "variables.scene.entity_count", "expected": 3 },
+        { "type": "state_equals", "json_path": "variables.rgba.byte_length", "expected": 1024000 }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["tests/e2e_requirements/fixtures/broken_links_project"] }
+  ]
+}

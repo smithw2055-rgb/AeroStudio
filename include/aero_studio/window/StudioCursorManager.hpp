@@ -43,8 +43,11 @@ public:
         const CursorResolveContext& ctx = {}) const noexcept;
 
     bool AttachToWindowHandle(void* nativeHwnd) noexcept;
+    bool AttachToWindowHost(const aero::NativeWindowHost& windowHost) noexcept;
     bool AttachToCurrentWglWindow() noexcept;
     void Detach() noexcept;
+
+    [[nodiscard]] static StudioCursorShape FromAeroCursorKind(aero::CursorKind kind) noexcept;
 
     void ApplyCursor(StudioCursorShape shape) noexcept;
     [[nodiscard]] StudioCursorShape LastAppliedCursor() const noexcept { return lastApplied_; }

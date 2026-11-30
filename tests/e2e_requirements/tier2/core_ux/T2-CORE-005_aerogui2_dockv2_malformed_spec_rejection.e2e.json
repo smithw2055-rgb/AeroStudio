@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "id": "T2-CORE-005",
+  "title": "DockingWorkspace v2 rejects malformed aero-dock-v2: and invalid layout specs without corrupting active panes",
+  "tier": 2,
+  "suite": "core_ux",
+  "feature_area": "Cross-Repo Build, RTTI & AeroGUI2 Preservation",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R2", "PROJECT.md#5"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": false,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {
+      ".aerocache/bad_layout.cfg": "aero-dock-v2:INVALID_NODE"
+    }
+  },
+  "steps": [
+    {
+      "name": "reject_malformed_specs_via_host_deserialize",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "HostDeserializeFullLayout", "args": ["aero-dock-v2:INVALID_NODE"], "save_as": "bad_v2_res" },
+        { "action": "invoke_script", "target": "root", "method": "HostDeserializeFullLayout", "args": ["aero-dock-v2:S(H,500,G(C,viewport,script)"], "save_as": "trunc_v2_res" },
+        { "action": "invoke_script", "target": "root", "method": "HostDeserializeFullLayout", "args": ["invalid_prefix:1,2,3"], "save_as": "bad_prefix_res" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "invoke_script", "target": "root", "method": "HostGetActiveCenterPaneId", "args": [], "save_as": "center_pane" },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "rgba_after" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.bad_v2_res", "expected": false },
+        { "type": "state_equals", "json_path": "variables.trunc_v2_res", "expected": false },
+        { "type": "state_equals", "json_path": "variables.bad_prefix_res", "expected": false },
+        { "type": "state_equals", "json_path": "variables.center_pane", "expected": "viewport" }
+      ]
+    },
+    {
+      "name": "restore_dock_layout_from_bad_file_returns_false",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "restore_dock_layout", "path": "${WORKSPACE}/.aerocache/bad_layout.cfg" }
+      ],
+      "expected_exit_code": 1,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": false },
+        { "type": "state_equals", "json_path": "action_results[0].ok", "expected": true },
+        { "type": "state_equals", "json_path": "action_results[1].ok", "expected": false }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"]
+    }
+  ]
+}

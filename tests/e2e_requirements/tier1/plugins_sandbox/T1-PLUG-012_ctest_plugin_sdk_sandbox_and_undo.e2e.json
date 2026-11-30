@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "T1-PLUG-012",
+  "title": "CTest plugin_sdk_sandbox_and_undo_tests and phase9_shippable_build_and_plugins_tests gate",
+  "tier": 1,
+  "suite": "plugins_sandbox",
+  "feature_area": "Plugin System (plugin.json, 8 Ext Points, Lifecycle, SDK, Sandbox, Undo, Example)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#Acceptance Criteria", "PROJECT.md#18"],
+  "kind": "cli_process",
+  "requires_driver": false,
+  "pending_feature": true,
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": null,
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "run_plugin_sdk_sandbox_and_undo_tests",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/plugin_sdk_sandbox_and_undo_tests.exe",
+      "args": [],
+      "expected_exit_code": 0,
+      "assert_stderr_not_contains": ["FAIL", "FATAL"]
+    },
+    {
+      "name": "run_phase9_shippable_build_and_plugins_tests",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/phase9_shippable_build_and_plugins_tests.exe",
+      "args": [],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["phase9_shippable_build_and_plugins_tests PASSED"]
+    }
+  ]
+}

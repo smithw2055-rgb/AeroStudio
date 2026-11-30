@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "id": "T2-CORE-011",
+  "title": "CLI --project handles invalid file-as-project and missing scene paths gracefully",
+  "tier": 2,
+  "suite": "core_ux",
+  "feature_area": "Core Services, Keybindings & Headless CLI",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R1", "PROJECT.md#8"],
+  "kind": "cli_process",
+  "requires_driver": false,
+  "pending_feature": false,
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "project_pointing_to_regular_file_exits_1",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/aero_studio.exe",
+      "args": ["--headless-smoke", "--project", "${WORKSPACE}/project.aeroproj"],
+      "expected_exit_code": 1,
+      "assert_stderr_contains": [
+        "Failed to open project",
+        "Project root is not a valid directory"
+      ]
+    },
+    {
+      "name": "export_aot_missing_project_exits_1",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/aero_studio.exe",
+      "args": ["--export-aot", "${TEMP_DIR}/aot_missing_proj", "--project", "${WORKSPACE}/nonexistent_aot_proj"],
+      "expected_exit_code": 1,
+      "assert_stderr_contains": [
+        "found no entry .ascene"
+      ]
+    },
+    {
+      "name": "headless_smoke_empty_project_dir_initializes_cleanly",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/aero_studio.exe",
+      "args": ["--headless-smoke", "--project", "${WORKSPACE}/fresh_empty_proj"],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": [
+        "Headless smoke OK",
+        "entities=0"
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"]
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "T1-AUTH-020",
+  "title": "Game Viewport resolution/aspect presets, Mute Audio, Stats HUD and Maximize on Play",
+  "tier": 1,
+  "suite": "authoring_safety",
+  "feature_area": "Safety Net (Undo History, AutoSave, ProjectValidator, Game Viewport)",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R3", "PROJECT.md#15"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "examples/3d_physics_playground",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "game_viewport_presets_mute_stats_maximize",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "execute_command", "command": "game_preset_16_9", "expect_ok": true },
+        { "action": "execute_command", "command": "game_toggle_mute_audio", "expect_ok": true },
+        { "action": "execute_command", "command": "game_toggle_stats_hud", "expect_ok": true },
+        { "action": "execute_command", "command": "game_toggle_maximize_on_play", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "read_member", "target": "GameViewport", "member": "OverlayBadgeText", "save_as": "pre_play_badge" },
+        { "action": "execute_command", "command": "play", "expect_ok": true },
+        { "action": "step_frames", "count": 4, "dt": 0.016 },
+        { "action": "read_member", "target": "GameViewport", "member": "OverlayBadgeText", "save_as": "pie_badge" },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "pie_rgba" },
+        { "action": "execute_command", "command": "stop", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "target": "GameViewport", "member": "OverlayBadgeText", "save_as": "post_stop_badge" },
+        { "action": "console_entries", "save_as": "console" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true }
+      ]
+    },
+    {
+      "name": "verify_game_viewport_render_and_state_restoration",
+      "type": "python_check",
+      "code": "import json, os\nst = json.load(open(os.path.join(r'${TEMP_DIR}', 'step_0_state.json'), encoding='utf-8'))\nassert st['viewport_rhi_width'] > 0 and st['viewport_rhi_height'] > 0, 'Zero viewport RHI size'\nrgba = st['variables']['pie_rgba']\nassert rgba['non_black_pixels_sampled'] > 0, f'Blank pie_rgba: {rgba}'\nassert rgba['distinct_colors_sampled'] > 1, f'Flat pie_rgba: {rgba}'\npre = str(st['variables'].get('pre_play_badge', ''))\npie = str(st['variables'].get('pie_badge', ''))\npost = str(st['variables'].get('post_stop_badge', ''))\nassert pie != pre and post != pie, f'Expected GameViewport badge transitions Play->Stop, got pre={pre!r}, pie={pie!r}, post={post!r}'\ncombined = (pre + '\\n' + pie + '\\n' + '\\n'.join(e.get('message','') for e in st.get('console_entries', []))).lower()\nassert ('16:9' in combined or '1280x720' in combined or '1920x1080' in combined), f'Expected 16:9 preset indicator: {combined}'\nassert ('mute' in combined and ('stats' in combined or 'fps' in combined)), f'Expected Mute & Stats HUD state: {combined}'\n"
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground"] }
+  ]
+}

@@ -1,7 +1,5 @@
 #include "aero_studio/editors/VisualGraphEditorController.hpp"
 
-#include "aero_engine/assets/GltfLoader.hpp"
-
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -255,23 +253,6 @@ namespace {
                 stack.push_back(*inp);
             }
         }
-    }
-    return false;
-}
-
-[[nodiscard]] bool ExtractStringProperty(
-    const aero_engine::EngineWorld& playWorld,
-    std::uint64_t entityId,
-    const std::string& typeName,
-    const std::string& fieldName,
-    std::string& outStr) {
-    aero_engine::ScenePropertyValue val{};
-    if (!playWorld.ReadLiveScriptProperty(entityId, typeName, fieldName, val)) {
-        return false;
-    }
-    if (const auto* s = std::get_if<std::string>(&val.data)) {
-        outStr = *s;
-        return !outStr.empty();
     }
     return false;
 }
@@ -552,7 +533,7 @@ std::vector<VisualGraphViewNode> VisualGraphEditorController::BuildViewNodes() c
                 vn.outputs = {"Out"};
                 break;
             case ShaderNodeOp::PbrMaster:
-                vn.inputs = {"Albedo", "Roughness"};
+                vn.inputs = {"Albedo", "Roughness", "Alpha"};
                 break;
             }
             out.push_back(std::move(vn));
@@ -613,13 +594,151 @@ std::vector<VisualGraphViewLink> VisualGraphEditorController::BuildViewLinks() c
                     n.inputT,
                     "Out",
                     n.id,
-                    "T",
-                    "T",
+                    n.op == ShaderNodeOp::PbrMaster ? "Alpha" : "T",
+                    n.op == ShaderNodeOp::PbrMaster ? "Alpha" : "T",
                     false});
             }
         }
     }
     return out;
+}
+
+std::vector<GraphNodeCatalogEntry> VisualGraphEditorController::NodeCatalog(VisualGraphDomain domain) {
+    if (domain == VisualGraphDomain::StateMachine) {
+        return {
+            {"State", "State", "StateMachine", "Finite state machine node with enter/tick hooks"},
+        };
+    }
+    if (domain == VisualGraphDomain::BehaviorTree) {
+        return {
+            {"Selector", "Selector", "Composite", "Runs children until one succeeds"},
+            {"Sequence", "Sequence", "Composite", "Runs children while all succeed"},
+            {"Condition", "Condition", "Decorator", "Evaluates blackboard key & threshold"},
+            {"Action", "Action", "Leaf", "Executes gameplay action hook"},
+        };
+    }
+    return {
+        {"ColorConst", "Color Constant", "Input", "RGBA constant color value"},
+        {"FloatConst", "Float Constant", "Input", "Scalar float constant"},
+        {"UvCoord", "UV Coordinates", "Input", "Surface texture coordinates"},
+        {"TimeScalar", "Time", "Input", "Elapsed shader time scalar"},
+        {"Fresnel", "Fresnel", "Math", "View-angle rim factor"},
+        {"Add", "Add", "Math", "A + B component-wise sum"},
+        {"Multiply", "Multiply", "Math", "A * B component-wise product"},
+        {"Lerp", "Lerp", "Math", "Linearly interpolate A to B by T"},
+        {"PbrMaster", "PBR Master", "Output", "Final Albedo & Roughness surface output"},
+    };
+}
+
+std::optional<VisualGraphViewNode> VisualGraphEditorController::FindViewNodeById(std::string_view nodeId) const {
+    const auto nodes = BuildViewNodes();
+    for (const auto& n : nodes) {
+        if (n.id == nodeId) return n;
+    }
+    return std::nullopt;
+}
+
+bool VisualGraphEditorController::CanConnectPins(
+    std::string_view fromNode,
+    std::string_view fromPin,
+    std::string_view toNode,
+    std::string_view toPin,
+    std::string* outReason) const {
+    if (fromNode.empty() || toNode.empty()) {
+        if (outReason) *outReason = "Missing endpoint node";
+        return false;
+    }
+    if (fromNode == toNode) {
+        if (outReason) *outReason = "Cannot connect node to itself";
+        return false;
+    }
+    if (!HasNode(fromNode) || !HasNode(toNode)) {
+        if (outReason) *outReason = "Unknown node ID";
+        return false;
+    }
+    const std::string fromLow = ToLowerCopy(TrimSv(fromPin));
+    const std::string toLow = ToLowerCopy(TrimSv(toPin));
+
+    if (domain_ == VisualGraphDomain::StateMachine) {
+        if (fromLow != "out" && fromLow != "0" && fromLow != "transition") {
+            if (outReason) *outReason = "Source pin must be an output pin ('Out')";
+            return false;
+        }
+        if (toLow != "in" && toLow != "0" && toLow != "enter") {
+            if (outReason) *outReason = "Target pin must be an input pin ('In')";
+            return false;
+        }
+        return true;
+    }
+    if (domain_ == VisualGraphDomain::BehaviorTree) {
+        if (fromLow != "children" && fromLow != "out" && fromLow != "0") {
+            if (outReason) *outReason = "Source pin must be an output pin ('Children' or 'Out')";
+            return false;
+        }
+        if (toLow != "parent" && toLow != "in" && toLow != "0") {
+            if (outReason) *outReason = "Target pin must be an input pin ('Parent' or 'In')";
+            return false;
+        }
+        const BehaviorTreeNodeSpec* parent = nullptr;
+        for (const auto& n : btDoc_.nodes) {
+            if (n.id == fromNode) {
+                parent = &n;
+                break;
+            }
+        }
+        if (!parent || (parent->kind != BtNodeKind::Selector && parent->kind != BtNodeKind::Sequence)) {
+            if (outReason) *outReason = "Only Selector or Sequence nodes accept children";
+            return false;
+        }
+        if (HasPathInBt(btDoc_, toNode, fromNode)) {
+            if (outReason) *outReason = "Connection would create a cycle";
+            return false;
+        }
+        if (std::find(parent->childIds.begin(), parent->childIds.end(), std::string(toNode)) != parent->childIds.end()) {
+            if (outReason) *outReason = "Child already connected";
+            return false;
+        }
+        return true;
+    }
+    if (fromLow != "out" && fromLow != "0") {
+        if (outReason) *outReason = "Source pin must be an output pin ('Out')";
+        return false;
+    }
+    for (const auto& n : shaderDoc_.nodes) {
+        if (n.id == fromNode) {
+            if (n.op == ShaderNodeOp::PbrMaster) {
+                if (outReason) *outReason = "PbrMaster node has no output pins";
+                return false;
+            }
+            break;
+        }
+    }
+    if (HasPathInShader(shaderDoc_, toNode, fromNode)) {
+        if (outReason) *outReason = "Connection would create a shader cycle";
+        return false;
+    }
+    if (toLow == "a" || toLow == "ina" || toLow == "albedo" || toLow == "0" ||
+        toLow == "b" || toLow == "inb" || toLow == "roughness" || toLow == "1" ||
+        toLow == "t" || toLow == "int" || toLow == "alpha" || toLow == "2") {
+        for (const auto& n : shaderDoc_.nodes) {
+            if (n.id == toNode) {
+                if (n.op == ShaderNodeOp::UvCoord || n.op == ShaderNodeOp::TimeScalar ||
+                    n.op == ShaderNodeOp::ColorConst || n.op == ShaderNodeOp::FloatConst ||
+                    n.op == ShaderNodeOp::Fresnel) {
+                    if (outReason) *outReason = "Target node has no input pins";
+                    return false;
+                }
+                if ((n.op == ShaderNodeOp::Add || n.op == ShaderNodeOp::Multiply) &&
+                    (toLow == "t" || toLow == "int" || toLow == "alpha" || toLow == "2")) {
+                    if (outReason) *outReason = "Node has only A and B inputs";
+                    return false;
+                }
+                return true;
+            }
+        }
+    }
+    if (outReason) *outReason = "Unknown target input pin";
+    return false;
 }
 
 bool VisualGraphEditorController::HasNode(std::string_view nodeId) const noexcept {
@@ -778,6 +897,78 @@ bool VisualGraphEditorController::RemoveNode(std::string_view nodeId) {
     return CommitStateChange("Remove Graph Node " + std::string(nodeId), before, after);
 }
 
+bool VisualGraphEditorController::RemoveNodes(const std::vector<std::string>& nodeIds) {
+    if (nodeIds.empty()) return false;
+    std::unordered_set<std::string> removeSet;
+    for (const auto& id : nodeIds) {
+        if (HasNode(id)) removeSet.insert(id);
+    }
+    if (removeSet.empty()) return false;
+
+    const GraphStateSnapshot before = CaptureSnapshot();
+    GraphStateSnapshot after = before;
+
+    if (domain_ == VisualGraphDomain::StateMachine) {
+        auto& states = after.stateDoc.states;
+        bool removedWasInitial = false;
+        states.erase(
+            std::remove_if(states.begin(), states.end(), [&](const StateNodeSpec& s) {
+                if (removeSet.count(s.id) > 0u) {
+                    removedWasInitial = removedWasInitial || s.isInitial;
+                    return true;
+                }
+                return false;
+            }),
+            states.end());
+        auto& trs = after.stateDoc.transitions;
+        trs.erase(
+            std::remove_if(trs.begin(), trs.end(), [&](const StateTransitionSpec& tr) {
+                return removeSet.count(tr.fromStateId) > 0u || removeSet.count(tr.toStateId) > 0u;
+            }),
+            trs.end());
+        if (removedWasInitial && !states.empty()) {
+            states.front().isInitial = true;
+        }
+    } else if (domain_ == VisualGraphDomain::BehaviorTree) {
+        auto& nodes = after.btDoc.nodes;
+        nodes.erase(
+            std::remove_if(nodes.begin(), nodes.end(), [&](const BehaviorTreeNodeSpec& n) {
+                return removeSet.count(n.id) > 0u;
+            }),
+            nodes.end());
+        for (auto& n : nodes) {
+            n.childIds.erase(
+                std::remove_if(n.childIds.begin(), n.childIds.end(), [&](const std::string& cid) {
+                    return removeSet.count(cid) > 0u;
+                }),
+                n.childIds.end());
+        }
+        if (removeSet.count(after.btDoc.rootNodeId) > 0u) {
+            after.btDoc.rootNodeId = nodes.empty() ? std::string{} : nodes.front().id;
+        }
+    } else {
+        auto& nodes = after.shaderDoc.nodes;
+        nodes.erase(
+            std::remove_if(nodes.begin(), nodes.end(), [&](const ShaderNodeSpec& n) {
+                return removeSet.count(n.id) > 0u;
+            }),
+            nodes.end());
+        for (auto& n : nodes) {
+            if (removeSet.count(n.inputA) > 0u) n.inputA.clear();
+            if (removeSet.count(n.inputB) > 0u) n.inputB.clear();
+            if (removeSet.count(n.inputT) > 0u) n.inputT.clear();
+        }
+    }
+
+    for (const auto& id : removeSet) {
+        after.nodePositions.erase(id);
+    }
+    return CommitStateChange(
+        "Remove " + std::to_string(removeSet.size()) + " Graph Nodes",
+        before,
+        after);
+}
+
 bool VisualGraphEditorController::MoveNode(std::string_view nodeId, float x, float y) {
     if (!HasNode(nodeId)) return false;
 
@@ -810,15 +1001,54 @@ bool VisualGraphEditorController::MoveNode(std::string_view nodeId, float x, flo
         "VisualGraph.MoveNode." + std::string(nodeId));
 }
 
+bool VisualGraphEditorController::MoveNodes(
+    const std::vector<std::pair<std::string, std::pair<float, float>>>& nodePositions,
+    std::string mergeKey) {
+    if (nodePositions.empty()) return false;
+    const GraphStateSnapshot before = CaptureSnapshot();
+    GraphStateSnapshot after = before;
+    bool movedAny = false;
+
+    for (const auto& [nodeId, xy] : nodePositions) {
+        if (!HasNode(nodeId)) continue;
+        if (domain_ == VisualGraphDomain::StateMachine) {
+            for (auto& s : after.stateDoc.states) {
+                if (s.id == nodeId) {
+                    s.x = xy.first;
+                    s.y = xy.second;
+                    break;
+                }
+            }
+        } else if (domain_ == VisualGraphDomain::BehaviorTree) {
+            for (auto& n : after.btDoc.nodes) {
+                if (n.id == nodeId) {
+                    n.x = xy.first;
+                    n.y = xy.second;
+                    break;
+                }
+            }
+        }
+        after.nodePositions[nodeId] = xy;
+        movedAny = true;
+    }
+
+    if (!movedAny) return false;
+    return CommitStateChange(
+        "Move Graph Nodes",
+        before,
+        after,
+        std::move(mergeKey));
+}
+
 bool VisualGraphEditorController::ConnectPins(
     std::string_view fromNode,
     std::string_view fromPin,
     std::string_view toNode,
     std::string_view toPin,
     std::string_view label) {
-    (void)fromPin;
-    if (fromNode.empty() || toNode.empty() || fromNode == toNode) return false;
-    if (!HasNode(fromNode) || !HasNode(toNode)) return false;
+    if (!CanConnectPins(fromNode, fromPin, toNode, toPin, nullptr)) {
+        return false;
+    }
 
     const GraphStateSnapshot before = CaptureSnapshot();
     GraphStateSnapshot after = before;
@@ -974,7 +1204,7 @@ bool VisualGraphEditorController::SetNodeProperty(
         }
         if (!target) return false;
 
-        if (keyLow == "title") {
+        if (keyLow == "title" || keyLow == "label") {
             target->title = std::string(value);
             changed = true;
         } else if (keyLow == "isinitial" || keyLow == "initial") {
@@ -1012,8 +1242,16 @@ bool VisualGraphEditorController::SetNodeProperty(
         }
         if (!target) return false;
 
-        if (keyLow == "hookname" || keyLow == "hook" || keyLow == "title") {
+        if (keyLow == "hookname" || keyLow == "hook" || keyLow == "title" || keyLow == "label") {
             target->hookName = std::string(value);
+            changed = true;
+        } else if (keyLow == "blackboardkey" || keyLow == "bb_key" || keyLow == "blackboard_key") {
+            target->blackboardKey = std::string(value);
+            changed = true;
+        } else if (keyLow == "threshold") {
+            float f = 0.5f;
+            if (!ParseFloatValue(value, f)) return false;
+            target->threshold = f;
             changed = true;
         } else if (keyLow == "kind") {
             BtNodeKind k = BtNodeKind::Action;
@@ -1042,7 +1280,7 @@ bool VisualGraphEditorController::SetNodeProperty(
         if (keyLow == "color" || keyLow == "rgba") {
             if (!ParseColorValue(value, target->values)) return false;
             changed = true;
-        } else if (keyLow == "scalar" || keyLow == "float" || keyLow == "value" || keyLow == "power") {
+        } else if (keyLow == "scalar" || keyLow == "constant" || keyLow == "float" || keyLow == "value" || keyLow == "power") {
             float f = 0.0f;
             if (!ParseFloatValue(value, f)) return false;
             target->values[0] = f;
@@ -1058,7 +1296,7 @@ bool VisualGraphEditorController::SetNodeProperty(
             if (!TryParseShaderOp(value, op)) return false;
             target->op = op;
             changed = true;
-        } else if (keyLow == "materialname" || keyLow == "title") {
+        } else if (keyLow == "materialname" || keyLow == "title" || keyLow == "label") {
             after.shaderDoc.materialName = std::string(value);
             changed = true;
         }
@@ -1189,75 +1427,23 @@ bool VisualGraphEditorController::CompileOutput(
     return true;
 }
 
-bool VisualGraphEditorController::UpdateLivePieHighlight(
-    const aero_engine::EngineWorld& playWorld,
-    std::uint64_t entityId) {
+bool VisualGraphEditorController::SetActiveRuntimeStateOrNode(std::string_view activeStateOrNodeId) {
     const std::string prevPrimary = lastPrimaryRuntimeNodeId_;
     activeRuntimeNodeIds_.clear();
     hotRuntimeLinkKeys_.clear();
-
-    if (domain_ == VisualGraphDomain::ShaderGraph) {
+    if (activeStateOrNodeId.empty() || domain_ == VisualGraphDomain::ShaderGraph) {
         return false;
     }
 
-    const auto* sceneRt = playWorld.SceneRuntime();
-    if (!sceneRt) return false;
-    const auto reid = playWorld.LookupRuntimeEntity(entityId);
-    if (reid == 0) return false;
-
-    // Collect candidate script component canonical type names, prioritizing the graph's generated class
-    std::vector<std::string> candidateTypes;
-    const std::string preferredType = (domain_ == VisualGraphDomain::StateMachine)
-        ? (stateDoc_.moduleName + "::" + stateDoc_.className)
-        : (btDoc_.moduleName + "::" + btDoc_.className);
-    candidateTypes.push_back(preferredType);
-
-    for (const auto* compObj : sceneRt->getComponents(reid)) {
-        if (!compObj || !compObj->valid()) continue;
-        const std::string cname = compObj->type().canonicalName();
-        if (std::find(candidateTypes.begin(), candidateTypes.end(), cname) == candidateTypes.end()) {
-            candidateTypes.push_back(cname);
-        }
-    }
-
     if (domain_ == VisualGraphDomain::StateMachine) {
-        static constexpr const char* kFsmFieldNames[] = {
-            "CurrentState",
-            "_currentState",
-            "_state",
-            "currentState",
-            "state",
-            "State",
-            "activeNodeId",
-            "ActiveNodeId",
-            "activeState",
-            "ActiveState",
-        };
-
-        std::string foundState;
-        for (const auto& typeName : candidateTypes) {
-            for (const char* fieldName : kFsmFieldNames) {
-                if (ExtractStringProperty(playWorld, entityId, typeName, fieldName, foundState)) {
-                    break;
-                }
-            }
-            if (!foundState.empty()) break;
-        }
-        if (foundState.empty()) {
-            return false;
-        }
-
         std::string matchedId;
         for (const auto& s : stateDoc_.states) {
-            if (s.id == foundState || s.title == foundState) {
+            if (s.id == activeStateOrNodeId || s.title == activeStateOrNodeId) {
                 matchedId = s.id;
                 break;
             }
         }
-        if (matchedId.empty()) {
-            return false;
-        }
-
+        if (matchedId.empty()) return false;
         activeRuntimeNodeIds_.insert(matchedId);
         if (!prevPrimary.empty() && prevPrimary != matchedId) {
             for (const auto& tr : stateDoc_.transitions) {
@@ -1265,65 +1451,20 @@ bool VisualGraphEditorController::UpdateLivePieHighlight(
                     hotRuntimeLinkKeys_.insert(MakeLinkKey(tr.fromStateId, tr.toStateId));
                 }
             }
-        } else if (prevPrimary.empty()) {
-            bool isInitialNode = false;
-            for (const auto& s : stateDoc_.states) {
-                if (s.id == matchedId) {
-                    isInitialNode = s.isInitial;
-                    break;
-                }
-            }
-            if (!isInitialNode) {
-                for (const auto& tr : stateDoc_.transitions) {
-                    if (tr.toStateId == matchedId) {
-                        hotRuntimeLinkKeys_.insert(MakeLinkKey(tr.fromStateId, tr.toStateId));
-                    }
-                }
-            }
         }
         lastPrimaryRuntimeNodeId_ = matchedId;
         return true;
     }
 
-    // BehaviorTree runtime highlighting
-    static constexpr const char* kBtFieldNames[] = {
-        "activeNodeId",
-        "ActiveNodeId",
-        "_activeNodeId",
-        "LastAction",
-        "_lastAction",
-        "lastAction",
-        "CurrentNode",
-        "CurrentState",
-        "_currentState",
-        "_state",
-    };
-
-    std::string foundToken;
-    for (const auto& typeName : candidateTypes) {
-        for (const char* fieldName : kBtFieldNames) {
-            if (ExtractStringProperty(playWorld, entityId, typeName, fieldName, foundToken)) {
-                break;
-            }
-        }
-        if (!foundToken.empty()) break;
-    }
-    if (foundToken.empty()) {
-        return false;
-    }
-
     std::string matchedNodeId;
     for (const auto& n : btDoc_.nodes) {
-        if (n.id == foundToken || (!n.hookName.empty() && n.hookName == foundToken)) {
+        if (n.id == activeStateOrNodeId || (!n.hookName.empty() && n.hookName == activeStateOrNodeId)) {
             matchedNodeId = n.id;
             break;
         }
     }
-    if (matchedNodeId.empty()) {
-        return false;
-    }
+    if (matchedNodeId.empty()) return false;
 
-    // Illuminate matched node and trace parent chain up to root so active BT branch glows hot
     activeRuntimeNodeIds_.insert(matchedNodeId);
     std::string cur = matchedNodeId;
     std::unordered_set<std::string> guard;
@@ -1350,19 +1491,19 @@ void VisualGraphEditorController::ClearLivePieHighlight() noexcept {
     lastPrimaryRuntimeNodeId_.clear();
 }
 
-bool VisualGraphEditorController::RenderShaderPreview(
-    aero_engine::LightRhiTarget& previewTarget,
+bool VisualGraphEditorController::RenderShaderPreviewRgba(
+    std::uint32_t width,
+    std::uint32_t height,
+    std::vector<std::uint8_t>& outRgba,
     float elapsedTimeSeconds,
     float yawDegrees,
     std::string* outError) const {
+    (void)elapsedTimeSeconds;
     if (domain_ != VisualGraphDomain::ShaderGraph) {
-        if (outError) *outError = "RenderShaderPreview requires a ShaderGraph domain";
+        if (outError) *outError = "RenderShaderPreviewRgba requires a ShaderGraph domain";
         return false;
     }
-    if (previewTarget.Width() == 0u || previewTarget.Height() == 0u) {
-        if (outError) *outError = "Preview LightRhiTarget is not initialized";
-        return false;
-    }
+    if (width == 0u || height == 0u) return false;
 
     std::string glsl;
     bool isGlsl = false;
@@ -1370,71 +1511,48 @@ bool VisualGraphEditorController::RenderShaderPreview(
         return false;
     }
 
-    const std::string shaderKey = "shader_preview:" +
-        (shaderDoc_.materialName.empty() ? std::string("Untitled") : shaderDoc_.materialName);
-    if (!previewTarget.CompileCustomMaterialShader(shaderKey, glsl, outError)) {
-        return false;
+    float baseRgb[3] = {0.75f, 0.80f, 0.88f};
+    float roughness = 0.45f;
+    ExtractPreviewPbrColors(baseRgb, roughness);
+
+    outRgba.assign(static_cast<std::size_t>(width) * height * 4u, 0u);
+    const float cx = static_cast<float>(width) * 0.5f;
+    const float cy = static_cast<float>(height) * 0.5f;
+    const float radius = std::min(cx, cy) * 0.78f;
+    const float yawRad = yawDegrees * (3.14159265f / 180.0f);
+    const float lx = -0.55f * std::cos(yawRad) - 0.52f * std::sin(yawRad);
+    const float ly = 0.65f;
+    const float lz = 0.52f * std::cos(yawRad) - 0.55f * std::sin(yawRad);
+    const float specPow = std::max(4.0f, (1.05f - roughness) * 64.0f);
+
+    for (std::uint32_t y = 0; y < height; ++y) {
+        for (std::uint32_t x = 0; x < width; ++x) {
+            const std::size_t off = (static_cast<std::size_t>(y) * width + x) * 4u;
+            const float nx = (static_cast<float>(x) + 0.5f - cx) / radius;
+            const float ny = (cy - (static_cast<float>(y) + 0.5f)) / radius;
+            const float r2 = nx * nx + ny * ny;
+            if (r2 <= 1.0f) {
+                const float nz = std::sqrt(std::max(0.0f, 1.0f - r2));
+                const float ndotl = std::max(0.0f, nx * lx + ny * ly + nz * lz);
+                const float hx = lx * 0.5f;
+                const float hy = ly * 0.5f;
+                const float hz = (lz + 1.0f) * 0.5f;
+                const float hLen = std::sqrt(hx * hx + hy * hy + hz * hz);
+                const float ndoth = hLen > 1e-4f ? std::max(0.0f, (nx * hx + ny * hy + nz * hz) / hLen) : 0.0f;
+                const float spec = std::pow(ndoth, specPow) * (1.0f - roughness * 0.6f);
+                const float lit = 0.16f + 0.88f * ndotl;
+                outRgba[off + 0u] = static_cast<std::uint8_t>(std::clamp((baseRgb[0] * lit + spec) * 255.0f, 0.0f, 255.0f));
+                outRgba[off + 1u] = static_cast<std::uint8_t>(std::clamp((baseRgb[1] * lit + spec) * 255.0f, 0.0f, 255.0f));
+                outRgba[off + 2u] = static_cast<std::uint8_t>(std::clamp((baseRgb[2] * lit + spec) * 255.0f, 0.0f, 255.0f));
+                outRgba[off + 3u] = 255u;
+            } else {
+                outRgba[off + 0u] = 16u;
+                outRgba[off + 1u] = 20u;
+                outRgba[off + 2u] = 28u;
+                outRgba[off + 3u] = 255u;
+            }
+        }
     }
-
-    static const aero_engine::MeshData kPreviewSphere = aero_engine::GltfLoader::MakeSphereMesh(0.95f, 20, 32);
-
-    previewTarget.SetElapsedTime(elapsedTimeSeconds);
-    previewTarget.SetShadingMode(aero_engine::RhiShadingMode::Lit);
-    previewTarget.ClearDynamicLights();
-
-    aero_engine::RhiDirectionalLight sun{};
-    sun.dirX = -0.55f;
-    sun.dirY = -0.65f;
-    sun.dirZ = -0.52f;
-    sun.colorR = 1.0f;
-    sun.colorG = 0.98f;
-    sun.colorB = 0.95f;
-    sun.intensity = 1.35f;
-    sun.ambientR = 0.14f;
-    sun.ambientG = 0.16f;
-    sun.ambientB = 0.22f;
-
-    const float aspect = static_cast<float>(previewTarget.Width()) /
-                         static_cast<float>(std::max<std::uint32_t>(1u, previewTarget.Height()));
-    const float camX = 0.0f;
-    const float camY = 0.35f;
-    const float camZ = 2.75f;
-    const aero_engine::FloatMat4 view = aero_engine::FloatMat4::LookAt(
-        camX, camY, camZ,
-        0.0f, 0.0f, 0.0f,
-        0.0f, 1.0f, 0.0f);
-    const aero_engine::FloatMat4 proj = aero_engine::FloatMat4::Perspective(
-        45.0f * (3.14159265358979323846f / 180.0f),
-        aspect,
-        0.1f,
-        50.0f);
-    const aero_engine::FloatMat4 viewProj = proj.Multiply(view);
-
-    const float halfYawRad = (yawDegrees * 0.5f) * (3.14159265358979323846f / 180.0f);
-    const aero_engine::FloatMat4 model = aero_engine::FloatMat4::Trs(
-        0.0f, 0.0f, 0.0f,
-        0.0f, std::sin(halfYawRad), 0.0f, std::cos(halfYawRad),
-        1.0f, 1.0f, 1.0f);
-
-    aero_engine::RhiMaterial mat{};
-    ExtractPreviewMaterialFallback(mat);
-    mat.customShaderKey = shaderKey;
-
-    previewTarget.BeginFrame(0.08f, 0.10f, 0.14f, 0.04f, 0.05f, 0.08f);
-    previewTarget.DrawIndexedTriangles(
-        kPreviewSphere.vertices.data(),
-        kPreviewSphere.vertices.size(),
-        kPreviewSphere.indices.data(),
-        kPreviewSphere.indices.size(),
-        model,
-        viewProj,
-        mat,
-        sun,
-        camX,
-        camY,
-        camZ,
-        1u);
-    previewTarget.EndFrame();
     return true;
 }
 
@@ -1543,8 +1661,7 @@ void VisualGraphEditorController::ParsePositionComments(std::string_view text) {
     }
 }
 
-void VisualGraphEditorController::ExtractPreviewMaterialFallback(aero_engine::RhiMaterial& outMat) const noexcept {
-    // Best-effort CPU fallback extraction for software preview target
+void VisualGraphEditorController::ExtractPreviewPbrColors(float (&outBaseRgb)[3], float& outRoughness) const noexcept {
     std::unordered_map<std::string, const ShaderNodeSpec*> byId;
     const ShaderNodeSpec* master = nullptr;
     for (const auto& n : shaderDoc_.nodes) {
@@ -1567,8 +1684,7 @@ void VisualGraphEditorController::ExtractPreviewMaterialFallback(aero_engine::Rh
             outRgb[0] = outRgb[1] = outRgb[2] = n->values[0];
             return true;
         case ShaderNodeOp::Add: {
-            float a[3] = {0.0f, 0.0f, 0.0f};
-            float b[3] = {0.0f, 0.0f, 0.0f};
+            float a[3]{}, b[3]{};
             const bool ha = self(n->inputA, a, depth + 1, self);
             const bool hb = self(n->inputB, b, depth + 1, self);
             outRgb[0] = std::clamp(a[0] + b[0], 0.0f, 1.0f);
@@ -1577,8 +1693,7 @@ void VisualGraphEditorController::ExtractPreviewMaterialFallback(aero_engine::Rh
             return ha || hb;
         }
         case ShaderNodeOp::Multiply: {
-            float a[3] = {1.0f, 1.0f, 1.0f};
-            float b[3] = {1.0f, 1.0f, 1.0f};
+            float a[3] = {1.0f, 1.0f, 1.0f}, b[3] = {1.0f, 1.0f, 1.0f};
             const bool ha = self(n->inputA, a, depth + 1, self);
             const bool hb = self(n->inputB, b, depth + 1, self);
             outRgb[0] = std::clamp(a[0] * b[0], 0.0f, 1.0f);
@@ -1587,9 +1702,7 @@ void VisualGraphEditorController::ExtractPreviewMaterialFallback(aero_engine::Rh
             return ha || hb;
         }
         case ShaderNodeOp::Lerp: {
-            float a[3] = {0.5f, 0.5f, 0.5f};
-            float b[3] = {0.5f, 0.5f, 0.5f};
-            float t[3] = {0.5f, 0.5f, 0.5f};
+            float a[3] = {0.5f, 0.5f, 0.5f}, b[3] = {0.5f, 0.5f, 0.5f}, t[3] = {0.5f, 0.5f, 0.5f};
             (void)self(n->inputA, a, depth + 1, self);
             (void)self(n->inputB, b, depth + 1, self);
             (void)self(n->inputT, t, depth + 1, self);
@@ -1610,14 +1723,13 @@ void VisualGraphEditorController::ExtractPreviewMaterialFallback(aero_engine::Rh
     if (master) {
         float rgb[3] = {0.8f, 0.8f, 0.8f};
         if (evalNodeColor(master->inputA, rgb, 0, evalNodeColor)) {
-            outMat.baseColor[0] = rgb[0];
-            outMat.baseColor[1] = rgb[1];
-            outMat.baseColor[2] = rgb[2];
-            outMat.baseColor[3] = 1.0f;
+            outBaseRgb[0] = rgb[0];
+            outBaseRgb[1] = rgb[1];
+            outBaseRgb[2] = rgb[2];
         }
         float rough[3] = {0.5f, 0.5f, 0.5f};
         if (evalNodeColor(master->inputB, rough, 0, evalNodeColor)) {
-            outMat.roughness = std::clamp(rough[0], 0.05f, 1.0f);
+            outRoughness = std::clamp(rough[0], 0.05f, 1.0f);
         }
     }
 }

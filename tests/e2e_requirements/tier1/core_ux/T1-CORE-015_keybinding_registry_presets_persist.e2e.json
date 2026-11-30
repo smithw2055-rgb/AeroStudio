@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "id": "T1-CORE-015",
+  "title": "KeybindingRegistry switches Unity/UE, Godot, and Blender presets and persists to .aerocache/keybindings.json",
+  "tier": 1,
+  "suite": "core_ux",
+  "feature_area": "Core Services, Keybindings & Headless CLI",
+  "requirement_refs": ["ORIGINAL_REQUEST.md#R1", "ORIGINAL_REQUEST.md#R2", "PROJECT.md#8", "PROJECT.md#9"],
+  "kind": "headless_session",
+  "requires_driver": true,
+  "pending_feature": true,
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/minimal_3d_project",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "switch_presets_and_persist_blender_keybindings",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "keybinding_preset_unity", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "execute_command", "command": "keybinding_preset_godot", "expect_ok": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "execute_command", "command": "keybinding_preset_blender", "expect_ok": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "file_exists", "path": ".aerocache/keybindings.json" },
+        { "type": "text_contains", "path": ".aerocache/keybindings.json", "value": "Blender" }
+      ]
+    },
+    {
+      "name": "reopen_session_loads_persisted_blender_keybindings",
+      "type": "headless_session",
+      "lang": "en",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "inject_pointer_button", "element": "SceneViewport", "norm_x": 0.05, "norm_y": 0.05, "button": "left", "down": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "inject_pointer_button", "element": "SceneViewport", "norm_x": 0.05, "norm_y": 0.05, "button": "left", "down": false },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "before_mmb" },
+        { "action": "inject_pointer_button", "element": "SceneViewport", "norm_x": 0.5, "norm_y": 0.5, "button": "middle", "down": true },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "inject_pointer_move", "element": "SceneViewport", "norm_x": 0.64, "norm_y": 0.58 },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "inject_pointer_button", "element": "SceneViewport", "norm_x": 0.64, "norm_y": 0.58, "button": "middle", "down": false },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "after_mmb" },
+        { "action": "select_entity", "entity_id": 2 },
+        { "action": "translate_selected", "dx": 2.0, "dy": 0.5, "dz": -1.0 },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "before_f" },
+        { "action": "inject_key", "key": "F", "down": true },
+        { "action": "inject_key", "key": "F", "down": false },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "render_rgba_stats", "width": 1440, "height": 860, "save_as": "after_f" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "file_exists", "path": ".aerocache/keybindings.json" },
+        { "type": "text_contains", "path": ".aerocache/keybindings.json", "value": "Blender" }
+      ]
+    },
+    {
+      "name": "verify_blender_navigation_and_f_focus_delta",
+      "type": "python_check",
+      "script": "${FIXTURES_DIR}/core_ux/area1_2/verify_area1_2_state.py",
+      "args": [
+        "--mode", "keybinding_blender_nav",
+        "--state", "${TEMP_DIR}/step_1_state.json",
+        "--keybindings", ".aerocache/keybindings.json",
+        "--expect-preset", "Blender",
+        "--no-console-errors"
+      ],
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["tests/e2e_requirements/fixtures/minimal_3d_project"]
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+@aero-graph guid=ad58fe9f-1bcb-5a69-98fd-57942539be7f domain="shader" material="Pulse"
+
+shader_node id="col" op=2 val=nan,0.9500,0.2500,1.0000
+shader_node id="rough" op=3 val=0.2000,1.0000,1.0000,1.0000
+shader_node id="master" op=8 val=1.0000,1.0000,1.0000,1.0000 inA="col" inB="rough"

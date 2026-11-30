@@ -1,0 +1,12 @@
+{
+  "id": "e2e.budget_trap_plugin",
+  "name": "E2E Budget Trap Plugin",
+  "version": "1.0.0",
+  "entry": "main.rs",
+  "scripts": ["main.rs"],
+  "permissions": [
+    "scene.read",
+    "ui.menu"
+  ],
+  "budget": 32
+}

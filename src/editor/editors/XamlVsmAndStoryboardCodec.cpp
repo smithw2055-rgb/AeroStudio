@@ -373,12 +373,18 @@ std::vector<XamlStoryboardTrack> XamlVsmAndStoryboardCodec::DecodeTracksSpec(
         }
 
         if (parsedKeyList) {
-            if (!unconsumedScalars.empty()) {
+            std::string_view btSv;
+            if (unconsumedScalars.size() == 1u) {
+                btSv = unconsumedScalars[0];
+            } else if (unconsumedScalars.size() >= 4u) {
+                btSv = unconsumedScalars[3];
+            }
+            if (!btSv.empty()) {
                 float bt = 0.0f;
-                if (TryParseStrictFloat(unconsumedScalars.front(), bt)) {
+                if (TryParseStrictFloat(btSv, bt)) {
                     tr.beginTimeSec = std::max(0.0f, bt);
                 } else {
-                    tr.beginTimeSec = std::max(0.0f, aero::ParseXamlDurationSeconds(unconsumedScalars.front()));
+                    tr.beginTimeSec = std::max(0.0f, aero::ParseXamlDurationSeconds(btSv));
                 }
             }
             std::sort(tr.keyFrames.begin(), tr.keyFrames.end(), [](const XamlAnimationKeyFrame& a, const XamlAnimationKeyFrame& b) {

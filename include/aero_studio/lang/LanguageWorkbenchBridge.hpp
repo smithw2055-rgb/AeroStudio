@@ -2,6 +2,7 @@
 
 #include "aero/compiler/XamlDom.hpp"
 #include "aero_studio/core/EditorTransactionBus.hpp"
+#include "aero_studio/editors/XamlLanguageService.hpp"
 #include "realscript/game/GameBindings.h"
 #include "realscript/text/AssetGuid.h"
 #include "realscript/tooling/LanguageService.h"
@@ -190,9 +191,12 @@ public:
     [[nodiscard]] std::string FormatDocumentText(const std::string& path);
 
     [[nodiscard]] realscript::tooling::LanguageService& RawService() noexcept { return service_; }
+    [[nodiscard]] XamlLanguageService& XamlService() noexcept { return xamlService_; }
+    [[nodiscard]] const XamlLanguageService& XamlService() const noexcept { return xamlService_; }
 
 private:
     realscript::tooling::LanguageService service_;
+    XamlLanguageService xamlService_;
     std::int64_t nextVersion_ = 1;
 };
 

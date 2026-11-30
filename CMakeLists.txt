@@ -134,6 +134,10 @@ add_library(aero_studio_authoring STATIC
     src/editor/lang/LanguageWorkbenchBridge.cpp
     src/editor/lang/XamlDomEditorOps.cpp
     src/editor/editors/XamlDesignerController.cpp
+    src/editor/editors/XamlLanguageService.cpp
+    src/editor/editors/XamlTemplateAndResourceService.cpp
+    src/editor/editors/XamlVsmAndStoryboardCodec.cpp
+    src/editor/editors/XamlDesignDataSynthesizer.cpp
     src/editor/editors/TimelineClip.cpp
     src/editor/editors/SequencerEditorController.cpp
     src/editor/editors/SpriteSheetSlicer.cpp

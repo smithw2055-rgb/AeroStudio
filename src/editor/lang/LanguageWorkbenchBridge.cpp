@@ -722,6 +722,11 @@ std::vector<realscript::tooling::LanguageDiagnostic> LanguageWorkbenchBridge::Op
     } else {
         service_.update(lsPath, content, nextVersion_++);
     }
+    if (virtualOrAbsPath.size() >= 3u &&
+        virtualOrAbsPath.substr(virtualOrAbsPath.size() - 3u) == ".rs") {
+        xamlService_.IngestRawScriptSource(content);
+        xamlService_.FinalizeSchema();
+    }
     auto diags = service_.diagnostics(lsPath);
     for (auto& d : diags) {
         d.location.path = virtualOrAbsPath;

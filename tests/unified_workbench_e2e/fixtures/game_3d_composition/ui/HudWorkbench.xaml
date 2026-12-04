@@ -1,0 +1,46 @@
+<!-- @aero-asset guid=c3000002-0001-4000-8000-000000000002 -->
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Game3D.HudWorkbench"
+        Title="MainWorld HUD Workbench"
+        Width="960"
+        Height="540"
+        Background="#00000000">
+    <Grid Margin="20">
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="HudStates">
+                <VisualState x:Name="Normal"/>
+                <VisualState x:Name="Hover">
+                    <Storyboard>
+                        <DoubleAnimation Storyboard.TargetName="BoostButton" Storyboard.TargetProperty="Opacity" To="0.88" Duration="0:0:0.15"/>
+                    </Storyboard>
+                </VisualState>
+                <VisualState x:Name="CombatAlert">
+                    <Storyboard>
+                        <DoubleAnimation Storyboard.TargetName="HeaderCard" Storyboard.TargetProperty="Opacity" To="0.95" Duration="0:0:0.2"/>
+                    </Storyboard>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <Border Grid.Row="0" x:Name="HeaderCard" Background="#E01E293B" CornerRadius="8" Padding="16,10" BorderBrush="#FF38BDF8" BorderThickness="1">
+            <StackPanel Orientation="Horizontal" Spacing="14">
+                <TextBlock x:Name="TitleText" Text="MAINWORLD COMMAND HUD" FontSize="18" FontWeight="Bold" Foreground="#FFF8FAFC"/>
+                <TextBlock x:Name="ScoreLabel" Text="Energy: 40 / 100" FontSize="16" FontWeight="Bold" Foreground="#FF38BDF8" VerticalAlignment="Center"/>
+            </StackPanel>
+        </Border>
+
+        <Border Grid.Row="1" x:Name="StatsCard" Margin="0,16,0,0" HorizontalAlignment="Right" VerticalAlignment="Bottom" Width="280" Background="#E0111827" CornerRadius="10" Padding="16" BorderBrush="#FF334155" BorderThickness="1">
+            <StackPanel Orientation="Vertical" Spacing="12">
+                <MotionView x:Name="BoostOrb" Source="animations/BoostOrb.amob" StateMachine="SkillOrbSM" Width="180" Height="180" HorizontalAlignment="Center"/>
+                <ProgressBar x:Name="EnergyBar" Minimum="0" Maximum="100" Value="40" Height="12"/>
+                <Button x:Name="BoostButton" Content="Activate Boost" Height="34" Background="#FF0284C7" Foreground="#FFFFFFFF"/>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

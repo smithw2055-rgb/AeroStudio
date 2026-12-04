@@ -137,6 +137,7 @@ struct WorkshopModExportReport {
 struct ShipBuildOptions {
     std::filesystem::path aeroStudioSourceDir;
     std::filesystem::path aeroStudioBuildDir;
+    std::filesystem::path aeroEngineBuildDir = "C:/Projects/AeroEngine/build";
     std::filesystem::path realScriptBuildDir = "C:/Projects/RealScript/build";
     std::filesystem::path realScriptGamePackBuildDir = "C:/Projects/RealScript-GamePack/build";
     std::filesystem::path aeroGui2BuildDir = "C:/Projects/AeroGUI2/build";
@@ -144,6 +145,27 @@ struct ShipBuildOptions {
     std::string buildConfig = "Release";
     bool runSmokeAfterBuild = true;
     int smokeFrames = 2;
+};
+
+struct PrebuiltPlayerExportOptions {
+    std::filesystem::path prebuiltPlayerExe; // Auto-discovered from AeroEngine/build/Release/aero_player.exe if empty
+    std::filesystem::path stdlibDllPath;     // Auto-discovered alongside prebuiltPlayerExe or AeroGUI2/build if empty
+    std::string executableName = "AeroGame";
+    bool singleFileExecutable = false;       // When true, embeds game.aeropak as trailer inside <executableName>.exe
+    bool runSmokeAfterExport = false;
+    int smokeFrames = 2;
+};
+
+struct PrebuiltPlayerExportReport {
+    bool succeeded = false;
+    bool smokeRunSucceeded = false;
+    int smokeExitCode = -1;
+    std::size_t reachableAssetCount = 0u;
+    std::size_t pakEntryCount = 0u;
+    std::filesystem::path executablePath;
+    std::filesystem::path pakPath;
+    std::string smokeOutput;
+    std::vector<std::string> diagnostics;
 };
 
 struct ShipBuildReport {
@@ -168,6 +190,15 @@ public:
         realscript::text::AssetGuid entrySceneGuid,
         std::size_t* outPrunedCount = nullptr) const;
 
+    // Mode A (Instant <2s Export, Zero C++ Compiler Required):
+    // Cooks reachable assets + precompiled RealScript bytecode (.rslb) into game.aeropak
+    // and bundles prebuilt aero_player.exe (+ optional single-file embedded trailer).
+    PrebuiltPlayerExportReport ExportPrebuiltPlayerBundle(
+        realscript::text::AssetGuid entrySceneGuid,
+        const std::filesystem::path& outputDir,
+        const PrebuiltPlayerExportOptions& options = {});
+
+    // Mode B (Native C++17 /GR- AOT Release Export):
     // Cooks reachable assets into loose dir + game.aeropak, prunes unreachable MIR,
     // and emits a buildable zero-RTTI C++17 AOT standalone executable recipe!
     AotCookReport CookAndExportNativeAot(

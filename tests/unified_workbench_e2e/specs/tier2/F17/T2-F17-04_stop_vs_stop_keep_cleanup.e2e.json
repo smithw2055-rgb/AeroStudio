@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "T2-F17-04",
+  "title": "stop vs stop_keep exit Play mode cleanly and log distinct keep-edits mode while restoring stage UI",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F17",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "verify_stop_keep_and_stop_exit_cleanly",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "console_clear" },
+        { "action": "execute_command", "command": "toggle_split_game_view" },
+        { "action": "execute_command", "command": "stop_keep" },
+        { "action": "query_play_state", "save_as": "ps_after_keep" },
+        { "action": "read_member", "member": "_splitGameViewActive", "save_as": "split_after_keep" },
+        { "action": "query_diagnostics", "save_as": "diag_after_keep" },
+        { "action": "execute_command", "command": "console_clear" },
+        { "action": "execute_command", "command": "play" },
+        { "action": "execute_command", "command": "stop" },
+        { "action": "query_play_state", "save_as": "ps_after_stop" },
+        { "action": "read_member", "member": "_inPlacePlayActive", "save_as": "in_place_after_stop" },
+        { "action": "query_diagnostics", "save_as": "diag_after_stop" },
+        { "action": "query_ui_layout", "save_as": "layout_after_stop" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ps_after_keep.is_running", "expected": false },
+        { "type": "state_equals", "json_path": "variables.split_after_keep", "expected": false },
+        { "type": "state_equals", "json_path": "variables.ps_after_stop.is_running", "expected": false },
+        { "type": "state_equals", "json_path": "variables.in_place_after_stop", "expected": false },
+        { "type": "state_equals", "json_path": "variables.layout_after_stop.legacy_panes.game_viewport.visible", "expected": false },
+        { "type": "layout_bounds", "target": "document_stage", "found": true, "visible": true, "within_window": true }
+      ]
+    },
+    {
+      "name": "verify_distinct_stop_vs_stop_keep_logs",
+      "type": "python_check",
+      "code": "import json, pathlib\nstate = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nkeep_msgs = [e.get('message') for e in state['variables']['diag_after_keep']['console']['entries'] if e.get('source') == 'PlayMode']\nstop_msgs = [e.get('message') for e in state['variables']['diag_after_stop']['console']['entries'] if e.get('source') == 'PlayMode']\nassert 'Stopped Play Mode (kept session edits)' in keep_msgs, f'missing keep log: {keep_msgs}'\nassert 'Stopped Play Mode' not in keep_msgs, f'unexpected plain stop log in keep: {keep_msgs}'\nassert 'Stopped Play Mode' in stop_msgs, f'missing stop log: {stop_msgs}'\nassert 'Stopped Play Mode (kept session edits)' not in stop_msgs, f'unexpected keep log in stop: {stop_msgs}'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

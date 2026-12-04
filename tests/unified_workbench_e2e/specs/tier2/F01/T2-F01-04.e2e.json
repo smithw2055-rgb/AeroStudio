@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "T2-F01-04",
+  "title": "open_asset rejects path traversal and nonexistent relative paths cleanly without crashing",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F01",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "reject_path_traversal",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "../../outside.xaml" }
+      ],
+      "expected_exit_code": 1,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": false },
+        { "type": "state_equals", "json_path": "actions[1].ok", "expected": false },
+        { "type": "state_contains", "json_path": "actions[1].error", "expected": "open_asset failed" }
+      ]
+    },
+    {
+      "name": "reject_missing_asset_path",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "nonexistent/missing.ascene" }
+      ],
+      "expected_exit_code": 1,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": false },
+        { "type": "state_equals", "json_path": "actions[1].ok", "expected": false },
+        { "type": "state_contains", "json_path": "actions[1].error", "expected": "open_asset failed" }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

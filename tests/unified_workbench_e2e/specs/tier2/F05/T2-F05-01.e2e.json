@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "T2-F05-01",
+  "title": "Project Filter assets query matching zero files renders empty filter state without error and restores on clear",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F05",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "filter_with_no_matching_assets_and_clear",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "inject_click", "x": 80, "y": 515, "button": "left" },
+        { "action": "inject_key", "text": "zzzz_no_match" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "member": "_assetFilterText", "save_as": "no_match_text" },
+        { "action": "inject_key", "key": "a", "ctrl": true },
+        { "action": "inject_key", "key": "backspace" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "layout" },
+        { "action": "query_diagnostics", "save_as": "diag" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.no_match_text", "expected": "zzzz_no_match" },
+        { "type": "state_equals", "json_path": "variables.diag.console.error_count", "expected": 0 },
+        { "type": "layout_bounds", "target": "project", "found": true, "visible": true, "within_window": true }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

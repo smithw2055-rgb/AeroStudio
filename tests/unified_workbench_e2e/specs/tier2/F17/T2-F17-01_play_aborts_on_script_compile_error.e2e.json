@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "T2-F17-01",
+  "title": "Play on project with RealScript compile error aborts Play cleanly and logs error to Diagnostics",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F17",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/ui_motion_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "scripts/Hud.rs": "module UiMotion;\nimport Aero.UI;\npublic partial class Hud : Window {\n  public Hud() {\n    this.InitializeComponent();\n    this_is_invalid_syntax ??? ;;;\n  }\n}\n"
+    }
+  },
+  "steps": [
+    {
+      "name": "attempt_play_with_broken_script",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "console_clear" },
+        { "action": "execute_command", "command": "play" }
+      ],
+      "expected_exit_code": 1,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": false },
+        { "type": "state_equals", "json_path": "actions[2].ok", "expected": false },
+        { "type": "state_equals", "json_path": "state.play_state.is_running", "expected": false },
+        { "type": "state_equals", "json_path": "state.diagnostics.console.entries[0].severity", "expected": "Error" },
+        { "type": "state_equals", "json_path": "state.diagnostics.console.entries[0].source", "expected": "PlayMode" }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

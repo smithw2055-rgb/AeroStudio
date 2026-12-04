@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "T1-F03-01",
+  "title": "Slim Global Top Bar renders menu, Save/Undo/Redo, Play/Pause/Step/Stop, status, and green Play/AOT accents",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F03",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "verify_slim_global_top_bar_controls_and_pixels",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "layout" },
+        { "action": "capture_bmp", "out_path": "topbar.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "layout_bounds", "target": "TopMenuBar", "found": true, "visible": true, "max_height": 32, "within_window": true },
+        { "type": "layout_bounds", "target": "MainToolBar", "found": true, "visible": true, "max_height": 42, "within_window": true },
+        { "type": "layout_bounds", "target": "BtnSave", "found": true, "visible": true },
+        { "type": "layout_bounds", "target": "BtnUndo", "found": true, "visible": true },
+        { "type": "layout_bounds", "target": "BtnRedo", "found": true, "visible": true },
+        { "type": "layout_bounds", "target": "BtnPlay", "found": true, "visible": true },
+        { "type": "layout_bounds", "target": "BtnPause", "found": true, "visible": false },
+        { "type": "layout_bounds", "target": "BtnStep", "found": true, "visible": true },
+        { "type": "layout_bounds", "target": "BtnStop", "found": true, "visible": true },
+        { "type": "layout_bounds", "target": "StatusPerfText", "found": true, "visible": true },
+        {
+          "type": "bmp_visual_check",
+          "path": "topbar.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_region_color_presence", "region": { "x": 0, "y": 0, "width": 1440, "height": 58 }, "target_rgb": [63, 185, 80], "tolerance": 45, "min_ratio": 0.0005 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

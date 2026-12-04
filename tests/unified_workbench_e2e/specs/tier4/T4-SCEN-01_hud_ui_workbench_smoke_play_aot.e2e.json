@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "id": "T4-SCEN-01",
+  "title": "UI/Motion morphology (examples/hud_ui_workbench): headless smoke, UI-only pruning, in-place Play clicks, and AOT export",
+  "tier": 4,
+  "milestone": "M4",
+  "feature": "SCEN",
+  "timeout_sec": 120,
+  "workspace": {
+    "clone_from": "examples/hud_ui_workbench",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "headless_smoke_hud_ui_workbench",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/aero_studio.exe",
+      "args": ["--headless-smoke", "--project", "${WORKSPACE}", "--lang", "en"],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["Headless smoke OK"],
+      "assert_stderr_not_contains": ["FATAL", "Assertion failed"]
+    },
+    {
+      "name": "verify_ui_only_capabilities_and_in_place_play_clicks",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_capabilities", "save_as": "caps" },
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "execute_command", "command": "play" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "pre_click.bmp", "width": 1440, "height": 860 },
+        { "action": "execute_command", "command": "game_viewport_pointer_down", "payload": { "pointerX": 0.18, "pointerY": 0.52, "button": 0, "extras": { "hasPointer": "1" } } },
+        { "action": "execute_command", "command": "game_viewport_pointer_up", "payload": { "pointerX": 0.18, "pointerY": 0.52, "button": 0, "extras": { "hasPointer": "1" } } },
+        { "action": "execute_command", "command": "game_viewport_pointer_down", "payload": { "pointerX": 0.18, "pointerY": 0.52, "button": 0, "extras": { "hasPointer": "1" } } },
+        { "action": "execute_command", "command": "game_viewport_pointer_up", "payload": { "pointerX": 0.18, "pointerY": 0.52, "button": 0, "extras": { "hasPointer": "1" } } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "post_click.bmp", "width": 1440, "height": 860 },
+        { "action": "query_play_state", "save_as": "ps" },
+        { "action": "query_ui_layout", "save_as": "lay_play" },
+        { "action": "execute_command", "command": "stop" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.caps.effective_capabilities", "expected": ["ui", "motion", "script"] },
+        { "type": "state_contains", "json_path": "variables.caps.host_capabilities_summary", "expected": "ui" },
+        { "type": "state_equals", "json_path": "variables.ps.run_mode", "expected": "StandaloneUiRunner" },
+        { "type": "state_equals", "json_path": "variables.ps.is_running", "expected": true },
+        { "type": "state_equals", "json_path": "variables.lay_play.legacy_panes.game_viewport.in_dock_spec", "expected": false },
+        { "type": "bmp_diff", "path_a": "pre_click.bmp", "path_b": "post_click.bmp", "min_changed_ratio": 0.001 }
+      ]
+    },
+    {
+      "name": "export_aot_aeropak_package",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/aero_studio.exe",
+      "args": ["--export-aot", "${WORKSPACE}/aot_out", "--preset", "release", "--project", "${WORKSPACE}"],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["Export AOT OK"],
+      "assertions": [
+        { "type": "file_exists", "path": "aot_out/cooked_assets/game.aeropak" },
+        { "type": "bytes_min_size", "path": "aot_out/cooked_assets/game.aeropak", "min_bytes": 128 }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/hud_ui_workbench", "examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

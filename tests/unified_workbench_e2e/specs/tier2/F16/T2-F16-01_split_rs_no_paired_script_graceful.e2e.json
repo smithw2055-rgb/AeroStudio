@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "id": "T2-F16-01",
+  "title": "Split .rs on visual asset with no paired .rs file handles missing script safely without crash",
+  "tier": 2,
+  "milestone": "M3",
+  "feature": "F16",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/ui_motion_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "ui/UnpairedView.xaml": "<Window xmlns=\"http://schemas.aeroengine.dev/xaml\" Title=\"Unpaired\" Width=\"640\" Height=\"360\"><Border Background=\"#222630\"><TextBlock Text=\"No Script\"/></Border></Window>\n"
+    }
+  },
+  "steps": [
+    {
+      "name": "remove_project_scripts_for_unpaired_test",
+      "type": "python_check",
+      "code": "import os, pathlib, shutil\nws = pathlib.Path(os.environ['AERO_WORKSPACE'])\nshutil.rmtree(ws / 'scripts', ignore_errors=True)\n",
+      "expected_exit_code": 0
+    },
+    {
+      "name": "toggle_split_rs_without_paired_script",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "ui/UnpairedView.xaml" },
+        { "action": "query_diagnostics", "save_as": "diag_before" },
+        { "action": "execute_command", "command": "toggle_split_rs" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_document_tabs", "save_as": "tabs_after" },
+        { "action": "query_diagnostics", "save_as": "diag_after" },
+        { "action": "query_ui_layout", "save_as": "layout" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "actions[1].ok", "expected": true },
+        { "type": "state_equals", "json_path": "actions[3].ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.tabs_after.active_editor_mode", "expected": "Xaml" },
+        { "type": "state_contains", "json_path": "variables.tabs_after.active_xaml_path", "expected": "UnpairedView.xaml" },
+        { "type": "state_equals", "json_path": "variables.tabs_after.active_script_path", "expected": "" },
+        { "type": "state_equals", "json_path": "variables.tabs_after.open_script_tabs", "expected": [] },
+        { "type": "state_equals", "json_path": "variables.diag_after.console.error_count", "expected": 0 },
+        { "type": "layout_bounds", "target": "document_stage", "found": true, "visible": true, "within_window": true }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

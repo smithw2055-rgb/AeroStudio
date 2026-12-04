@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "id": "T2-F16-02",
+  "title": "Closing main .xaml tab while Split .rs companion split is open closes companion split cleanly",
+  "tier": 2,
+  "milestone": "M3",
+  "feature": "F16",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "close_parent_xaml_tab_closes_split_rs",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "close_document_tab", "payload": { "assetPath": "graphs/EnemyAI.agraph", "textPayload": "graphs/EnemyAI.agraph" } },
+        { "action": "execute_command", "command": "close_document_tab", "payload": { "assetPath": "animations/IntroCutscene.aseq", "textPayload": "animations/IntroCutscene.aseq" } },
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "scene_only.bmp" },
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "execute_command", "command": "toggle_split_rs" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "split_open.bmp" },
+        { "action": "execute_command", "command": "close_document_tab", "payload": { "assetPath": "ui/HudWorkbench.xaml", "textPayload": "ui/HudWorkbench.xaml" } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_document_tabs", "save_as": "tabs_after_close" },
+        { "action": "read_member", "member": "_activeStageDocPath", "save_as": "stage_doc_path" },
+        { "action": "read_member", "member": "_activeStageDocKind", "save_as": "stage_doc_kind" },
+        { "action": "capture_bmp", "out_path": "after_tab_close.bmp" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.tabs_after_close.active_editor_mode", "expected": "Scene" },
+        { "type": "state_equals", "json_path": "variables.tabs_after_close.active_xaml_path", "expected": "" },
+        { "type": "state_equals", "json_path": "variables.tabs_after_close.open_xaml_tabs", "expected": [] },
+        { "type": "state_contains", "json_path": "variables.tabs_after_close.active_scene_path", "expected": "MainWorld.ascene" },
+        { "type": "state_equals", "json_path": "variables.stage_doc_path", "expected": "scenes/MainWorld.ascene" },
+        { "type": "state_equals", "json_path": "variables.stage_doc_kind", "expected": "scene" },
+        {
+          "type": "bmp_diff",
+          "path_a": "split_open.bmp",
+          "path_b": "after_tab_close.bmp",
+          "min_changed_ratio": 0.002
+        },
+        {
+          "type": "bmp_diff",
+          "path_a": "scene_only.bmp",
+          "path_b": "after_tab_close.bmp",
+          "max_changed_ratio": 0.02
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "id": "T2-F05-03",
+  "title": "inspect_asset_refs reports cross-domain .ascene and .xaml referencers and safe_delete_asset blocks deletion",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F05",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "inspect_refs_and_attempt_safe_delete_on_boost_orb",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "inspect_asset_refs", "asset_path": "animations/BoostOrb.amob" },
+        { "action": "read_member", "target": "AssetImpactBanner", "member": "Text", "save_as": "impact_banner" },
+        { "action": "query_diagnostics", "save_as": "diag_after_inspect" },
+        { "action": "execute_command", "command": "safe_delete_asset", "asset_path": "animations/BoostOrb.amob" }
+      ],
+      "expected_exit_code": 1,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": false },
+        { "type": "state_equals", "json_path": "actions[1].ok", "expected": true },
+        { "type": "state_equals", "json_path": "actions[4].ok", "expected": false },
+        { "type": "state_contains", "json_path": "variables.impact_banner", "expected": "RefViewer [animations/BoostOrb.amob]" },
+        { "type": "state_contains", "json_path": "variables.impact_banner", "expected": "MainWorld.ascene" },
+        { "type": "state_contains", "json_path": "variables.impact_banner", "expected": "HudWorkbench.xaml" },
+        { "type": "file_exists", "path": "animations/BoostOrb.amob" }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

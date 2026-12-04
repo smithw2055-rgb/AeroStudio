@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "T3-PAIR-19",
+  "title": "F4xF9: RealScript Hierarchy symbol navigation jumps CodeWorkbench caret and hot-reload adds navigable symbol",
+  "tier": 3,
+  "milestone": "M2",
+  "feature": "PAIR",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "script_hierarchy_goto_line_and_hotreload",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "scripts/HudWorkbench.rs" },
+        { "action": "read_member", "member": "_hierarchyMode", "save_as": "hmode" },
+        { "action": "execute_command", "command": "code_goto_line", "payload": { "codeLine": 20 } },
+        { "action": "read_member", "target": "CodeWorkbench", "member": "CaretLine", "save_as": "c1" },
+        { "action": "read_member", "target": "CodeHoverStatusText", "member": "Text", "save_as": "st1" },
+        {
+          "action": "save_hotreload",
+          "code": "// @aero-asset guid=c3000006-0001-4000-8000-000000000006\nmodule Game3D;\n\nimport Aero.UI;\nimport Aero.Native;\n\npublic partial class HudWorkbench : Window {\n    private float _energy = 40.0f;\n\n    public HudWorkbench() {\n        this.InitializeComponent();\n        var self = this;\n        if (this.BoostButton != null) {\n            this.BoostButton.Click += (object s, RoutedEventArgs e) => {\n                self.OnBoostClick();\n            };\n        }\n    }\n\n    public void OnBoostClick() {\n        this._energy = this._energy >= 100.0f ? 20.0f : (this._energy + 20.0f);\n        if (this.EnergyBar != null) {\n            this.EnergyBar.Value = this._energy;\n        }\n        if (this.ScoreLabel != null) {\n            this.ScoreLabel.Text = \"Energy: Boosted\";\n        }\n    }\n    public void OnE2ESymbol() {\n    }\n}\n",
+          "save_as": "hr"
+        },
+        { "action": "execute_command", "command": "code_goto_line", "payload": { "codeLine": 29 } },
+        { "action": "read_member", "target": "CodeWorkbench", "member": "CaretLine", "save_as": "c2" },
+        { "action": "query_ui_layout", "save_as": "lay" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.hmode", "expected": "script" },
+        { "type": "state_equals", "json_path": "variables.c1", "expected": 19 },
+        { "type": "state_equals", "json_path": "variables.st1", "expected": "Ln 20, Col 1" },
+        { "type": "state_equals", "json_path": "variables.hr.succeeded", "expected": true },
+        { "type": "state_equals", "json_path": "variables.c2", "expected": 28 },
+        { "type": "text_contains", "path": "scripts/HudWorkbench.rs", "value": "OnE2ESymbol" },
+        { "type": "layout_bounds", "target": "hierarchy", "found": true, "visible": true, "within_window": true }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

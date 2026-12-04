@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "T1-F05-01",
+  "title": "Project Asset Browser renders in Slot 2 below Hierarchy with Filter assets placeholder and type-colored icons",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F05",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "verify_project_pane_placement_search_placeholder_and_pixels",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "target": "AssetSearchBox", "member": "PlaceholderText", "save_as": "placeholder" },
+        { "action": "query_ui_layout", "save_as": "layout" },
+        { "action": "capture_bmp", "out_path": "project_pane.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.placeholder", "expected": "Filter assets..." },
+        { "type": "layout_bounds", "target": "project", "found": true, "visible": true, "min_width": 120, "min_height": 120, "min_y": 300, "within_window": true, "no_overlap_with": ["hierarchy", "document_stage", "inspector"] },
+        {
+          "type": "bmp_visual_check",
+          "path": "project_pane.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "region": { "nx": 0.0, "ny": 0.55, "nw": 0.19, "nh": 0.40 }, "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

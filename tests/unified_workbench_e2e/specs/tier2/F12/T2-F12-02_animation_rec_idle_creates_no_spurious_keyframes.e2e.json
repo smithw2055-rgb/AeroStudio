@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "T2-F12-02",
+  "title": "Enabling and disabling Animation REC without edits creates zero spurious keyframes",
+  "tier": 2,
+  "milestone": "M2",
+  "feature": "F12",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "toggle_rec_idle_on_amob",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "animations/BoostOrb.amob" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_motion_state", "save_as": "m0" },
+        { "action": "execute_command", "command": "animation_toggle_rec", "bool_val": true },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "execute_command", "command": "animation_toggle_rec", "bool_val": false },
+        { "action": "query_motion_state", "save_as": "m1" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true }
+      ]
+    },
+    {
+      "name": "verify_no_spurious_keyframes",
+      "type": "python_check",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nv = s['variables']\nk0 = v['m0']['summary']['keyframe_count']\nk1 = v['m1']['summary']['keyframe_count']\nassert k1 == k0, f'Expected no spurious keyframes when REC idle: {k0} -> {k1}'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

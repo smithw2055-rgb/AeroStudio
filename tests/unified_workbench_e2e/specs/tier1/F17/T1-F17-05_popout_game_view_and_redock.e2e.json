@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "T1-F17-05",
+  "title": "Pop Out Game View creates tear-off window via TearOffWindowManager and Redock/Stop restores cleanly",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F17",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "popout_game_view_and_redock",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "popout_game_view" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_play_state", "save_as": "ps_popped" },
+        { "action": "execute_command", "command": "redock_pane:game_viewport" },
+        { "action": "execute_command", "command": "stop" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_play_state", "save_as": "ps_restored" },
+        { "action": "query_ui_layout", "save_as": "layout_restored" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ps_popped.is_running", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ps_popped.tear_off_window_count", "expected": 1 },
+        { "type": "state_equals", "json_path": "variables.ps_restored.is_running", "expected": false },
+        { "type": "state_equals", "json_path": "variables.ps_restored.tear_off_window_count", "expected": 0 },
+        { "type": "layout_bounds", "target": "document_stage", "found": true, "visible": true, "within_window": true }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

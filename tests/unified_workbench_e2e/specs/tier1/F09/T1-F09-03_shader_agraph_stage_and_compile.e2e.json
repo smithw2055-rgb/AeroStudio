@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "T1-F09-03",
+  "title": "Shader .agraph opens in Graph stage, compiles cleanly, and renders preview",
+  "tier": 1,
+  "milestone": "M2",
+  "feature": "F09",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "open_and_compile_shader_graph",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "graphs/NeonShader.agraph" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_document_tabs" },
+        { "action": "query_ui_layout" },
+        { "action": "read_member", "member": "GraphDomainName", "save_as": "graph_domain" },
+        { "action": "execute_command", "command": "graph_save_compile" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_diagnostics" },
+        { "action": "capture_bmp", "out_path": "shader_graph.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.document_tabs.active_editor_mode", "expected": "Graph" },
+        { "type": "state_equals", "json_path": "state.diagnostics.console.error_count", "expected": 0 },
+        { "type": "layout_bounds", "target": "document_stage", "found": true, "visible": true, "min_width": 200, "min_height": 200 },
+        {
+          "type": "bmp_visual_check",
+          "path": "shader_graph.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "id": "T2-F09-02",
+  "title": "Broken shader .agraph renders safe fallback stage without crashing on compile",
+  "tier": 2,
+  "milestone": "M2",
+  "feature": "F09",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "graphs/BrokenShader.agraph": "@aero-graph guid=c3000098-0001-4000-8000-000000000098 domain=\"shader\" material=\"BrokenShader\"\nshader_node id=\"Bad\" op=1 val=1.0000,2.0000,3.0000,4.0000 inA=\"MissingPin\"\n"
+    }
+  },
+  "steps": [
+    {
+      "name": "open_broken_shader_capture_and_compile",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "graphs/BrokenShader.agraph" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "bad_shader.bmp", "width": 1440, "height": 860 },
+        { "action": "execute_command", "command": "graph_save_compile" }
+      ],
+      "expected_exit_codes": [0, 1],
+      "assertions": [
+        { "type": "layout_bounds", "target": "LayoutRoot", "found": true, "visible": true },
+        {
+          "type": "bmp_visual_check",
+          "path": "bad_shader.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

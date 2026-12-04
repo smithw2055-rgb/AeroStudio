@@ -165,6 +165,9 @@ public partial class StudioShell {
         return this.HistorySummaryText != null ? this.HistorySummaryText.Text : "";
     }
 
+    internal ToolBar _valInnerToolbar;
+    internal ScrollViewer _valInnerScroll;
+
     // =========================================================================
     // Project Validator Panel
     // =========================================================================
@@ -174,6 +177,7 @@ public partial class StudioShell {
         host.SetRowDefinitions("34,*");
 
         var bar = this.MakeStandardToolBar();
+        this._valInnerToolbar = bar;
         UIElement.SetGridRow(bar, 0);
 
         this._btnValScan = this.MakeTinyButton(this.LocText("BtnScanProject", "Scan Project"), this.LocText("TipScanProject", "Scan Scenes, Materials, Scripts & Asset References"), "Theme.BgInput", "Theme.TextSecondary", "validate_project");
@@ -204,13 +208,14 @@ public partial class StudioShell {
         bar.AddItem(this.ValidatorSummaryText);
 
         var scroll = new ScrollViewer();
+        this._valInnerScroll = scroll;
         scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         UIElement.SetGridRow(scroll, 1);
 
         this.ValidatorIssuesList = new StackPanel();
         this.ValidatorIssuesList.Orientation = Orientation.Vertical;
-        this.ValidatorIssuesList.Spacing = 3.0f;
-        this.ValidatorIssuesList.Margin = new Thickness(6.0f);
+        this.ValidatorIssuesList.Spacing = 2.0f;
+        this.ValidatorIssuesList.Margin = new Thickness(6.0f, 4.0f, 6.0f, 2.0f);
         scroll.Content = this.ValidatorIssuesList;
 
         host.AddChild(bar);
@@ -292,34 +297,55 @@ public partial class StudioShell {
                 this.ValidatorSummaryText,
                 this._valErrorCount > 0 ? "Theme.Danger" : (this._valWarningCount > 0 ? "Theme.Warning" : "Theme.Success"));
         }
+        this.UpdateDiagnosticsSummaryBadge();
 
         if (this.ValidatorIssuesList == null) { return; }
         this.ClearPanelChildrenSafely(this.ValidatorIssuesList);
 
         if (this._valIds == null || this._valIds.Length == 0) {
-            var okTb = new TextBlock(this.LocText("ValidatorHealthy", "No validation issues detected."));
-            okTb.FontSize = 11.5f;
-            okTb.Margin = new Thickness(4.0f);
-            this.BindThemeForeground(okTb, "Theme.Success");
-            this.ValidatorIssuesList.AddChild(okTb);
+            if (this._diagMode != "all") {
+                var okRow = new StackPanel();
+                okRow.Orientation = Orientation.Horizontal;
+                okRow.Spacing = 6.0f;
+                okRow.Margin = new Thickness(4.0f, 4.0f, 4.0f, 4.0f);
+                okRow.AddChild(this.MakeVectorIcon("check", 13.0f, "Theme.Success"));
+                var okTb = new TextBlock(this.LocText("ValidatorHealthy", "No validation issues detected."));
+                okTb.FontSize = 11.5f;
+                okTb.VerticalAlignment = VerticalAlignment.Center;
+                this.BindThemeForeground(okTb, "Theme.Success");
+                okRow.AddChild(okTb);
+                this.ValidatorIssuesList.AddChild(okRow);
+            }
             return;
         }
 
+        string q = this._consoleSearchText == null ? "" : this._consoleSearchText;
         var self = this;
         for (int i = 0; i < this._valIds.Length; i += 1) {
             int sev = this._valSevs[i];
             if (this._valSeverityFilter != -1 && sev != this._valSeverityFilter) { continue; }
+            string msgText = this._valMsgs[i] == null ? "" : this._valMsgs[i];
+            string catText = this._valCats[i] == null ? "" : this._valCats[i];
+            string srcText = this._valSources[i] == null ? "" : this._valSources[i];
+            string entName = this._valEntNames[i] == null ? "" : this._valEntNames[i];
+            if (q.Length > 0 &&
+                !msgText.ToLower().Contains(q) &&
+                !catText.ToLower().Contains(q) &&
+                !srcText.ToLower().Contains(q) &&
+                !entName.ToLower().Contains(q)) {
+                continue;
+            }
 
             string issueId = this._valIds[i];
             string sevLabel = sev == 2 ? "ERR" : (sev == 1 ? "WARN" : "INFO");
             string sevTok = sev == 2 ? "Theme.Danger" : (sev == 1 ? "Theme.Warning" : "Theme.Info");
 
             var card = new Border();
-            this.BindThemeBackground(card, "Theme.BgPanel");
-            this.BindThemeBorder(card, "Theme.Border");
+            this.BindThemeBackground(card, "Theme.BgSurface");
+            this.BindThemeBorder(card, "Theme.BorderSubtle");
             card.BorderThickness = new Thickness(1.0f);
             card.CornerRadius = new CornerRadius(4.0f);
-            card.Padding = new Thickness(6.0f, 4.0f, 6.0f, 4.0f);
+            card.Padding = new Thickness(6.0f, 3.0f, 6.0f, 3.0f);
 
             var rowGrid = new Grid();
             rowGrid.SetColumnDefinitions("Auto,*,Auto,Auto");
@@ -332,32 +358,36 @@ public partial class StudioShell {
             badge.VerticalAlignment = VerticalAlignment.Center;
             UIElement.SetGridColumn(badge, 0);
             var badgeTxt = new TextBlock(sevLabel);
-            badgeTxt.FontSize = 10.0f;
+            badgeTxt.FontSize = 9.5f;
             badgeTxt.FontWeight = "Bold";
             this.BindThemeForeground(badgeTxt, "Theme.TextOnAccent");
             badge.Child = badgeTxt;
 
             var infoStack = new StackPanel();
-            infoStack.Orientation = Orientation.Vertical;
-            infoStack.Spacing = 1.0f;
+            infoStack.Orientation = Orientation.Horizontal;
+            infoStack.Spacing = 8.0f;
+            infoStack.VerticalAlignment = VerticalAlignment.Center;
             UIElement.SetGridColumn(infoStack, 1);
 
-            var msgTb = new TextBlock(this._valMsgs[i]);
+            var msgTb = new TextBlock(msgText);
             msgTb.FontSize = 11.0f;
-            msgTb.TextWrapping = TextWrapping.Wrap;
+            msgTb.VerticalAlignment = VerticalAlignment.Center;
             this.BindThemeForeground(msgTb, "Theme.TextPrimary");
 
-            string metaStr = "[" + this._valCats[i] + "] " + this._valSources[i];
+            string metaStr = "[" + catText + "] " + srcText;
             if (this._valEntIds[i] != 0) {
-                metaStr = metaStr + " -> " + this._valEntNames[i] + " (#" + EditorMath.IntToStr(this._valEntIds[i]) + ")";
+                metaStr = metaStr + " -> " + entName + " (#" + EditorMath.IntToStr(this._valEntIds[i]) + ")";
             }
             var metaTb = new TextBlock(metaStr);
             metaTb.FontSize = 10.0f;
+            metaTb.FontFamily = "JetBrains Mono, Cascadia Code, Consolas, Microsoft YaHei UI, Segoe UI";
+            metaTb.VerticalAlignment = VerticalAlignment.Center;
             this.BindThemeForeground(metaTb, "Theme.TextMuted");
             infoStack.AddChild(msgTb);
             infoStack.AddChild(metaTb);
 
             var locBtn = this.MakeTinyButton(this.LocText("BtnLocate", "Locate"), "Locate Issue Target", "Theme.BgInput", "Theme.TextSecondary", "");
+            locBtn.Height = 20.0f;
             UIElement.SetGridColumn(locBtn, 2);
             string capId = issueId;
             locBtn.Click += (object s, RoutedEventArgs e) => {
@@ -369,8 +399,10 @@ public partial class StudioShell {
             rowGrid.AddChild(locBtn);
 
             if (this._valCanFix[i]) {
-                string fixTxt = this._valFixLabels[i].Length > 0 ? this._valFixLabels[i] : this.LocText("BtnQuickFix", "Quick Fix");
+                string rawFixLbl = this._valFixLabels[i] == null ? "" : this._valFixLabels[i];
+                string fixTxt = rawFixLbl.Length > 0 ? rawFixLbl : this.LocText("BtnQuickFix", "Fix");
                 var fixBtn = this.MakeTinyButton(fixTxt, "Apply Undoable Quick Fix", "Theme.Success", "Theme.TextOnAccent", "");
+                fixBtn.Height = 20.0f;
                 UIElement.SetGridColumn(fixBtn, 3);
                 fixBtn.Click += (object s, RoutedEventArgs e) => {
                     self.DispatchCommand("validate_quick_fix", self.EncodePayloadPair("textPayload", capId));
@@ -400,31 +432,26 @@ public partial class StudioShell {
     // =========================================================================
     private void BuildCrashRecoveryModal() {
         var self = this;
-        this.CrashRecoveryPopup = new Popup();
-        this.CrashRecoveryPopup.PlacementTarget = this.LayoutRoot;
-        this.CrashRecoveryPopup.Placement = "Bottom";
-        this.CrashRecoveryPopup.HorizontalOffset = 300.0f;
-        this.CrashRecoveryPopup.VerticalOffset = -520.0f;
-        this.CrashRecoveryPopup.StaysOpen = true;
+        this.CrashRecoveryPopup = this.MakeModalPopupCompatShim();
 
         var card = new Border();
-        this.BindThemeBackground(card, "Theme.BgSurface");
+        this.BindThemeBackground(card, "Theme.BgCard");
         this.BindThemeBorder(card, "Theme.Warning");
         card.BorderThickness = new Thickness(1.5f);
         card.CornerRadius = new CornerRadius(8.0f);
-        card.Padding = new Thickness(14.0f);
-        card.Width = 460.0f;
+        card.Padding = new Thickness(16.0f);
+        card.Width = 440.0f;
 
         var layout = new Grid();
-        layout.SetRowDefinitions("26,Auto,30");
+        layout.SetRowDefinitions("24,Auto,28");
         layout.RowSpacing = 10.0f;
 
         var hdrRow = new Grid();
         hdrRow.SetColumnDefinitions("*,Auto");
         UIElement.SetGridRow(hdrRow, 0);
         this.CrashRecoveryTitleText = new TextBlock(this.LocText("CrashRecoveryTitle", "Recover Unsaved Session?"));
-        this.CrashRecoveryTitleText.FontSize = 13.5f;
-        this.CrashRecoveryTitleText.FontWeight = "Bold";
+        this.CrashRecoveryTitleText.FontSize = 12.5f;
+        this.CrashRecoveryTitleText.FontWeight = "SemiBold";
         this.BindThemeForeground(this.CrashRecoveryTitleText, "Theme.Warning");
         this.CrashRecoveryTitleText.VerticalAlignment = VerticalAlignment.Center;
         UIElement.SetGridColumn(this.CrashRecoveryTitleText, 0);
@@ -435,25 +462,26 @@ public partial class StudioShell {
         hdrRow.AddChild(closeBtn);
 
         this.CrashRecoveryInfoText = new TextBlock(this.LocText("CrashRecoveryPrompt", "An unsaved auto-save snapshot was found from an unclean shutdown."));
-        this.CrashRecoveryInfoText.FontSize = 11.5f;
+        this.CrashRecoveryInfoText.FontSize = 11.0f;
         this.CrashRecoveryInfoText.TextWrapping = TextWrapping.Wrap;
         this.BindThemeForeground(this.CrashRecoveryInfoText, "Theme.TextSecondary");
         UIElement.SetGridRow(this.CrashRecoveryInfoText, 1);
 
         var footBar = new StackPanel();
         footBar.Orientation = Orientation.Horizontal;
+        footBar.HorizontalAlignment = HorizontalAlignment.Right;
         footBar.Spacing = 8.0f;
         UIElement.SetGridRow(footBar, 2);
-        this._btnCrashRecover = this.MakeMiniButton(this.LocText("BtnRecover", "Recover"), "Recover Unsaved Auto-Save Snapshot", "Theme.Success", "Theme.TextOnAccent", "autosave_recover");
-        this._btnCrashDiscard = this.MakeMiniButton(this.LocText("BtnDiscard", "Discard"), "Discard Auto-Save Snapshot", "Theme.Danger", "Theme.TextOnAccent", "autosave_discard");
-        footBar.AddChild(this._btnCrashRecover);
+        this._btnCrashDiscard = this.MakeMiniButton(this.LocText("BtnDiscard", "Discard"), "Discard Auto-Save Snapshot", "Theme.BgInput", "Theme.TextSecondary", "autosave_discard");
+        this._btnCrashRecover = this.MakeMiniButton(this.LocText("BtnRecover", "Recover"), "Recover Unsaved Auto-Save Snapshot", "Theme.Accent", "Theme.TextOnAccent", "autosave_recover");
         footBar.AddChild(this._btnCrashDiscard);
+        footBar.AddChild(this._btnCrashRecover);
 
         layout.AddChild(hdrRow);
         layout.AddChild(this.CrashRecoveryInfoText);
         layout.AddChild(footBar);
         card.Child = layout;
-        this.CrashRecoveryPopup.Child = card;
+        this._crashRecoveryModalCard = card;
     }
 
     public void HostSetAutoSaveState(bool enabled, float intervalSec, bool isDirty, string statusText) {
@@ -461,6 +489,9 @@ public partial class StudioShell {
         this._autoSaveIntervalSecUi = intervalSec;
         this._autoSaveDirtyUi = isDirty;
         this._autoSaveStatusText = statusText == null ? "" : statusText;
+        if (this.EditorPreferencesPopup != null && this.EditorPreferencesPopup.IsOpen) {
+            this.RefreshEditorPreferencesModalUi();
+        }
     }
 
     public void HostSetAutoSaveRecoveryPrompt(bool visible, string snapshotPath, string scenePath, string timestampText) {
@@ -474,8 +505,10 @@ public partial class StudioShell {
             string sn = snapshotPath == null ? "" : snapshotPath;
             this.CrashRecoveryInfoText.Text = basePrompt + "\nScene: " + sc + "\nSnapshot: " + sn + "\nTime: " + ts;
         }
-        if (this.CrashRecoveryPopup != null) {
-            this.CrashRecoveryPopup.IsOpen = visible;
+        if (visible) {
+            this.ShowStudioModal("crash_recovery", this._crashRecoveryModalCard, this.CrashRecoveryPopup, false);
+        } else {
+            this.CloseStudioModal("crash_recovery");
         }
     }
 

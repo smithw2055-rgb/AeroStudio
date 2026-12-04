@@ -1,0 +1,113 @@
+<!-- @aero-asset guid=d3b43000-0001-4000-8000-000000000051 -->
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="SentinelOutpost.HoloTerminalView"
+        Title="Outpost Holo-Terminal // Gate Control"
+        Width="704"
+        Height="448"
+        Background="#00000000">
+    <Grid x:Name="TerminalRootGrid" Margin="16">
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="CommonStates">
+                <VisualState x:Name="Locked">
+                    <Storyboard>
+                        <ColorAnimation Storyboard.TargetName="TerminalFrame" Storyboard.TargetProperty="BorderBrush" To="#FFFF3B5C" Duration="0:0:0.18"/>
+                        <ColorAnimation Storyboard.TargetName="GateStatusBadge" Storyboard.TargetProperty="Background" To="#CC3B0D1D" Duration="0:0:0.18"/>
+                        <ColorAnimation Storyboard.TargetName="GateStatusValueText" Storyboard.TargetProperty="Foreground" To="#FFFF6B81" Duration="0:0:0.18"/>
+                        <DoubleAnimation Storyboard.TargetName="OverrideBanner" Storyboard.TargetProperty="Opacity" To="0.0" Duration="0:0:0.18"/>
+                    </Storyboard>
+                </VisualState>
+                <VisualState x:Name="Unlocked">
+                    <Storyboard>
+                        <ColorAnimation Storyboard.TargetName="TerminalFrame" Storyboard.TargetProperty="BorderBrush" To="#FF00F0C8" Duration="0:0:0.22"/>
+                        <ColorAnimation Storyboard.TargetName="GateStatusBadge" Storyboard.TargetProperty="Background" To="#CC063932" Duration="0:0:0.22"/>
+                        <ColorAnimation Storyboard.TargetName="GateStatusValueText" Storyboard.TargetProperty="Foreground" To="#FF34D399" Duration="0:0:0.22"/>
+                        <DoubleAnimation Storyboard.TargetName="OverrideBanner" Storyboard.TargetProperty="Opacity" To="1.0" Duration="0:0:0.22"/>
+                    </Storyboard>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+
+        <Border x:Name="TerminalFrame"
+                Background="#E8091324"
+                BorderBrush="#FF00E8FF"
+                BorderThickness="2"
+                CornerRadius="12"
+                Padding="22,18">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <!-- Header Strip -->
+                <Grid Grid.Row="0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Orientation="Vertical" Spacing="2">
+                        <TextBlock Text="SENTINEL OUTPOST // NODE A-01" FontSize="11" FontWeight="Bold" Foreground="#FF38BDF8"/>
+                        <TextBlock x:Name="TerminalTitleText" Text="SECURITY OVERRIDE CONSOLE" FontSize="20" FontWeight="Bold" Foreground="#FFE0FEFF"/>
+                    </StackPanel>
+                    <Border Grid.Column="1"
+                            x:Name="GateStatusBadge"
+                            Background="#CC3B0D1D"
+                            BorderBrush="#FFFF3B5C"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Padding="12,6"
+                            VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="GATE STATUS:" FontSize="11" FontWeight="Bold" Foreground="#FF94A3B8" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="GateStatusValueText" Text="LOCKED" FontSize="13" FontWeight="Bold" Foreground="#FFFF6B81" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <!-- Center Diagnostics & Override Control -->
+                <Border Grid.Row="1"
+                        Margin="0,16,0,16"
+                        Background="#CC0F1D33"
+                        BorderBrush="#FF1E3A5F"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="18,14">
+                    <StackPanel Orientation="Vertical" Spacing="12" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <TextBlock Text="FORCE BARRIER INTEGRITY" FontSize="12" FontWeight="Bold" Foreground="#FF7DD3FC"/>
+                            <TextBlock x:Name="TerminalClearanceText" Text="AUTH: VANGUARD-7" FontSize="12" FontWeight="Bold" Foreground="#FFFACC15"/>
+                        </StackPanel>
+                        <ProgressBar x:Name="GatePowerBar" Minimum="0" Maximum="100" Value="100" Height="10" Foreground="#FF00E8FF" Background="#FF1E293B"/>
+                        <StackPanel Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
+                            <Button x:Name="OverrideGateButton"
+                                    Content="[E] EXECUTE SECURITY OVERRIDE"
+                                    Width="260"
+                                    Height="40"
+                                    FontWeight="Bold"
+                                    Foreground="#FF041019"
+                                    Background="#FF00E8FF"/>
+                            <Border x:Name="OverrideBanner"
+                                    Background="#DD063932"
+                                    BorderBrush="#FF00F0C8"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="12,8"
+                                    Opacity="0.0"
+                                    VerticalAlignment="Center">
+                                <TextBlock Text="ACCESS GRANTED — BARRIER LOWERED" FontSize="12" FontWeight="Bold" Foreground="#FF34D399"/>
+                            </Border>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Footer Telemetry -->
+                <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="18">
+                    <TextBlock Text="CONDUIT LINK: ACTIVE" FontSize="11" Foreground="#FF64748B"/>
+                    <TextBlock Text="DEPTH OCCLUDED DIEGETIC XAML SURFACE" FontSize="11" Foreground="#FF38BDF8"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

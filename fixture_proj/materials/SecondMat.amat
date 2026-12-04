@@ -1,8 +1,0 @@
-@aero-material guid=b673c416-8d86-5a7e-ab2c-5cd7939bab12 version=1 name="SecondMat"
-albedo=0.1500,0.8500,0.2500,1.0000
-metallic=0.5000
-roughness=0.3000
-emissive=0.0000,0.0000,0.0000,1.0000
-double_sided=false
-alpha_blend=false
-unlit=false

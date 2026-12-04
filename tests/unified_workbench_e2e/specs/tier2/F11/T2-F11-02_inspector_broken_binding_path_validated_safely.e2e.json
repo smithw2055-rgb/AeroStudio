@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "T2-F11-02",
+  "title": "XAML referencing missing ViewModel binding path validates cleanly without crashing Inspector",
+  "tier": 2,
+  "milestone": "M3",
+  "feature": "F11",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "ui/BrokenBind.xaml": "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" Width=\"640\" Height=\"480\">\n  <Grid>\n    <TextBlock x:Name=\"BadBind\" Text=\"{Binding DeletedVm.MissingProp}\"/>\n  </Grid>\n</Window>\n"
+    }
+  },
+  "steps": [
+    {
+      "name": "open_broken_binding_xaml_and_validate",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/BrokenBind.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 2, "codeCol": 10 } },
+        { "action": "execute_command", "command": "validate_project" },
+        { "action": "query_diagnostics" },
+        { "action": "query_document_tabs" },
+        { "action": "query_ui_layout" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.document_tabs.active_editor_mode", "expected": "Xaml" },
+        { "type": "xml_utf8_valid", "path": "ui/BrokenBind.xaml" },
+        { "type": "layout_bounds", "target": "LayoutRoot", "found": true, "visible": true },
+        { "type": "layout_bounds", "target": "inspector", "found": true, "visible": true, "min_width": 180 }
+      ]
+    },
+    {
+      "name": "verify_validation_structured_and_all_actions_ok",
+      "type": "python_check",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nassert all(a['ok'] for a in s['actions']), f'Expected all actions ok: {s[\"actions\"]}'\nval = s['state']['diagnostics']['validation']\nassert isinstance(val['error_count'], int) and isinstance(val['warning_count'], int), f'Malformed validation block: {val}'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

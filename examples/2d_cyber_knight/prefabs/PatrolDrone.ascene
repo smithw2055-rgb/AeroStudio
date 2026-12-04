@@ -1,0 +1,37 @@
+@aero-scene guid=c7b32000-0001-4000-8000-000000000012 version=2 name="PatrolDronePrefab"
+
+[entity id=1]
+name="PatrolDroneRoot"
+parent=0
+active=true
+locked=false
+card.add="Transform"
+prop.Transform.Position="0.0000,0.0000,0.0000"
+prop.Transform.Rotation="0.0000,0.0000,0.0000"
+prop.Transform.Scale="1.0000,1.0000,1.0000"
+card.add="SpriteRenderer2D"
+prop.SpriteRenderer2D.TexturePath="textures/CyberAtlas.png"
+prop.SpriteRenderer2D.SliceName="PatrolDrone"
+prop.SpriteRenderer2D.Color="1.0000,1.0000,1.0000,1.0000"
+prop.SpriteRenderer2D.Size="1.0000,1.0000"
+prop.SpriteRenderer2D.SortingOrder="8"
+prop.SpriteRenderer2D.PixelSnap="true"
+card.add="CharacterBody2D"
+prop.CharacterBody2D.MaxSlopeAngle="45.0000"
+prop.CharacterBody2D.FloorSnapLength="0.2000"
+prop.CharacterBody2D.CoyoteTime="0.0800"
+prop.CharacterBody2D.OneWayCollision="true"
+card.add="Collider2D"
+prop.Collider2D.HalfExtents="0.4500,0.4500"
+prop.Collider2D.Offset="0.0000,0.0000"
+prop.Collider2D.IsTrigger="false"
+prop.Collider2D.LayerMask="4"
+card.add="PointLight2D"
+prop.PointLight2D.Color="1.0000,0.2400,0.3400,1.0000"
+prop.PointLight2D.Intensity="1.1000"
+prop.PointLight2D.Radius="2.4000"
+prop.PointLight2D.HeightZ="0.5000"
+script.begin="CyberKnight::DroneController",true
+script.prop.PatrolRange=float(3.0000)
+script.prop.MoveSpeed=float(2.4000)
+script.prop.MaxHp=int(2)

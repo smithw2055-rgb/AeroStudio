@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "T2-F07-05",
+  "title": "Clicking empty XAML canvas clears element selection cleanly",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F07",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "select_element_then_click_empty_canvas",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 39, "codeCol": 18 } },
+        { "action": "read_member", "member": "_xamlStatusSelCount", "save_as": "sel_before" },
+        { "action": "read_member", "member": "_xamlStatusPrimarySel", "save_as": "lbl_before" },
+        { "action": "execute_command", "command": "xaml_canvas_click", "payload": { "xamlClickX": -50.0, "xamlClickY": -50.0 } },
+        { "action": "read_member", "member": "_xamlStatusSelCount", "save_as": "sel_after" },
+        { "action": "read_member", "member": "_xamlStatusPrimarySel", "save_as": "lbl_after" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.sel_before", "expected": 1 },
+        { "type": "state_contains", "json_path": "variables.lbl_before", "expected": "BoostOrb" },
+        { "type": "state_equals", "json_path": "variables.sel_after", "expected": 0 },
+        { "type": "state_equals", "json_path": "variables.lbl_after", "expected": "" }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

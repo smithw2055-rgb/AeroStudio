@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "id": "UXP-03",
+  "title": "UI/UX Polish 3: Zero header collision at 1440x860 and 1280x720 (en & zh), bundled Inter/JetBrainsMono fonts, 4-lang parity, Chinese chrome localization, and responsive layout",
+  "tier": 4,
+  "milestone": "M5",
+  "feature": "UXP",
+  "timeout_sec": 120,
+  "workspace": {
+    "clone_from": "examples/3d_sentinel_outpost",
+    "overlay_dir": null,
+    "extra_files": {},
+    "watch_repo_paths": [
+      "examples/3d_sentinel_outpost"
+    ]
+  },
+  "steps": [
+    {
+      "name": "verify_header_dock_fonts_and_zh_en_responsive_bounds",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "scenes/SentinelOutpost.ascene" },
+        { "action": "select_entity", "name": "VanguardHero" },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "lay_1440_en" },
+        { "action": "read_member", "member": "StatusText.Text", "save_as": "status_en" },
+        { "action": "capture_bmp", "out_path": "uxp03_1440_en.bmp", "width": 1440, "height": 860 },
+
+        { "action": "set_language", "lang": "zh" },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "lay_1440_zh" },
+        { "action": "read_member", "member": "StatusText.Text", "save_as": "status_zh" },
+        { "action": "capture_bmp", "out_path": "uxp03_1440_zh.bmp", "width": 1440, "height": 860 },
+
+        { "action": "inject_resize", "width": 1280, "height": 720 },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "lay_1280_zh" },
+
+        { "action": "set_language", "lang": "en" },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "lay_1280_en" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        {
+          "type": "xml_utf8_valid",
+          "paths": [
+            "${STUDIO_ROOT}/ui/Language-en.xaml",
+            "${STUDIO_ROOT}/ui/Language-zh.xaml",
+            "${STUDIO_ROOT}/ui/Language-jp.xaml",
+            "${STUDIO_ROOT}/ui/Language-ar.xaml",
+            "${STUDIO_ROOT}/ui/StudioShell.xaml"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "verify_zero_header_overlap_fonts_and_4lang_parity",
+      "type": "python_check",
+      "code": "import json, pathlib, xml.etree.ElementTree as ET\nst = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nv = st['variables']\nstudio_root = pathlib.Path(r'''${STUDIO_ROOT}''')\n\n# 1) Bundled Inter & JetBrains Mono fonts exist\nfonts_dir = studio_root / 'resources' / 'fonts'\nfor fn in ('Inter-Regular.ttf', 'Inter-Medium.ttf', 'Inter-SemiBold.ttf', 'JetBrainsMono-Regular.ttf', 'JetBrainsMono-SemiBold.ttf'):\n    fp = fonts_dir / fn\n    assert fp.exists() and fp.stat().st_size > 100000, f'Missing bundled font {fp}'\n\n# 2) Chinese status bar localization & English restoration\nassert '文档:' in v['status_zh'] and '节点:' in v['status_zh'], f'Expected localized zh StatusText, got {v[\"status_zh\"]!r}'\nassert 'Doc:' in v['status_en'] and 'Nodes:' in v['status_en'], f'Expected en StatusText, got {v[\"status_en\"]!r}'\n\n# 3) Zero GlobalHeaderBar collision & 5-slot non-overlap across 1440x860 & 1280x720 in en & zh\nfor tag, max_w, max_h in (('lay_1440_en', 1441, 861), ('lay_1440_zh', 1441, 861), ('lay_1280_zh', 1281, 721), ('lay_1280_en', 1281, 721)):\n    lay = v[tag]\n    ch = lay['chrome']\n    mtb = ch['MainToolBar']\n    pie = ch['PieTransportPod']\n    qsp = ch['BtnQuickSearchPill']\n    if mtb['visible'] and pie['visible']:\n        mtb_right = mtb['x'] + mtb['width']\n        assert mtb_right <= pie['x'] + 1.5, f'{tag}: MainToolBar ({mtb_right}) overlaps PieTransportPod ({pie[\"x\"]})'\n    if pie['visible'] and qsp['visible']:\n        pie_right = pie['x'] + pie['width']\n        assert pie_right <= qsp['x'] + 1.5, f'{tag}: PieTransportPod ({pie_right}) overlaps BtnQuickSearchPill ({qsp[\"x\"]})'\n    slots = lay['slots']\n    bottom = 'animation' if slots['animation']['visible'] else 'diagnostics'\n    names = ['hierarchy', 'project', 'document_stage', 'inspector', bottom]\n    rects = []\n    for n in names:\n        sl = slots[n]\n        assert sl['found'] and sl['visible'] and sl['width'] > 0 and sl['height'] > 0, f'{tag}.{n} invalid: {sl}'\n        rects.append((n, sl['x'], sl['y'], sl['x'] + sl['width'], sl['y'] + sl['height']))\n    for i in range(len(rects)):\n        for j in range(i + 1, len(rects)):\n            na, ax0, ay0, ax1, ay1 = rects[i]\n            nb, bx0, by0, bx1, by1 = rects[j]\n            ox = max(0.0, min(ax1, bx1) - max(ax0, bx0))\n            oy = max(0.0, min(ay1, by1) - max(ay0, by0))\n            assert ox <= 1.0 or oy <= 1.0, f'{tag}: slot overlap {na} vs {nb}: ox={ox}, oy={oy}'\n\n# 4) Exact 4-language dictionary key parity\ndef load_keys(p):\n    root = ET.fromstring(p.read_text(encoding='utf-8'))\n    out = set()\n    for el in root.iter():\n        for k, val in el.attrib.items():\n            if k.endswith('Key') or k == 'Key':\n                out.add(val)\n    return out\nk_en = load_keys(studio_root / 'ui' / 'Language-en.xaml')\nfor lang in ('zh', 'jp', 'ar'):\n    kl = load_keys(studio_root / 'ui' / f'Language-{lang}.xaml')\n    diff = k_en ^ kl\n    assert not diff, f'Key mismatch between en and {lang}: {sorted(diff)[:15]}'\nprint('UXP-03 header, fonts, responsive slots, and 4-lang parity passed!')\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_sentinel_outpost", "src", "include", "ui"] }
+  ]
+}

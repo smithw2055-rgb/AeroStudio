@@ -1,0 +1,204 @@
+{
+  "schema_version": 1,
+  "id": "S3D-01",
+  "title": "Role 1 3D Level & Lighting Designer (3d_sentinel_outpost): WorldEnvironment & 3D Light round-trip, NavMesh 3D bake + gizmo toggle, surface snap Undo/Redo, align camera to view, and 3D Viewport DnD (.glb & WorldSpace .xaml)",
+  "tier": 4,
+  "milestone": "M5",
+  "feature": "S3D",
+  "timeout_sec": 180,
+  "workspace": {
+    "clone_from": "examples/3d_sentinel_outpost",
+    "overlay_dir": null,
+    "extra_files": {},
+    "watch_repo_paths": [
+      "examples/3d_sentinel_outpost"
+    ]
+  },
+  "steps": [
+    {
+      "name": "level_designer_3d_lighting_navmesh_snap_camera_and_dnd",
+      "type": "driver_session",
+      "enable_runtime_host": true,
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "scenes/SentinelOutpost.ascene" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_capabilities", "save_as": "caps" },
+        { "action": "query_scene_entities", "save_as": "scene_initial" },
+
+        { "action": "select_entity", "name": "OutpostEnvironment" },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "execute_command", "command": "commit_prop", "payload": { "propPath": "WorldEnvironment/Exposure", "valueKind": "float", "floatVal": 1.35 } },
+        { "action": "execute_command", "command": "commit_prop", "payload": { "propPath": "WorldEnvironment/FogDensity", "valueKind": "float", "floatVal": 0.018 } },
+        { "action": "execute_command", "command": "commit_prop", "payload": { "propPath": "WorldEnvironment/FogColor", "valueKind": "string", "textPayload": "#1E293B" } },
+        { "action": "execute_command", "command": "commit_prop", "payload": { "propPath": "WorldEnvironment/BloomIntensity", "valueKind": "float", "floatVal": 0.55 } },
+
+        { "action": "select_entity", "name": "StarSunLight" },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "execute_command", "command": "commit_prop", "payload": { "propPath": "DirectionalLight3D/Intensity", "valueKind": "float", "floatVal": 2.65 } },
+
+        { "action": "execute_command", "command": "create_point_light" },
+        { "action": "execute_command", "command": "commit_prop", "payload": { "propPath": "Transform/Position", "valueKind": "string", "textPayload": "-3.5,2.8,-2.0" } },
+        { "action": "execute_command", "command": "commit_prop", "payload": { "propPath": "PointLight3D/CastShadows", "valueKind": "bool", "boolVal": true, "extras": { "hasBoolVal": true } } },
+        { "action": "execute_command", "command": "commit_prop", "payload": { "propPath": "PointLight3D/Intensity", "valueKind": "float", "floatVal": 3.25 } },
+
+        { "action": "execute_command", "command": "bake_navmesh_3d" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "member": "_vpNavMeshGizmosOn", "save_as": "nav_on_1" },
+        { "action": "read_member", "member": "_vpNavMeshCells", "save_as": "nav_cells" },
+        { "action": "execute_command", "command": "toggle_navmesh_gizmos" },
+        { "action": "read_member", "member": "_vpNavMeshGizmosOn", "save_as": "nav_off" },
+        { "action": "execute_command", "command": "toggle_navmesh_gizmos" },
+        { "action": "read_member", "member": "_vpNavMeshGizmosOn", "save_as": "nav_on_2" },
+
+        { "action": "select_entity", "name": "GravityCoreCrate" },
+        { "action": "execute_command", "command": "commit_prop", "payload": { "propPath": "Transform/Position", "valueKind": "string", "textPayload": "0.0,6.5,0.0" } },
+        { "action": "query_scene_entities", "save_as": "scene_before_snap" },
+        { "action": "execute_command", "command": "snap_selected_to_surface" },
+        { "action": "query_scene_entities", "save_as": "scene_after_snap" },
+        { "action": "execute_command", "command": "undo" },
+        { "action": "query_scene_entities", "save_as": "scene_after_snap_undo" },
+        { "action": "execute_command", "command": "redo" },
+        { "action": "query_scene_entities", "save_as": "scene_after_snap_redo" },
+
+        { "action": "execute_command", "command": "snap_camera_right" },
+        { "action": "select_entity", "name": "MainSpringCam3D" },
+        { "action": "query_scene_entities", "save_as": "scene_before_cam_align" },
+        { "action": "execute_command", "command": "align_camera_with_view" },
+        { "action": "query_scene_entities", "save_as": "scene_after_cam_align" },
+        { "action": "select_entity", "name": "VanguardHero" },
+        { "action": "execute_command", "command": "focus_selected" },
+
+        {
+          "action": "execute_command",
+          "command": "dnd_begin",
+          "asset_path": "meshes/OutpostPillar.glb",
+          "payload": {
+            "assetPath": "meshes/OutpostPillar.glb",
+            "extras": {
+              "kind": "Asset",
+              "assetKind": "Gltf",
+              "sourcePane": "project"
+            }
+          }
+        },
+        {
+          "action": "execute_command",
+          "command": "dnd_update",
+          "payload": {
+            "pointerX": 0.42,
+            "pointerY": 0.56,
+            "extras": {
+              "targetKind": "Viewport",
+              "targetPane": "document_stage",
+              "hasPointer": true
+            }
+          }
+        },
+        {
+          "action": "execute_command",
+          "command": "dnd_commit",
+          "payload": {
+            "pointerX": 0.42,
+            "pointerY": 0.56,
+            "extras": {
+              "targetKind": "Viewport",
+              "targetPane": "document_stage",
+              "hasPointer": true
+            }
+          }
+        },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_scene_entities", "save_as": "scene_after_dnd_glb" },
+
+        {
+          "action": "execute_command",
+          "command": "dnd_begin",
+          "asset_path": "ui/HoloTerminal.xaml",
+          "payload": {
+            "assetPath": "ui/HoloTerminal.xaml",
+            "extras": {
+              "kind": "Asset",
+              "assetKind": "XAML",
+              "sourcePane": "project"
+            }
+          }
+        },
+        {
+          "action": "execute_command",
+          "command": "dnd_update",
+          "payload": {
+            "pointerX": 0.58,
+            "pointerY": 0.54,
+            "extras": {
+              "targetKind": "Viewport",
+              "targetPane": "document_stage",
+              "hasPointer": true
+            }
+          }
+        },
+        {
+          "action": "execute_command",
+          "command": "dnd_commit",
+          "payload": {
+            "pointerX": 0.58,
+            "pointerY": 0.54,
+            "extras": {
+              "targetKind": "Viewport",
+              "targetPane": "document_stage",
+              "hasPointer": true
+            }
+          }
+        },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_scene_entities", "save_as": "scene_after_dnd_xaml" },
+
+        { "action": "save_all" },
+        { "action": "select_entity", "name": "VanguardHero" },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "s3d_01_level_designer_navmesh.bmp", "width": 1440, "height": 860, "save_as": "bmp" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": [
+        "[unified_e2e_driver] OK"
+      ],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.caps.default_render_mode", "expected": "3D" },
+        { "type": "state_contains", "json_path": "variables.caps.effective_capabilities", "expected": "scene3d" },
+        { "type": "text_contains", "path": "scenes/SentinelOutpost.ascene", "values": ["FogColor", "CastShadows", "OutpostPillar.glb", "HoloTerminal.xaml"] },
+        {
+          "type": "bmp_visual_check",
+          "path": "s3d_01_level_designer_navmesh.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.35, "min_unique_colors": 16 }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "verify_env_light_navmesh_surface_snap_cam_align_and_3d_dnd",
+      "type": "python_check",
+      "code": "import json, pathlib\nst = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nv = st['variables']\n\n# 1) WorldEnvironment & 3D Light property round-trip\nfinal_by_name = v['scene_after_dnd_xaml']['by_name']\nenv_p = final_by_name['OutpostEnvironment']['props']\nassert abs(float(env_p.get('WorldEnvironment/Exposure', '0')) - 1.35) < 0.05, f'Bad Exposure: {env_p}'\nassert abs(float(env_p.get('WorldEnvironment/FogDensity', '0')) - 0.018) < 0.005, f'Bad FogDensity: {env_p}'\nassert '1e293b' in env_p.get('WorldEnvironment/FogColor', '').lower(), f'Bad FogColor: {env_p}'\nsun_p = final_by_name['StarSunLight']['props']\nassert abs(float(sun_p.get('DirectionalLight3D/Intensity', '0')) - 2.65) < 0.05, f'Bad Sun Intensity: {sun_p}'\n\n# 2) NavMesh 3D bake + gizmo toggle\nassert v['nav_on_1'] is True, f'Expected _vpNavMeshGizmosOn=True after bake, got {v[\"nav_on_1\"]}'\nassert int(v['nav_cells'] or 0) > 0, f'Expected walkable cells > 0 after bake_navmesh_3d, got {v[\"nav_cells\"]}'\nassert v['nav_off'] is False, f'Expected _vpNavMeshGizmosOn=False after toggle, got {v[\"nav_off\"]}'\nassert v['nav_on_2'] is True, f'Expected _vpNavMeshGizmosOn=True after second toggle, got {v[\"nav_on_2\"]}'\n\n# 3) snap_selected_to_surface + Undo/Redo\ndef parse_pos(snap, name='GravityCoreCrate'):\n    raw = snap['by_name'][name]['props'].get('Transform/Position', '0,0,0')\n    return [float(x.strip()) for x in raw.split(',')]\np_before = parse_pos(v['scene_before_snap'])\np_snap = parse_pos(v['scene_after_snap'])\np_undo = parse_pos(v['scene_after_snap_undo'])\np_redo = parse_pos(v['scene_after_snap_redo'])\nassert p_snap[1] < p_before[1] - 0.5, f'Expected surface snap to lower Y from {p_before[1]} -> {p_snap[1]}'\nassert abs(p_undo[1] - p_before[1]) < 1e-3, f'Undo did not restore Y: {p_undo} vs {p_before}'\nassert abs(p_redo[1] - p_snap[1]) < 1e-3, f'Redo did not reapply snapped Y: {p_redo} vs {p_snap}'\n\n# 4) align_camera_with_view\ncam_b = v['scene_before_cam_align']['by_name']['MainSpringCam3D']['props']\ncam_a = v['scene_after_cam_align']['by_name']['MainSpringCam3D']['props']\nassert (cam_b.get('Transform/Position') != cam_a.get('Transform/Position') or cam_b.get('Transform/Rotation') != cam_a.get('Transform/Rotation')), f'align_camera_with_view did not update camera transform: before={cam_b}, after={cam_a}'\n\n# 5) 3D Viewport DnD of OutpostPillar.glb & HoloTerminal.xaml (WorldSpace=true)\nids_pre_glb = {e['id'] for e in v['scene_after_cam_align']['entities']}\nnew_glb = [e for e in v['scene_after_dnd_glb']['entities'] if e['id'] not in ids_pre_glb]\nassert len(new_glb) >= 1, 'Expected OutpostPillar.glb DnD to instantiate entity'\nglb_ent = new_glb[0]\nassert 'MeshRenderer3D' in glb_ent['cards'], f'Dropped glTF missing MeshRenderer3D: {glb_ent}'\nassert 'OutpostPillar.glb' in glb_ent['props'].get('MeshRenderer3D/MeshPath', ''), f'Unexpected MeshPath: {glb_ent}'\n\nids_pre_xaml = {e['id'] for e in v['scene_after_dnd_glb']['entities']}\nnew_xaml = [e for e in v['scene_after_dnd_xaml']['entities'] if e['id'] not in ids_pre_xaml]\nassert len(new_xaml) >= 1, 'Expected HoloTerminal.xaml DnD to instantiate WorldSpace UI entity'\nxaml_ent = new_xaml[0]\nassert 'UiDocumentMount' in xaml_ent['cards'], f'Dropped XAML missing UiDocumentMount: {xaml_ent}'\nassert 'HoloTerminal.xaml' in xaml_ent['props'].get('UiDocumentMount/XamlPath', ''), f'Unexpected XamlPath: {xaml_ent}'\nassert xaml_ent['props'].get('UiDocumentMount/WorldSpace', '').lower() in ('true', '1'), f'Expected WorldSpace=true on 3D dropped XAML: {xaml_ent}'\nprint('S3D-01 assertions passed!')\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": [
+        "examples/3d_sentinel_outpost",
+        "examples/2d_cyber_knight",
+        "src",
+        "include",
+        "ui"
+      ]
+    }
+  ]
+}

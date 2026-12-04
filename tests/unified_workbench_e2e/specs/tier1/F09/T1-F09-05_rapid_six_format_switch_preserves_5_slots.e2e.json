@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "id": "T1-F09-05",
+  "title": "Rapidly switching across all 6 document formats preserves 5-slot skeleton without legacy dock panes",
+  "tier": 1,
+  "milestone": "M2",
+  "feature": "F09",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "switch_all_six_document_formats",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "animations/IntroCutscene.aseq" },
+        { "action": "open_asset", "path": "graphs/EnemyAI.agraph" },
+        { "action": "open_asset", "path": "scripts/Beacon.rs" },
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "open_asset", "path": "animations/BoostOrb.amob" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_ui_layout" },
+        { "action": "query_document_tabs" },
+        { "action": "query_motion_state" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.document_tabs.active_editor_mode", "expected": "Motion" },
+        { "type": "state_equals", "json_path": "state.motion_state.loaded", "expected": true },
+        { "type": "state_equals", "json_path": "state.ui_layout.legacy_panes_absent_in_dock", "expected": true },
+        {
+          "type": "layout_bounds",
+          "target": "hierarchy",
+          "found": true,
+          "visible": true,
+          "min_width": 50,
+          "min_height": 50,
+          "within_window": true,
+          "no_overlap_with": ["project", "document_stage", "inspector"]
+        },
+        {
+          "type": "layout_bounds",
+          "target": "project",
+          "found": true,
+          "visible": true,
+          "min_width": 50,
+          "min_height": 50,
+          "within_window": true,
+          "no_overlap_with": ["hierarchy", "document_stage", "inspector"]
+        },
+        {
+          "type": "layout_bounds",
+          "target": "document_stage",
+          "found": true,
+          "visible": true,
+          "min_width": 50,
+          "min_height": 50,
+          "within_window": true,
+          "no_overlap_with": ["hierarchy", "project", "inspector"]
+        },
+        {
+          "type": "layout_bounds",
+          "target": "inspector",
+          "found": true,
+          "visible": true,
+          "min_width": 50,
+          "min_height": 50,
+          "within_window": true,
+          "no_overlap_with": ["hierarchy", "project", "document_stage"]
+        },
+        {
+          "type": "layout_bounds",
+          "target": "animation",
+          "found": true,
+          "visible": true,
+          "min_width": 50,
+          "min_height": 50,
+          "within_window": true,
+          "no_overlap_with": ["hierarchy", "project", "document_stage", "inspector"]
+        },
+        {
+          "type": "ui_tree",
+          "required_found": ["diagnostics"],
+          "dock_contains": ["animation", "diagnostics"]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

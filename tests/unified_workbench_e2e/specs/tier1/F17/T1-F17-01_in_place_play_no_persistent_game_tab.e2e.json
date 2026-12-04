@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "id": "T1-F17-01",
+  "title": "Play enters in-place Play mode inside Document Stage without opening persistent game_viewport tab",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F17",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "enter_in_place_play_and_verify_stage",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "before_play.bmp" },
+        { "action": "execute_command", "command": "play" },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "query_play_state", "save_as": "play_active" },
+        { "action": "query_ui_layout", "save_as": "layout_active" },
+        { "action": "read_member", "member": "_inPlacePlayActive", "save_as": "in_place_flag" },
+        { "action": "read_member", "member": "InPlacePlayBadgeText.Text", "save_as": "play_badge" },
+        { "action": "capture_bmp", "out_path": "in_place_play.bmp" },
+        { "action": "execute_command", "command": "stop" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.play_active.is_running", "expected": true },
+        { "type": "state_equals", "json_path": "variables.play_active.is_paused", "expected": false },
+        { "type": "state_equals", "json_path": "variables.in_place_flag", "expected": true },
+        { "type": "state_contains", "json_path": "variables.play_badge", "expected": "PLAYING" },
+        { "type": "state_equals", "json_path": "variables.layout_active.legacy_panes.game_viewport.in_dock_spec", "expected": false },
+        { "type": "state_equals", "json_path": "variables.layout_active.legacy_panes.game_viewport.visible", "expected": true },
+        { "type": "ui_tree", "required_visible": ["document_stage"], "required_absent_in_dock": ["game_viewport"] },
+        {
+          "type": "bmp_visual_check",
+          "path": "in_place_play.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        },
+        {
+          "type": "bmp_diff",
+          "path_a": "before_play.bmp",
+          "path_b": "in_place_play.bmp",
+          "min_changed_ratio": 0.002
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

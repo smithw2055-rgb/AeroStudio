@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "id": "T2-F14-05",
+  "title": "Rapidly toggling Debugger and Profiler tabs 10 times produces zero duplicate tabs",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F14",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "rapid_toggle_debugger_and_profiler_ten_times",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "toggle_profiler_tab" },
+        { "action": "execute_command", "command": "toggle_profiler_tab" },
+        { "action": "execute_command", "command": "toggle_profiler_tab" },
+        { "action": "execute_command", "command": "toggle_profiler_tab" },
+        { "action": "execute_command", "command": "toggle_profiler_tab" },
+        { "action": "execute_command", "command": "toggle_debugger_tab" },
+        { "action": "execute_command", "command": "toggle_debugger_tab" },
+        { "action": "execute_command", "command": "toggle_debugger_tab" },
+        { "action": "execute_command", "command": "toggle_debugger_tab" },
+        { "action": "execute_command", "command": "toggle_debugger_tab" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "layout" },
+        { "action": "save_layout", "path": "layout_after_toggle.cfg" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.layout.slots.profiler.in_dock_spec", "expected": true },
+        { "type": "state_equals", "json_path": "variables.layout.slots.debugger.in_dock_spec", "expected": true },
+        { "type": "ui_tree", "dock_contains": ["animation", "diagnostics", "profiler", "debugger"] }
+      ]
+    },
+    {
+      "name": "verify_zero_duplicate_tabs_in_saved_layout",
+      "type": "python_check",
+      "code": "import os, pathlib, re\ncfg = (pathlib.Path(os.environ['AERO_WORKSPACE']) / 'layout_after_toggle.cfg').read_text(encoding='utf-8')\ntree = cfg.split('|', 1)[0]\ngroups = re.findall(r'G\\(([^)]+)\\)', tree)\nassert groups, f'No dock groups in {tree!r}'\npane_ids = []\nfor g in groups:\n    toks = [t for t in g.split(',') if t]\n    pane_ids.extend(toks[2:])\nfor req in ('animation', 'diagnostics', 'profiler', 'debugger'):\n    cnt = pane_ids.count(req)\n    assert cnt == 1, f'Expected {req} count == 1, got {cnt} in {pane_ids}'\nassert len(pane_ids) == len(set(pane_ids)), f'Duplicate pane IDs detected: {pane_ids}'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

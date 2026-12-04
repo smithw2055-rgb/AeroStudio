@@ -26,23 +26,41 @@ namespace {
     return out;
 }
 
+[[nodiscard]] std::string ToLowerAsciiStr(std::string_view sv) {
+    std::string out(sv);
+    for (char& ch : out) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return out;
+}
+
+[[nodiscard]] bool IsSpriteSliceInspectorSlotCompatible(std::string_view targetPath) {
+    if (targetPath.empty()) return true;
+    const std::string low = ToLowerAsciiStr(targetPath);
+    return low.find("texture") != std::string::npos ||
+           low.find("sprite") != std::string::npos ||
+           low.find("slice") != std::string::npos ||
+           low.find("tileset") != std::string::npos ||
+           low.find("image") != std::string::npos ||
+           low.find("source") != std::string::npos;
+}
+
 } // namespace
 
 std::string EditorDragDropService::NormalizeAssetKind(std::string_view rawKind) {
     if (rawKind.empty()) return {};
-    std::string low(rawKind);
-    for (char& ch : low) {
-        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    }
+    const std::string low = ToLowerAsciiStr(rawKind);
     if (low == "prefab") return "Prefab";
     if (low == "scene") return "Scene";
     if (low == "gltf" || low == "glb" || low == "mesh") return "Gltf";
     if (low == "material" || low == "mat") return "Material";
     if (low == "script" || low == "rs") return "Script";
     if (low == "tex" || low == "texture") return "Texture";
+    if (low == "spriteslice" || low == "sprite_slice" || low == "slice") return "SpriteSlice";
     if (low == "sprite") return "Sprite";
     if (low == "audio" || low == "wav") return "Audio";
     if (low == "seq" || low == "sequencer") return "Sequencer";
+    if (low == "motion" || low == "amob" || low == "riv" || low == "rive") return "Motion";
     if (low == "xaml") return "XAML";
     if (low == "graph") return "Graph";
     if (low == "data") return "Data";
@@ -60,7 +78,10 @@ bool EditorDragDropService::BeginDrag(DragPayload payload) {
     if (payload.kind == DragPayloadKind::Entity && payload.entityIds.empty()) {
         return false;
     }
-    if (payload.kind == DragPayloadKind::Asset && payload.assetPaths.empty() && payload.assetGuids.empty()) {
+    if (payload.kind == DragPayloadKind::Asset &&
+        payload.assetPaths.empty() &&
+        payload.assetGuids.empty() &&
+        !(NormalizeAssetKind(payload.assetKind) == "SpriteSlice" && !payload.identifier.empty())) {
         return false;
     }
     if ((payload.kind == DragPayloadKind::Component ||
@@ -149,8 +170,14 @@ bool EditorDragDropService::ValidateTarget(
                 return false;
             }
             allowed = true;
+        } else if (targetKind == DragDropTargetKind::ContentDrawerFolder) {
+            if (targetPath.empty()) {
+                outRejectReason = "Target folder path is empty";
+                return false;
+            }
+            allowed = true;
         } else {
-            outRejectReason = "Entity can only drop onto Outliner or Inspector";
+            outRejectReason = "Entity can only drop onto Outliner, Inspector, or Content Drawer";
             return false;
         }
         break;
@@ -165,20 +192,36 @@ bool EditorDragDropService::ValidateTarget(
                       kind == "Material" ||
                       kind == "Texture" ||
                       kind == "Sprite" ||
-                      kind == "Script";
-            if (!allowed) outRejectReason = "Unsupported asset kind for Viewport drop";
-        } else if (targetKind == DragDropTargetKind::Inspector) {
-            allowed = kind.empty() ||
-                      kind == "Material" ||
+                      kind == "SpriteSlice" ||
                       kind == "Script" ||
-                      kind == "Texture" ||
+                      kind == "Motion" ||
+                      kind == "XAML" ||
                       kind == "Audio" ||
-                      kind == "Gltf" ||
-                      kind == "Graph" ||
-                      kind == "Prefab" ||
-                      kind == "Scene" ||
                       kind == "Sequencer";
-            if (!allowed) outRejectReason = "Unsupported asset kind for Inspector drop";
+            if (!allowed) outRejectReason = "Unsupported asset kind for Viewport drop";
+        } else if (targetKind == DragDropTargetKind::GraphCanvas) {
+            allowed = (kind == "Graph");
+            if (!allowed) outRejectReason = "Unsupported asset kind for GraphCanvas drop";
+        } else if (targetKind == DragDropTargetKind::Inspector) {
+            if (kind == "SpriteSlice") {
+                allowed = IsSpriteSliceInspectorSlotCompatible(targetPath);
+                if (!allowed) outRejectReason = "SpriteSlice requires a TexturePath or SliceName slot";
+            } else {
+                allowed = kind.empty() ||
+                          kind == "Material" ||
+                          kind == "Script" ||
+                          kind == "Texture" ||
+                          kind == "Sprite" ||
+                          kind == "Audio" ||
+                          kind == "Gltf" ||
+                          kind == "Graph" ||
+                          kind == "Prefab" ||
+                          kind == "Scene" ||
+                          kind == "Sequencer" ||
+                          kind == "Motion" ||
+                          kind == "XAML";
+                if (!allowed) outRejectReason = "Unsupported asset kind for Inspector drop";
+            }
         } else if (targetKind == DragDropTargetKind::OutlinerRoot) {
             allowed = kind.empty() ||
                       kind == "Prefab" ||
@@ -186,7 +229,12 @@ bool EditorDragDropService::ValidateTarget(
                       kind == "Gltf" ||
                       kind == "Texture" ||
                       kind == "Sprite" ||
-                      kind == "Script";
+                      kind == "SpriteSlice" ||
+                      kind == "Script" ||
+                      kind == "Motion" ||
+                      kind == "XAML" ||
+                      kind == "Audio" ||
+                      kind == "Sequencer";
             if (!allowed) outRejectReason = "Unsupported asset kind for Outliner root drop";
         } else if (targetKind == DragDropTargetKind::OutlinerEntity) {
             if (targetEntityId == 0u) {
@@ -200,7 +248,12 @@ bool EditorDragDropService::ValidateTarget(
                       kind == "Scene" ||
                       kind == "Gltf" ||
                       kind == "Texture" ||
-                      kind == "Sprite";
+                      kind == "Sprite" ||
+                      kind == "SpriteSlice" ||
+                      kind == "Motion" ||
+                      kind == "XAML" ||
+                      kind == "Audio" ||
+                      kind == "Sequencer";
             if (!allowed) outRejectReason = "Unsupported asset kind for Entity drop";
         } else if (targetKind == DragDropTargetKind::ContentDrawerFolder) {
             if (targetPath.empty()) {
@@ -210,7 +263,8 @@ bool EditorDragDropService::ValidateTarget(
             const std::string normTarget = NormalizeFolderTarget(targetPath);
             allowed = true;
             for (const auto& ap : payload.assetPaths) {
-                const std::string rawParent = NormalizeSlash(std::filesystem::path(ap).parent_path().generic_string());
+                const auto parentU8 = std::filesystem::u8path(ap.begin(), ap.end()).parent_path().generic_u8string();
+                const std::string rawParent = NormalizeSlash(std::string(reinterpret_cast<const char*>(parentU8.data()), parentU8.size()));
                 const std::string normParent = rawParent.empty() ? std::string(".") : rawParent;
                 const std::string normAp = NormalizeSlash(ap);
                 if (normParent == normTarget || normAp == normTarget) {

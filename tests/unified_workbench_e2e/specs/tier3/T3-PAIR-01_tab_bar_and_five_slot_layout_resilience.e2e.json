@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "id": "T3-PAIR-01",
+  "title": "F1xF2: Opening 5 asset types as Document Stage tabs preserves 5-slot bounds across resize and layout presets",
+  "tier": 3,
+  "milestone": "M1",
+  "feature": "PAIR",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "open_five_tabs_resize_and_cycle_presets",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "open_asset", "path": "animations/BoostOrb.amob" },
+        { "action": "open_asset", "path": "animations/IntroCutscene.aseq" },
+        { "action": "open_asset", "path": "scripts/HudController.rs" },
+        { "action": "inject_resize", "width": 1100, "height": 700 },
+        { "action": "apply_layout_preset", "preset": "Tall" },
+        { "action": "query_ui_layout", "save_as": "lay_tall" },
+        { "action": "apply_layout_preset", "preset": "Default" },
+        { "action": "inject_resize", "width": 1440, "height": 860 },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "lay_def" },
+        { "action": "query_document_tabs", "save_as": "tabs" },
+        { "action": "capture_bmp", "out_path": "pair01_tabs_5slot.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.tabs.active_editor_mode", "expected": "Script" },
+        { "type": "state_equals", "json_path": "variables.lay_def.legacy_panes_absent_in_dock", "expected": true },
+        { "type": "state_contains", "json_path": "variables.tabs.host_serialized_document_tabs", "expected": "MainWorld.ascene" },
+        { "type": "state_contains", "json_path": "variables.tabs.host_serialized_document_tabs", "expected": "HudWorkbench.xaml" },
+        { "type": "state_contains", "json_path": "variables.tabs.host_serialized_document_tabs", "expected": "BoostOrb.amob" },
+        { "type": "state_contains", "json_path": "variables.tabs.host_serialized_document_tabs", "expected": "IntroCutscene.aseq" },
+        { "type": "state_contains", "json_path": "variables.tabs.host_serialized_document_tabs", "expected": "HudController.rs" },
+        { "type": "ui_tree", "required_visible": ["hierarchy", "project", "document_stage", "inspector", "diagnostics"], "active_center_pane": "document_stage" },
+        { "type": "layout_bounds", "target": "hierarchy", "found": true, "visible": true, "min_width": 150, "within_window": true, "no_overlap_with": ["project", "document_stage", "inspector", "diagnostics"] },
+        { "type": "layout_bounds", "target": "project", "found": true, "visible": true, "min_width": 150, "within_window": true, "no_overlap_with": ["hierarchy", "document_stage", "inspector", "diagnostics"] },
+        { "type": "layout_bounds", "target": "document_stage", "found": true, "visible": true, "min_width": 450, "within_window": true, "no_overlap_with": ["hierarchy", "project", "inspector", "diagnostics"] },
+        { "type": "layout_bounds", "target": "inspector", "found": true, "visible": true, "min_width": 150, "within_window": true, "no_overlap_with": ["hierarchy", "project", "document_stage", "diagnostics"] },
+        { "type": "layout_bounds", "target": "diagnostics", "found": true, "visible": true, "min_width": 450, "within_window": true, "no_overlap_with": ["hierarchy", "project", "document_stage", "inspector"] },
+        { "type": "state_equals", "json_path": "variables.lay_tall.slots.project.in_dock_spec", "expected": true },
+        { "type": "layout_bounds", "target": "variables.lay_tall.slots.hierarchy", "found": true, "visible": true, "min_width": 120, "within_window": true, "no_overlap_with": ["variables.lay_tall.slots.document_stage", "variables.lay_tall.slots.inspector", "variables.lay_tall.slots.diagnostics"] },
+        { "type": "layout_bounds", "target": "variables.lay_tall.slots.project", "found": true, "visible": false },
+        { "type": "layout_bounds", "target": "variables.lay_tall.slots.document_stage", "found": true, "visible": true, "min_width": 300, "within_window": true, "no_overlap_with": ["variables.lay_tall.slots.hierarchy", "variables.lay_tall.slots.inspector", "variables.lay_tall.slots.diagnostics"] },
+        { "type": "layout_bounds", "target": "variables.lay_tall.slots.inspector", "found": true, "visible": true, "min_width": 120, "within_window": true, "no_overlap_with": ["variables.lay_tall.slots.hierarchy", "variables.lay_tall.slots.document_stage", "variables.lay_tall.slots.diagnostics"] },
+        { "type": "layout_bounds", "target": "variables.lay_tall.slots.diagnostics", "found": true, "visible": true, "min_width": 150, "within_window": true, "no_overlap_with": ["variables.lay_tall.slots.hierarchy", "variables.lay_tall.slots.document_stage", "variables.lay_tall.slots.inspector"] },
+        {
+          "type": "bmp_visual_check",
+          "path": "pair01_tabs_5slot.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "verify_host_tab_count_and_tall_1100x700_bounds",
+      "type": "python_check",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\ntabs = s['variables']['tabs']\ncnt = tabs.get('host_open_document_tab_count', -1)\nassert cnt >= 5, f'Expected host_open_document_tab_count >= 5, got {cnt}'\nlay_tall = s['variables']['lay_tall']\nwin = lay_tall['window']\nassert win['width'] == 1100 and win['height'] == 700, f'Unexpected tall window: {win}'\nfor k in ('hierarchy', 'project', 'document_stage', 'inspector', 'diagnostics'):\n    assert lay_tall['slots'][k]['in_dock_spec'], f'lay_tall slot {k} missing from dock_spec'\nfor k in ('hierarchy', 'document_stage', 'inspector', 'diagnostics'):\n    sl = lay_tall['slots'][k]\n    assert sl['visible'], f'lay_tall slot {k} not visible'\n    assert sl['x'] >= -1 and sl['y'] >= -1 and sl['x'] + sl['width'] <= 1101 and sl['y'] + sl['height'] <= 701, f'lay_tall slot {k} exceeds 1100x700: {sl}'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

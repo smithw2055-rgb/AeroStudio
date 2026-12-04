@@ -1,0 +1,14 @@
+{
+  "HpValueText": "95 / 100",
+  "ShieldBar": 95.0,
+  "EnergyValueText": "100%",
+  "EnergyBar": 100.0,
+  "ObjectiveText": "MISSION COMPLETE — STARFALL CORE SECURED",
+  "ThreatStatusText": "SECTOR CLEAR",
+  "VictoryTitleText": "SENTINEL OUTPOST // SECTOR LIBERATION",
+  "StatusBannerText": "STARFALL CORE SECURED — OUTPOST LIBERATED!",
+  "TerminalTitleText": "SECURITY OVERRIDE CONSOLE",
+  "GateStatusValueText": "UNLOCKED",
+  "TerminalClearanceText": "AUTH: VANGUARD-7",
+  "GatePowerBar": 0.0
+}

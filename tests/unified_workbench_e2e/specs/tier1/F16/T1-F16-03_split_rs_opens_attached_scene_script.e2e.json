@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "id": "T1-F16-03",
+  "title": "Split .rs on SupplyBeacon in .ascene opens attached Beacon.rs in companion split",
+  "tier": 1,
+  "milestone": "M3",
+  "feature": "F16",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "open_split_rs_for_selected_scene_entity",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "select_entity", "entity_id": 5 },
+        { "action": "capture_bmp", "out_path": "scene_before_split.bmp" },
+        { "action": "execute_command", "command": "toggle_split_rs" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_document_tabs", "save_as": "tabs" },
+        { "action": "capture_bmp", "out_path": "scene_with_split_rs.bmp" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.tabs.active_editor_mode", "expected": "Scene" },
+        { "type": "state_contains", "json_path": "variables.tabs.active_script_path", "expected": "Beacon.rs" },
+        {
+          "type": "bmp_diff",
+          "path_a": "scene_before_split.bmp",
+          "path_b": "scene_with_split_rs.bmp",
+          "min_changed_ratio": 0.002
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

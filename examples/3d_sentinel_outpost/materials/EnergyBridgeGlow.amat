@@ -1,0 +1,10 @@
+@aero-material guid=9fa951e8-5c1f-43ed-a189-ee2a9c8ed1b9 version=1 name="EnergyBridgeGlow"
+albedo=0.1400,0.8800,1.0000,0.7800
+metallic=0.1500
+roughness=0.1600
+emissive=0.2000,0.9200,1.0000,1.0000
+base_color_tex="textures/HoloGrid.png"
+emissive_tex="textures/HoloGrid.png"
+double_sided=true
+alpha_blend=true
+unlit=false

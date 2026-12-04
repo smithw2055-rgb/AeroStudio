@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "id": "T2-F03-04",
+  "title": "Undo History modal handles both 0-command empty history and many-command history and closes on Esc",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F03",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "open_and_close_empty_undo_history_with_esc",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "open_undo_history" },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "read_member", "target": "UndoHistoryPopup", "member": "IsOpen", "save_as": "open_empty" },
+        { "action": "inject_key", "key": "escape" },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "read_member", "target": "UndoHistoryPopup", "member": "IsOpen", "save_as": "closed_empty" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.open_empty", "expected": true },
+        { "type": "state_equals", "json_path": "variables.closed_empty", "expected": false }
+      ]
+    },
+    {
+      "name": "open_populated_undo_history_render_and_close_with_esc",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "read_member", "member": "_histCurrentUndoCount", "save_as": "undo_count" },
+        { "action": "execute_command", "command": "open_undo_history" },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "undo_history_many.bmp", "width": 1440, "height": 860 },
+        { "action": "inject_key", "key": "escape" },
+        { "action": "read_member", "target": "UndoHistoryPopup", "member": "IsOpen", "save_as": "closed_many" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.undo_count", "expected": 25 },
+        { "type": "state_equals", "json_path": "variables.closed_many", "expected": false },
+        {
+          "type": "bmp_visual_check",
+          "path": "undo_history_many.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

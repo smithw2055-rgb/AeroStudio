@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "id": "T4-SCEN-04",
+  "title": "2D character motion + collider loop on cloned 2d_platformer: Hero2D.amob, IK, TriggerZone, MotionScene attach & validate",
+  "tier": 4,
+  "milestone": "M4",
+  "feature": "SCEN",
+  "timeout_sec": 90,
+  "workspace": {
+    "clone_from": "examples/2d_platformer",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "create_hero2d_amob_fixture",
+      "type": "driver_session",
+      "no_ui": true,
+      "actions": [
+        { "action": "create_amob_fixture", "out_path": "${WORKSPACE}/animations/Hero2D.amob", "preset": "Hero2D" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "file_exists", "path": "animations/Hero2D.amob" }
+      ]
+    },
+    {
+      "name": "author_hero2d_rig_add_triggerzone_and_attach_to_player",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "animations/Hero2D.amob" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "motion_toggle_ik_mode" },
+        { "action": "execute_command", "command": "motion_toggle_hitbox_overlay", "bool_val": true },
+        { "action": "execute_command", "command": "motion_add_collider", "payload": { "textPayload": "TriggerZone", "extras": { "boneNodeIndex": 1, "shape": 2, "role": 2 } } },
+        { "action": "execute_command", "command": "motion_export_amob" },
+        { "action": "query_motion_state", "save_as": "ms" },
+        { "action": "open_asset", "path": "scenes/Level1.ascene" },
+        { "action": "select_entity", "entity_id": 3 },
+        { "action": "execute_command", "command": "add_component", "payload": { "componentName": "MotionScene" } },
+        { "action": "execute_command", "command": "commit_prop", "payload": { "propPath": "MotionScene/Source", "valueKind": "string", "textPayload": "animations/Hero2D.amob" } },
+        { "action": "save_all" },
+        { "action": "execute_command", "command": "validate_project" },
+        { "action": "query_diagnostics", "save_as": "diag" },
+        { "action": "capture_bmp", "out_path": "hero2d_attached.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ms.summary.collider_count", "expected": 2 },
+        { "type": "state_equals", "json_path": "variables.ms.colliders[1].name", "expected": "TriggerZone" },
+        { "type": "text_contains", "path": "scenes/Level1.ascene", "value": "animations/Hero2D.amob" },
+        { "type": "state_equals", "json_path": "variables.diag.validation.error_count", "expected": 0 },
+        {
+          "type": "bmp_visual_check",
+          "path": "hero2d_attached.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/2d_platformer", "examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

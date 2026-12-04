@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "INFRA-01",
+  "title": "CLI headless smoke on cloned hud_ui_workbench with repo immutability guard",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "INFRA",
+  "timeout_sec": 45,
+  "workspace": {
+    "clone_from": "examples/hud_ui_workbench",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "cli_headless_smoke_hud",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/aero_studio.exe",
+      "args": ["--headless-smoke", "--project", "${WORKSPACE}", "--lang", "en"],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": [
+        "Headless smoke OK"
+      ],
+      "assert_stderr_not_contains": [
+        "FATAL",
+        "Assertion failed",
+        "Failed to open project"
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": [
+        "examples/hud_ui_workbench",
+        "examples/3d_physics_playground",
+        "src",
+        "include",
+        "ui"
+      ]
+    }
+  ]
+}

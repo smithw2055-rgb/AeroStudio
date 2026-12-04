@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "id": "T2-F02-01",
+  "title": "Window resize across minimum 800x500 and 4K 3840x2160 keeps all 5 slots non-negative and non-overlapping",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F02",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "resize_to_minimum_800x500",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 800,
+      "height": 500,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "inject_resize", "width": 800, "height": 500 },
+        { "action": "query_ui_layout", "save_as": "small" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "layout_bounds", "target": "hierarchy", "found": true, "visible": true, "min_width": 0, "min_height": 0, "within_window": true, "no_overlap_with": ["project", "document_stage", "inspector", "diagnostics"] },
+        { "type": "layout_bounds", "target": "document_stage", "found": true, "visible": true, "min_width": 100, "min_height": 100, "within_window": true, "no_overlap_with": ["hierarchy", "project", "inspector", "diagnostics"] }
+      ]
+    },
+    {
+      "name": "resize_to_4k_3840x2160",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 3840,
+      "height": 2160,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "inject_resize", "width": 3840, "height": 2160 },
+        { "action": "query_ui_layout", "save_as": "large" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "layout_bounds", "target": "hierarchy", "found": true, "visible": true, "min_width": 200, "min_height": 200, "within_window": true, "no_overlap_with": ["project", "document_stage", "inspector", "diagnostics"] },
+        { "type": "layout_bounds", "target": "document_stage", "found": true, "visible": true, "min_width": 1000, "min_height": 500, "within_window": true, "no_overlap_with": ["hierarchy", "project", "inspector", "diagnostics"] }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "id": "S2D-04",
+  "title": "Role 4 Game UI Designer (2d_cyber_knight): CyberHud.xaml in XAML Designer 4.0 with HudPreview.json SampleData, Victory VSM state, and bilingual en<->zh UI localization audit",
+  "tier": 4,
+  "milestone": "M5",
+  "feature": "S2D",
+  "timeout_sec": 120,
+  "workspace": {
+    "clone_from": "examples/2d_cyber_knight",
+    "overlay_dir": null,
+    "extra_files": {},
+    "watch_repo_paths": [
+      "examples/2d_cyber_knight"
+    ]
+  },
+  "steps": [
+    {
+      "name": "ui_designer_cyberhud_sampledata_vsm_and_en_zh_localization",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "scenes/NeonRuins.ascene" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "select_entity", "name": "HudOverlayMount" },
+        { "action": "execute_command", "command": "drill_down", "asset_path": "ui/CyberHud.xaml", "entity_name": "HudOverlayMount" },
+        { "action": "execute_command", "command": "toggle_live_backdrop", "bool_val": true, "payload": { "extras": { "enabled": true } } },
+        { "action": "execute_command", "command": "xaml_toggle_sample_data", "bool_val": true, "payload": { "extras": { "enabled": true } } },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "HudPreview", "extras": { "preset": "HudPreview" } } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "s2d_04_hud_normal_en.bmp", "width": 1440, "height": 860 },
+
+        {
+          "action": "execute_command",
+          "command": "xaml_vsm_preview_state",
+          "text": "Victory",
+          "payload": {
+            "textPayload": "Victory",
+            "extras": {
+              "groupName": "CommonStates"
+            }
+          }
+        },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "query_document_tabs", "save_as": "tabs_xaml" },
+        { "action": "query_breadcrumbs", "save_as": "bc_xaml" },
+        { "action": "query_ui_layout", "save_as": "lay_en" },
+        { "action": "read_member", "member": "StatusText.Text", "save_as": "status_en" },
+        { "action": "capture_bmp", "out_path": "s2d_04_hud_victory_en.bmp", "width": 1440, "height": 860 },
+
+        { "action": "set_language", "lang": "zh" },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "lay_zh" },
+        { "action": "read_member", "member": "StatusText.Text", "save_as": "status_zh" },
+        { "action": "capture_bmp", "out_path": "s2d_04_hud_victory_zh.bmp", "width": 1440, "height": 860 },
+
+        { "action": "set_language", "lang": "en" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "lay_en_roundtrip" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": [
+        "[unified_e2e_driver] OK"
+      ],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "xml_utf8_valid", "paths": ["ui/CyberHud.xaml", "${STUDIO_ROOT}/ui/Language-en.xaml", "${STUDIO_ROOT}/ui/Language-zh.xaml"] },
+        { "type": "file_exists", "path": "sampledata/HudPreview.json" },
+        { "type": "state_equals", "json_path": "variables.tabs_xaml.active_editor_mode", "expected": "Xaml" },
+        { "type": "state_equals", "json_path": "variables.bc_xaml.depth", "expected": 2 },
+        { "type": "state_equals", "json_path": "variables.lay_en.flow_direction", "expected": "LeftToRight" },
+        { "type": "state_equals", "json_path": "variables.lay_zh.flow_direction", "expected": "LeftToRight" },
+        { "type": "state_equals", "json_path": "variables.lay_en_roundtrip.flow_direction", "expected": "LeftToRight" },
+        { "type": "bmp_diff", "path_a": "s2d_04_hud_normal_en.bmp", "path_b": "s2d_04_hud_victory_en.bmp", "min_changed_ratio": 0.0005 },
+        { "type": "bmp_diff", "path_a": "s2d_04_hud_victory_en.bmp", "path_b": "s2d_04_hud_victory_zh.bmp", "min_changed_ratio": 0.001 },
+        {
+          "type": "bmp_visual_check",
+          "path": "s2d_04_hud_victory_en.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.35, "min_unique_colors": 16 }
+          ]
+        },
+        {
+          "type": "bmp_visual_check",
+          "path": "s2d_04_hud_victory_zh.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.35, "min_unique_colors": 16 }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "verify_non_overlapping_slots_and_en_zh_dictionary_parity",
+      "type": "python_check",
+      "code": "import json, pathlib, xml.etree.ElementTree as ET\nst = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nfor key in ('lay_en', 'lay_zh', 'lay_en_roundtrip'):\n    slots = st['variables'][key]['slots']\n    bottom = 'animation' if slots['animation']['visible'] else 'diagnostics'\n    names = ['hierarchy', 'project', 'document_stage', 'inspector', bottom]\n    rects = []\n    for n in names:\n        sl = slots[n]\n        assert sl['found'] and sl['visible'], f'{key}.{n} not visible: {sl}'\n        assert sl['width'] > 0 and sl['height'] > 0, f'{key}.{n} zero size: {sl}'\n        assert sl['x'] >= -1 and sl['y'] >= -1 and sl['x'] + sl['width'] <= 1441 and sl['y'] + sl['height'] <= 861, f'{key}.{n} out of window: {sl}'\n        rects.append((n, sl['x'], sl['y'], sl['x'] + sl['width'], sl['y'] + sl['height']))\n    for i in range(len(rects)):\n        for j in range(i + 1, len(rects)):\n            na, ax0, ay0, ax1, ay1 = rects[i]\n            nb, bx0, by0, bx1, by1 = rects[j]\n            ox = max(0.0, min(ax1, bx1) - max(ax0, bx0))\n            oy = max(0.0, min(ay1, by1) - max(ay0, by0))\n            assert ox <= 1.0 or oy <= 1.0, f'{key}: overlap between {na} and {nb}: ox={ox}, oy={oy}'\n\n# Verify Language-en.xaml and Language-zh.xaml key parity\nstudio_root = pathlib.Path(r'''${STUDIO_ROOT}''')\ndef load_keys(p):\n    root = ET.fromstring(p.read_text(encoding='utf-8'))\n    keys = set()\n    for el in root.iter():\n        for k, val in el.attrib.items():\n            if k.endswith('Key') or k == 'Key':\n                keys.add(val)\n    return keys\nk_en = load_keys(studio_root / 'ui' / 'Language-en.xaml')\nk_zh = load_keys(studio_root / 'ui' / 'Language-zh.xaml')\nmissing_in_zh = k_en - k_zh\nassert not missing_in_zh, f'Keys in Language-en.xaml missing from Language-zh.xaml: {sorted(missing_in_zh)[:15]}'\nprint('S2D-04 en<->zh localization & VSM assertions passed!')\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": [
+        "examples/2d_cyber_knight",
+        "examples/3d_physics_playground",
+        "src",
+        "include",
+        "ui"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "T3-PAIR-18",
+  "title": "F3xF11: Undo History modal jump rolls back Inspector Margin and Event bindings cleanly",
+  "tier": 3,
+  "milestone": "M3",
+  "feature": "PAIR",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "edit_margin_bind_event_then_undo_history_jump",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 40, "codeCol": 18 } },
+        { "action": "execute_command", "command": "xaml_set_attr", "payload": { "propPath": "Margin", "textPayload": "4,8,4,8" } },
+        { "action": "execute_command", "command": "xaml_bind_event_handler", "payload": { "propPath": "GotFocus", "textPayload": "OnEnergyFocus" } },
+        { "action": "read_member", "member": "_histCurrentUndoCount", "save_as": "u_after" },
+        { "action": "execute_command", "command": "open_undo_history" },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "execute_command", "command": "undo_history_jump", "payload": { "rewindIndex": 0 } },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "read_member", "member": "_histCurrentUndoCount", "save_as": "u_rewound" },
+        { "action": "execute_command", "command": "save_xaml" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.u_rewound", "expected": 0 },
+        { "type": "xml_utf8_valid", "path": "ui/HudWorkbench.xaml" },
+        { "type": "text_not_contains", "path": "ui/HudWorkbench.xaml", "value": "4,8,4,8" },
+        { "type": "text_not_contains", "path": "ui/HudWorkbench.xaml", "value": "OnEnergyFocus" }
+      ]
+    },
+    {
+      "name": "verify_undo_count_was_at_least_two_before_jump",
+      "type": "python_check",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nu_after = s['variables']['u_after']\nassert u_after >= 2, f'Expected >= 2 undo entries before jump, got {u_after}'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

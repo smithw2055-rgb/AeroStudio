@@ -1,7 +1,57 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:wb="clr-namespace:Aero.UI.Workbench;assembly=Aero.UI.Workbench">
-    <SolidColorBrush x:Key="Aero.Workbench.SurfaceBrush" Color="#FF0F172A"/>
-    <SolidColorBrush x:Key="Aero.Workbench.BorderBrush" Color="#FF334155"/>
-    <SolidColorBrush x:Key="Aero.Workbench.AccentBrush" Color="#FF38BDF8"/>
+    <SolidColorBrush x:Key="Aero.Workbench.SurfaceBrush" Color="#FF1A1C20"/>
+    <SolidColorBrush x:Key="Aero.Workbench.BorderBrush" Color="#FF2C303A"/>
+    <SolidColorBrush x:Key="Aero.Workbench.AccentBrush" Color="#FF6CA0FF"/>
+    <SolidColorBrush x:Key="Aero.Workbench.LayerActiveBrush" Color="#FF323641"/>
+
+    <!-- Style A Semantic Theme Tokens (UE5.5 + JetBrains New UI Cool-Charcoal Elevation) -->
+    <SolidColorBrush x:Key="Theme.BgDeep" Color="#FF0F1013"/>
+    <SolidColorBrush x:Key="Theme.BgCanvas" Color="#FF131519"/>
+    <SolidColorBrush x:Key="Theme.BgPanel" Color="#FF1A1C20"/>
+    <SolidColorBrush x:Key="Theme.BgHeader" Color="#FF212429"/>
+    <SolidColorBrush x:Key="Theme.BgSurface" Color="#FF22252C"/>
+    <SolidColorBrush x:Key="Theme.BgInput" Color="#FF262932"/>
+    <SolidColorBrush x:Key="Theme.BgHover" Color="#FF2E323C"/>
+    <SolidColorBrush x:Key="Theme.BgToggleActive" Color="#FF323641"/>
+    <SolidColorBrush x:Key="Theme.BorderToggleActive" Color="#FF474D5C"/>
+    <SolidColorBrush x:Key="Theme.BgSelected" Color="#FF213554"/>
+    <SolidColorBrush x:Key="Theme.BgToolbarGroup" Color="#FF16181D"/>
+    <SolidColorBrush x:Key="Theme.BgCard" Color="#FF1F2227"/>
+    <SolidColorBrush x:Key="Theme.BgCardHeader" Color="#FF252830"/>
+    <SolidColorBrush x:Key="Theme.BgModalScrim" Color="#AA07080B"/>
+    <SolidColorBrush x:Key="Theme.Border" Color="#FF2C303A"/>
+    <SolidColorBrush x:Key="Theme.BorderSubtle" Color="#FF242730"/>
+    <SolidColorBrush x:Key="Theme.BorderPopup" Color="#FF393E4A"/>
+    <SolidColorBrush x:Key="Theme.BorderStrong" Color="#FF3574F0"/>
+    <SolidColorBrush x:Key="Theme.BorderFocus" Color="#FF3574F0"/>
+    <SolidColorBrush x:Key="Theme.TextPrimary" Color="#FFECEEF2"/>
+    <SolidColorBrush x:Key="Theme.TextSecondary" Color="#FFB8BDC7"/>
+    <SolidColorBrush x:Key="Theme.TextMuted" Color="#FF767C89"/>
+    <SolidColorBrush x:Key="Theme.TextOnAccent" Color="#FFFFFFFF"/>
+    <SolidColorBrush x:Key="Theme.Accent" Color="#FF3574F0"/>
+    <SolidColorBrush x:Key="Theme.AccentHover" Color="#FF6CA0FF"/>
+    <SolidColorBrush x:Key="Theme.AccentSubtle" Color="#263574F0"/>
+    <SolidColorBrush x:Key="Theme.AxisX" Color="#FFE05252"/>
+    <SolidColorBrush x:Key="Theme.AxisY" Color="#FF4CAF50"/>
+    <SolidColorBrush x:Key="Theme.AxisZ" Color="#FF3B82F6"/>
+    <SolidColorBrush x:Key="Theme.Success" Color="#FF3FB950"/>
+    <SolidColorBrush x:Key="Theme.Warning" Color="#FFD29922"/>
+    <SolidColorBrush x:Key="Theme.Danger" Color="#FFF14C4C"/>
+    <SolidColorBrush x:Key="Theme.Info" Color="#FF75BEFF"/>
+    <SolidColorBrush x:Key="Theme.Purple" Color="#FFB180D7"/>
+    <SolidColorBrush x:Key="Theme.BadgeScene" Color="#FF3FB950"/>
+    <SolidColorBrush x:Key="Theme.BadgeXaml" Color="#FF3794FF"/>
+    <SolidColorBrush x:Key="Theme.BadgeMotion" Color="#FFB180D7"/>
+    <SolidColorBrush x:Key="Theme.BadgeScript" Color="#FFD29922"/>
+    <SolidColorBrush x:Key="Theme.OverlayBg" Color="#E81E1E1E"/>
+    <SolidColorBrush x:Key="Theme.Transparent" Color="#00000000"/>
+    <SolidColorBrush x:Key="Theme.AnimInterpBg" Color="#26D29922"/>
+    <SolidColorBrush x:Key="Theme.AnimInterpBorder" Color="#FFD29922"/>
+    <SolidColorBrush x:Key="Theme.AnimKeyBg" Color="#30E04343"/>
+    <SolidColorBrush x:Key="Theme.AnimKeyBorder" Color="#FFE04343"/>
+    <SolidColorBrush x:Key="Theme.RecBannerBg" Color="#FFD93838"/>
+    <SolidColorBrush x:Key="Theme.PrefabAccent" Color="#FF4FC1FF"/>
+    <SolidColorBrush x:Key="Theme.IconMuted" Color="#FFC5C5C8"/>
 </ResourceDictionary>

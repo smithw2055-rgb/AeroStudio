@@ -19,12 +19,28 @@ namespace aero_studio {
 
 namespace {
 
+[[nodiscard]] std::string ToUtf8GenericStr(const std::filesystem::path& p) {
+    const auto u8 = p.generic_u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+[[nodiscard]] std::filesystem::path U8Path(std::string_view utf8) {
+    return std::filesystem::u8path(utf8.begin(), utf8.end());
+}
+
 [[nodiscard]] std::string ReadWholeFile(const std::filesystem::path& p) {
     std::ifstream in(p, std::ios::binary);
     if (!in.is_open()) return {};
     std::ostringstream ss;
     ss << in.rdbuf();
-    return ss.str();
+    std::string text = ss.str();
+    if (text.size() >= 3u &&
+        static_cast<unsigned char>(text[0]) == 0xEFu &&
+        static_cast<unsigned char>(text[1]) == 0xBBu &&
+        static_cast<unsigned char>(text[2]) == 0xBFu) {
+        text.erase(0u, 3u);
+    }
+    return text;
 }
 
 bool WriteWholeFile(const std::filesystem::path& p, std::string_view content) {
@@ -62,6 +78,23 @@ bool WriteWholeFile(const std::filesystem::path& p, std::string_view content) {
         out.erase(0, 2);
     }
     return out;
+}
+
+[[nodiscard]] std::string TrimLowerAscii(std::string_view sv) {
+    std::size_t b = 0u;
+    std::size_t e = sv.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(sv[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(sv[e - 1u]))) --e;
+    std::string out;
+    out.reserve(e - b);
+    for (std::size_t i = b; i < e; ++i) {
+        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(sv[i]))));
+    }
+    return out;
+}
+
+[[nodiscard]] bool IsKnownCapabilityToken(std::string_view tok) noexcept {
+    return tok == "ui" || tok == "motion" || tok == "scene2d" || tok == "scene3d" || tok == "script";
 }
 
 [[nodiscard]] std::optional<std::filesystem::path> FindGitRepoRoot(const std::filesystem::path& dir) {
@@ -103,7 +136,7 @@ bool RunGitStatusPorcelain(const std::filesystem::path& workingDir, std::string&
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
 
     PROCESS_INFORMATION pi{};
-    std::wstring cmd = L"git status --porcelain -uall";
+    std::wstring cmd = L"git status --porcelain -uall -- .";
     std::wstring cwd = workingDir.wstring();
     const BOOL ok = CreateProcessW(
         nullptr,
@@ -141,7 +174,7 @@ bool RunGitStatusPorcelain(const std::filesystem::path& workingDir, std::string&
     }
     return true;
 #else
-    const std::string cmd = "git -C \"" + workingDir.string() + "\" status --porcelain -uall 2>/dev/null";
+    const std::string cmd = "git -C \"" + ToUtf8GenericStr(workingDir) + "\" status --porcelain -uall -- . 2>/dev/null";
     FILE* pipe = popen(cmd.c_str(), "r");
     if (!pipe) {
         outErr = "Failed to spawn git status";
@@ -193,6 +226,49 @@ bool PhysicsLayerConfig::LayersCollide(std::size_t layerA, std::size_t layerB) c
 // ============================================================================
 // ProjectSettings (.aeroproj JSON)
 // ============================================================================
+std::vector<std::string> ProjectSettings::InferredCapabilities() const {
+    const std::string modeLower = TrimLowerAscii(defaultRenderMode);
+    if (modeLower == "ui" && startupScenePath.empty()) {
+        return {"ui", "motion", "script"};
+    }
+    if (modeLower == "2d") {
+        return {"scene2d", "ui", "motion", "script"};
+    }
+    return {"scene3d", "scene2d", "ui", "motion", "script"};
+}
+
+std::vector<std::string> ProjectSettings::EffectiveCapabilities() const {
+    std::vector<std::string> out;
+    for (const auto& raw : capabilities) {
+        const std::string tok = TrimLowerAscii(raw);
+        if (!IsKnownCapabilityToken(tok)) continue;
+        if (std::find(out.begin(), out.end(), tok) == out.end()) {
+            out.push_back(tok);
+        }
+    }
+    if (out.empty()) {
+        return InferredCapabilities();
+    }
+    return out;
+}
+
+bool ProjectSettings::HasCapability(std::string_view token) const {
+    const std::string want = TrimLowerAscii(token);
+    if (want.empty()) return false;
+    const auto eff = EffectiveCapabilities();
+    return std::find(eff.begin(), eff.end(), want) != eff.end();
+}
+
+std::string ProjectSettings::CapabilitiesSummary() const {
+    const auto eff = EffectiveCapabilities();
+    std::string out;
+    for (std::size_t i = 0; i < eff.size(); ++i) {
+        if (i > 0u) out.push_back(',');
+        out += eff[i];
+    }
+    return out;
+}
+
 std::string ProjectSettings::SerializeToJson() const {
     using realscript::tooling::Json;
 
@@ -234,21 +310,52 @@ std::string ProjectSettings::SerializeToJson() const {
         {"runtimeArgs", runtimeArgs},
         {"useTextOfpaShards", useTextOfpaShards},
         {"defaultRenderMode", defaultRenderMode},
+        {"physicsBackend2D", physicsBackend2D},
+        {"physicsBackend3D", physicsBackend3D},
+        {"audioBackend", audioBackend},
         {"targetWidth", static_cast<std::int64_t>(targetWidth)},
         {"targetHeight", static_cast<std::int64_t>(targetHeight)},
         {"inputActions", Json(std::move(actionsArr))},
         {"physicsLayers", Json(std::move(physicsObj))},
     };
+    if (!capabilities.empty()) {
+        Json::Array capsArr;
+        for (const auto& c : capabilities) {
+            capsArr.emplace_back(c);
+        }
+        root["capabilities"] = Json(std::move(capsArr));
+    }
     return Json(std::move(root)).dump();
 }
 
 bool ProjectSettings::ParseFromJson(std::string_view jsonText, std::string* outError) {
+    if (jsonText.size() >= 3u &&
+        static_cast<unsigned char>(jsonText[0]) == 0xEFu &&
+        static_cast<unsigned char>(jsonText[1]) == 0xBBu &&
+        static_cast<unsigned char>(jsonText[2]) == 0xBFu) {
+        jsonText.remove_prefix(3u);
+    }
     std::string parseErr;
     const auto parsed = realscript::tooling::Json::parse(std::string(jsonText), parseErr);
     if (!parsed.has_value() || !parsed->isObject()) {
         if (outError) *outError = "Invalid .aeroproj JSON: " + parseErr;
         return false;
     }
+
+    projectName = "UntitledProject";
+    engineVersion = "0.2.0";
+    startupXamlPath.clear();
+    startupScenePath.clear();
+    runtimeExecutable.clear();
+    runtimeArgs.clear();
+    useTextOfpaShards = false;
+    defaultRenderMode = "UI";
+    physicsBackend2D = "Deterministic";
+    physicsBackend3D = "Deterministic";
+    audioBackend = "WASAPI";
+    targetWidth = 1280u;
+    targetHeight = 720u;
+    capabilities.clear();
 
     const auto& obj = *parsed;
     if (const auto* v = obj.find("projectName"); v && v->isString()) projectName = v->stringValue();
@@ -259,11 +366,23 @@ bool ProjectSettings::ParseFromJson(std::string_view jsonText, std::string* outE
     if (const auto* v = obj.find("runtimeArgs"); v && v->isString()) runtimeArgs = v->stringValue();
     if (const auto* v = obj.find("useTextOfpaShards"); v && v->isBool()) useTextOfpaShards = v->boolValue();
     if (const auto* v = obj.find("defaultRenderMode"); v && v->isString()) defaultRenderMode = v->stringValue();
+    if (const auto* v = obj.find("physicsBackend2D"); v && v->isString()) physicsBackend2D = v->stringValue();
+    if (const auto* v = obj.find("physicsBackend3D"); v && v->isString()) physicsBackend3D = v->stringValue();
+    if (const auto* v = obj.find("audioBackend"); v && v->isString()) audioBackend = v->stringValue();
     if (const auto* v = obj.find("targetWidth"); v && v->isNumber()) {
         targetWidth = static_cast<std::uint32_t>(std::max<std::int64_t>(64, v->integerValue(1280)));
     }
     if (const auto* v = obj.find("targetHeight"); v && v->isNumber()) {
         targetHeight = static_cast<std::uint32_t>(std::max<std::int64_t>(64, v->integerValue(720)));
+    }
+    if (const auto* caps = obj.find("capabilities"); caps && caps->isArray()) {
+        for (const auto& item : caps->arrayValue()) {
+            if (!item.isString()) continue;
+            const std::string tok = TrimLowerAscii(item.stringValue());
+            if (!tok.empty()) {
+                capabilities.push_back(tok);
+            }
+        }
     }
 
     inputActions.clear();
@@ -312,7 +431,7 @@ bool ProjectSettings::ParseFromJson(std::string_view jsonText, std::string* outE
 
 bool ProjectSettings::SaveToFile(const std::filesystem::path& path, std::string* outError) const {
     if (!WriteWholeFile(path, SerializeToJson())) {
-        if (outError) *outError = "Failed to save .aeroproj file: " + path.string();
+        if (outError) *outError = "Failed to save .aeroproj file: " + ToUtf8GenericStr(path);
         return false;
     }
     return true;
@@ -321,7 +440,7 @@ bool ProjectSettings::SaveToFile(const std::filesystem::path& path, std::string*
 bool ProjectSettings::LoadFromFile(const std::filesystem::path& path, std::string* outError) {
     const std::string text = ReadWholeFile(path);
     if (text.empty()) {
-        if (outError) *outError = "Failed to read .aeroproj file: " + path.string();
+        if (outError) *outError = "Failed to read .aeroproj file: " + ToUtf8GenericStr(path);
         return false;
     }
     return ParseFromJson(text, outError);
@@ -368,10 +487,10 @@ bool ProjectHubService::LoadRecentProjects() {
             RecentProjectEntry entry{};
             entry.lastOpenedEpochSec = std::strtoll(fields[0].c_str(), nullptr, 10);
             entry.name = fields[1];
-            entry.projectDir = std::filesystem::path(fields[2]);
+            entry.projectDir = U8Path(fields[2]);
             entry.aeroProjPath = fields.size() >= 4u
-                ? std::filesystem::path(fields[3])
-                : (entry.projectDir / (SanitizeProjectStem(entry.name) + ".aeroproj"));
+                ? U8Path(fields[3])
+                : (entry.projectDir / U8Path(SanitizeProjectStem(entry.name) + ".aeroproj"));
             recents_.push_back(std::move(entry));
         }
     }
@@ -388,8 +507,8 @@ bool ProjectHubService::SaveRecentProjects() const {
     for (const auto& entry : recents_) {
         out << entry.lastOpenedEpochSec << "|"
             << entry.name << "|"
-            << entry.projectDir.generic_string() << "|"
-            << entry.aeroProjPath.generic_string() << "\n";
+            << ToUtf8GenericStr(entry.projectDir) << "|"
+            << ToUtf8GenericStr(entry.aeroProjPath) << "\n";
     }
     return WriteWholeFile(RecentProjectsFilePath(), out.str());
 }
@@ -497,30 +616,309 @@ bool ProjectHubService::CreateProjectFromTemplate(
     switch (kind) {
     case TemplateKind::Blank:
         settings.defaultRenderMode = "UI";
+        settings.capabilities = {"ui", "motion", "script"};
         settings.inputActions.push_back({"Confirm", {"Enter", "Space"}, {"Left"}, "", 1.0f});
         break;
-    case TemplateKind::Platformer2D:
+    case TemplateKind::Platformer2D: {
         settings.defaultRenderMode = "2D";
+        settings.capabilities = {"scene2d", "ui", "motion", "script"};
         settings.inputActions.push_back({"MoveLeft", {"A", "Left"}, {}, "MoveX", -1.0f});
         settings.inputActions.push_back({"MoveRight", {"D", "Right"}, {}, "MoveX", 1.0f});
         settings.inputActions.push_back({"Jump", {"Space", "W", "Up"}, {}, "", 1.0f});
+
+        scriptRelPath = "scripts/PlayerController2D.rs";
+        const auto platScriptGuid = realscript::text::AssetGuid::fromAssetPath(scriptRelPath);
+        scriptCode =
+            "// @aero-asset guid=" + platScriptGuid.toString() + "\n"
+            "module App;\n"
+            "import Aero.Engine;\n"
+            "import Aero.Behavior;\n\n"
+            "public class PlayerController2D : Behavior {\n"
+            "    public double MoveSpeed = 6.0;\n"
+            "    public double JumpSpeed = 9.5;\n"
+            "    public double Gravity = -22.0;\n"
+            "    private double _vy = 0.0;\n\n"
+            "    public void OnUpdate(double dt) {\n"
+            "        double vx = GetAxis2DX(\"MoveX\") * this.MoveSpeed;\n"
+            "        if (this.IsOnFloor2D()) {\n"
+            "            if (this._vy < 0.0) { this._vy = 0.0; }\n"
+            "            if (IsActionJustPressed(\"Jump\")) {\n"
+            "                this._vy = this.JumpSpeed;\n"
+            "            }\n"
+            "        } else {\n"
+            "            this._vy = this._vy + this.Gravity * dt;\n"
+            "        }\n"
+            "        if (vx < -0.05) { this.SetFlip2D(true, false); }\n"
+            "        else if (vx > 0.05) { this.SetFlip2D(false, false); }\n"
+            "        this.MoveAndSlide2D(vx, this._vy, dt);\n"
+            "    }\n"
+            "}\n";
+
+        sceneText =
+            "@aero-scene guid=" + sceneGuid.toString() + " version=2 name=\"" + projName + "_Main\"\n\n"
+            "[entity id=1]\n"
+            "name=\"Camera2D\"\n"
+            "parent=0\n"
+            "active=true\n"
+            "locked=false\n"
+            "card.add=\"Transform\"\n"
+            "prop.Transform.Position=\"0,2,10\"\n"
+            "prop.Transform.Rotation=\"0,0,0\"\n"
+            "prop.Transform.Scale=\"1,1,1\"\n"
+            "card.add=\"CameraComponent\"\n"
+            "prop.CameraComponent.Projection=\"Orthographic2D\"\n"
+            "prop.CameraComponent.OrthoHalfHeight=\"5.5\"\n"
+            "prop.CameraComponent.PositionSmoothing=\"8.0\"\n"
+            "prop.CameraComponent.IsPrimary=\"true\"\n\n"
+            "[entity id=2]\n"
+            "name=\"GroundTilemap\"\n"
+            "parent=0\n"
+            "active=true\n"
+            "locked=false\n"
+            "card.add=\"Transform\"\n"
+            "prop.Transform.Position=\"-8,-2,0\"\n"
+            "prop.Transform.Rotation=\"0,0,0\"\n"
+            "prop.Transform.Scale=\"1,1,1\"\n"
+            "card.add=\"Tilemap2D\"\n"
+            "prop.Tilemap2D.Width=\"16\"\n"
+            "prop.Tilemap2D.Height=\"2\"\n"
+            "prop.Tilemap2D.TileSize=\"1.0\"\n"
+            "prop.Tilemap2D.CollisionEnabled=\"true\"\n"
+            "prop.Tilemap2D.Color=\"#FF38A673\"\n"
+            "prop.Tilemap2D.Cells=\"1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1\"\n\n"
+            "[entity id=3]\n"
+            "name=\"PlayerHero\"\n"
+            "unique_name=\"Player\"\n"
+            "parent=0\n"
+            "active=true\n"
+            "locked=false\n"
+            "card.add=\"Transform\"\n"
+            "prop.Transform.Position=\"0,1,0\"\n"
+            "prop.Transform.Rotation=\"0,0,0\"\n"
+            "prop.Transform.Scale=\"1,1,1\"\n"
+            "card.add=\"SpriteRenderer2D\"\n"
+            "prop.SpriteRenderer2D.Color=\"#FF38BDF8\"\n"
+            "prop.SpriteRenderer2D.Size=\"0.9,1.4\"\n"
+            "card.add=\"CharacterBody2D\"\n"
+            "prop.CharacterBody2D.CoyoteTime=\"0.12\"\n"
+            "prop.CharacterBody2D.OneWayCollision=\"true\"\n"
+            "card.add=\"Collider2D\"\n"
+            "prop.Collider2D.HalfExtents=\"0.4,0.7\"\n"
+            "script.begin=\"App::PlayerController2D\",true\n"
+            "script.prop.MoveSpeed=6.0\n"
+            "script.prop.JumpSpeed=9.5\n";
         break;
-    case TemplateKind::Action3D:
+    }
+    case TemplateKind::Action3D: {
         settings.defaultRenderMode = "3D";
+        settings.physicsBackend3D = "Deterministic";
+        settings.capabilities = {"scene3d", "scene2d", "ui", "motion", "script"};
+        settings.inputActions.push_back({"MoveLeft", {"A", "Left"}, {}, "MoveX", -1.0f});
+        settings.inputActions.push_back({"MoveRight", {"D", "Right"}, {}, "MoveX", 1.0f});
         settings.inputActions.push_back({"MoveForward", {"W", "Up"}, {}, "MoveZ", -1.0f});
         settings.inputActions.push_back({"MoveBack", {"S", "Down"}, {}, "MoveZ", 1.0f});
+        settings.inputActions.push_back({"Jump", {"Space"}, {}, "", 1.0f});
+        settings.inputActions.push_back({"Sprint", {"Shift"}, {}, "", 1.0f});
+        settings.inputActions.push_back({"Shoot", {"J", "F"}, {"Left"}, "", 1.0f});
+
+        scriptRelPath = "scripts/PlayerController3D.rs";
+        const auto act3dScriptGuid = realscript::text::AssetGuid::fromAssetPath(scriptRelPath);
+        scriptCode =
+            "// @aero-asset guid=" + act3dScriptGuid.toString() + "\n"
+            "module App;\n"
+            "import Aero.Engine;\n"
+            "import Aero.Behavior;\n\n"
+            "public class PlayerController3D : Behavior {\n"
+            "    public double MoveSpeed = 6.5;\n"
+            "    public double SprintMultiplier = 1.45;\n"
+            "    public double JumpSpeed = 8.5;\n"
+            "    public double Gravity = -20.0;\n"
+            "    private double _vy = 0.0;\n"
+            "    private double _yawDeg = 0.0;\n"
+            "    private double _pitchDeg = -18.0;\n"
+            "    private long _camId = 0;\n\n"
+            "    private double WrapRad(double a) {\n"
+            "        while (a > 3.14159265) { a = a - 6.28318530; }\n"
+            "        while (a < -3.14159265) { a = a + 6.28318530; }\n"
+            "        return a;\n"
+            "    }\n\n"
+            "    private double SinRad(double a) {\n"
+            "        double x = this.WrapRad(a);\n"
+            "        double x2 = x * x;\n"
+            "        return x * (1.0 - x2 / 6.0 + (x2 * x2) / 120.0 - (x2 * x2 * x2) / 5040.0);\n"
+            "    }\n\n"
+            "    private double CosRad(double a) {\n"
+            "        return this.SinRad(a + 1.57079632);\n"
+            "    }\n\n"
+            "    public void OnStart() {\n"
+            "        AddToGroup(this.GetEntityId(), \"Player\");\n"
+            "        this._camId = FindEntityByUniqueName(\"MainCamera3D\");\n"
+            "    }\n\n"
+            "    public void OnUpdate(double dt) {\n"
+            "        if (dt <= 0.0 || dt > 0.25) { dt = 1.0 / 60.0; }\n"
+            "        this._yawDeg = this._yawDeg - GetMouseDeltaX() * 0.18;\n"
+            "        this._pitchDeg = this._pitchDeg - GetMouseDeltaY() * 0.12;\n"
+            "        if (this._pitchDeg < -55.0) { this._pitchDeg = -55.0; }\n"
+            "        if (this._pitchDeg > 15.0) { this._pitchDeg = 15.0; }\n"
+            "        if (this._camId > 0) {\n"
+            "            SetEntityRotation(this._camId, this._pitchDeg, this._yawDeg, 0.0);\n"
+            "        }\n\n"
+            "        double moveX = GetAxis2DX(\"MoveX\");\n"
+            "        if (moveX > -0.01 && moveX < 0.01) {\n"
+            "            if (IsActionPressed(\"MoveRight\")) { moveX = moveX + 1.0; }\n"
+            "            if (IsActionPressed(\"MoveLeft\")) { moveX = moveX - 1.0; }\n"
+            "        }\n"
+            "        double moveZ = GetAxis2DX(\"MoveZ\");\n"
+            "        if (moveZ > -0.01 && moveZ < 0.01) {\n"
+            "            double axisZY = GetAxis2DY(\"MoveZ\");\n"
+            "            if (axisZY < -0.01 || axisZY > 0.01) { moveZ = axisZY; }\n"
+            "            else {\n"
+            "                if (IsActionPressed(\"MoveBack\")) { moveZ = moveZ + 1.0; }\n"
+            "                if (IsActionPressed(\"MoveForward\")) { moveZ = moveZ - 1.0; }\n"
+            "            }\n"
+            "        }\n\n"
+            "        double yawRad = this._yawDeg * 0.01745329;\n"
+            "        double cosY = this.CosRad(yawRad);\n"
+            "        double sinY = this.SinRad(yawRad);\n"
+            "        double dirX = moveX * cosY + moveZ * sinY;\n"
+            "        double dirZ = -moveX * sinY + moveZ * cosY;\n"
+            "        double spd = IsActionPressed(\"Sprint\") ? (this.MoveSpeed * this.SprintMultiplier) : this.MoveSpeed;\n\n"
+            "        if (this.IsOnFloor3D()) {\n"
+            "            if (this._vy < 0.0) { this._vy = -0.5; }\n"
+            "            if (IsActionJustPressed(\"Jump\")) {\n"
+            "                this._vy = this.JumpSpeed;\n"
+            "            }\n"
+            "        } else {\n"
+            "            this._vy = this._vy + this.Gravity * dt;\n"
+            "        }\n\n"
+            "        this.MoveAndSlide3D(dirX * spd, this._vy, dirZ * spd, dt);\n"
+            "        if (dirX * dirX + dirZ * dirZ > 0.01) {\n"
+            "            this.LookAt3D(this.PosX() + dirX * 4.0, this.PosY(), this.PosZ() + dirZ * 4.0);\n"
+            "        }\n"
+            "        if (IsActionJustPressed(\"Shoot\")) {\n"
+            "            AddCameraTrauma(0.12);\n"
+            "        }\n"
+            "        if (this.PosY() < -10.0) {\n"
+            "            this.SetPosition(0.0, 1.0, 0.0);\n"
+            "            this._vy = 0.0;\n"
+            "        }\n"
+            "    }\n"
+            "}\n";
+
+        sceneText =
+            "@aero-scene guid=" + sceneGuid.toString() + " version=2 name=\"" + projName + "_Main\"\n\n"
+            "[entity id=1]\n"
+            "name=\"WorldEnvironment\"\n"
+            "parent=0\n"
+            "active=true\n"
+            "locked=false\n"
+            "card.add=\"Transform\"\n"
+            "prop.Transform.Position=\"0,0,0\"\n"
+            "prop.Transform.Rotation=\"0,0,0\"\n"
+            "prop.Transform.Scale=\"1,1,1\"\n"
+            "card.add=\"WorldEnvironment\"\n"
+            "prop.WorldEnvironment.SkyTop=\"0.05,0.09,0.20,1.0\"\n"
+            "prop.WorldEnvironment.SkyHorizon=\"0.14,0.32,0.52,1.0\"\n"
+            "prop.WorldEnvironment.GroundColor=\"0.06,0.08,0.12,1.0\"\n"
+            "prop.WorldEnvironment.FogDensity=\"0.008\"\n"
+            "prop.WorldEnvironment.FogColor=\"0.10,0.20,0.34,1.0\"\n"
+            "prop.WorldEnvironment.Exposure=\"1.10\"\n"
+            "prop.WorldEnvironment.IblIntensity=\"1.05\"\n"
+            "prop.WorldEnvironment.EnableBloom=\"true\"\n"
+            "prop.WorldEnvironment.EnableSsao=\"true\"\n"
+            "prop.WorldEnvironment.EnableFxaa=\"true\"\n\n"
+            "[entity id=2]\n"
+            "name=\"SunLight\"\n"
+            "parent=0\n"
+            "active=true\n"
+            "locked=false\n"
+            "card.add=\"Transform\"\n"
+            "prop.Transform.Position=\"6,14,8\"\n"
+            "prop.Transform.Rotation=\"-45,30,0\"\n"
+            "prop.Transform.Scale=\"1,1,1\"\n"
+            "card.add=\"DirectionalLight3D\"\n"
+            "prop.DirectionalLight3D.Color=\"#FFFFF7EB\"\n"
+            "prop.DirectionalLight3D.Intensity=\"1.35\"\n"
+            "prop.DirectionalLight3D.CastShadows=\"true\"\n\n"
+            "[entity id=3]\n"
+            "name=\"ArenaFloor\"\n"
+            "parent=0\n"
+            "active=true\n"
+            "locked=false\n"
+            "card.add=\"Transform\"\n"
+            "prop.Transform.Position=\"0,-0.25,0\"\n"
+            "prop.Transform.Rotation=\"0,0,0\"\n"
+            "prop.Transform.Scale=\"24,0.5,24\"\n"
+            "card.add=\"MeshRenderer3D\"\n"
+            "prop.MeshRenderer3D.Primitive=\"Cube\"\n"
+            "prop.MeshRenderer3D.Albedo=\"#FF2B3548\"\n"
+            "prop.MeshRenderer3D.Roughness=\"0.80\"\n"
+            "card.add=\"Collider3D\"\n"
+            "prop.Collider3D.Shape=\"Box\"\n"
+            "prop.Collider3D.HalfExtents=\"12,0.25,12\"\n\n"
+            "[entity id=4]\n"
+            "name=\"PlayerHero3D\"\n"
+            "unique_name=\"Player\"\n"
+            "parent=0\n"
+            "active=true\n"
+            "locked=false\n"
+            "card.add=\"Transform\"\n"
+            "prop.Transform.Position=\"0,1.0,0\"\n"
+            "prop.Transform.Rotation=\"0,0,0\"\n"
+            "prop.Transform.Scale=\"1,1,1\"\n"
+            "card.add=\"MeshRenderer3D\"\n"
+            "prop.MeshRenderer3D.Primitive=\"Cube\"\n"
+            "prop.MeshRenderer3D.Albedo=\"#FF38BDF8\"\n"
+            "prop.MeshRenderer3D.Metallic=\"0.35\"\n"
+            "prop.MeshRenderer3D.Roughness=\"0.35\"\n"
+            "card.add=\"CharacterBody3D\"\n"
+            "prop.CharacterBody3D.Radius=\"0.4\"\n"
+            "prop.CharacterBody3D.Height=\"1.8\"\n"
+            "prop.CharacterBody3D.MaxSlopeAngle=\"45.0\"\n"
+            "prop.CharacterBody3D.StepHeight=\"0.35\"\n"
+            "prop.CharacterBody3D.FloorSnapLength=\"0.20\"\n"
+            "prop.CharacterBody3D.CoyoteTime=\"0.12\"\n"
+            "card.add=\"Collider3D\"\n"
+            "prop.Collider3D.Shape=\"Capsule\"\n"
+            "prop.Collider3D.HalfExtents=\"0.4,0.9,0.4\"\n"
+            "script.begin=\"App::PlayerController3D\",true\n"
+            "script.prop.MoveSpeed=float(6.5)\n"
+            "script.prop.JumpSpeed=float(8.5)\n\n"
+            "[entity id=5]\n"
+            "name=\"MainCamera3D\"\n"
+            "unique_name=\"MainCamera3D\"\n"
+            "parent=0\n"
+            "active=true\n"
+            "locked=false\n"
+            "card.add=\"Transform\"\n"
+            "prop.Transform.Position=\"0,3.2,5.5\"\n"
+            "prop.Transform.Rotation=\"-18,0,0\"\n"
+            "prop.Transform.Scale=\"1,1,1\"\n"
+            "card.add=\"CameraComponent\"\n"
+            "prop.CameraComponent.Projection=\"Perspective3D\"\n"
+            "prop.CameraComponent.FovDegrees=\"60\"\n"
+            "prop.CameraComponent.IsPrimary=\"true\"\n"
+            "prop.CameraComponent.FollowTargetId=\"4\"\n"
+            "prop.CameraComponent.ArmLength=\"5.5\"\n"
+            "prop.CameraComponent.SocketOffset=\"0,1.6,0\"\n"
+            "prop.CameraComponent.SpringCollision=\"true\"\n"
+            "prop.CameraComponent.PositionSmoothing=\"10.0\"\n"
+            "card.add=\"AudioListener\"\n"
+            "prop.AudioListener.Enabled=\"true\"\n";
         break;
+    }
     case TemplateKind::UiApp:
         settings.defaultRenderMode = "UI";
+        settings.capabilities = {"ui", "motion", "script"};
         settings.inputActions.push_back({"Submit", {"Enter"}, {"Left"}, "", 1.0f});
         break;
     }
 
     const auto graphGuid = realscript::text::AssetGuid::fromAssetPath("graphs/MainState.agraph");
     const std::string graphText =
-        "@aero-graph guid=" + graphGuid.toString() + " module=\"App.State\" class=\"MainStateMachine\" version=1\n"
-        "state id=\"Boot\" title=\"Boot\" x=40.0 y=40.0 initial=true\n"
-        "state id=\"Active\" title=\"Active\" x=240.0 y=40.0 initial=false\n"
+        "@aero-graph guid=" + graphGuid.toString() + " version=1 module=\"App.State\" class=\"MainStateMachine\"\n\n"
+        "state id=\"Boot\" title=\"Boot\" pos=40.0,40.0 initial=true on_enter=\"OnEnterBoot\"\n"
+        "state id=\"Active\" title=\"Active\" pos=240.0,40.0 initial=false on_enter=\"OnEnterActive\" on_tick=\"OnTickActive\"\n\n"
         "transition from=\"Boot\" to=\"Active\" trigger=\"Start\"\n";
 
     const auto xamlGuid = realscript::text::AssetGuid::fromAssetPath("ui/MainHud.xaml");
@@ -541,7 +939,7 @@ bool ProjectHubService::CreateProjectFromTemplate(
         if (outError) *outError = "Failed to write starter scene";
         return false;
     }
-    if (!WriteWholeFile(destDir / scriptRelPath, scriptCode)) {
+    if (!WriteWholeFile(destDir / U8Path(scriptRelPath), scriptCode)) {
         if (outError) *outError = "Failed to write starter script";
         return false;
     }
@@ -641,7 +1039,7 @@ std::unordered_map<std::string, std::int64_t> GitStatusScanner::CaptureFilesyste
         if (ec) break;
         const auto& entry = *it;
         if (entry.is_directory(ec)) {
-            const std::string name = entry.path().filename().string();
+            const std::string name = ToUtf8GenericStr(entry.path().filename());
             if (name == ".git" || name == ".aerocache" || name == "build") {
                 it.disable_recursion_pending();
             }
@@ -650,7 +1048,7 @@ std::unordered_map<std::string, std::int64_t> GitStatusScanner::CaptureFilesyste
         if (!entry.is_regular_file(ec)) continue;
         const auto rel = std::filesystem::relative(entry.path(), projectRoot, ec);
         if (ec) continue;
-        out[NormalizeRel(rel.generic_string())] = entry.last_write_time(ec).time_since_epoch().count();
+        out[NormalizeRel(ToUtf8GenericStr(rel))] = entry.last_write_time(ec).time_since_epoch().count();
     }
     return out;
 }
@@ -672,7 +1070,7 @@ GitStatusReport GitStatusScanner::ScanDirectory(
             report.isGitRepo = true;
             const auto canonProj = std::filesystem::weakly_canonical(projectRoot, ec);
             const auto relSub = std::filesystem::relative(ec ? projectRoot : canonProj, *gitRoot, ec);
-            std::string subPrefix = (ec || relSub == ".") ? std::string{} : relSub.generic_string();
+            std::string subPrefix = (ec || relSub == ".") ? std::string{} : ToUtf8GenericStr(relSub);
             report.statusByRelativePath = ParsePorcelainOutput(porcelain, subPrefix);
             return report;
         }

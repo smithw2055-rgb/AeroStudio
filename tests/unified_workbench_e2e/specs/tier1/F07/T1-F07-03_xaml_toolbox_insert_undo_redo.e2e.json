@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "id": "T1-F07-03",
+  "title": "XAML toolbox button insertion, undo, redo, and persistence",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F07",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/ui_motion_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "insert_button_undo_redo_save",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/Hud.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "member": "_xamlStatusElemCount", "save_as": "c0" },
+        { "action": "execute_command", "command": "xaml_insert_button" },
+        { "action": "read_member", "member": "_xamlStatusElemCount", "save_as": "c1" },
+        { "action": "execute_command", "command": "undo" },
+        { "action": "read_member", "member": "_xamlStatusElemCount", "save_as": "c2" },
+        { "action": "execute_command", "command": "redo" },
+        { "action": "read_member", "member": "_xamlStatusElemCount", "save_as": "c3" },
+        { "action": "save_all" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "xml_utf8_valid", "path": "ui/Hud.xaml" },
+        { "type": "text_contains", "path": "ui/Hud.xaml", "value": "<Button" }
+      ]
+    },
+    {
+      "name": "verify_element_count_transitions",
+      "type": "python_check",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nv = s['variables']\nc0, c1, c2, c3 = v['c0'], v['c1'], v['c2'], v['c3']\nassert c0 > 0 and c1 > c0, f'Expected c1 > c0 > 0, got c0={c0}, c1={c1}'\nassert c2 == c0, f'Expected undo c2 == c0, got c2={c2}, c0={c0}'\nassert c3 == c1, f'Expected redo c3 == c1, got c3={c3}, c1={c1}'\nprint(f'XAML element count verified: {c0} -> {c1} -> {c2} -> {c3}')\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

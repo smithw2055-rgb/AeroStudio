@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "id": "T2-F08-01",
+  "title": "Opening corrupt truncated .amob fails cleanly and preserves active XAML stage",
+  "tier": 2,
+  "milestone": "M2",
+  "feature": "F08",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/ui_motion_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "animations/Corrupt.amob": "BAD_MAGIC_TRUNCATED"
+    }
+  },
+  "steps": [
+    {
+      "name": "open_corrupt_amob_fails_safely",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/Hud.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "animations/Corrupt.amob" }
+      ],
+      "expected_exit_code": 1,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": false },
+        { "type": "state_equals", "json_path": "actions[2].ok", "expected": false },
+        { "type": "state_equals", "json_path": "state.document_tabs.active_editor_mode", "expected": "Xaml" },
+        { "type": "layout_bounds", "target": "LayoutRoot", "found": true, "visible": true }
+      ]
+    },
+    {
+      "name": "verify_diagnostic_error_logged",
+      "type": "python_check",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nerrs = s['state']['diagnostics']['console']['error_count']\nassert errs >= 1, f'Expected console error_count >= 1 for corrupt .amob, got {errs}'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

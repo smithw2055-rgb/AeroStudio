@@ -80,23 +80,30 @@ void StageBackdropSurface::RebuildPixels() {
                 r = static_cast<std::uint8_t>((static_cast<unsigned>(refRgba_[sOff + 0u]) * alphaU8) / 255u);
                 g = static_cast<std::uint8_t>((static_cast<unsigned>(refRgba_[sOff + 1u]) * alphaU8) / 255u);
                 b = static_cast<std::uint8_t>((static_cast<unsigned>(refRgba_[sOff + 2u]) * alphaU8) / 255u);
-            } else if (style_ == Style::LightPaperGrid) {
-                const bool major = (x % 64u == 0u) || (y % 64u == 0u);
-                const bool minor = (x % 16u == 0u) || (y % 16u == 0u);
-                r = major ? 203u : (minor ? 226u : 241u);
-                g = major ? 213u : (minor ? 232u : 245u);
-                b = major ? 225u : (minor ? 240u : 249u);
-            } else if (style_ == Style::Checkerboard) {
-                const bool odd = (((x / 16u) + (y / 16u)) & 1u) != 0u;
-                r = odd ? 34u : 24u;
-                g = odd ? 40u : 29u;
-                b = odd ? 52u : 38u;
             } else {
-                const bool major = (x % 64u == 0u) || (y % 64u == 0u);
-                const bool minor = (x % 16u == 0u) || (y % 16u == 0u);
-                r = major ? 38u : (minor ? 24u : 15u);
-                g = major ? 54u : (minor ? 33u : 21u);
-                b = major ? 78u : (minor ? 48u : 31u);
+                if (style_ == Style::LightPaperGrid) {
+                    const bool major = (x % 64u == 0u) || (y % 64u == 0u);
+                    const bool minor = (x % 16u == 0u) || (y % 16u == 0u);
+                    r = major ? 203u : (minor ? 226u : 241u);
+                    g = major ? 213u : (minor ? 232u : 245u);
+                    b = major ? 225u : (minor ? 240u : 249u);
+                } else if (style_ == Style::Checkerboard) {
+                    const bool odd = (((x / 16u) + (y / 16u)) & 1u) != 0u;
+                    r = odd ? 34u : 24u;
+                    g = odd ? 40u : 29u;
+                    b = odd ? 52u : 38u;
+                } else {
+                    const bool major = (x % 64u == 0u) || (y % 64u == 0u);
+                    const bool minor = (x % 16u == 0u) || (y % 16u == 0u);
+                    r = major ? 62u : (minor ? 38u : 24u);
+                    g = major ? 92u : (minor ? 54u : 34u);
+                    b = major ? 136u : (minor ? 78u : 50u);
+                }
+                if (alphaU8 < 255u) {
+                    r = static_cast<std::uint8_t>((static_cast<unsigned>(r) * alphaU8) / 255u);
+                    g = static_cast<std::uint8_t>((static_cast<unsigned>(g) * alphaU8) / 255u);
+                    b = static_cast<std::uint8_t>((static_cast<unsigned>(b) * alphaU8) / 255u);
+                }
             }
 
             cachedPixels_[off + 0u] = r;
@@ -123,7 +130,10 @@ bool StageBackdropSurface::PollFrameOutput(ViewportFrameOutput& outFrame) {
     outFrame.gpuTexture.isPremultiplied = true;
     outFrame.cpuFallback = cachedPixels_;
     outFrame.overlayBadgeText = style_ == Style::ReferenceImage
-        ? ("Stage Backdrop: " + refImagePath_.filename().string())
+        ? ("Stage Backdrop: " + [&]() {
+              const auto u8 = refImagePath_.filename().generic_u8string();
+              return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+          }())
         : "Stage Backdrop (Pure Hardware UI)";
     return true;
 }

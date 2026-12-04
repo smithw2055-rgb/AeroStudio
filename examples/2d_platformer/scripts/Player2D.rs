@@ -2,8 +2,8 @@
 module Platformer;
 
 import Aero.Engine;
-
-public class Player2D {
+import Aero.Behavior;
+public class Player2D : Behavior {
     public double MoveSpeed = 4.5;
     public int CoinsCollected = 0;
 
@@ -13,7 +13,7 @@ public class Player2D {
 
     public void OnUpdate(double dt) {
         if (IsActionPressed("MoveRight")) {
-            TranslateEntity(3, this.MoveSpeed * dt, 0.0, 0.0);
+            this.Translate2D(this.MoveSpeed * dt, 0.0);
         }
     }
 

@@ -243,6 +243,30 @@ int SequencerEditorController::FindFloatTrackIndex(
     return -1;
 }
 
+bool SequencerEditorController::AddFloatTrack(
+    std::uint64_t entityId,
+    std::string_view propPath,
+    std::size_t* outTrackIdx) {
+    if (propPath.empty()) return false;
+    const int existing = FindFloatTrackIndex(entityId, propPath);
+    if (existing >= 0) {
+        if (outTrackIdx) *outTrackIdx = static_cast<std::size_t>(existing);
+        return true;
+    }
+    const TimelineClip before = clip_;
+    TimelineClip after = clip_;
+    FloatCurveTrack newTrack{};
+    newTrack.targetEntityId = entityId;
+    newTrack.componentPropPath = std::string(propPath);
+    after.floatTracks.push_back(std::move(newTrack));
+    const std::size_t newIdx = after.floatTracks.size() - 1u;
+    if (!CommitClipChange("Add Sequencer Track " + std::string(propPath), before, after)) {
+        return false;
+    }
+    if (outTrackIdx) *outTrackIdx = newIdx;
+    return true;
+}
+
 bool SequencerEditorController::AddOrUpdateFloatKey(
     std::uint64_t entityId,
     std::string_view propPath,
@@ -676,6 +700,42 @@ bool SequencerEditorController::AddSpriteKey(
     return CommitClipChange("Add Sprite Key", before, after);
 }
 
+bool SequencerEditorController::DeleteSpriteKey(std::size_t spriteTrackIdx, std::size_t keyIdx) {
+    if (spriteTrackIdx >= clip_.spriteTracks.size()) return false;
+    if (keyIdx >= clip_.spriteTracks[spriteTrackIdx].keys.size()) return false;
+
+    const TimelineClip before = clip_;
+    TimelineClip after = clip_;
+    auto& keys = after.spriteTracks[spriteTrackIdx].keys;
+    keys.erase(keys.begin() + static_cast<std::ptrdiff_t>(keyIdx));
+
+    return CommitClipChange("Delete Sprite Key", before, after);
+}
+
+bool SequencerEditorController::MoveSpriteKey(
+    std::size_t spriteTrackIdx,
+    std::size_t keyIdx,
+    double newTime,
+    std::string mergeKey) {
+    if (spriteTrackIdx >= clip_.spriteTracks.size()) return false;
+    if (keyIdx >= clip_.spriteTracks[spriteTrackIdx].keys.size()) return false;
+    if (!std::isfinite(newTime)) return false;
+
+    const TimelineClip before = clip_;
+    TimelineClip after = clip_;
+    const double clampedTime = std::max(0.0, newTime);
+    if (clampedTime > after.Duration()) {
+        after.SetDuration(clampedTime);
+    }
+    auto& keys = after.spriteTracks[spriteTrackIdx].keys;
+    keys[keyIdx].time = clampedTime;
+    std::stable_sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) {
+        return a.time < b.time;
+    });
+
+    return CommitClipChange("Move Sprite Key", before, after, std::move(mergeKey));
+}
+
 bool SequencerEditorController::AddHitboxWindow(
     std::uint64_t entityId,
     double startTime,
@@ -713,6 +773,46 @@ bool SequencerEditorController::AddHitboxWindow(
     return CommitClipChange("Add Hitbox Window", before, after);
 }
 
+bool SequencerEditorController::DeleteHitboxWindow(std::size_t hitboxTrackIdx, std::size_t windowIdx) {
+    if (hitboxTrackIdx >= clip_.hitboxTracks.size()) return false;
+    if (windowIdx >= clip_.hitboxTracks[hitboxTrackIdx].windows.size()) return false;
+
+    const TimelineClip before = clip_;
+    TimelineClip after = clip_;
+    auto& wins = after.hitboxTracks[hitboxTrackIdx].windows;
+    wins.erase(wins.begin() + static_cast<std::ptrdiff_t>(windowIdx));
+
+    return CommitClipChange("Delete Hitbox Window", before, after);
+}
+
+bool SequencerEditorController::MoveHitboxWindow(
+    std::size_t hitboxTrackIdx,
+    std::size_t windowIdx,
+    double newStartTime,
+    double newEndTime,
+    std::string mergeKey) {
+    if (hitboxTrackIdx >= clip_.hitboxTracks.size()) return false;
+    if (windowIdx >= clip_.hitboxTracks[hitboxTrackIdx].windows.size()) return false;
+    if (!std::isfinite(newStartTime) || !std::isfinite(newEndTime)) return false;
+
+    const double s = std::max(0.0, newStartTime);
+    const double e = std::max(s, newEndTime);
+
+    const TimelineClip before = clip_;
+    TimelineClip after = clip_;
+    if (e > after.Duration()) {
+        after.SetDuration(e);
+    }
+    auto& wins = after.hitboxTracks[hitboxTrackIdx].windows;
+    wins[windowIdx].startTime = s;
+    wins[windowIdx].endTime = e;
+    std::stable_sort(wins.begin(), wins.end(), [](const auto& a, const auto& b) {
+        return a.startTime < b.startTime;
+    });
+
+    return CommitClipChange("Move Hitbox Window", before, after, std::move(mergeKey));
+}
+
 bool SequencerEditorController::AddScriptEventKey(
     double time,
     std::uint64_t targetEntityId,
@@ -740,6 +840,37 @@ bool SequencerEditorController::AddScriptEventKey(
     });
 
     return CommitClipChange("Add Script Event Key", before, after);
+}
+
+bool SequencerEditorController::DeleteScriptEventKey(std::size_t eventKeyIdx) {
+    if (eventKeyIdx >= clip_.eventKeys.size()) return false;
+
+    const TimelineClip before = clip_;
+    TimelineClip after = clip_;
+    after.eventKeys.erase(after.eventKeys.begin() + static_cast<std::ptrdiff_t>(eventKeyIdx));
+
+    return CommitClipChange("Delete Script Event Key", before, after);
+}
+
+bool SequencerEditorController::MoveScriptEventKey(
+    std::size_t eventKeyIdx,
+    double newTime,
+    std::string mergeKey) {
+    if (eventKeyIdx >= clip_.eventKeys.size()) return false;
+    if (!std::isfinite(newTime)) return false;
+
+    const TimelineClip before = clip_;
+    TimelineClip after = clip_;
+    const double clampedTime = std::max(0.0, newTime);
+    if (clampedTime > after.Duration()) {
+        after.SetDuration(clampedTime);
+    }
+    after.eventKeys[eventKeyIdx].time = clampedTime;
+    std::stable_sort(after.eventKeys.begin(), after.eventKeys.end(), [](const auto& a, const auto& b) {
+        return a.time < b.time;
+    });
+
+    return CommitClipChange("Move Script Event Key", before, after, std::move(mergeKey));
 }
 
 bool SequencerEditorController::OnPropertyMutated(

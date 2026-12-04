@@ -36,7 +36,7 @@ struct DragPayload {
     std::vector<std::uint64_t> entityIds;
     std::vector<std::string> assetPaths;
     std::vector<std::string> assetGuids;
-    std::string assetKind;  // "Prefab", "Gltf", "Material", "Script", "Texture", "Audio", "Sprite"
+    std::string assetKind;  // "Prefab", "Gltf", "Material", "Script", "Texture", "Audio", "Sprite", "SpriteSlice"
     std::string identifier; // Component name, DockPane id, GraphNode kind, XamlControl kind
     std::string label;
 };

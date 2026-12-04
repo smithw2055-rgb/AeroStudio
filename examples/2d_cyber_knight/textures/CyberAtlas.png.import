@@ -1,0 +1,18 @@
+@aero-import version=1
+guid=c7b32000-0001-4000-8000-000000000002
+importer=texture2d
+filter=nearest
+wrap=clamp
+srgb=true
+ppu=32.0000
+@aero-spritesheet version=1 tex_w=256 tex_h=128
+slice name="KnightHero" px=0,0,32,48 uv=0.000000,0.000000,0.125000,0.375000 rect=0,0,32,48
+slice name="KnightSlashFX" px=32,0,48,48 uv=0.125000,0.000000,0.312500,0.375000 rect=32,0,48,48
+slice name="PatrolDrone" px=80,0,32,32 uv=0.312500,0.000000,0.437500,0.250000 rect=80,0,32,32
+slice name="EnergyCell" px=112,0,32,32 uv=0.437500,0.000000,0.562500,0.250000 rect=112,0,32,32
+slice name="CheckpointOff" px=144,0,32,48 uv=0.562500,0.000000,0.687500,0.375000 rect=144,0,32,48
+slice name="CheckpointOn" px=176,0,32,48 uv=0.687500,0.000000,0.812500,0.375000 rect=176,0,32,48
+slice name="PortalGate" px=208,0,48,64 uv=0.812500,0.000000,1.000000,0.500000 rect=208,0,48,64
+slice name="HazardSpikes" px=0,64,64,32 uv=0.000000,0.500000,0.250000,0.750000 rect=0,64,64,32
+slice name="MovingBridge" px=64,64,96,32 uv=0.250000,0.500000,0.625000,0.750000 rect=64,64,96,32
+slice name="NeonBrazier" px=160,64,32,48 uv=0.625000,0.500000,0.750000,0.875000 rect=160,64,32,48

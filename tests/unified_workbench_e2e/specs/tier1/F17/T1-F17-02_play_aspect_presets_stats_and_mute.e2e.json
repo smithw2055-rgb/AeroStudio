@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "T1-F17-02",
+  "title": "Play mode supports aspect presets, stats HUD toggle, and audio mute toggle",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F17",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "cycle_play_presets_and_toggles",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "play" },
+        { "action": "execute_command", "command": "game_preset_16_9" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_play_state", "save_as": "ps_16_9" },
+        { "action": "capture_bmp", "out_path": "preset_16_9.bmp" },
+        { "action": "execute_command", "command": "game_preset_9_16" },
+        { "action": "execute_command", "command": "toggle_game_stats_hud" },
+        { "action": "execute_command", "command": "toggle_game_mute" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_play_state", "save_as": "ps_9_16" },
+        { "action": "capture_bmp", "out_path": "preset_9_16.bmp" },
+        { "action": "execute_command", "command": "set_game_viewport_preset", "payload": { "textPayload": "Free" } },
+        { "action": "query_play_state", "save_as": "ps_free" },
+        { "action": "execute_command", "command": "stop" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ps_16_9.game_viewport_preset", "expected": "Res1920x1080" },
+        { "type": "state_equals", "json_path": "variables.ps_9_16.game_viewport_preset", "expected": "Aspect9x16" },
+        { "type": "state_equals", "json_path": "variables.ps_9_16.is_stats_hud_enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ps_9_16.is_audio_muted", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ps_free.game_viewport_preset", "expected": "FreeAspect" },
+        {
+          "type": "bmp_diff",
+          "path_a": "preset_16_9.bmp",
+          "path_b": "preset_9_16.bmp",
+          "min_changed_ratio": 0.001
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "format": "aeroproj-v2",
+  "projectName": "Game2DPlatformer",
+  "engineVersion": "0.2.0",
+  "capabilities": ["scene2d", "ui", "motion", "script"],
+  "startupScenePath": "scenes/Level2D.ascene",
+  "startupXamlPath": "ui/Hud2D.xaml",
+  "runtimeExecutable": "",
+  "runtimeArgs": "",
+  "useTextOfpaShards": false,
+  "defaultRenderMode": "2D",
+  "targetWidth": 1280,
+  "targetHeight": 720,
+  "inputActions": [
+    {
+      "actionName": "MoveLeft",
+      "keys": ["A", "Left"],
+      "mouseButtons": [],
+      "axisName": "Horizontal",
+      "axisScale": -1.0
+    },
+    {
+      "actionName": "MoveRight",
+      "keys": ["D", "Right"],
+      "mouseButtons": [],
+      "axisName": "Horizontal",
+      "axisScale": 1.0
+    },
+    {
+      "actionName": "Jump",
+      "keys": ["Space", "W", "Up"],
+      "mouseButtons": [],
+      "axisName": "",
+      "axisScale": 1.0
+    }
+  ]
+}

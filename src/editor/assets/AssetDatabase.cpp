@@ -48,6 +48,53 @@ bool WriteTextFile(const std::filesystem::path& p, std::string_view content) {
     return s;
 }
 
+[[nodiscard]] std::string ToUtf8GenericStr(const std::filesystem::path& p) {
+    const auto u8 = p.generic_u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+[[nodiscard]] std::filesystem::path U8Path(std::string_view utf8) {
+    return std::filesystem::u8path(utf8.begin(), utf8.end());
+}
+
+[[nodiscard]] std::string TrimPathToken(std::string_view sv) {
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) {
+        sv.remove_prefix(1);
+    }
+    while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) {
+        sv.remove_suffix(1);
+    }
+    if (sv.size() >= 2u &&
+        ((sv.front() == '"' && sv.back() == '"') || (sv.front() == '\'' && sv.back() == '\''))) {
+        sv = sv.substr(1u, sv.size() - 2u);
+    }
+    return std::string(sv);
+}
+
+[[nodiscard]] std::optional<realscript::text::AssetGuid> ResolveAssetRefByPath(
+    std::string_view ownerRelPath,
+    std::string_view rawRef,
+    const std::unordered_map<std::string, realscript::text::AssetGuid>& pathToGuid) {
+    const std::string cleaned = TrimPathToken(rawRef);
+    if (cleaned.empty() || cleaned.rfind("viewport://", 0) == 0 ||
+        cleaned.rfind("thumb://", 0) == 0 || cleaned.front() == '{') {
+        return std::nullopt;
+    }
+    const std::string directNorm = realscript::text::AssetGuid::normalizeAssetPath(cleaned);
+    if (const auto it = pathToGuid.find(directNorm); it != pathToGuid.end()) {
+        return it->second;
+    }
+    const std::filesystem::path ownerDir = U8Path(ownerRelPath).parent_path();
+    if (!ownerDir.empty()) {
+        const std::filesystem::path joined = (ownerDir / U8Path(directNorm)).lexically_normal();
+        const std::string relNorm = realscript::text::AssetGuid::normalizeAssetPath(ToUtf8GenericStr(joined));
+        if (const auto it = pathToGuid.find(relNorm); it != pathToGuid.end()) {
+            return it->second;
+        }
+    }
+    return std::nullopt;
+}
+
 [[nodiscard]] std::string SanitizeIdentifier(std::string_view raw, std::string_view fallback) {
     std::string out;
     out.reserve(raw.size());
@@ -85,6 +132,7 @@ bool WriteTextFile(const std::filesystem::path& p, std::string_view content) {
     case AssetKind::Data: return ".adata";
     case AssetKind::Material: return ".amat";
     case AssetKind::Sequencer: return ".aseq";
+    case AssetKind::Motion: return ".amob";
     default: return {};
     }
 }
@@ -101,6 +149,7 @@ void BaseColorForKind(AssetKind kind, std::uint8_t& r, std::uint8_t& g, std::uin
     case AssetKind::Data:       r = 104; g = 122; b = 148; break;
     case AssetKind::Material:   r = 38;  g = 168; b = 158; break;
     case AssetKind::Sequencer:  r = 214; g = 72;  b = 92;  break;
+    case AssetKind::Motion:     r = 46;  g = 196; b = 182; break;
     case AssetKind::Folder:     r = 188; g = 158; b = 78;  break;
     case AssetKind::Custom:     r = 132; g = 112; b = 216; break;
     default:                    r = 96;  g = 104; b = 116; break;
@@ -122,6 +171,14 @@ void BaseColorForKind(AssetKind kind, std::uint8_t& r, std::uint8_t& g, std::uin
         const bool bar2 = (y >= 29 && y <= 34 && x >= 22 && x <= 50);
         const bool bar3 = (y >= 40 && y <= 45 && x >= 16 && x <= 38);
         return playhead || bar1 || bar2 || bar3;
+    }
+    case AssetKind::Motion: {
+        // Keyframe diamonds connected by bezier motion curve
+        const int d1 = std::abs(static_cast<int>(x) - 18) + std::abs(static_cast<int>(y) - 42);
+        const int d2 = std::abs(static_cast<int>(x) - 32) + std::abs(static_cast<int>(y) - 22);
+        const int d3 = std::abs(static_cast<int>(x) - 46) + std::abs(static_cast<int>(y) - 36);
+        const bool spine = (x >= 18 && x <= 46 && std::abs(static_cast<int>(y) - 34) <= 1);
+        return d1 <= 6 || d2 <= 7 || d3 <= 6 || spine;
     }
     case AssetKind::RealScript: {
         // Code lines motif
@@ -169,6 +226,7 @@ AssetKind AssetDatabase::ClassifyExtension(std::string_view ext) noexcept {
     if (ext == ".adata") return AssetKind::Data;
     if (ext == ".amat") return AssetKind::Material;
     if (ext == ".aseq") return AssetKind::Sequencer;
+    if (ext == ".amob" || ext == ".riv") return AssetKind::Motion;
     return AssetKind::Unknown;
 }
 
@@ -210,7 +268,7 @@ bool AssetDatabase::OpenProjectRoot(const std::filesystem::path& projectRoot, st
         std::filesystem::create_directories(projectRoot, ec);
     }
     if (!std::filesystem::is_directory(projectRoot, ec)) {
-        if (outError) *outError = "Project root is not a valid directory: " + projectRoot.string();
+        if (outError) *outError = "Project root is not a valid directory: " + ToUtf8GenericStr(projectRoot);
         return false;
     }
     projectRoot_ = std::filesystem::weakly_canonical(projectRoot, ec);
@@ -252,10 +310,10 @@ bool AssetDatabase::CreateNewAsset(
 
     std::error_code ec;
     if (kind == AssetKind::Folder) {
-        const std::filesystem::path dirAbs = projectRoot_ / normRel;
+        const std::filesystem::path dirAbs = projectRoot_ / U8Path(normRel);
         std::filesystem::create_directories(dirAbs, ec);
         if (ec || !std::filesystem::is_directory(dirAbs, ec)) {
-            if (outErr) *outErr = "Failed to create folder: " + dirAbs.string();
+            if (outErr) *outErr = "Failed to create folder: " + ToUtf8GenericStr(dirAbs);
             return false;
         }
         if (outGuid) {
@@ -270,11 +328,11 @@ bool AssetDatabase::CreateNewAsset(
         return false;
     }
 
-    std::filesystem::path relFs(normRel);
-    const std::string curExt = ToLowerStr(relFs.extension().string());
+    std::filesystem::path relFs = U8Path(normRel);
+    const std::string curExt = ToLowerStr(ToUtf8GenericStr(relFs.extension()));
     if (curExt.empty() || ClassifyExtension(curExt) != kind) {
         normRel += requiredExt;
-        relFs = std::filesystem::path(normRel);
+        relFs = U8Path(normRel);
     }
 
     const std::filesystem::path absPath = projectRoot_ / relFs;
@@ -284,7 +342,7 @@ bool AssetDatabase::CreateNewAsset(
     }
 
     const auto guid = realscript::text::AssetGuid::fromAssetPath(normRel);
-    const std::string stem = relFs.stem().string();
+    const std::string stem = ToUtf8GenericStr(relFs.stem());
     const std::string classId = SanitizeIdentifier(stem, "NewAsset");
     const std::string tplLower = ToLowerStr(std::string(templateName));
 
@@ -384,7 +442,7 @@ bool AssetDatabase::CreateNewAsset(
     }
 
     if (!WriteTextFile(absPath, content)) {
-        if (outErr) *outErr = "Failed to write starter asset file: " + absPath.string();
+        if (outErr) *outErr = "Failed to write starter asset file: " + ToUtf8GenericStr(absPath);
         return false;
     }
 
@@ -467,6 +525,7 @@ realscript::text::AssetGuid AssetDatabase::EnsureSidecarImportGuid(
     if (kind == AssetKind::Texture) importer = "texture2d";
     else if (kind == AssetKind::MeshGltf) importer = "gltf2_mesh";
     else if (kind == AssetKind::Audio) importer = "audio_clip";
+    else if (kind == AssetKind::Motion) importer = "aero_motion";
 
     const std::string outText =
         "@aero-import version=1\n"
@@ -500,6 +559,116 @@ void AssetDatabase::ExtractDependencies(AssetRecord& record) {
     }
 }
 
+void AssetDatabase::ResolvePathDependencies(
+    std::unordered_map<realscript::text::AssetGuid, AssetRecord>& records,
+    const std::unordered_map<std::string, realscript::text::AssetGuid>& pathToGuid) {
+    static constexpr const char* kSceneRefKeys[] = {
+        "motion.Source=",
+        "motion.AssetPath=",
+        "prop.MotionScene.Source=",
+        "prop.MotionScene.AssetPath=",
+        "ui.XamlPath=",
+        "prop.UiDocumentMount.XamlPath=",
+        "mesh3d.path=",
+        "mesh3d.material=",
+        "prop.MeshRenderer3D.MeshPath=",
+        "prop.MeshRenderer3D.MaterialPath=",
+        "sprite2d.tex_path=",
+        "sprite2d.normal_path=",
+        "sprite2d.emissive_path=",
+        "prop.SpriteRenderer2D.TexturePath=",
+        "prop.SpriteRenderer2D.NormalMapPath=",
+        "prop.SpriteRenderer2D.EmissiveMapPath=",
+        "prop.SpriteRenderer2D.MaterialPath=",
+        "prop.Tilemap2D.TilesetPath=",
+        "prefab.path=",
+        "prop.PrefabInstance.PrefabPath=",
+        "audio_src.clip=",
+        "prop.AudioSource.ClipPath=",
+        "sequencer.clip=",
+        "prop.SequencerPlayer.ClipPath=",
+        "base_color_tex=",
+        "normal_tex=",
+        "metallic_roughness_tex=",
+        "emissive_tex=",
+        "custom_shader_graph=",
+    };
+
+    for (auto& [srcGuid, rec] : records) {
+        if (rec.kind != AssetKind::Scene && rec.kind != AssetKind::Xaml &&
+            rec.kind != AssetKind::Material && rec.kind != AssetKind::Sequencer) {
+            continue;
+        }
+        const std::string text = ReadTextFile(rec.absolutePath);
+        if (text.empty()) continue;
+
+        auto addResolved = [&](std::string_view rawRef) {
+            if (auto g = ResolveAssetRefByPath(rec.relativePath, rawRef, pathToGuid)) {
+                if (g->valid() && *g != srcGuid) {
+                    rec.outgoingDeps.insert(*g);
+                }
+            }
+        };
+
+        if (rec.kind == AssetKind::Xaml) {
+            // Scan <MotionView ... Source="..."> tags in XAML
+            std::size_t pos = 0u;
+            while (pos < text.size()) {
+                const std::size_t lt = text.find("<MotionView", pos);
+                if (lt == std::string::npos) break;
+                const std::size_t nextAfterTag = lt + 11u;
+                if (nextAfterTag < text.size() &&
+                    !std::isspace(static_cast<unsigned char>(text[nextAfterTag])) &&
+                    text[nextAfterTag] != '>' && text[nextAfterTag] != '/') {
+                    pos = nextAfterTag;
+                    continue;
+                }
+                const std::size_t gt = text.find('>', lt);
+                const std::size_t tagEnd = (gt == std::string::npos) ? text.size() : gt;
+                const std::string_view tagView(text.data() + lt, tagEnd - lt);
+                for (std::size_t s = 0u; s < tagView.size(); ++s) {
+                    if (tagView.compare(s, 6u, "Source") == 0) {
+                        const bool prevOk = (s == 0u) || std::isspace(static_cast<unsigned char>(tagView[s - 1u]));
+                        if (!prevOk) continue;
+                        std::size_t eq = s + 6u;
+                        while (eq < tagView.size() && std::isspace(static_cast<unsigned char>(tagView[eq]))) ++eq;
+                        if (eq >= tagView.size() || tagView[eq] != '=') continue;
+                        ++eq;
+                        while (eq < tagView.size() && std::isspace(static_cast<unsigned char>(tagView[eq]))) ++eq;
+                        if (eq >= tagView.size() || (tagView[eq] != '"' && tagView[eq] != '\'')) continue;
+                        const char q = tagView[eq];
+                        const std::size_t valStart = eq + 1u;
+                        const std::size_t valEnd = tagView.find(q, valStart);
+                        if (valEnd != std::string_view::npos) {
+                            addResolved(tagView.substr(valStart, valEnd - valStart));
+                            break;
+                        }
+                    }
+                }
+                pos = (gt == std::string::npos) ? text.size() : gt + 1u;
+            }
+            continue;
+        }
+
+        // Line-based key=value scanning for .ascene / .amat / .aseq
+        std::size_t pos = 0u;
+        while (pos < text.size()) {
+            const std::size_t nl = text.find('\n', pos);
+            const std::size_t lineEnd = (nl == std::string::npos) ? text.size() : nl;
+            std::string_view line(text.data() + pos, lineEnd - pos);
+            if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+            for (const char* key : kSceneRefKeys) {
+                const std::size_t keyLen = std::strlen(key);
+                if (line.size() > keyLen && line.compare(0, keyLen, key) == 0) {
+                    addResolved(line.substr(keyLen));
+                    break;
+                }
+            }
+            pos = (nl == std::string::npos) ? text.size() : nl + 1u;
+        }
+    }
+}
+
 std::size_t AssetDatabase::ScanWorkspace(std::vector<realscript::text::AssetGuid>* outModifiedAssets) {
     if (outModifiedAssets) outModifiedAssets->clear();
     if (projectRoot_.empty()) return 0;
@@ -508,19 +677,33 @@ std::size_t AssetDatabase::ScanWorkspace(std::vector<realscript::text::AssetGuid
     std::unordered_map<realscript::text::AssetGuid, AssetRecord> nextByGuid;
     std::unordered_map<std::string, realscript::text::AssetGuid> nextPathToGuid;
 
-    for (std::filesystem::recursive_directory_iterator it(projectRoot_, ec), end; it != end; it.increment(ec)) {
-        if (ec) break;
+    bool scanAborted = false;
+    std::filesystem::recursive_directory_iterator it(
+        projectRoot_,
+        std::filesystem::directory_options::skip_permission_denied,
+        ec);
+    if (ec) {
+        return byGuid_.size();
+    }
+    for (const std::filesystem::recursive_directory_iterator end; it != end; it.increment(ec)) {
+        if (ec) {
+            scanAborted = true;
+            break;
+        }
         const auto& entry = *it;
-        if (entry.is_directory(ec)) {
-            const std::string dirName = entry.path().filename().string();
-            if (dirName == ".aerocache" || dirName == ".git" || dirName == "build" || dirName == "entities") {
+        std::error_code entryEc;
+        if (entry.is_directory(entryEc)) {
+            if (entryEc) continue;
+            const std::string dirName = ToUtf8GenericStr(entry.path().filename());
+            if (dirName == ".aerocache" || dirName == ".git" || dirName == "build" ||
+                dirName == "build_aot" || dirName == "entities") {
                 it.disable_recursion_pending();
             }
             continue;
         }
-        if (!entry.is_regular_file(ec)) continue;
+        if (entryEc || !entry.is_regular_file(entryEc) || entryEc) continue;
 
-        const std::string ext = ToLowerStr(entry.path().extension().string());
+        const std::string ext = ToLowerStr(ToUtf8GenericStr(entry.path().extension()));
         if (ext == ".import" || ext == ".aent") continue;
 
         AssetKind kind = ClassifyExtension(ext);
@@ -529,10 +712,12 @@ std::size_t AssetDatabase::ScanWorkspace(std::vector<realscript::text::AssetGuid
         }
         if (kind == AssetKind::Unknown) continue;
 
-        const std::filesystem::path rel = std::filesystem::relative(entry.path(), projectRoot_, ec);
-        const std::string normRel = realscript::text::AssetGuid::normalizeAssetPath(rel.generic_string());
+        const std::filesystem::path rel = std::filesystem::relative(entry.path(), projectRoot_, entryEc);
+        if (entryEc) continue;
+        const std::string normRel = realscript::text::AssetGuid::normalizeAssetPath(ToUtf8GenericStr(rel));
 
-        const std::int64_t writeTicks = entry.last_write_time(ec).time_since_epoch().count();
+        const std::int64_t writeTicks = entry.last_write_time(entryEc).time_since_epoch().count();
+        if (entryEc) continue;
         realscript::text::AssetGuid guid{};
         if (ext == ".cs") {
             const std::string csContent = ReadTextFile(entry.path());
@@ -568,8 +753,13 @@ std::size_t AssetDatabase::ScanWorkspace(std::vector<realscript::text::AssetGuid
         nextByGuid[guid] = std::move(rec);
     }
 
+    if (scanAborted) {
+        return byGuid_.size();
+    }
+
     byGuid_ = std::move(nextByGuid);
     pathToGuid_ = std::move(nextPathToGuid);
+    ResolvePathDependencies(byGuid_, pathToGuid_);
 
     // Rebuild bidirectional reverse reference index
     reverseRefs_.clear();
@@ -623,7 +813,7 @@ bool AssetDatabase::MoveAsset(
 
     const std::filesystem::path rootNorm = (projectRoot_ / "x").parent_path().lexically_normal();
     const std::filesystem::path srcAbs = rec->absolutePath;
-    const std::filesystem::path dstAbs = (rootNorm / normNew).lexically_normal();
+    const std::filesystem::path dstAbs = (rootNorm / U8Path(normNew)).lexically_normal();
     const std::filesystem::path relToRoot = dstAbs.lexically_relative(rootNorm);
     if (relToRoot.empty() || relToRoot == "." || relToRoot.is_absolute() ||
         (!relToRoot.empty() && *relToRoot.begin() == "..")) {
@@ -692,15 +882,33 @@ bool AssetDatabase::UpdateAssetPathReferences(
     static constexpr const char* kPathKeys[] = {
         "mesh3d.path=",
         "mesh3d.material=",
+        "prop.MeshRenderer3D.MeshPath=",
+        "prop.MeshRenderer3D.MaterialPath=",
         "sprite2d.tex_path=",
+        "sprite2d.normal_path=",
+        "sprite2d.emissive_path=",
+        "prop.SpriteRenderer2D.TexturePath=",
+        "prop.SpriteRenderer2D.NormalMapPath=",
+        "prop.SpriteRenderer2D.EmissiveMapPath=",
+        "prop.SpriteRenderer2D.MaterialPath=",
+        "prop.Tilemap2D.TilesetPath=",
         "prefab.path=",
+        "prop.PrefabInstance.PrefabPath=",
         "audio_src.clip=",
+        "prop.AudioSource.ClipPath=",
         "sequencer.clip=",
+        "prop.SequencerPlayer.ClipPath=",
         "base_color_tex=",
         "normal_tex=",
         "metallic_roughness_tex=",
         "emissive_tex=",
         "custom_shader_graph=",
+        "ui.XamlPath=",
+        "prop.UiDocumentMount.XamlPath=",
+        "motion.Source=",
+        "motion.AssetPath=",
+        "prop.MotionScene.Source=",
+        "prop.MotionScene.AssetPath=",
     };
 
     auto rewriteContent = [&](std::string text, bool& changed) -> std::string {
@@ -776,18 +984,79 @@ bool AssetDatabase::UpdateAssetPathReferences(
         if (ec) break;
         const auto& entry = *it;
         if (entry.is_directory(ec)) {
-            const std::string dirName = entry.path().filename().string();
+            const std::string dirName = ToUtf8GenericStr(entry.path().filename());
             if (dirName == ".aerocache" || dirName == ".git" || dirName == "build" || dirName == "build_aot") {
                 it.disable_recursion_pending();
             }
             continue;
         }
         if (!entry.is_regular_file(ec)) continue;
-        const std::string ext = ToLowerStr(entry.path().extension().string());
-        if (ext != ".ascene" && ext != ".amat" && ext != ".aseq" && ext != ".agraph" && ext != ".aent") {
+        const std::string ext = ToLowerStr(ToUtf8GenericStr(entry.path().extension()));
+        if (ext != ".ascene" && ext != ".amat" && ext != ".aseq" && ext != ".agraph" && ext != ".aent" && ext != ".xaml") {
             continue;
         }
         const std::string orig = ReadTextFile(entry.path());
+        const auto relFile = std::filesystem::relative(entry.path(), projectRoot_, ec);
+        const std::string relFileStr = ec ? std::string{} : ToUtf8GenericStr(relFile);
+        if (ext == ".xaml") {
+            // Rewrite <MotionView ... Source="..."> matching normOld (direct or relative to XAML dir)
+            std::string updated = orig;
+            bool changed = false;
+            const std::filesystem::path xamlDir = U8Path(relFileStr).parent_path();
+            std::size_t pos = 0u;
+            while (pos < updated.size()) {
+                const std::size_t lt = updated.find("<MotionView", pos);
+                if (lt == std::string::npos) break;
+                const std::size_t gt = updated.find('>', lt);
+                const std::size_t tagEnd = (gt == std::string::npos) ? updated.size() : gt;
+                std::size_t s = lt;
+                bool matchedTag = false;
+                while (s < tagEnd) {
+                    if (updated.compare(s, 6u, "Source") == 0 && s > lt &&
+                        std::isspace(static_cast<unsigned char>(updated[s - 1u]))) {
+                        std::size_t eq = s + 6u;
+                        while (eq < tagEnd && std::isspace(static_cast<unsigned char>(updated[eq]))) ++eq;
+                        if (eq < tagEnd && updated[eq] == '=') {
+                            ++eq;
+                            while (eq < tagEnd && std::isspace(static_cast<unsigned char>(updated[eq]))) ++eq;
+                            if (eq < tagEnd && (updated[eq] == '"' || updated[eq] == '\'')) {
+                                const char q = updated[eq];
+                                const std::size_t valStart = eq + 1u;
+                                const std::size_t valEnd = updated.find(q, valStart);
+                                if (valEnd != std::string::npos && valEnd < tagEnd) {
+                                    const std::string curVal = updated.substr(valStart, valEnd - valStart);
+                                    std::string curNorm = realscript::text::AssetGuid::normalizeAssetPath(curVal);
+                                    bool matches = (curNorm == normOld);
+                                    if (!matches && !xamlDir.empty()) {
+                                        const std::string joinedNorm = realscript::text::AssetGuid::normalizeAssetPath(
+                                            ToUtf8GenericStr((xamlDir / U8Path(curNorm)).lexically_normal()));
+                                        matches = (joinedNorm == normOld);
+                                    }
+                                    if (matches) {
+                                        updated.replace(valStart, valEnd - valStart, normNew);
+                                        changed = true;
+                                        pos = valStart + normNew.size();
+                                        matchedTag = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ++s;
+                }
+                if (!matchedTag) {
+                    pos = (gt == std::string::npos) ? updated.size() : gt + 1u;
+                }
+            }
+            if (changed && WriteTextFile(entry.path(), updated)) {
+                anyUpdated = true;
+                if (outUpdatedFiles) {
+                    outUpdatedFiles->push_back(ec ? ToUtf8GenericStr(entry.path()) : relFileStr);
+                }
+            }
+            continue;
+        }
         if (orig.find(normOld) == std::string::npos) {
             // Also check backslash variant just in case
             std::string backOld = normOld;
@@ -799,8 +1068,7 @@ bool AssetDatabase::UpdateAssetPathReferences(
         if (changed && WriteTextFile(entry.path(), updated)) {
             anyUpdated = true;
             if (outUpdatedFiles) {
-                const auto rel = std::filesystem::relative(entry.path(), projectRoot_, ec);
-                outUpdatedFiles->push_back(ec ? entry.path().generic_string() : rel.generic_string());
+                outUpdatedFiles->push_back(ec ? ToUtf8GenericStr(entry.path()) : relFileStr);
             }
         }
     }
@@ -825,17 +1093,17 @@ bool AssetDatabase::DuplicateAsset(
         return false;
     }
 
-    const std::filesystem::path relFs(normRel);
+    const std::filesystem::path relFs = U8Path(normRel);
     const std::filesystem::path parentRel = relFs.parent_path();
-    const std::string stem = relFs.stem().string();
-    const std::string ext = relFs.extension().string();
+    const std::string stem = ToUtf8GenericStr(relFs.stem());
+    const std::string ext = ToUtf8GenericStr(relFs.extension());
     std::string candidateRel;
     std::filesystem::path candidateAbs;
     std::error_code ec;
     for (int idx = 1; idx < 1000; ++idx) {
         const std::string fileName = stem + "_Copy" + (idx == 1 ? std::string() : std::to_string(idx)) + ext;
-        candidateRel = parentRel.empty() ? fileName : (parentRel.generic_string() + "/" + fileName);
-        candidateAbs = projectRoot_ / candidateRel;
+        candidateRel = parentRel.empty() ? fileName : (ToUtf8GenericStr(parentRel) + "/" + fileName);
+        candidateAbs = projectRoot_ / U8Path(candidateRel);
         if (!std::filesystem::exists(candidateAbs, ec)) break;
     }
     if (std::filesystem::exists(candidateAbs, ec)) {
@@ -898,6 +1166,7 @@ bool AssetDatabase::DuplicateAsset(
             if (rec->kind == AssetKind::Texture) importer = "texture2d";
             else if (rec->kind == AssetKind::MeshGltf) importer = "gltf2_mesh";
             else if (rec->kind == AssetKind::Audio) importer = "audio_clip";
+            else if (rec->kind == AssetKind::Motion) importer = "aero_motion";
             sidecarText = "@aero-import version=1\nguid=" + newGuid.toString() + "\nimporter=" + importer + "\n";
         }
         (void)WriteTextFile(sidecar, sidecarText);
@@ -986,7 +1255,7 @@ std::vector<std::string> AssetDatabase::AllFolders() const {
         if (ec) break;
         const auto& entry = *it;
         if (!entry.is_directory(ec)) continue;
-        const std::string dirName = entry.path().filename().string();
+        const std::string dirName = ToUtf8GenericStr(entry.path().filename());
         if (dirName == ".aerocache" || dirName == ".git" || dirName == "build" ||
             dirName == "build_aot" || dirName == "entities") {
             it.disable_recursion_pending();
@@ -994,7 +1263,7 @@ std::vector<std::string> AssetDatabase::AllFolders() const {
         }
         const auto rel = std::filesystem::relative(entry.path(), projectRoot_, ec);
         if (ec) continue;
-        std::string norm = realscript::text::AssetGuid::normalizeAssetPath(rel.generic_string());
+        std::string norm = realscript::text::AssetGuid::normalizeAssetPath(ToUtf8GenericStr(rel));
         if (!norm.empty() && norm != ".") {
             folders.push_back(std::move(norm));
         }
@@ -1149,6 +1418,7 @@ void AssetDatabase::StartBackgroundWatcher() {
                                 if (!startsWithDir(L".aerocache") &&
                                     !startsWithDir(L".git") &&
                                     !startsWithDir(L"build") &&
+                                    !startsWithDir(L"build_aot") &&
                                     !startsWithDir(L"entities")) {
                                     relevantChange = true;
                                     break;
@@ -1242,6 +1512,12 @@ bool AssetDatabase::BakeAssetThumbnailToCache(
     std::error_code ec;
     std::filesystem::create_directories(cacheDir, ec);
     const std::filesystem::path thumbFile = cacheDir / (guid.toString() + ".rgba");
+    const std::uintmax_t expectedBytes = static_cast<std::uintmax_t>(kThumbHeaderBytes + kThumbDim * kThumbDim * 4u);
+    if (std::filesystem::is_regular_file(thumbFile, ec) && !ec &&
+        std::filesystem::file_size(thumbFile, ec) == expectedBytes && !ec) {
+        if (outCacheFile) *outCacheFile = thumbFile;
+        return true;
+    }
 
     // Deterministic 64x64 RGBA preview: 16-byte header ("ATHM", w, h, channels=4) + 64*64*4 RGBA bytes
     std::vector<std::uint8_t> headerAndPixels(kThumbHeaderBytes + kThumbDim * kThumbDim * 4u, 0u);

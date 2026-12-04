@@ -1,0 +1,14 @@
+{
+  "HpValueText": "85 / 100",
+  "ShieldBar": 85.0,
+  "EnergyValueText": "76%",
+  "EnergyBar": 76.0,
+  "ObjectiveText": "ZONE C: NEUTRALIZE SENTINELS & SECURE STARFALL CORE",
+  "ThreatStatusText": "SENTINELS: ENGAGING",
+  "VictoryTitleText": "SENTINEL OUTPOST // TACTICAL PREVIEW",
+  "StatusBannerText": "STARFALL CORE SECURED — OUTPOST LIBERATED!",
+  "TerminalTitleText": "SECURITY OVERRIDE CONSOLE",
+  "GateStatusValueText": "UNLOCKED",
+  "TerminalClearanceText": "AUTH: VANGUARD-7",
+  "GatePowerBar": 100.0
+}

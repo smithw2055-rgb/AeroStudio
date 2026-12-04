@@ -36,11 +36,15 @@ public partial class StudioShell {
     public string _xamlActiveVsmGroup = "CommonStates";
     public string _xamlActiveVsmState = "Normal";
     public string _xamlVsmTransitionSec = "0.25s";
+    internal bool _xamlVsmSnapInstant = false;
     public string _xamlNewVsmGroupDraft = "CommonStates";
     public string _xamlNewVsmStateDraft = "";
     public string[] _xamlStateGroups;
     public string[] _xamlStateNames;
     public string[] _xamlStateDurations;
+    public string[] _xamlCollapsedVsmGroups;
+    public string[] _xamlActiveVsmGroupsMap;
+    public string[] _xamlActiveVsmStatesMap;
 
     // Real DOM Triggers State
     public int[] _xamlTrigIndices;
@@ -48,22 +52,31 @@ public partial class StudioShell {
     public string[] _xamlTrigConditions;
     public string[] _xamlTrigSetters;
     public bool _xamlNewTrigIsData = false;
+    public bool _xamlNewTrigIsAction = false;
     public string _xamlNewTrigProp = "IsMouseOver";
     public string _xamlNewTrigMatch = "True";
     public string _xamlNewTrigSetterProp = "Opacity";
     public string _xamlNewTrigSetterVal = "0.90";
+    public string _xamlNewTrigActionKind = "PlayStoryboard";
+    public string _xamlNewTrigActionTarget = "Intro_Transition";
 
-    // Resources 2.0 State
+    // Resources 2.0 / Design Tokens State
     public string[] _xamlResKeys;
     public string[] _xamlResKinds;
     public string[] _xamlResValues;
     public string[] _xamlResScopes;
     public string[] _xamlResFiles;
     public int[] _xamlResLines;
+    public int[] _xamlResUsageCounts;
+    public ContextMenu _xamlResSwatchMenu;
 
     // Bottom: Interactive UI Storyboard & Easing Curve Editor
     public DockPane _paneXamlStoryboard;
     public UIElement PaneRootXamlStoryboard;
+    public Grid _xamlSbBodyGrid;
+    public Border _xamlSbEaseCard;
+    public Button _btnSbCurveToggle;
+    public bool _xamlSbCurveExpanded = false;
     public string _xamlSbName = "Normal_Transition";
     public TextBlock _xamlSbTitleText;
     public TextBlock _xamlSbTimeReadout;
@@ -84,6 +97,20 @@ public partial class StudioShell {
     public Button _btnSbEaseInOut;
     public Button _btnSbEaseBack;
     public Button _btnSbEaseSpring;
+    public Button _btnSbEaseDrop;
+    internal TextBlock _xamlSbEaseHdrText;
+    public ContextMenu _sbEaseMenu;
+    public ContextMenu _vsmDurMenu;
+    public ContextMenu _vsmGroupMenu;
+    public ScrollViewer _xamlStatesScroll;
+    public StackPanel _xamlStatesRootStack;
+    public ContextMenu _trigKindMenu;
+    public ContextMenu _trigPropMenu;
+    public ContextMenu _trigMatchMenu;
+    public ContextMenu _trigSetPropMenu;
+    public ContextMenu _trigSetValMenu;
+    public ContextMenu _trigActionKindMenu;
+    public ContextMenu _trigActionTargetMenu;
 
     // Interactive Multi-Keyframe Storyboard Track Model
     public string[] _sbTrackTargets;
@@ -101,6 +128,7 @@ public partial class StudioShell {
     public bool _sbSelectedKeyIsEnd = true;
     public bool _sbScrubDragging = false;
     public bool _sbKeyDragging = false;
+    public bool _xamlSbScrubPreviewActive = false;
     public int _sbEaseDragHandle = 0; // 0=none, 1=P1, 2=P2
     public float _sbBezX1 = 0.22f;
     public float _sbBezY1 = 1.00f;
@@ -117,82 +145,61 @@ public partial class StudioShell {
         this._xamlTplPartTypeOk = new bool[0];
 
         var host = new Grid();
-        host.SetRowDefinitions("32,28,Auto,*");
+        host.SetRowDefinitions("34,30,Auto,*");
 
         var bar = this.MakeStandardToolBar();
         UIElement.SetGridRow(bar, 0);
 
-        var btnAddCtrl = this.MakeCompactIconButton("add", "Insert Child Control (Ctrl+Space)", "Theme.Accent", "Theme.TextOnAccent", "");
+        var btnAddCtrl = this.MakeIconDropdownButton("add", this.BpLoc("BtnHierAddShort", "Add", "添加"), "Insert Child Control (Shift+A)", "Theme.BgInput", "Theme.AccentHover", "Theme.TextPrimary");
+        btnAddCtrl.Height = 22.0f;
+        btnAddCtrl.Padding = new Thickness(7.0f, 0.0f, 6.0f, 0.0f);
         this.MarkButtonLocalChrome(btnAddCtrl);
-        btnAddCtrl.Click += (object s, RoutedEventArgs e) => { self.OpenXamlQuickInsertPopup(); };
+        btnAddCtrl.Click += (object s, RoutedEventArgs e) => { self.OpenXamlQuickInsertPopupAt(btnAddCtrl, "Bottom"); };
 
-        var btnWrapGrid = this.MakeCompactIconButton("layout_grid", "Wrap Selected in <Grid> (Ctrl+G)", "Theme.BgInput", "Theme.AccentHover", "");
+        var btnWrapGrid = this.MakeCompactIconButton("layout_grid", "Wrap Selected in <Grid> (Ctrl+G)", "Theme.Transparent", "Theme.TextSecondary", "");
         this.MarkButtonLocalChrome(btnWrapGrid);
         btnWrapGrid.Click += (object s, RoutedEventArgs e) => {
             self.DispatchCommand("xaml_wrap_selected", self.EncodePayloadPair("textPayload", "Grid"));
         };
 
-        var btnWrapStack = this.MakeCompactIconButton("widget_stack", "Wrap Selected in <StackPanel>", "Theme.BgInput", "Theme.Info", "");
-        this.MarkButtonLocalChrome(btnWrapStack);
-        btnWrapStack.Click += (object s, RoutedEventArgs e) => {
-            self.DispatchCommand("xaml_wrap_selected", self.EncodePayloadPair("textPayload", "StackPanel"));
-        };
+        var btnDup = this.MakeCompactIconButton("duplicate", "Duplicate Selected Element (Ctrl+D)", "Theme.Transparent", "Theme.TextSecondary", "xaml_duplicate_selected");
+        var btnDelElem = this.MakeCompactIconButton("trash", "Delete Selected XAML Element (Del)", "Theme.Transparent", "Theme.Danger", "xaml_delete_selected");
 
-        var btnUnwrap = this.MakeCompactIconButton("unwrap", "Unwrap Selected Container (Ctrl+Shift+G)", "Theme.BgInput", "Theme.TextSecondary", "xaml_unwrap_selected");
-
-        var btnMoveUp = this.MakeCompactIconButton("arrow_up", "Move Element Up in Parent", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.MarkButtonLocalChrome(btnMoveUp);
-        btnMoveUp.Click += (object s, RoutedEventArgs e) => {
-            self.DispatchCommand("xaml_reorder_selected", self.EncodePayloadPair("extra.delta", "-1"));
-        };
-
-        var btnMoveDown = this.MakeCompactIconButton("arrow_down", "Move Element Down in Parent", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.MarkButtonLocalChrome(btnMoveDown);
-        btnMoveDown.Click += (object s, RoutedEventArgs e) => {
-            self.DispatchCommand("xaml_reorder_selected", self.EncodePayloadPair("extra.delta", "1"));
-        };
-
-        var btnDup = this.MakeCompactIconButton("duplicate", "Duplicate Selected Element (Ctrl+D)", "Theme.BgInput", "Theme.TextSecondary", "xaml_duplicate_selected");
-        var btnDelElem = this.MakeCompactIconButton("trash", "Delete Selected XAML Element (Del)", "Theme.BgInput", "Theme.Danger", "xaml_delete_selected");
-
-        this._btnXamlShowNonVisual = this.MakeTinyButton("DOM", "Show/Hide Non-Visual XAML Nodes (<Resources>, <RowDefinition>, <Storyboard>)", "Theme.BgInput", "Theme.TextMuted", "");
-        this._btnXamlShowNonVisual.Height = 22.0f;
-        this._btnXamlShowNonVisual.FontSize = 9.5f;
+        this._btnXamlShowNonVisual = this.MakeCompactIconButton("code_dom", "Show/Hide Non-Visual XAML Nodes (<Resources>, <RowDefinition>, <Storyboard>)", "Theme.Transparent", "Theme.TextMuted", "");
         this.MarkButtonLocalChrome(this._btnXamlShowNonVisual);
         this._btnXamlShowNonVisual.Click += (object s, RoutedEventArgs e) => {
             self._xamlShowNonVisualNodes = !self._xamlShowNonVisualNodes;
-            self.BindThemeBackground(self._btnXamlShowNonVisual, self._xamlShowNonVisualNodes ? "Theme.AccentSubtle" : "Theme.BgInput");
-            self.BindThemeForeground(self._btnXamlShowNonVisual, self._xamlShowNonVisualNodes ? "Theme.AccentHover" : "Theme.TextMuted");
+            self.ApplyFlatIconToggleVisualWithColor(self._btnXamlShowNonVisual, "code_dom", self._xamlShowNonVisualNodes, "Theme.AccentHover", "Theme.TextMuted", 12.0f);
             self.HostCommitXamlDomTree();
         };
 
         this._xamlObjectsSummaryText = new TextBlock("0 elems");
-        this._xamlObjectsSummaryText.FontSize = 10.0f;
+        this._xamlObjectsSummaryText.FontSize = 11.0f;
+        this._xamlObjectsSummaryText.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
         this.BindThemeForeground(this._xamlObjectsSummaryText, "Theme.TextMuted");
         this._xamlObjectsSummaryText.VerticalAlignment = VerticalAlignment.Center;
-        this._xamlObjectsSummaryText.Margin = new Thickness(3.0f, 0.0f, 0.0f, 0.0f);
+        this._xamlObjectsSummaryText.Margin = new Thickness(6.0f, 0.0f, 2.0f, 0.0f);
 
         bar.AddItem(btnAddCtrl);
-        bar.AddItem(btnWrapGrid);
-        bar.AddItem(btnWrapStack);
-        bar.AddItem(btnUnwrap);
         bar.AddItem(this.MakeToolbarSeparator());
-        bar.AddItem(btnMoveUp);
-        bar.AddItem(btnMoveDown);
+        bar.AddItem(btnWrapGrid);
         bar.AddItem(btnDup);
         bar.AddItem(btnDelElem);
         bar.AddItem(this._btnXamlShowNonVisual);
         bar.AddItem(this._xamlObjectsSummaryText);
 
         this._xamlObjectsSearchBox = new TextBox();
-        this._xamlObjectsSearchBox.MinWidth = 0.0f;
-        this._xamlObjectsSearchBox.MinHeight = 0.0f;
-        this._xamlObjectsSearchBox.PlaceholderText = "Filter Objects & Timeline (<Tag>, #Name, Text)...";
-        this._xamlObjectsSearchBox.Height = 23.0f;
-        this._xamlObjectsSearchBox.Margin = new Thickness(4.0f, 2.0f, 4.0f, 2.0f);
-        this._xamlObjectsSearchBox.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
-        this._xamlObjectsSearchBox.FontSize = 10.5f;
-        UIElement.SetGridRow(this._xamlObjectsSearchBox, 1);
+        Border xamlSearchWrap = this.WrapStudioSearchBox(
+            this._xamlObjectsSearchBox,
+            this.LocText("XamlFilterObjectsHint", "Filter Objects & Timeline..."));
+        xamlSearchWrap.Margin = new Thickness(6.0f, 3.0f, 6.0f, 2.0f);
+        this._xamlObjectsSearchBox.KeyDown += (object s, KeyEventArgs ke) => {
+            if (ke.Key == KeyCode.Escape && self._xamlObjectsSearchBox.Text != null && self._xamlObjectsSearchBox.Text.Length > 0) {
+                self._xamlObjectsSearchBox.Text = "";
+                ke.Handled = true;
+            }
+        };
+        UIElement.SetGridRow(xamlSearchWrap, 1);
         this._xamlObjectsSearchBox.TextChanged += (object s, TextChangedEventArgs e) => {
             self._xamlObjectsFilter = self._xamlObjectsSearchBox.Text == null ? "" : self._xamlObjectsSearchBox.Text.Trim().ToLower();
             self.HostCommitXamlDomTree();
@@ -213,16 +220,13 @@ public partial class StudioShell {
         this._xamlTemplateContractList.Spacing = 3.0f;
         this._xamlTemplateContractCard.Child = this._xamlTemplateContractList;
 
-        var scroll = new ScrollViewer();
-        scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        scroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
-        UIElement.SetGridRow(scroll, 3);
         if (this.XamlDomTree == null) {
             this.XamlDomTree = new TreeView();
         }
         this.XamlDomTree.Focusable = true;
-        this.XamlDomTree.Margin = new Thickness(4.0f);
-        this.XamlDomTree.Padding = new Thickness(2.0f, 3.0f, 2.0f, 3.0f);
+        this.XamlDomTree.Margin = new Thickness(2.0f, 0.0f, 2.0f, 2.0f);
+        this.XamlDomTree.Padding = new Thickness(2.0f, 2.0f, 2.0f, 4.0f);
+        UIElement.SetGridRow(this.XamlDomTree, 3);
         this.XamlDomTree.KeyDown += (object s, KeyEventArgs ke) => {
             bool ctrl = KeyModifiers.Has(ke.Modifiers, KeyModifiers.Ctrl());
             if (ke.Key == KeyCode.F2) {
@@ -236,12 +240,11 @@ public partial class StudioShell {
                 ke.Handled = true;
             }
         };
-        scroll.Content = this.XamlDomTree;
 
         host.AddChild(bar);
-        host.AddChild(this._xamlObjectsSearchBox);
+        host.AddChild(xamlSearchWrap);
         host.AddChild(this._xamlTemplateContractCard);
-        host.AddChild(scroll);
+        host.AddChild(this.XamlDomTree);
         return host;
     }
 
@@ -299,15 +302,15 @@ public partial class StudioShell {
         hdrRow.SetColumnDefinitions("*,Auto");
         string ctrlLbl = this._xamlTemplateTargetType.Length > 0 ? ("<" + this._xamlTemplateTargetType + ">") : "ControlTemplate";
         var hdrTb = new TextBlock("Template Contract · " + ctrlLbl);
-        hdrTb.FontSize = 10.0f;
+        hdrTb.FontSize = 12.0f;
         hdrTb.FontWeight = "Bold";
         this.BindThemeForeground(hdrTb, allHealthy ? "Theme.Success" : "Theme.Warning");
         hdrTb.VerticalAlignment = VerticalAlignment.Center;
         UIElement.SetGridColumn(hdrTb, 0);
 
-        var btnExitScope = this.MakeTinyButton("← Exit", "Exit Template Isolation Scope", "Theme.BgInput", "Theme.AccentHover", "");
-        btnExitScope.Height = 18.0f;
-        btnExitScope.FontSize = 9.0f;
+        var btnExitScope = this.MakeTinyButton("Exit", "Exit Template Isolation Scope", "Theme.BgInput", "Theme.AccentHover", "");
+        btnExitScope.Height = 22.0f;
+        this.SetIconChipContent(btnExitScope, "exit_iso", "Exit", "Theme.AccentHover", "Theme.AccentHover", 11.5f);
         this.MarkButtonLocalChrome(btnExitScope);
         btnExitScope.Click += (object s, RoutedEventArgs e) => {
             self.DispatchCommand("xaml_exit_template_scope", "");
@@ -331,30 +334,41 @@ public partial class StudioShell {
             pRow.ColumnSpacing = 4.0f;
 
             string statusTxt = "";
+            string statusIcon = "check";
             string fgKey = "Theme.Success";
             if (present && typeOk) {
-                statusTxt = "✓ " + pName + " (" + pType + ")";
+                statusTxt = pName + " (" + pType + ")";
+                statusIcon = "check";
                 fgKey = "Theme.Success";
             } else if (present && !typeOk) {
-                statusTxt = "⚠ Type mismatch " + pName + " (expect " + pType + ")";
+                statusTxt = "Type mismatch " + pName + " (expect " + pType + ")";
+                statusIcon = "warning";
                 fgKey = "Theme.Warning";
             } else {
-                statusTxt = "⚠ Missing " + pName + " (" + pType + ")";
+                statusTxt = "Missing " + pName + " (" + pType + ")";
+                statusIcon = "warning";
                 fgKey = "Theme.Warning";
             }
 
+            var pFlow = new StackPanel();
+            pFlow.Orientation = Orientation.Horizontal;
+            pFlow.Spacing = 5.0f;
+            pFlow.VerticalAlignment = VerticalAlignment.Center;
+            pFlow.AddChild(this.MakeVectorIcon(statusIcon, 12.0f, fgKey));
+
             var pTb = new TextBlock(statusTxt);
-            pTb.FontSize = 9.8f;
-            pTb.FontFamily = "JetBrains Mono, Cascadia Code, Consolas";
+            pTb.FontSize = 11.5f;
+            pTb.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
             pTb.VerticalAlignment = VerticalAlignment.Center;
             this.BindThemeForeground(pTb, fgKey);
-            UIElement.SetGridColumn(pTb, 0);
-            pRow.AddChild(pTb);
+            pFlow.AddChild(pTb);
+            UIElement.SetGridColumn(pFlow, 0);
+            pRow.AddChild(pFlow);
 
             if (!present || !typeOk) {
-                var btnFix = this.MakeTinyButton("+ Fix", "Synthesize Missing " + pName + " (<" + pType + ">)", "Theme.AccentSubtle", "Theme.AccentHover", "");
-                btnFix.Height = 18.0f;
-                btnFix.FontSize = 9.0f;
+                var btnFix = this.MakeTinyButton("Fix", "Synthesize Missing " + pName + " (<" + pType + ">)", "Theme.AccentSubtle", "Theme.AccentHover", "");
+                btnFix.Height = 22.0f;
+                this.SetIconChipContent(btnFix, "wrench", "Fix", "Theme.AccentHover", "Theme.AccentHover", 11.5f);
                 this.MarkButtonLocalChrome(btnFix);
                 btnFix.Click += (object s, RoutedEventArgs e) => {
                     string enc = self.EncodePayloadPair("textPayload", capPart) +
@@ -386,16 +400,22 @@ public partial class StudioShell {
         this._xamlStateGroups = new string[0];
         this._xamlStateNames = new string[0];
         this._xamlStateDurations = new string[0];
+        this._xamlCollapsedVsmGroups = new string[0];
+        this._xamlActiveVsmGroupsMap = new string[0];
+        this._xamlActiveVsmStatesMap = new string[0];
 
         this._xamlTrigIndices = new int[0];
         this._xamlTrigKinds = new string[0];
         this._xamlTrigConditions = new string[0];
         this._xamlTrigSetters = new string[0];
         this._xamlNewTrigIsData = false;
+        this._xamlNewTrigIsAction = false;
         this._xamlNewTrigProp = "IsMouseOver";
         this._xamlNewTrigMatch = "True";
         this._xamlNewTrigSetterProp = "Opacity";
         this._xamlNewTrigSetterVal = "0.90";
+        this._xamlNewTrigActionKind = "PlayStoryboard";
+        this._xamlNewTrigActionTarget = "Intro_Transition";
 
         this._xamlResKeys = new string[0];
         this._xamlResKinds = new string[0];
@@ -403,6 +423,7 @@ public partial class StudioShell {
         this._xamlResScopes = new string[0];
         this._xamlResFiles = new string[0];
         this._xamlResLines = new int[0];
+        this._xamlResUsageCounts = new int[0];
 
         var host = new Grid();
         host.SetRowDefinitions("30,*");
@@ -410,34 +431,55 @@ public partial class StudioShell {
         var tabBar = this.MakeStandardToolBar();
         UIElement.SetGridRow(tabBar, 0);
 
-        this._btnXamlTabStates = this.MakeTinyButton("States (VSM)", "Visual State Manager Groups & Recording", "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnXamlTabStates = this.MakeTinyButton("Visual States (VSM)", "Visual State Manager Groups & Recording", "Theme.Transparent", "Theme.TextPrimary", "");
+        this._btnXamlTabStates.Height = 24.0f;
+        this._btnXamlTabStates.FontSize = 12.0f;
+        this._btnXamlTabStates.CornerRadius = new CornerRadius(0.0f);
+        this._btnXamlTabStates.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 2.0f);
+        this.BindThemeBorder(this._btnXamlTabStates, "Theme.Accent");
         this.MarkButtonLocalChrome(this._btnXamlTabStates);
         this._btnXamlTabStates.Click += (object s, RoutedEventArgs e) => { self.SelectXamlLeftSubTab("States"); };
 
-        this._btnXamlTabTriggers = this.MakeTinyButton("Triggers", "WPF Property & Data Triggers", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnXamlTabTriggers = this.MakeTinyButton("Triggers", "WPF Property & Data Triggers", "Theme.Transparent", "Theme.TextMuted", "");
+        this._btnXamlTabTriggers.Height = 24.0f;
+        this._btnXamlTabTriggers.FontSize = 12.0f;
+        this._btnXamlTabTriggers.CornerRadius = new CornerRadius(0.0f);
+        this._btnXamlTabTriggers.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 2.0f);
+        this.BindThemeBorder(this._btnXamlTabTriggers, "Theme.Transparent");
         this.MarkButtonLocalChrome(this._btnXamlTabTriggers);
         this._btnXamlTabTriggers.Click += (object s, RoutedEventArgs e) => { self.SelectXamlLeftSubTab("Triggers"); };
 
-        this._btnXamlTabResources = this.MakeTinyButton("Resources", "Document, App.xaml & Merged ResourceDictionaries", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.MarkButtonLocalChrome(this._btnXamlTabResources);
-        this._btnXamlTabResources.Click += (object s, RoutedEventArgs e) => { self.SelectXamlLeftSubTab("Resources"); };
-
         tabBar.AddItem(this._btnXamlTabStates);
         tabBar.AddItem(this._btnXamlTabTriggers);
-        tabBar.AddItem(this._btnXamlTabResources);
 
         this._xamlVsmRecordFrame = new Border();
         this.BindThemeBackground(this._xamlVsmRecordFrame, "Theme.BgPanel");
-        this.BindThemeBorder(this._xamlVsmRecordFrame, "Theme.Border");
-        this._xamlVsmRecordFrame.BorderThickness = new Thickness(1.0f);
+        this.BindThemeBorder(this._xamlVsmRecordFrame, "Theme.BorderSubtle");
+        this._xamlVsmRecordFrame.BorderThickness = new Thickness(0.0f);
         UIElement.SetGridRow(this._xamlVsmRecordFrame, 1);
 
         var scroll = new ScrollViewer();
+        scroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
         scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        this._xamlStatesScroll = scroll;
         var rootStack = new StackPanel();
         rootStack.Orientation = Orientation.Vertical;
-        rootStack.Margin = new Thickness(6.0f);
+        rootStack.HorizontalAlignment = HorizontalAlignment.Left;
+        rootStack.ClipToBounds = true;
+        rootStack.Margin = new Thickness(6.0f, 6.0f, 8.0f, 8.0f);
+        rootStack.Width = 294.0f;
         rootStack.Spacing = 4.0f;
+        this._xamlStatesRootStack = rootStack;
+        scroll.SizeChanged += (object s, SizeChangedEventArgs e) => {
+            if (e != null && e.WidthChanged && self._xamlStatesScroll != null) {
+                float sw = self._xamlStatesScroll.ActualWidth > 40.0f
+                    ? self._xamlStatesScroll.ActualWidth
+                    : self._xamlStatesScroll.ScreenBoundsWidth;
+                if (sw > 40.0f) {
+                    self.SyncXamlStatesScrollContentWidth(sw);
+                }
+            }
+        };
 
         this._xamlStatesBody = new StackPanel();
         this._xamlStatesBody.Orientation = Orientation.Vertical;
@@ -457,6 +499,8 @@ public partial class StudioShell {
         rootStack.AddChild(this._xamlTriggersBody);
         rootStack.AddChild(this._xamlResourcesBody);
         scroll.Content = rootStack;
+        scroll.ApplyTemplate();
+        this.HookAutoHideScrollViewer(scroll);
         this._xamlVsmRecordFrame.Child = scroll;
 
         host.AddChild(tabBar);
@@ -465,26 +509,64 @@ public partial class StudioShell {
         return host;
     }
 
+    public void SyncXamlStatesScrollBarAutoHide() {
+        if (this._xamlStatesScroll == null) { return; }
+        this.HookAutoHideScrollViewer(this._xamlStatesScroll);
+        int found = this.SetScrollViewerBarsOpacity(
+            this._xamlStatesScroll,
+            this._xamlStatesScroll.IsMouseOver ? 1.0f : 0.0f,
+            false);
+        if (found == 0) {
+            if (this._pendingScrollBarInit == null) {
+                this._pendingScrollBarInit = new ScrollViewer[0];
+            }
+            this._pendingScrollBarInit.Push(this._xamlStatesScroll);
+            this._autoHideScrollNeedsRescan = true;
+        }
+    }
+
+    public void SyncXamlStatesScrollContentWidth(float scrollW) {
+        this.SyncXamlStatesScrollBarAutoHide();
+        if (this._xamlStatesRootStack == null || scrollW <= 40.0f) { return; }
+        // Match Inspector inner content spacing (6px left + 8px right = 14px) with hover auto-hiding ScrollBar
+        float nextW = Math.Maxf(120.0f, scrollW - 14.0f);
+        if (Math.Absf(this._xamlStatesRootStack.Width - nextW) > 0.5f) {
+            this._xamlStatesRootStack.Width = nextW;
+        }
+    }
+
     public void SelectXamlLeftSubTab(string tab) {
-        this._xamlLeftSubTab = tab == null ? "States" : tab;
+        if (tab == "Resources") {
+            this.SetProjectBrowserMode("resources");
+            if (this.MainDock != null) { this.MainDock.ActivatePane("project"); }
+            return;
+        }
+        this._xamlLeftSubTab = (tab == "Triggers") ? "Triggers" : "States";
         bool isSt = (this._xamlLeftSubTab == "States");
         bool isTr = (this._xamlLeftSubTab == "Triggers");
-        bool isRs = (this._xamlLeftSubTab == "Resources");
         if (this._btnXamlTabStates != null) {
-            this.BindThemeBackground(this._btnXamlTabStates, isSt ? "Theme.Accent" : "Theme.BgInput");
-            this.BindThemeForeground(this._btnXamlTabStates, isSt ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+            this.BindThemeBackground(this._btnXamlTabStates, "Theme.Transparent");
+            this.BindThemeBorder(this._btnXamlTabStates, isSt ? "Theme.Accent" : "Theme.Transparent");
+            this.BindThemeForeground(this._btnXamlTabStates, isSt ? "Theme.TextPrimary" : "Theme.TextMuted");
         }
         if (this._btnXamlTabTriggers != null) {
-            this.BindThemeBackground(this._btnXamlTabTriggers, isTr ? "Theme.Accent" : "Theme.BgInput");
-            this.BindThemeForeground(this._btnXamlTabTriggers, isTr ? "Theme.TextOnAccent" : "Theme.TextSecondary");
-        }
-        if (this._btnXamlTabResources != null) {
-            this.BindThemeBackground(this._btnXamlTabResources, isRs ? "Theme.Accent" : "Theme.BgInput");
-            this.BindThemeForeground(this._btnXamlTabResources, isRs ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+            this.BindThemeBackground(this._btnXamlTabTriggers, "Theme.Transparent");
+            this.BindThemeBorder(this._btnXamlTabTriggers, isTr ? "Theme.Accent" : "Theme.Transparent");
+            this.BindThemeForeground(this._btnXamlTabTriggers, isTr ? "Theme.TextPrimary" : "Theme.TextMuted");
         }
         if (this._xamlStatesBody != null) { this._xamlStatesBody.Visibility = isSt ? Visibility.Visible : Visibility.Collapsed; }
         if (this._xamlTriggersBody != null) { this._xamlTriggersBody.Visibility = isTr ? Visibility.Visible : Visibility.Collapsed; }
-        if (this._xamlResourcesBody != null) { this._xamlResourcesBody.Visibility = isRs ? Visibility.Visible : Visibility.Collapsed; }
+        if (this._xamlStatesScroll != null) {
+            float sw = this._xamlStatesScroll.ActualWidth > 40.0f
+                ? this._xamlStatesScroll.ActualWidth
+                : this._xamlStatesScroll.ScreenBoundsWidth;
+            if (sw > 40.0f) {
+                this.SyncXamlStatesScrollContentWidth(sw);
+            } else {
+                this.SyncXamlStatesScrollBarAutoHide();
+            }
+            this._xamlStatesScroll.ScrollToVerticalOffset(0.0f);
+        }
     }
 
     public void HostClearXamlResources() {
@@ -494,6 +576,140 @@ public partial class StudioShell {
         this._xamlResScopes = new string[0];
         this._xamlResFiles = new string[0];
         this._xamlResLines = new int[0];
+        this._xamlResUsageCounts = new int[0];
+    }
+
+    public void HostSetXamlResourceUsageCounts(string countsCsv) {
+        this._xamlResUsageCounts = new int[0];
+        if (countsCsv == null || countsCsv.Length == 0) { return; }
+        string[] parts = countsCsv.Split(",");
+        for (int i = 0; i < parts.Length; i += 1) {
+            string tok = parts[i].Trim();
+            this._xamlResUsageCounts.Push(tok.Length > 0 ? EditorMath.RoundToInt(ParseUtil.ParseFloat(tok, 0.0f)) : 0);
+        }
+    }
+
+    public bool IsColorOrBrushResourceItem(string resKind, string resVal) {
+        string k = resKind == null ? "" : resKind;
+        string v = resVal == null ? "" : resVal.Trim();
+        if (v.StartsWith("#")) { return true; }
+        return k == "Color" || k == "SolidColorBrush" || k == "LinearGradientBrush" || k == "RadialGradientBrush" || k == "Brush";
+    }
+
+    public void ApplyXamlResourceTokenToSelected(string resKey, string resKind) {
+        if (resKey == null || resKey.Length == 0 || this._xamlCtxSelectedId < 0) { return; }
+        string k = resKind == null ? "" : resKind;
+        if (k == "Style") {
+            this.CommitXamlAttrEdit(this._xamlCtxSelectedId, "Style", "{StaticResource " + resKey + "}");
+            return;
+        }
+        if (k == "ControlTemplate") {
+            this.CommitXamlAttrEdit(this._xamlCtxSelectedId, "Template", "{StaticResource " + resKey + "}");
+            return;
+        }
+        if (k == "DataTemplate") {
+            this.CommitXamlAttrEdit(this._xamlCtxSelectedId, "ItemTemplate", "{StaticResource " + resKey + "}");
+            return;
+        }
+        string bProp = (this._xamlInspBrushTarget != null && this._xamlInspBrushTarget.Length > 0) ? this._xamlInspBrushTarget : "Background";
+        this.CommitXamlAttrEdit(this._xamlCtxSelectedId, bProp, "{DynamicResource " + resKey + "}");
+    }
+
+    public void OpenResourceTokenColorMenu(UIElement anchor, string resKey, string curVal) {
+        if (anchor == null || resKey == null || resKey.Length == 0) { return; }
+        var self = this;
+        if (this._xamlResSwatchMenu != null && this._xamlResSwatchMenu.IsOpen &&
+            this.IsSameElement(this._xamlResSwatchMenu.PlacementTarget, anchor)) {
+            this._xamlResSwatchMenu.IsOpen = false;
+            return;
+        }
+        if (this._xamlResSwatchMenu != null) {
+            this._xamlResSwatchMenu.IsOpen = false;
+            this._xamlResSwatchMenu.DisposeSubtree();
+            this._xamlResSwatchMenu = null;
+        }
+        var cm = new ContextMenu();
+        this.PrepareCleanContextMenu(cm);
+        string[] lbls = new string[8];
+        string[] hexes = new string[8];
+        lbls[0] = "Token · Cobalt Accent (#FF2563EB)"; hexes[0] = "#FF2563EB";
+        lbls[1] = "Token · Sky Highlight (#FF38BDF8)"; hexes[1] = "#FF38BDF8";
+        lbls[2] = "Token · Emerald Ready (#FF22C55E)"; hexes[2] = "#FF22C55E";
+        lbls[3] = "Token · Amber Caution (#FFF59E0B)"; hexes[3] = "#FFF59E0B";
+        lbls[4] = "Token · Crimson Alert (#FFEF4444)"; hexes[4] = "#FFEF4444";
+        lbls[5] = "Token · Violet Arcane (#FFA855F7)"; hexes[5] = "#FFA855F7";
+        lbls[6] = "Token · Slate Surface (#FF1E293B)"; hexes[6] = "#FF1E293B";
+        lbls[7] = "Token · Crisp White (#FFFFFFFF)"; hexes[7] = "#FFFFFFFF";
+        string capKey = resKey;
+        for (int ci = 0; ci < 8; ci += 1) {
+            string capHex = hexes[ci];
+            var mi = new MenuItem(lbls[ci]);
+            mi.Click += (object s2, RoutedEventArgs e2) => {
+                string enc = self.EncodePayloadPair("propPath", capKey) +
+                             self.EncodePayloadPair("extra.resourceKey", capKey) +
+                             self.EncodePayloadPair("textPayload", capHex);
+                self.DispatchCommand("xaml_update_resource_token", enc);
+            };
+            cm.AddItem(mi);
+        }
+        this._xamlResSwatchMenu = cm;
+        cm.PlacementTarget = anchor;
+        cm.IsOpen = true;
+    }
+
+    public bool IsVsmGroupCollapsed(string grp) {
+        if (grp == null || this._xamlCollapsedVsmGroups == null) { return false; }
+        for (int i = 0; i < this._xamlCollapsedVsmGroups.Length; i += 1) {
+            if (this._xamlCollapsedVsmGroups[i] == grp) { return true; }
+        }
+        return false;
+    }
+
+    public void ToggleVsmGroupCollapsed(string grp) {
+        if (grp == null || grp.Length == 0) { return; }
+        if (this._xamlCollapsedVsmGroups == null) { this._xamlCollapsedVsmGroups = new string[0]; }
+        var next = new string[0];
+        bool removed = false;
+        for (int i = 0; i < this._xamlCollapsedVsmGroups.Length; i += 1) {
+            if (this._xamlCollapsedVsmGroups[i] == grp) {
+                removed = true;
+                continue;
+            }
+            next.Push(this._xamlCollapsedVsmGroups[i]);
+        }
+        if (!removed) { next.Push(grp); }
+        this._xamlCollapsedVsmGroups = next;
+    }
+
+    public string GetActiveVsmStateForGroup(string grp) {
+        if (grp == null || this._xamlActiveVsmGroupsMap == null || this._xamlActiveVsmStatesMap == null) { return ""; }
+        for (int i = 0; i < this._xamlActiveVsmGroupsMap.Length && i < this._xamlActiveVsmStatesMap.Length; i += 1) {
+            if (this._xamlActiveVsmGroupsMap[i] == grp) {
+                return this._xamlActiveVsmStatesMap[i];
+            }
+        }
+        return "";
+    }
+
+    public void SetActiveVsmStateForGroup(string grp, string st) {
+        if (grp == null || grp.Length == 0) { return; }
+        if (this._xamlActiveVsmGroupsMap == null || this._xamlActiveVsmStatesMap == null) {
+            this._xamlActiveVsmGroupsMap = new string[0];
+            this._xamlActiveVsmStatesMap = new string[0];
+        }
+        for (int i = 0; i < this._xamlActiveVsmGroupsMap.Length && i < this._xamlActiveVsmStatesMap.Length; i += 1) {
+            if (this._xamlActiveVsmGroupsMap[i] == grp) {
+                this._xamlActiveVsmStatesMap[i] = st == null ? "" : st;
+                return;
+            }
+        }
+        this._xamlActiveVsmGroupsMap.Push(grp);
+        this._xamlActiveVsmStatesMap.Push(st == null ? "" : st);
+    }
+
+    public void ClearAllActiveVsmGroupStates() {
+        this._xamlActiveVsmGroupsMap = new string[0];
+        this._xamlActiveVsmStatesMap = new string[0];
     }
 
     public void HostAddXamlResourceItem(string resKey, string resKind, string previewVal) {
@@ -618,9 +834,7 @@ public partial class StudioShell {
         }
         if (sbName != null && sbName.Length > 0) {
             this._xamlSbName = sbName;
-            if (this._xamlSbTitleText != null) {
-                this._xamlSbTitleText.Text = sbName;
-            }
+            this.SyncStoryboardTitleVisual();
         }
         string kind = (trackKind == null || trackKind.Length == 0) ? "Double" : trackKind;
         string prop = (targetProp == null || targetProp.Length == 0) ? "Opacity" : targetProp;
@@ -655,14 +869,113 @@ public partial class StudioShell {
     }
 
     public void HostCommitXamlStatesAndResources() {
-        if (this._sbTrackTargets == null || this._sbTrackTargets.Length == 0) {
+        if (this._xamlStateGroups != null && this._xamlStateGroups.Length > 0) {
+            bool hasActiveGroup = false;
+            for (int gi = 0; gi < this._xamlStateGroups.Length; gi += 1) {
+                if (this._xamlStateGroups[gi] == this._xamlActiveVsmGroup) {
+                    hasActiveGroup = true;
+                    break;
+                }
+            }
+            if (!hasActiveGroup) {
+                string firstGroup = this._xamlStateGroups[0];
+                this._xamlActiveVsmGroup = firstGroup;
+                this._xamlNewVsmGroupDraft = firstGroup;
+            }
+            bool hasActiveStateInGroup = false;
+            string firstStateInGroup = "";
+            for (int si = 0; si < this._xamlStateGroups.Length; si += 1) {
+                if (this._xamlStateGroups[si] == this._xamlActiveVsmGroup) {
+                    string st = (this._xamlStateNames != null && si < this._xamlStateNames.Length) ? this._xamlStateNames[si] : "";
+                    if (firstStateInGroup.Length == 0 && st.Length > 0) {
+                        firstStateInGroup = st;
+                    }
+                    if (st == this._xamlActiveVsmState) {
+                        hasActiveStateInGroup = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasActiveStateInGroup && firstStateInGroup.Length > 0 && this._xamlActiveVsmState != "Base") {
+                this._xamlActiveVsmState = firstStateInGroup;
+            }
+            if (this._xamlActiveVsmState != "Base" && this.GetActiveVsmStateForGroup(this._xamlActiveVsmGroup).Length == 0) {
+                this.SetActiveVsmStateForGroup(this._xamlActiveVsmGroup, this._xamlActiveVsmState);
+            }
+        }
+        if (this._sbTrackTargets == null) {
             this.InitDefaultStoryboardTracks();
         }
         this.UpdateStoryboardTimeReadout();
         this.SyncStoryboardKeyValueBox();
         this.RebuildXamlStatesAndResourcesUi();
+        this.HostCommitXamlResources();
+        this.SyncAllRecordingChrome();
+        this.SyncXamlInspectorPlayheadValues();
         if (this._xamlSbDopeCanvas != null) { this._xamlSbDopeCanvas.InvalidateDraw(); }
         if (this._xamlSbEasingCanvas != null) { this._xamlSbEasingCanvas.InvalidateDraw(); }
+    }
+
+    public string InferTriggerPropValueKind(string propName, bool isDataTrig) {
+        if (propName == null || propName.Length == 0) { return "String"; }
+        if (!isDataTrig) {
+            if (propName == "IsMouseOver" || propName == "IsPressed" || propName == "IsFocused" ||
+                propName == "IsEnabled" || propName == "IsChecked" || propName == "IsSelected" ||
+                propName == "IsExpanded" || propName == "IsKeyboardFocusWithin" ||
+                propName == "IsHitTestVisible" || propName == "ClipToBounds") {
+                return "Bool";
+            }
+            if (propName == "Visibility" || propName == "Orientation" || propName == "FontWeight" ||
+                propName == "HorizontalAlignment" || propName == "VerticalAlignment" || propName == "Cursor") {
+                return "Enum";
+            }
+        }
+        if (this.IsBrushOrColorXamlProp(propName)) { return "Brush"; }
+        if (propName == "Opacity" || propName == "FontSize" || propName == "Width" || propName == "Height" ||
+            propName == "Spacing" || propName == "StrokeThickness") {
+            return "Float";
+        }
+        if (propName == "RenderTransform") { return "Transform"; }
+        if (propName == "Margin" || propName == "Padding" || propName == "BorderThickness") { return "Thickness"; }
+        if (propName == "CornerRadius") { return "CornerRadius"; }
+        return "String";
+    }
+
+    public string GetTriggerEnumCsv(string propName) {
+        if (propName == "Visibility") { return "Visible,Hidden,Collapsed"; }
+        if (propName == "Orientation") { return "Horizontal,Vertical"; }
+        if (propName == "FontWeight") { return "Light,Normal,SemiBold,Bold"; }
+        if (propName == "HorizontalAlignment") { return "Left,Center,Right,Stretch"; }
+        if (propName == "VerticalAlignment") { return "Top,Center,Bottom,Stretch"; }
+        if (propName == "Cursor") { return "Arrow,Hand,IBeam,Cross,SizeWE,SizeNS,SizeAll"; }
+        return "";
+    }
+
+    public string DefaultValueForTriggerSetter(string propName) {
+        if (propName == "Opacity") { return "0.85"; }
+        if (propName == "Background") { return "#FF007ACC"; }
+        if (propName == "Foreground") { return "#FFFFFFFF"; }
+        if (propName == "BorderBrush") { return "#FF3794FF"; }
+        if (propName == "BorderThickness") { return "1"; }
+        if (propName == "CornerRadius") { return "6"; }
+        if (propName == "FontSize") { return "14"; }
+        if (propName == "FontWeight") { return "Bold"; }
+        if (propName == "Visibility") { return "Collapsed"; }
+        if (propName == "Padding") { return "8,4"; }
+        if (propName == "Margin") { return "0"; }
+        if (propName == "RenderTransform") { return "rotate(5)"; }
+        if (propName == "Cursor") { return "Hand"; }
+        if (propName == "IsEnabled") { return "False"; }
+        return "1";
+    }
+
+    public void SetXamlTriggerDraft(bool isData, string setProp) {
+        this._xamlNewTrigIsData = isData;
+        if (setProp != null && setProp.Length > 0) {
+            this._xamlNewTrigSetterProp = setProp;
+            this._xamlNewTrigSetterVal = this.DefaultValueForTriggerSetter(setProp);
+        }
+        this.RebuildXamlTriggersUi();
     }
 
     public void RebuildXamlTriggersUi() {
@@ -670,8 +983,9 @@ public partial class StudioShell {
         var self = this;
         this.ClearPanelChildrenSafely(this._xamlTriggersBody);
 
-        var tip = new TextBlock("DOM Triggers (<Style.Triggers> / <ControlTemplate.Triggers>)");
-        tip.FontSize = 10.0f;
+        var tip = new TextBlock("DOM Triggers (<Style / Template.Triggers>)");
+        tip.FontSize = 11.0f;
+        tip.TextWrapping = TextWrapping.Wrap;
         this.BindThemeForeground(tip, "Theme.TextMuted");
         this._xamlTriggersBody.AddChild(tip);
 
@@ -683,8 +997,8 @@ public partial class StudioShell {
             emptyCard.BorderThickness = new Thickness(1.0f);
             this.BindThemeBackground(emptyCard, "Theme.BgSurface");
             this.BindThemeBorder(emptyCard, "Theme.BorderSubtle");
-            var emptyTb = new TextBlock("No DOM triggers on active element/template. Add a Property Trigger or DataTrigger below.");
-            emptyTb.FontSize = 9.8f;
+            var emptyTb = new TextBlock("No DOM triggers on active element/template. Configure a trigger rule below.");
+            emptyTb.FontSize = 11.5f;
             emptyTb.TextWrapping = TextWrapping.Wrap;
             this.BindThemeForeground(emptyTb, "Theme.TextMuted");
             emptyCard.Child = emptyTb;
@@ -705,28 +1019,42 @@ public partial class StudioShell {
                 this.BindThemeBorder(card, isData ? "Theme.Info" : "Theme.BorderSubtle");
 
                 var row = new Grid();
-                row.SetColumnDefinitions("Auto,*,20");
+                row.SetColumnDefinitions("Auto,*,22");
                 row.ColumnSpacing = 5.0f;
 
-                var badge = new TextBlock(isData ? "[Data]" : "[Prop]");
-                badge.FontSize = 9.5f;
-                badge.FontWeight = "Bold";
+                string trigBadgeFg = isData ? "Theme.AccentHover" : "Theme.Warning";
+                var badge = new Border();
+                badge.CornerRadius = new CornerRadius(3.0f);
+                badge.Padding = new Thickness(5.0f, 1.0f, 5.0f, 1.0f);
                 badge.VerticalAlignment = VerticalAlignment.Center;
-                this.BindThemeForeground(badge, isData ? "Theme.AccentHover" : "Theme.Warning");
+                this.BindThemeBackground(badge, "Theme.BgInput");
+                var badgeFlow = new StackPanel();
+                badgeFlow.Orientation = Orientation.Horizontal;
+                badgeFlow.Spacing = 3.5f;
+                badgeFlow.VerticalAlignment = VerticalAlignment.Center;
+                badgeFlow.AddChild(this.MakeVectorIcon(isData ? "database" : "sliders", 11.5f, trigBadgeFg));
+                var badgeTb = new TextBlock(isData ? "Data" : "Prop");
+                badgeTb.FontSize = 11.5f;
+                badgeTb.FontWeight = "SemiBold";
+                badgeTb.VerticalAlignment = VerticalAlignment.Center;
+                this.BindThemeForeground(badgeTb, trigBadgeFg);
+                badgeFlow.AddChild(badgeTb);
+                badge.Child = badgeFlow;
                 UIElement.SetGridColumn(badge, 0);
 
                 string bodyTxt = tCond + (tSet.Length > 0 ? ("  ->  " + tSet) : "");
                 var tb = new TextBlock(bodyTxt);
-                tb.FontSize = 9.8f;
-                tb.FontFamily = "JetBrains Mono, Cascadia Code, Consolas";
+                tb.FontSize = 11.5f;
+                tb.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
                 tb.TextWrapping = TextWrapping.Wrap;
                 tb.VerticalAlignment = VerticalAlignment.Center;
                 this.BindThemeForeground(tb, "Theme.TextPrimary");
                 UIElement.SetGridColumn(tb, 1);
 
-                var btnDel = this.MakeTinyButton("×", "Delete Trigger #" + EditorMath.IntToStr(capIdx), "Theme.BgInput", "Theme.Danger", "");
-                btnDel.Width = 18.0f;
-                btnDel.Height = 18.0f;
+                var btnDel = this.MakeIconButton("close", "Delete Trigger #" + EditorMath.IntToStr(capIdx), "Theme.BgInput", "Theme.Danger", "");
+                btnDel.Width = 22.0f;
+                btnDel.Height = 22.0f;
+                this.SetPureIconButtonContent(btnDel, "close", "Theme.Danger", 10.0f);
                 this.MarkButtonLocalChrome(btnDel);
                 btnDel.Click += (object s, RoutedEventArgs e) => {
                     string enc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlCtxSelectedId)) +
@@ -744,111 +1072,676 @@ public partial class StudioShell {
             }
         }
 
-        // Inline Creator Card (+ Property Trigger / + DataTrigger)
+        // Structured Type-Aware Trigger Composer Card
         var addCard = new Border();
         addCard.CornerRadius = new CornerRadius(4.0f);
-        addCard.Padding = new Thickness(6.0f, 5.0f, 6.0f, 5.0f);
+        addCard.Padding = new Thickness(7.0f, 6.0f, 7.0f, 6.0f);
         addCard.BorderThickness = new Thickness(1.0f);
         this.BindThemeBackground(addCard, "Theme.BgHeader");
         this.BindThemeBorder(addCard, "Theme.Border");
 
         var addStack = new StackPanel();
         addStack.Orientation = Orientation.Vertical;
-        addStack.Spacing = 4.0f;
+        addStack.Spacing = 5.0f;
 
-        var kindRow = new Grid();
-        kindRow.SetColumnDefinitions("*,*");
-        kindRow.ColumnSpacing = 3.0f;
-        var btnPropKind = this.MakeTinyButton("Property Trigger", "Create <Trigger Property=\"...\" Value=\"...\">",
-            !this._xamlNewTrigIsData ? "Theme.Accent" : "Theme.BgInput",
-            !this._xamlNewTrigIsData ? "Theme.TextOnAccent" : "Theme.TextSecondary", "");
-        this.MarkButtonLocalChrome(btnPropKind);
-        UIElement.SetGridColumn(btnPropKind, 0);
-        btnPropKind.Click += (object s, RoutedEventArgs e) => {
-            self._xamlNewTrigIsData = false;
-            if (self._xamlNewTrigProp == "LowHealth") { self._xamlNewTrigProp = "IsMouseOver"; }
+        // Header: Trigger Kind Dropdown + Setter/Action Toggle + Primary "+ Add" Button
+        var hdrRow = new Grid();
+        hdrRow.SetColumnDefinitions("*,Auto,Auto");
+        hdrRow.ColumnSpacing = 4.0f;
+
+        string trigKindLbl = this._xamlNewTrigIsData ? "DataTrigger" : "Property Trigger";
+        var btnTrigKindDrop = this.MakeDropdownButton(trigKindLbl, "Select Trigger Kind", "Theme.BgInput", "Theme.TextPrimary");
+        btnTrigKindDrop.Height = 22.0f;
+        btnTrigKindDrop.MinWidth = 0.0f;
+        btnTrigKindDrop.ClipToBounds = true;
+        btnTrigKindDrop.HorizontalAlignment = HorizontalAlignment.Stretch;
+        btnTrigKindDrop.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        btnTrigKindDrop.Padding = new Thickness(5.0f, 1.0f, 4.0f, 1.0f);
+        this.SetDropdownButtonLabel(btnTrigKindDrop, trigKindLbl, "Theme.TextPrimary");
+        this.MarkButtonLocalChrome(btnTrigKindDrop);
+        btnTrigKindDrop.Click += (object s, RoutedEventArgs e) => {
+            if (self._trigKindMenu != null && self._trigKindMenu.IsOpen &&
+                self.IsSameElement(self._trigKindMenu.PlacementTarget, btnTrigKindDrop)) {
+                self._trigKindMenu.IsOpen = false;
+                return;
+            }
+            if (self._trigKindMenu != null) {
+                self._trigKindMenu.IsOpen = false;
+                self._trigKindMenu.DisposeSubtree();
+                self._trigKindMenu = null;
+            }
+            var cm = new ContextMenu();
+            self.PrepareCleanContextMenu(cm);
+            MenuItem miProp = self.MakeStudioMenuItem("sliders", "Property Trigger (<Trigger>)", "", true, !self._xamlNewTrigIsData, "Theme.AccentHover");
+            miProp.Click += (object s2, RoutedEventArgs e2) => {
+                self._xamlNewTrigIsData = false;
+                if (self._xamlNewTrigProp == "LowHealth" || self._xamlNewTrigProp.Length == 0) {
+                    self._xamlNewTrigProp = "IsMouseOver";
+                    self._xamlNewTrigMatch = "True";
+                }
+                self.RebuildXamlTriggersUi();
+            };
+            MenuItem miData = self.MakeStudioMenuItem("database", "DataTrigger (<DataTrigger>)", "", true, self._xamlNewTrigIsData, "Theme.Info");
+            miData.Click += (object s2, RoutedEventArgs e2) => {
+                self._xamlNewTrigIsData = true;
+                if (self._xamlNewTrigProp == "IsMouseOver" || self._xamlNewTrigProp.Length == 0) {
+                    self._xamlNewTrigProp = (self._xamlBindMemberNames != null && self._xamlBindMemberNames.Length > 0)
+                        ? self._xamlBindMemberNames[0]
+                        : "LowHealth";
+                    self._xamlNewTrigMatch = "True";
+                }
+                self.RebuildXamlTriggersUi();
+            };
+            cm.AddItem(miProp);
+            cm.AddItem(miData);
+            self._trigKindMenu = cm;
+            cm.PlacementTarget = btnTrigKindDrop;
+            cm.IsOpen = true;
+        };
+        UIElement.SetGridColumn(btnTrigKindDrop, 0);
+
+        var btnTrigMode = this.MakeTinyButton(
+            this._xamlNewTrigIsAction ? "⚡ Action" : "Setter",
+            "Switch between Property Setter (<Setter>) and No-Code Trigger Action (Storyboard / VSM / Sound)",
+            this._xamlNewTrigIsAction ? "Theme.BgToggleActive" : "Theme.BgInput",
+            this._xamlNewTrigIsAction ? "Theme.Warning" : "Theme.TextSecondary",
+            "");
+        btnTrigMode.Height = 22.0f;
+        btnTrigMode.Padding = new Thickness(6.0f, 0.0f, 6.0f, 0.0f);
+        this.MarkButtonLocalChrome(btnTrigMode);
+        btnTrigMode.Click += (object s, RoutedEventArgs e) => {
+            self._xamlNewTrigIsAction = !self._xamlNewTrigIsAction;
             self.RebuildXamlTriggersUi();
         };
+        UIElement.SetGridColumn(btnTrigMode, 1);
 
-        var btnDataKind = this.MakeTinyButton("DataTrigger", "Create <DataTrigger Binding=\"{Binding ...}\" Value=\"...\">",
-            this._xamlNewTrigIsData ? "Theme.Accent" : "Theme.BgInput",
-            this._xamlNewTrigIsData ? "Theme.TextOnAccent" : "Theme.TextSecondary", "");
-        this.MarkButtonLocalChrome(btnDataKind);
-        UIElement.SetGridColumn(btnDataKind, 1);
-        btnDataKind.Click += (object s, RoutedEventArgs e) => {
-            self._xamlNewTrigIsData = true;
-            if (self._xamlNewTrigProp == "IsMouseOver") { self._xamlNewTrigProp = "LowHealth"; }
-            self.RebuildXamlTriggersUi();
-        };
-        kindRow.AddChild(btnPropKind);
-        kindRow.AddChild(btnDataKind);
-        addStack.AddChild(kindRow);
+        var btnAddTrig = this.MakeTinyButton("", "Insert or Update Trigger in XAML DOM", "Theme.AccentSubtle", "Theme.AccentHover", "");
+        btnAddTrig.Height = 22.0f;
+        btnAddTrig.Padding = new Thickness(7.0f, 0.0f, 7.0f, 0.0f);
+        btnAddTrig.CornerRadius = new CornerRadius(3.0f);
+        this.SetIconChipContent(btnAddTrig, "add", "Add", "Theme.AccentHover", "Theme.AccentHover", 11.5f);
+        this.MarkButtonLocalChrome(btnAddTrig);
+        UIElement.SetGridColumn(btnAddTrig, 2);
 
+        hdrRow.AddChild(btnTrigKindDrop);
+        hdrRow.AddChild(btnTrigMode);
+        hdrRow.AddChild(btnAddTrig);
+        addStack.AddChild(hdrRow);
+
+        // Mutable drafts synced live by dropdowns / scrubbers / textboxes
+        TextBox dataPathBox = null;
+        TextBox customMatchBox = null;
+        TextBox customSetValBox = null;
+        TextBox customActionTargetBox = null;
+
+        // ---- Row 1: When [Condition Prop] == [Type-Aware Condition Value] ----
         var condRow = new Grid();
-        condRow.SetColumnDefinitions("*,18,*");
+        condRow.SetColumnDefinitions("28,1.18*,14,0.82*");
         condRow.ColumnSpacing = 3.0f;
-        var propBox = this.MakeCompactXamlTextBox(this._xamlNewTrigProp, this._xamlNewTrigIsData ? "Binding Path" : "Property", 10.0f);
+
+        var whenLbl = new TextBlock("When");
+        whenLbl.FontSize = 11.5f;
+        whenLbl.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(whenLbl, "Theme.TextMuted");
+        UIElement.SetGridColumn(whenLbl, 0);
+        condRow.AddChild(whenLbl);
+
+        if (!this._xamlNewTrigIsData) {
+            string curCondProp = (this._xamlNewTrigProp != null && this._xamlNewTrigProp.Length > 0) ? this._xamlNewTrigProp : "IsMouseOver";
+            var btnCondProp = this.MakeDropdownButton(curCondProp, "Choose Trigger Condition Property", "Theme.BgInput", "Theme.TextPrimary");
+            btnCondProp.Height = 22.0f;
+            btnCondProp.MinWidth = 0.0f;
+            btnCondProp.ClipToBounds = true;
+            btnCondProp.HorizontalAlignment = HorizontalAlignment.Stretch;
+            btnCondProp.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            btnCondProp.Padding = new Thickness(5.0f, 1.0f, 4.0f, 1.0f);
+            this.SetDropdownButtonLabel(btnCondProp, curCondProp, "Theme.TextPrimary");
+            this.MarkButtonLocalChrome(btnCondProp);
+            btnCondProp.Click += (object s, RoutedEventArgs e) => {
+                if (self._trigPropMenu != null && self._trigPropMenu.IsOpen &&
+                    self.IsSameElement(self._trigPropMenu.PlacementTarget, btnCondProp)) {
+                    self._trigPropMenu.IsOpen = false;
+                    return;
+                }
+                if (self._trigPropMenu != null) {
+                    self._trigPropMenu.IsOpen = false;
+                    self._trigPropMenu.DisposeSubtree();
+                    self._trigPropMenu = null;
+                }
+                var cm = new ContextMenu();
+                self.PrepareCleanContextMenu(cm);
+                var pOpts = new string[0];
+                pOpts.Push("IsMouseOver");
+                pOpts.Push("IsPressed");
+                pOpts.Push("IsFocused");
+                pOpts.Push("IsEnabled");
+                pOpts.Push("IsChecked");
+                pOpts.Push("IsSelected");
+                pOpts.Push("IsExpanded");
+                pOpts.Push("IsKeyboardFocusWithin");
+                pOpts.Push("Visibility");
+                pOpts.Push("Orientation");
+                for (int pi = 0; pi < pOpts.Length; pi += 1) {
+                    if (pi == 8) { cm.AddItem(new Separator()); }
+                    string capP = pOpts[pi];
+                    var mi = new MenuItem(capP);
+                    mi.Click += (object s2, RoutedEventArgs e2) => {
+                        self._xamlNewTrigProp = capP;
+                        string k = self.InferTriggerPropValueKind(capP, false);
+                        if (k == "Bool") { self._xamlNewTrigMatch = "True"; }
+                        else if (capP == "Visibility") { self._xamlNewTrigMatch = "Collapsed"; }
+                        else if (capP == "Orientation") { self._xamlNewTrigMatch = "Horizontal"; }
+                        self.RebuildXamlTriggersUi();
+                    };
+                    cm.AddItem(mi);
+                }
+                self._trigPropMenu = cm;
+                cm.PlacementTarget = btnCondProp;
+                cm.IsOpen = true;
+            };
+            UIElement.SetGridColumn(btnCondProp, 1);
+            condRow.AddChild(btnCondProp);
+        } else {
+            // DataTrigger: Binding Path TextBox + Reflected ViewModel Property Picker
+            var pathWrap = new Grid();
+            pathWrap.SetColumnDefinitions("*,22");
+            pathWrap.ColumnSpacing = 2.0f;
+            dataPathBox = this.MakeCompactXamlTextBox(this._xamlNewTrigProp, "Binding Path", 12.0f);
+            UIElement.SetGridColumn(dataPathBox, 0);
+            var btnVmPick = this.MakeIconButton("chevron_down", "Pick ViewModel Binding Path", "Theme.BgInput", "Theme.TextMuted", "");
+            btnVmPick.Width = 22.0f;
+            btnVmPick.Height = 24.0f;
+            btnVmPick.BorderThickness = new Thickness(1.0f);
+            this.BindThemeBackground(btnVmPick, "Theme.BgInput");
+            this.BindThemeBorder(btnVmPick, "Theme.Border");
+            this.MarkButtonLocalChrome(btnVmPick);
+            this.SetPureIconButtonContent(btnVmPick, "chevron_down", "Theme.TextMuted", 8.0f);
+            btnVmPick.Click += (object s, RoutedEventArgs e) => {
+                if (self._trigPropMenu != null && self._trigPropMenu.IsOpen &&
+                    self.IsSameElement(self._trigPropMenu.PlacementTarget, btnVmPick)) {
+                    self._trigPropMenu.IsOpen = false;
+                    return;
+                }
+                if (self._trigPropMenu != null) {
+                    self._trigPropMenu.IsOpen = false;
+                    self._trigPropMenu.DisposeSubtree();
+                    self._trigPropMenu = null;
+                }
+                var cm = new ContextMenu();
+                self.PrepareCleanContextMenu(cm);
+                int vmCnt = self._xamlBindMemberNames != null ? self._xamlBindMemberNames.Length : 0;
+                if (vmCnt > 0) {
+                    for (int vi = 0; vi < vmCnt && vi < 16; vi += 1) {
+                        string capMem = self._xamlBindMemberNames[vi];
+                        string vt = (self._xamlBindValueTypes != null && vi < self._xamlBindValueTypes.Length) ? self._xamlBindValueTypes[vi] : "";
+                        var mi = new MenuItem(vt.Length > 0 ? (capMem + " : " + vt) : capMem);
+                        mi.Click += (object s2, RoutedEventArgs e2) => {
+                            self._xamlNewTrigProp = capMem;
+                            self.RebuildXamlTriggersUi();
+                        };
+                        cm.AddItem(mi);
+                    }
+                } else {
+                    var miEmpty = new MenuItem("(Type any ViewModel property path)");
+                    miEmpty.IsEnabled = false;
+                    cm.AddItem(miEmpty);
+                }
+                self._trigPropMenu = cm;
+                cm.PlacementTarget = btnVmPick;
+                cm.IsOpen = true;
+            };
+            UIElement.SetGridColumn(btnVmPick, 1);
+            pathWrap.AddChild(dataPathBox);
+            pathWrap.AddChild(btnVmPick);
+            UIElement.SetGridColumn(pathWrap, 1);
+            condRow.AddChild(pathWrap);
+        }
+
         var eqLbl = new TextBlock("==");
-        eqLbl.FontSize = 9.5f;
+        eqLbl.FontSize = 11.5f;
         eqLbl.HorizontalAlignment = HorizontalAlignment.Center;
         eqLbl.VerticalAlignment = VerticalAlignment.Center;
         this.BindThemeForeground(eqLbl, "Theme.TextMuted");
-        var matchBox = this.MakeCompactXamlTextBox(this._xamlNewTrigMatch, "Value", 10.0f);
-        UIElement.SetGridColumn(propBox, 0);
-        UIElement.SetGridColumn(eqLbl, 1);
-        UIElement.SetGridColumn(matchBox, 2);
-        condRow.AddChild(propBox);
+        UIElement.SetGridColumn(eqLbl, 2);
         condRow.AddChild(eqLbl);
-        condRow.AddChild(matchBox);
+
+        string condKind = this.InferTriggerPropValueKind(this._xamlNewTrigProp, this._xamlNewTrigIsData);
+        if (condKind == "Bool" || condKind == "Enum") {
+            string condCsv = condKind == "Bool" ? "True,False" : this.GetTriggerEnumCsv(this._xamlNewTrigProp);
+            string curM = (this._xamlNewTrigMatch != null && this._xamlNewTrigMatch.Length > 0) ? this._xamlNewTrigMatch : (condKind == "Bool" ? "True" : "Visible");
+            var btnMatchDrop = this.MakeDropdownButton(curM, "Select Condition Value", "Theme.BgInput", "Theme.TextPrimary");
+            btnMatchDrop.Height = 22.0f;
+            btnMatchDrop.MinWidth = 0.0f;
+            btnMatchDrop.ClipToBounds = true;
+            btnMatchDrop.HorizontalAlignment = HorizontalAlignment.Stretch;
+            btnMatchDrop.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            btnMatchDrop.Padding = new Thickness(5.0f, 1.0f, 4.0f, 1.0f);
+            this.SetDropdownButtonLabel(btnMatchDrop, curM, "Theme.TextPrimary");
+            this.MarkButtonLocalChrome(btnMatchDrop);
+            string capCondCsv = condCsv;
+            btnMatchDrop.Click += (object s, RoutedEventArgs e) => {
+                if (self._trigMatchMenu != null && self._trigMatchMenu.IsOpen &&
+                    self.IsSameElement(self._trigMatchMenu.PlacementTarget, btnMatchDrop)) {
+                    self._trigMatchMenu.IsOpen = false;
+                    return;
+                }
+                if (self._trigMatchMenu != null) {
+                    self._trigMatchMenu.IsOpen = false;
+                    self._trigMatchMenu.DisposeSubtree();
+                    self._trigMatchMenu = null;
+                }
+                var cm = new ContextMenu();
+                self.PrepareCleanContextMenu(cm);
+                string[] mOpts = capCondCsv.Split(",");
+                for (int miIdx = 0; miIdx < mOpts.Length; miIdx += 1) {
+                    string tok = mOpts[miIdx].Trim();
+                    if (tok.Length == 0) { continue; }
+                    string capTok = tok;
+                    var mi = new MenuItem(capTok);
+                    mi.Click += (object s2, RoutedEventArgs e2) => {
+                        self._xamlNewTrigMatch = capTok;
+                        self.RebuildXamlTriggersUi();
+                    };
+                    cm.AddItem(mi);
+                }
+                self._trigMatchMenu = cm;
+                cm.PlacementTarget = btnMatchDrop;
+                cm.IsOpen = true;
+            };
+            UIElement.SetGridColumn(btnMatchDrop, 3);
+            condRow.AddChild(btnMatchDrop);
+        } else {
+            customMatchBox = this.MakeCompactXamlTextBox(this._xamlNewTrigMatch, "True / Value", 12.0f);
+            UIElement.SetGridColumn(customMatchBox, 3);
+            condRow.AddChild(customMatchBox);
+        }
         addStack.AddChild(condRow);
 
+        // ---- Row 2: Set [Setter Prop Dropdown] = [Type-Aware Setter Value] ----
         var setRow = new Grid();
-        setRow.SetColumnDefinitions("*,18,*,Auto");
+        setRow.SetColumnDefinitions("28,1.18*,14,0.82*");
         setRow.ColumnSpacing = 3.0f;
-        var setPropBox = this.MakeCompactXamlTextBox(this._xamlNewTrigSetterProp, "Setter Prop", 10.0f);
+
+        var setLbl = new TextBlock("Set");
+        setLbl.FontSize = 11.5f;
+        setLbl.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(setLbl, "Theme.TextMuted");
+        UIElement.SetGridColumn(setLbl, 0);
+        setRow.AddChild(setLbl);
+
+        string curSetProp = (this._xamlNewTrigSetterProp != null && this._xamlNewTrigSetterProp.Length > 0) ? this._xamlNewTrigSetterProp : "Opacity";
+        var btnSetPropDrop = this.MakeDropdownButton(curSetProp, "Choose Target Property to Override", "Theme.BgInput", "Theme.TextPrimary");
+        btnSetPropDrop.Height = 22.0f;
+        btnSetPropDrop.MinWidth = 0.0f;
+        btnSetPropDrop.ClipToBounds = true;
+        btnSetPropDrop.HorizontalAlignment = HorizontalAlignment.Stretch;
+        btnSetPropDrop.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        btnSetPropDrop.Padding = new Thickness(5.0f, 1.0f, 4.0f, 1.0f);
+        this.SetDropdownButtonLabel(btnSetPropDrop, curSetProp, "Theme.TextPrimary");
+        this.MarkButtonLocalChrome(btnSetPropDrop);
+        btnSetPropDrop.Click += (object s, RoutedEventArgs e) => {
+            if (self._trigSetPropMenu != null && self._trigSetPropMenu.IsOpen &&
+                self.IsSameElement(self._trigSetPropMenu.PlacementTarget, btnSetPropDrop)) {
+                self._trigSetPropMenu.IsOpen = false;
+                return;
+            }
+            if (self._trigSetPropMenu != null) {
+                self._trigSetPropMenu.IsOpen = false;
+                self._trigSetPropMenu.DisposeSubtree();
+                self._trigSetPropMenu = null;
+            }
+            var cm = new ContextMenu();
+            self.PrepareCleanContextMenu(cm);
+            var sProps = new string[0];
+            sProps.Push("Opacity");
+            sProps.Push("Background");
+            sProps.Push("Foreground");
+            sProps.Push("BorderBrush");
+            sProps.Push("BorderThickness");
+            sProps.Push("CornerRadius");
+            sProps.Push("FontSize");
+            sProps.Push("FontWeight");
+            sProps.Push("Visibility");
+            sProps.Push("Padding");
+            sProps.Push("Margin");
+            sProps.Push("RenderTransform");
+            sProps.Push("Cursor");
+            sProps.Push("IsEnabled");
+            for (int spi = 0; spi < sProps.Length; spi += 1) {
+                if (spi == 4 || spi == 8 || spi == 11) { cm.AddItem(new Separator()); }
+                string capSp = sProps[spi];
+                var mi = new MenuItem(capSp);
+                mi.Click += (object s2, RoutedEventArgs e2) => {
+                    self._xamlNewTrigSetterProp = capSp;
+                    self._xamlNewTrigSetterVal = self.DefaultValueForTriggerSetter(capSp);
+                    self.RebuildXamlTriggersUi();
+                };
+                cm.AddItem(mi);
+            }
+            self._trigSetPropMenu = cm;
+            cm.PlacementTarget = btnSetPropDrop;
+            cm.IsOpen = true;
+        };
+        UIElement.SetGridColumn(btnSetPropDrop, 1);
+        setRow.AddChild(btnSetPropDrop);
+
         var arrowLbl = new TextBlock("=");
-        arrowLbl.FontSize = 9.5f;
+        arrowLbl.FontSize = 11.5f;
         arrowLbl.HorizontalAlignment = HorizontalAlignment.Center;
         arrowLbl.VerticalAlignment = VerticalAlignment.Center;
         this.BindThemeForeground(arrowLbl, "Theme.TextMuted");
-        var setValBox = this.MakeCompactXamlTextBox(this._xamlNewTrigSetterVal, "Setter Val", 10.0f);
+        UIElement.SetGridColumn(arrowLbl, 2);
+        setRow.AddChild(arrowLbl);
 
-        string btnAddLbl = this._xamlNewTrigIsData ? "+ DataTrigger" : "+ Property Trigger";
-        var btnAddTrig = this.MakeTinyButton(btnAddLbl, "Insert or Update Trigger in XAML DOM", "Theme.AccentSubtle", "Theme.AccentHover", "");
-        btnAddTrig.Height = 22.0f;
-        this.MarkButtonLocalChrome(btnAddTrig);
+        string setKind = this.InferTriggerPropValueKind(curSetProp, false);
+        if (setKind == "Float") {
+            bool isOpacity = (curSetProp == "Opacity");
+            var sc = new NumericScrubber();
+            sc.IsCompact = true;
+            sc.Height = 22.0f;
+            sc.MinWidth = 44.0f;
+            sc.Label = isOpacity ? "α" : "#";
+            sc.Minimum = 0.0f;
+            sc.Maximum = isOpacity ? 1.0f : 4096.0f;
+            sc.Step = isOpacity ? 0.02f : 1.0f;
+            sc.Decimals = isOpacity ? 2 : 0;
+            sc.Value = ParseUtil.ParseFloat(this._xamlNewTrigSetterVal, isOpacity ? 0.85f : 14.0f);
+            bool capIsOp = isOpacity;
+            sc.ValueChanged += (object s, ValueEditLifecycleEventArgs ev) => {
+                self._xamlNewTrigSetterVal = capIsOp
+                    ? self.FormatFixed2(ev.NewValue)
+                    : EditorMath.IntToStr(EditorMath.RoundToInt(ev.NewValue));
+            };
+            sc.EditCommitted += (object s, ValueEditLifecycleEventArgs ev) => {
+                self._xamlNewTrigSetterVal = capIsOp
+                    ? self.FormatFixed2(ev.NewValue)
+                    : EditorMath.IntToStr(EditorMath.RoundToInt(ev.NewValue));
+            };
+            UIElement.SetGridColumn(sc, 3);
+            setRow.AddChild(sc);
+        } else if (setKind == "Brush") {
+            var bWrap = new Grid();
+            bWrap.SetColumnDefinitions("22,*");
+            bWrap.ColumnSpacing = 3.0f;
+            string curCol = (this._xamlNewTrigSetterVal != null && this._xamlNewTrigSetterVal.Length > 0) ? this._xamlNewTrigSetterVal : "#FF007ACC";
+            var sw = new Border();
+            sw.Width = 22.0f; sw.Height = 22.0f;
+            sw.CornerRadius = new CornerRadius(3.0f);
+            sw.BorderThickness = new Thickness(1.0f);
+            sw.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeBorder(sw, "Theme.BorderStrong");
+            sw.Background = new SolidColorBrush(curCol.StartsWith("#") ? curCol : "#FF007ACC");
+            sw.SetToolTip("Pick quick color or theme resource");
+            sw.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
+                if (self._trigSetValMenu != null && self._trigSetValMenu.IsOpen &&
+                    self.IsSameElement(self._trigSetValMenu.PlacementTarget, sw)) {
+                    self._trigSetValMenu.IsOpen = false;
+                    if (e != null) { e.Handled = true; }
+                    return;
+                }
+                if (self._trigSetValMenu != null) {
+                    self._trigSetValMenu.IsOpen = false;
+                    self._trigSetValMenu.DisposeSubtree();
+                    self._trigSetValMenu = null;
+                }
+                var cm = new ContextMenu();
+                self.PrepareCleanContextMenu(cm);
+                var cLbls = new string[0];
+                var cVals = new string[0];
+                cLbls.Push("Accent Blue (#FF007ACC)"); cVals.Push("#FF007ACC");
+                cLbls.Push("Hover Blue (#FF3794FF)"); cVals.Push("#FF3794FF");
+                cLbls.Push("Success Green (#FF3FB950)"); cVals.Push("#FF3FB950");
+                cLbls.Push("Warning Amber (#FFD29922)"); cVals.Push("#FFD29922");
+                cLbls.Push("Danger Red (#FFF14C4C)"); cVals.Push("#FFF14C4C");
+                cLbls.Push("White (#FFFFFFFF)"); cVals.Push("#FFFFFFFF");
+                cLbls.Push("Transparent (#00000000)"); cVals.Push("#00000000");
+                cLbls.Push("{DynamicResource Theme.Accent}"); cVals.Push("{DynamicResource Theme.Accent}");
+                cLbls.Push("{DynamicResource Theme.BgSurface}"); cVals.Push("{DynamicResource Theme.BgSurface}");
+                for (int ci = 0; ci < cLbls.Length; ci += 1) {
+                    if (ci == 7) { cm.AddItem(new Separator()); }
+                    string capCv = cVals[ci];
+                    var mi = new MenuItem(cLbls[ci]);
+                    mi.Click += (object s2, RoutedEventArgs e2) => {
+                        self._xamlNewTrigSetterVal = capCv;
+                        self.RebuildXamlTriggersUi();
+                    };
+                    cm.AddItem(mi);
+                }
+                self._trigSetValMenu = cm;
+                cm.PlacementTarget = sw;
+                cm.IsOpen = true;
+                if (e != null) { e.Handled = true; }
+            };
+            UIElement.SetGridColumn(sw, 0);
+            customSetValBox = this.MakeCompactXamlTextBox(curCol, "#FFRRGGBB", 12.0f);
+            UIElement.SetGridColumn(customSetValBox, 1);
+            bWrap.AddChild(sw);
+            bWrap.AddChild(customSetValBox);
+            UIElement.SetGridColumn(bWrap, 3);
+            setRow.AddChild(bWrap);
+        } else if (setKind == "Bool" || setKind == "Enum" || setKind == "Transform") {
+            string optCsv = setKind == "Bool" ? "True,False"
+                : (setKind == "Transform" ? "rotate(0),rotate(5),rotate(-5),rotate(45),rotate(90)" : this.GetTriggerEnumCsv(curSetProp));
+            string curSv = (this._xamlNewTrigSetterVal != null && this._xamlNewTrigSetterVal.Length > 0)
+                ? this._xamlNewTrigSetterVal
+                : this.DefaultValueForTriggerSetter(curSetProp);
+            var btnSetValDrop = this.MakeDropdownButton(curSv, "Select Setter Value", "Theme.BgInput", "Theme.TextPrimary");
+            btnSetValDrop.Height = 22.0f;
+            btnSetValDrop.MinWidth = 0.0f;
+            btnSetValDrop.ClipToBounds = true;
+            btnSetValDrop.HorizontalAlignment = HorizontalAlignment.Stretch;
+            btnSetValDrop.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            btnSetValDrop.Padding = new Thickness(5.0f, 1.0f, 4.0f, 1.0f);
+            this.SetDropdownButtonLabel(btnSetValDrop, curSv, "Theme.TextPrimary");
+            this.MarkButtonLocalChrome(btnSetValDrop);
+            string capOptCsv = optCsv;
+            btnSetValDrop.Click += (object s, RoutedEventArgs e) => {
+                if (self._trigSetValMenu != null && self._trigSetValMenu.IsOpen &&
+                    self.IsSameElement(self._trigSetValMenu.PlacementTarget, btnSetValDrop)) {
+                    self._trigSetValMenu.IsOpen = false;
+                    return;
+                }
+                if (self._trigSetValMenu != null) {
+                    self._trigSetValMenu.IsOpen = false;
+                    self._trigSetValMenu.DisposeSubtree();
+                    self._trigSetValMenu = null;
+                }
+                var cm = new ContextMenu();
+                self.PrepareCleanContextMenu(cm);
+                string[] opts = capOptCsv.Split(",");
+                for (int oi = 0; oi < opts.Length; oi += 1) {
+                    string tok = opts[oi].Trim();
+                    if (tok.Length == 0) { continue; }
+                    string capTok = tok;
+                    var mi = new MenuItem(capTok);
+                    mi.Click += (object s2, RoutedEventArgs e2) => {
+                        self._xamlNewTrigSetterVal = capTok;
+                        self.RebuildXamlTriggersUi();
+                    };
+                    cm.AddItem(mi);
+                }
+                self._trigSetValMenu = cm;
+                cm.PlacementTarget = btnSetValDrop;
+                cm.IsOpen = true;
+            };
+            UIElement.SetGridColumn(btnSetValDrop, 3);
+            setRow.AddChild(btnSetValDrop);
+        } else {
+            string ph = setKind == "Thickness" ? "0 or L,T,R,B" : (setKind == "CornerRadius" ? "0 or TL,TR,BR,BL" : "Value");
+            customSetValBox = this.MakeCompactXamlTextBox(this._xamlNewTrigSetterVal, ph, 12.0f);
+            UIElement.SetGridColumn(customSetValBox, 3);
+            setRow.AddChild(customSetValBox);
+        }
+        addStack.AddChild(setRow);
+        if (this._xamlNewTrigIsAction) {
+            setRow.Visibility = Visibility.Collapsed;
+            var actRow = new Grid();
+            actRow.SetColumnDefinitions("28,1.15*,14,0.85*");
+            actRow.ColumnSpacing = 3.0f;
+
+            var doLbl = new TextBlock("Do");
+            doLbl.FontSize = 11.5f;
+            doLbl.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeForeground(doLbl, "Theme.Warning");
+            UIElement.SetGridColumn(doLbl, 0);
+            actRow.AddChild(doLbl);
+
+            string curActKind = (this._xamlNewTrigActionKind != null && this._xamlNewTrigActionKind.Length > 0)
+                ? this._xamlNewTrigActionKind
+                : "PlayStoryboard";
+            var btnActKind = this.MakeDropdownButton(curActKind, "Choose Trigger EnterAction", "Theme.BgInput", "Theme.Warning");
+            btnActKind.Height = 22.0f;
+            btnActKind.MinWidth = 0.0f;
+            btnActKind.ClipToBounds = true;
+            btnActKind.HorizontalAlignment = HorizontalAlignment.Stretch;
+            btnActKind.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            btnActKind.Padding = new Thickness(5.0f, 1.0f, 4.0f, 1.0f);
+            this.SetDropdownButtonLabel(btnActKind, curActKind, "Theme.Warning");
+            this.MarkButtonLocalChrome(btnActKind);
+            btnActKind.Click += (object s, RoutedEventArgs e) => {
+                if (self._trigActionKindMenu != null && self._trigActionKindMenu.IsOpen &&
+                    self.IsSameElement(self._trigActionKindMenu.PlacementTarget, btnActKind)) {
+                    self._trigActionKindMenu.IsOpen = false;
+                    return;
+                }
+                if (self._trigActionKindMenu != null) {
+                    self._trigActionKindMenu.IsOpen = false;
+                    self._trigActionKindMenu.DisposeSubtree();
+                    self._trigActionKindMenu = null;
+                }
+                var cm = new ContextMenu();
+                self.PrepareCleanContextMenu(cm);
+                string[] ak = new string[4];
+                ak[0] = "PlayStoryboard"; ak[1] = "StopStoryboard"; ak[2] = "GoToState"; ak[3] = "PlaySound";
+                for (int ai = 0; ai < 4; ai += 1) {
+                    string capAk = ak[ai];
+                    var mi = new MenuItem(capAk);
+                    mi.Click += (object s2, RoutedEventArgs e2) => {
+                        self._xamlNewTrigActionKind = capAk;
+                        if (capAk == "GoToState") {
+                            self._xamlNewTrigActionTarget = (self._xamlStateNames != null && self._xamlStateNames.Length > 0) ? self._xamlStateNames[0] : "MouseOver";
+                        } else if (capAk == "PlaySound") {
+                            self._xamlNewTrigActionTarget = "ui_click";
+                        } else {
+                            self._xamlNewTrigActionTarget = (self._xamlSbName != null && self._xamlSbName.Length > 0) ? self._xamlSbName : "Normal_Transition";
+                        }
+                        self.RebuildXamlTriggersUi();
+                    };
+                    cm.AddItem(mi);
+                }
+                self._trigActionKindMenu = cm;
+                cm.PlacementTarget = btnActKind;
+                cm.IsOpen = true;
+            };
+            UIElement.SetGridColumn(btnActKind, 1);
+            actRow.AddChild(btnActKind);
+
+            var toLbl = new TextBlock("->");
+            toLbl.FontSize = 11.0f;
+            toLbl.HorizontalAlignment = HorizontalAlignment.Center;
+            toLbl.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeForeground(toLbl, "Theme.TextMuted");
+            UIElement.SetGridColumn(toLbl, 2);
+            actRow.AddChild(toLbl);
+
+            var tgtWrap = new Grid();
+            tgtWrap.SetColumnDefinitions("*,20");
+            tgtWrap.ColumnSpacing = 2.0f;
+            string actPh = curActKind == "GoToState" ? "StateName" : (curActKind == "PlaySound" ? "SoundKey" : "StoryboardKey");
+            customActionTargetBox = this.MakeCompactXamlTextBox(this._xamlNewTrigActionTarget, actPh, 11.5f);
+            UIElement.SetGridColumn(customActionTargetBox, 0);
+            var btnPickActTgt = this.MakeIconButton("chevron_down", "Pick Storyboard, VisualState, or UI Sound", "Theme.BgInput", "Theme.TextSecondary", "");
+            btnPickActTgt.Width = 20.0f;
+            btnPickActTgt.Height = 22.0f;
+            this.SetPureIconButtonContent(btnPickActTgt, "chevron_down", "Theme.TextSecondary", 9.5f);
+            this.MarkButtonLocalChrome(btnPickActTgt);
+            btnPickActTgt.Click += (object s, RoutedEventArgs e) => {
+                if (self._trigActionTargetMenu != null && self._trigActionTargetMenu.IsOpen &&
+                    self.IsSameElement(self._trigActionTargetMenu.PlacementTarget, btnPickActTgt)) {
+                    self._trigActionTargetMenu.IsOpen = false;
+                    return;
+                }
+                if (self._trigActionTargetMenu != null) {
+                    self._trigActionTargetMenu.IsOpen = false;
+                    self._trigActionTargetMenu.DisposeSubtree();
+                    self._trigActionTargetMenu = null;
+                }
+                var cm = new ContextMenu();
+                self.PrepareCleanContextMenu(cm);
+                var cands = new string[0];
+                if (curActKind == "GoToState") {
+                    if (self._xamlStateNames != null && self._xamlStateNames.Length > 0) {
+                        for (int si = 0; si < self._xamlStateNames.Length; si += 1) { cands.Push(self._xamlStateNames[si]); }
+                    } else {
+                        cands.Push("Normal"); cands.Push("MouseOver"); cands.Push("Pressed"); cands.Push("CombatAlert");
+                    }
+                } else if (curActKind == "PlaySound") {
+                    cands.Push("ui_click"); cands.Push("ui_hover"); cands.Push("ui_confirm"); cands.Push("ui_alert");
+                } else {
+                    if (self._xamlSbName != null && self._xamlSbName.Length > 0) { cands.Push(self._xamlSbName); }
+                    cands.Push("Intro_Transition"); cands.Push("PulseGlow_Loop");
+                }
+                for (int ci = 0; ci < cands.Length; ci += 1) {
+                    string capTgt = cands[ci];
+                    var mi = new MenuItem(capTgt);
+                    mi.Click += (object s2, RoutedEventArgs e2) => {
+                        self._xamlNewTrigActionTarget = capTgt;
+                        self.RebuildXamlTriggersUi();
+                    };
+                    cm.AddItem(mi);
+                }
+                self._trigActionTargetMenu = cm;
+                cm.PlacementTarget = btnPickActTgt;
+                cm.IsOpen = true;
+            };
+            UIElement.SetGridColumn(btnPickActTgt, 1);
+            tgtWrap.AddChild(customActionTargetBox);
+            tgtWrap.AddChild(btnPickActTgt);
+            UIElement.SetGridColumn(tgtWrap, 3);
+            actRow.AddChild(tgtWrap);
+            addStack.AddChild(actRow);
+        }
+
         btnAddTrig.Click += (object s, RoutedEventArgs e) => {
-            string pPath = propBox.Text == null ? "" : propBox.Text.Trim();
-            string mVal = matchBox.Text == null ? "" : matchBox.Text.Trim();
-            string sProp = setPropBox.Text == null ? "" : setPropBox.Text.Trim();
-            string sVal = setValBox.Text == null ? "" : setValBox.Text.Trim();
-            if (pPath.Length == 0 || sProp.Length == 0) { return; }
+            string pPath = (dataPathBox != null && dataPathBox.Text != null) ? dataPathBox.Text.Trim() : self._xamlNewTrigProp;
+            string mVal = (customMatchBox != null && customMatchBox.Text != null) ? customMatchBox.Text.Trim() : self._xamlNewTrigMatch;
+            if (pPath == null || pPath.Length == 0) { return; }
             self._xamlNewTrigProp = pPath;
-            self._xamlNewTrigMatch = mVal;
+            self._xamlNewTrigMatch = mVal == null ? "" : mVal;
+            if (self._xamlNewTrigIsAction) {
+                string aTgt = (customActionTargetBox != null && customActionTargetBox.Text != null)
+                    ? customActionTargetBox.Text.Trim()
+                    : self._xamlNewTrigActionTarget;
+                if (aTgt == null || aTgt.Length == 0) { return; }
+                self._xamlNewTrigActionTarget = aTgt;
+                string actEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlCtxSelectedId)) +
+                                self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(self._xamlCtxSelectedId)) +
+                                self.EncodePayloadPair("extra.isDataTrigger", self._xamlNewTrigIsData ? "1" : "0") +
+                                self.EncodePayloadPair("propPath", pPath) +
+                                self.EncodePayloadPair("extra.matchValue", self._xamlNewTrigMatch) +
+                                self.EncodePayloadPair("extra.actionKind", self._xamlNewTrigActionKind) +
+                                self.EncodePayloadPair("textPayload", self._xamlNewTrigActionTarget);
+                self.DispatchCommand("xaml_upsert_trigger_action", actEnc);
+                return;
+            }
+            string sProp = self._xamlNewTrigSetterProp;
+            string sVal = (customSetValBox != null && customSetValBox.Text != null) ? customSetValBox.Text.Trim() : self._xamlNewTrigSetterVal;
+            if (sProp == null || sProp.Length == 0) { return; }
             self._xamlNewTrigSetterProp = sProp;
-            self._xamlNewTrigSetterVal = sVal;
+            self._xamlNewTrigSetterVal = sVal == null ? "" : sVal;
             string enc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlCtxSelectedId)) +
                          self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(self._xamlCtxSelectedId)) +
                          self.EncodePayloadPair("extra.isDataTrigger", self._xamlNewTrigIsData ? "1" : "0") +
                          self.EncodePayloadPair("propPath", pPath) +
-                         self.EncodePayloadPair("extra.matchValue", mVal) +
+                         self.EncodePayloadPair("extra.matchValue", self._xamlNewTrigMatch) +
                          self.EncodePayloadPair("extra.setterProp", sProp) +
-                         self.EncodePayloadPair("textPayload", sVal);
+                         self.EncodePayloadPair("textPayload", self._xamlNewTrigSetterVal);
             self.DispatchCommand("xaml_upsert_trigger", enc);
         };
 
-        UIElement.SetGridColumn(setPropBox, 0);
-        UIElement.SetGridColumn(arrowLbl, 1);
-        UIElement.SetGridColumn(setValBox, 2);
-        UIElement.SetGridColumn(btnAddTrig, 3);
-        setRow.AddChild(setPropBox);
-        setRow.AddChild(arrowLbl);
-        setRow.AddChild(setValBox);
-        setRow.AddChild(btnAddTrig);
-        addStack.AddChild(setRow);
-
         addCard.Child = addStack;
         this._xamlTriggersBody.AddChild(addCard);
+        this.SyncXamlStatesScrollBarAutoHide();
     }
 
     public void RebuildXamlStatesAndResourcesUi() {
@@ -856,61 +1749,128 @@ public partial class StudioShell {
         if (this._xamlStatesBody != null) {
             this.ClearPanelChildrenSafely(this._xamlStatesBody);
 
-            var recRow = new WrapPanel();
-            recRow.Orientation = Orientation.Horizontal;
-            recRow.Spacing = 4.0f;
+            var recRow = new Grid();
+            recRow.SetColumnDefinitions("*,Auto,Auto");
+            recRow.ColumnSpacing = 4.0f;
             var btnRec = this.MakeTinyButton(
-                this._xamlVsmRecording ? "● REC ON" : "○ Record State",
+                this._xamlVsmRecording ? "REC ON" : "Record State",
                 "Toggle Blend Red-Frame VisualState Delta Recording (Intercepts Inspector & Artboard Edits)",
                 this._xamlVsmRecording ? "Theme.Danger" : "Theme.BgInput",
                 this._xamlVsmRecording ? "Theme.TextOnAccent" : "Theme.TextSecondary",
                 "");
+            this.SetIconChipContent(btnRec, "record_dot",
+                this._xamlVsmRecording ? "REC ON" : "Record",
+                this._xamlVsmRecording ? "Theme.TextOnAccent" : "Theme.Danger",
+                this._xamlVsmRecording ? "Theme.TextOnAccent" : "Theme.TextSecondary", 11.5f);
+            btnRec.Height = 24.0f;
             this.MarkButtonLocalChrome(btnRec);
+            UIElement.SetGridColumn(btnRec, 0);
             btnRec.Click += (object s, RoutedEventArgs e) => {
-                self._xamlVsmRecording = !self._xamlVsmRecording;
-                if (self._xamlVsmRecordFrame != null) {
-                    self.BindThemeBorder(self._xamlVsmRecordFrame, self._xamlVsmRecording ? "Theme.Danger" : "Theme.Border");
-                    self._xamlVsmRecordFrame.BorderThickness = new Thickness(self._xamlVsmRecording ? 2.0f : 1.0f);
-                }
-                if (self.XamlAdornerCanvas != null) { self.XamlAdornerCanvas.InvalidateDraw(); }
-                self.RebuildXamlStatesAndResourcesUi();
-                self.RebuildBlendXamlInspector(self._xamlLastInspectedTag, self._xamlCtxSelectedId, self._xamlLastInspectedLine1);
-                self.RefreshStatusBarForActiveContext();
+                self.SetXamlVsmRecording(!self._xamlVsmRecording);
             };
             recRow.AddChild(btnRec);
 
-            string[] durChips = new string[3];
-            durChips[0] = "0.15s"; durChips[1] = "0.25s"; durChips[2] = "0.40s";
-            for (int di = 0; di < 3; di += 1) {
-                string capD = durChips[di];
-                bool dOn = (this._xamlVsmTransitionSec == capD);
-                var db = this.MakeTinyButton(capD, "State Transition Duration " + capD, dOn ? "Theme.AccentSubtle" : "Theme.BgInput", dOn ? "Theme.AccentHover" : "Theme.TextMuted", "");
-                db.Height = 20.0f;
-                db.FontSize = 9.5f;
-                this.MarkButtonLocalChrome(db);
-                db.Click += (object s, RoutedEventArgs e) => {
-                    self._xamlVsmTransitionSec = capD;
-                    self.RebuildXamlStatesAndResourcesUi();
-                };
-                recRow.AddChild(db);
-            }
+            var btnDurDrop = this.MakeDropdownButton(this._xamlVsmTransitionSec, "State Transition Duration", "Theme.BgInput", "Theme.TextSecondary");
+            btnDurDrop.Height = 24.0f;
+            btnDurDrop.FontSize = 11.5f;
+            this.SetDropdownButtonLabel(btnDurDrop, this._xamlVsmTransitionSec, "Theme.TextSecondary");
+            this.MarkButtonLocalChrome(btnDurDrop);
+            UIElement.SetGridColumn(btnDurDrop, 1);
+            btnDurDrop.Click += (object s, RoutedEventArgs e) => {
+                if (self._vsmDurMenu != null && self._vsmDurMenu.IsOpen &&
+                    self.IsSameElement(self._vsmDurMenu.PlacementTarget, btnDurDrop)) {
+                    self._vsmDurMenu.IsOpen = false;
+                    return;
+                }
+                if (self._vsmDurMenu != null) {
+                    self._vsmDurMenu.IsOpen = false;
+                    self._vsmDurMenu.DisposeSubtree();
+                    self._vsmDurMenu = null;
+                }
+                var cm = new ContextMenu();
+                self.PrepareCleanContextMenu(cm);
+                string[] durChips = new string[4];
+                durChips[0] = "0.10s"; durChips[1] = "0.15s"; durChips[2] = "0.25s"; durChips[3] = "0.40s";
+                for (int di = 0; di < 4; di += 1) {
+                    string capD = durChips[di];
+                    var mi = new MenuItem(capD);
+                    mi.Click += (object s2, RoutedEventArgs e2) => {
+                        self._xamlVsmTransitionSec = capD;
+                        self.RebuildXamlStatesAndResourcesUi();
+                    };
+                    cm.AddItem(mi);
+                }
+                self._vsmDurMenu = cm;
+                cm.PlacementTarget = btnDurDrop;
+                cm.IsOpen = true;
+            };
+            recRow.AddChild(btnDurDrop);
+            var btnSnapPlay = this.MakeTinyButton(
+                this._xamlVsmSnapInstant ? "⚡ Snap" : "▶ Play",
+                "Toggle Instant End-State Snap vs Animated Transition Preview",
+                this._xamlVsmSnapInstant ? "Theme.BgToggleActive" : "Theme.BgInput",
+                this._xamlVsmSnapInstant ? "Theme.TextPrimary" : "Theme.TextSecondary",
+                "");
+            btnSnapPlay.Height = 24.0f;
+            btnSnapPlay.Padding = new Thickness(6.0f, 0.0f, 6.0f, 0.0f);
+            this.StyleRestrainedTogglePill(btnSnapPlay, this._xamlVsmSnapInstant, false);
+            UIElement.SetGridColumn(btnSnapPlay, 2);
+            btnSnapPlay.Click += (object s, RoutedEventArgs e) => {
+                self._xamlVsmSnapInstant = !self._xamlVsmSnapInstant;
+                self.RebuildXamlStatesAndResourcesUi();
+            };
+            recRow.AddChild(btnSnapPlay);
             this._xamlStatesBody.AddChild(recRow);
 
             // + State Creator Strip
             var addStateRow = new Grid();
-            addStateRow.SetColumnDefinitions("88,*,Auto");
+            addStateRow.SetColumnDefinitions("Auto,*,Auto");
             addStateRow.ColumnSpacing = 3.0f;
-            var grpBox = this.MakeCompactXamlTextBox(this._xamlNewVsmGroupDraft, "Group", 9.8f);
-            var stBox = this.MakeCompactXamlTextBox(this._xamlNewVsmStateDraft, "New State...", 9.8f);
-            var btnAddSt = this.MakeTinyButton("+ State", "Add VisualState to VisualStateGroup", "Theme.AccentSubtle", "Theme.AccentHover", "");
-            btnAddSt.Height = 22.0f;
+            string curGrpLbl = (this._xamlNewVsmGroupDraft != null && this._xamlNewVsmGroupDraft.Length > 0) ? this._xamlNewVsmGroupDraft : "CommonStates";
+            var grpDropBtn = this.MakeDropdownButton(curGrpLbl, "Select VisualStateGroup", "Theme.BgInput", "Theme.TextSecondary");
+            grpDropBtn.Height = 24.0f;
+            grpDropBtn.FontSize = 11.5f;
+            this.SetDropdownButtonLabel(grpDropBtn, curGrpLbl, "Theme.TextSecondary");
+            this.MarkButtonLocalChrome(grpDropBtn);
+            grpDropBtn.Click += (object s, RoutedEventArgs e) => {
+                if (self._vsmGroupMenu != null && self._vsmGroupMenu.IsOpen &&
+                    self.IsSameElement(self._vsmGroupMenu.PlacementTarget, grpDropBtn)) {
+                    self._vsmGroupMenu.IsOpen = false;
+                    return;
+                }
+                if (self._vsmGroupMenu != null) {
+                    self._vsmGroupMenu.IsOpen = false;
+                    self._vsmGroupMenu.DisposeSubtree();
+                    self._vsmGroupMenu = null;
+                }
+                var cm = new ContextMenu();
+                self.PrepareCleanContextMenu(cm);
+                string[] gOpts = new string[4];
+                gOpts[0] = "CommonStates"; gOpts[1] = "GameplayStates"; gOpts[2] = "FocusStates"; gOpts[3] = "CheckStates";
+                for (int gi = 0; gi < 4; gi += 1) {
+                    string capG = gOpts[gi];
+                    var mi = new MenuItem(capG);
+                    mi.Click += (object s2, RoutedEventArgs e2) => {
+                        self._xamlNewVsmGroupDraft = capG;
+                        self.SetDropdownButtonLabel(grpDropBtn, capG, "Theme.TextSecondary");
+                    };
+                    cm.AddItem(mi);
+                }
+                self._vsmGroupMenu = cm;
+                cm.PlacementTarget = grpDropBtn;
+                cm.IsOpen = true;
+            };
+            var stBox = this.MakeCompactXamlTextBox(this._xamlNewVsmStateDraft, "New State...", 12.0f);
+            var btnAddSt = this.MakeIconButton("add", "Add VisualState to VisualStateGroup", "Theme.Transparent", "Theme.AccentHover", "");
+            btnAddSt.Width = 24.0f;
+            btnAddSt.Height = 24.0f;
             this.MarkButtonLocalChrome(btnAddSt);
-            UIElement.SetGridColumn(grpBox, 0);
+            UIElement.SetGridColumn(grpDropBtn, 0);
             UIElement.SetGridColumn(stBox, 1);
             UIElement.SetGridColumn(btnAddSt, 2);
 
             btnAddSt.Click += (object s, RoutedEventArgs e) => {
-                string gName = (grpBox.Text == null || grpBox.Text.Trim().Length == 0) ? "CommonStates" : grpBox.Text.Trim();
+                string gName = (self._xamlNewVsmGroupDraft == null || self._xamlNewVsmGroupDraft.Trim().Length == 0) ? "CommonStates" : self._xamlNewVsmGroupDraft.Trim();
                 string sName = stBox.Text == null ? "" : stBox.Text.Trim();
                 if (sName.Length == 0) { return; }
                 self._xamlNewVsmGroupDraft = gName;
@@ -924,7 +1884,7 @@ public partial class StudioShell {
             };
             stBox.KeyDown += (object s, KeyEventArgs ke) => {
                 if (ke.Key == KeyCode.Enter) {
-                    string gName = (grpBox.Text == null || grpBox.Text.Trim().Length == 0) ? "CommonStates" : grpBox.Text.Trim();
+                    string gName = (self._xamlNewVsmGroupDraft == null || self._xamlNewVsmGroupDraft.Trim().Length == 0) ? "CommonStates" : self._xamlNewVsmGroupDraft.Trim();
                     string sName = stBox.Text == null ? "" : stBox.Text.Trim();
                     if (sName.Length > 0) {
                         self._xamlNewVsmGroupDraft = gName;
@@ -939,10 +1899,49 @@ public partial class StudioShell {
                     ke.Handled = true;
                 }
             };
-            addStateRow.AddChild(grpBox);
+            addStateRow.AddChild(grpDropBtn);
             addStateRow.AddChild(stBox);
             addStateRow.AddChild(btnAddSt);
             this._xamlStatesBody.AddChild(addStateRow);
+
+            // Base (Default Unmodified Layout) Explicit Exit Row
+            bool isBaseActive = (this._xamlActiveVsmState == "Base" && !this._xamlVsmRecording);
+            var baseBtn = new Button();
+            var baseRow = new StackPanel();
+            baseRow.Orientation = Orientation.Horizontal;
+            baseRow.Spacing = 6.0f;
+            baseRow.VerticalAlignment = VerticalAlignment.Center;
+            baseRow.IsHitTestVisible = false;
+            baseRow.AddChild(this.MakeVectorIcon("layers", 10.5f, isBaseActive ? "Theme.AccentHover" : "Theme.TextMuted"));
+            var baseLbl = new TextBlock("Base  ·  Default Layout (Reset States)");
+            baseLbl.FontSize = 11.5f;
+            baseLbl.FontWeight = isBaseActive ? "SemiBold" : "Normal";
+            baseLbl.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeForeground(baseLbl, isBaseActive ? "Theme.TextPrimary" : "Theme.TextSecondary");
+            baseRow.AddChild(baseLbl);
+            baseBtn.SetContent(baseRow);
+            baseBtn.Height = 24.0f;
+            baseBtn.HorizontalContentAlignment = HorizontalAlignment.Left;
+            baseBtn.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
+            baseBtn.CornerRadius = new CornerRadius(3.5f);
+            baseBtn.BorderThickness = new Thickness(isBaseActive ? 1.5f : 1.0f);
+            this.BindThemeBorder(baseBtn, isBaseActive ? "Theme.Accent" : "Theme.BorderSubtle");
+            this.BindThemeBackground(baseBtn, isBaseActive ? "Theme.BgSelected" : "Theme.BgHeader");
+            this.MarkButtonLocalChrome(baseBtn);
+            baseBtn.Click += (object s, RoutedEventArgs e) => {
+                self._xamlVsmRecording = false;
+                self._xamlSbScrubPreviewActive = false;
+                self._xamlActiveVsmState = "Base";
+                self.ClearAllActiveVsmGroupStates();
+                string bEnc = self.EncodePayloadPair("textPayload", "Base") +
+                              self.EncodePayloadPair("extra.recording", "0");
+                self.DispatchCommand("xaml_vsm_preview_state", bEnc);
+                self.SyncAllRecordingChrome();
+                self.RebuildXamlStatesAndResourcesUi();
+                self.SyncXamlInspectorPlayheadValues();
+                self.RefreshStatusBarForActiveContext();
+            };
+            this._xamlStatesBody.AddChild(baseBtn);
 
             string[] defaultStates = new string[5];
             defaultStates[0] = "Normal";
@@ -952,64 +1951,161 @@ public partial class StudioShell {
             defaultStates[4] = "CombatAlert";
 
             int count = this._xamlStateNames.Length > 0 ? this._xamlStateNames.Length : defaultStates.Length;
-            for (int i = 0; i < count; i += 1) {
-                string stName = this._xamlStateNames.Length > 0 ? this._xamlStateNames[i] : defaultStates[i];
-                string grpName = this._xamlStateNames.Length > 0 ? this._xamlStateGroups[i] : (i < 4 ? "CommonStates" : "GameplayStates");
-                string durLbl = (this._xamlStateDurations.Length > i && this._xamlStateDurations[i].Length > 0)
-                    ? this._xamlStateDurations[i]
-                    : this._xamlVsmTransitionSec;
-                string capState = stName;
-                string capGroup = grpName;
-                bool active = (this._xamlActiveVsmState == stName && (this._xamlActiveVsmGroup == grpName || this._xamlActiveVsmGroup.Length == 0));
+            var uniqueGroups = new string[0];
+            for (int gi = 0; gi < count; gi += 1) {
+                string gCand = this._xamlStateNames.Length > 0 ? this._xamlStateGroups[gi] : (gi < 4 ? "CommonStates" : "GameplayStates");
+                bool seenG = false;
+                for (int ug = 0; ug < uniqueGroups.Length; ug += 1) {
+                    if (uniqueGroups[ug] == gCand) { seenG = true; break; }
+                }
+                if (!seenG) { uniqueGroups.Push(gCand); }
+            }
 
-                var itemGrid = new Grid();
-                itemGrid.SetColumnDefinitions("*,22");
-                itemGrid.ColumnSpacing = 3.0f;
+            for (int ug = 0; ug < uniqueGroups.Length; ug += 1) {
+                string grpName = uniqueGroups[ug];
+                string capHeaderGroup = grpName;
+                bool isCollapsed = this.IsVsmGroupCollapsed(grpName);
+                int grpStateCount = 0;
+                for (int ci = 0; ci < count; ci += 1) {
+                    string cg = this._xamlStateNames.Length > 0 ? this._xamlStateGroups[ci] : (ci < 4 ? "CommonStates" : "GameplayStates");
+                    if (cg == grpName) { grpStateCount += 1; }
+                }
+                string grpActiveSt = this.GetActiveVsmStateForGroup(grpName);
+                if (grpActiveSt.Length == 0 && this._xamlActiveVsmGroup == grpName && this._xamlActiveVsmState != "Base") {
+                    grpActiveSt = this._xamlActiveVsmState;
+                }
 
-                var stBtn = new Button();
-                string prefix = (active && this._xamlVsmRecording) ? "● " : (active ? "▸ " : "  ");
-                stBtn.SetContent(prefix + grpName + " / " + stName + "   (" + durLbl + ")");
-                stBtn.Height = 24.0f;
-                stBtn.FontSize = 10.5f;
-                stBtn.HorizontalContentAlignment = HorizontalAlignment.Left;
-                stBtn.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
-                stBtn.CornerRadius = new CornerRadius(4.0f);
-                stBtn.BorderThickness = new Thickness(1.0f);
-                this.BindThemeBorder(stBtn, (active && this._xamlVsmRecording) ? "Theme.Danger" : (active ? "Theme.BorderStrong" : "Theme.BorderSubtle"));
-                this.BindThemeBackground(stBtn, active ? (this._xamlVsmRecording ? "Theme.Danger" : "Theme.BgSelected") : "Theme.BgSurface");
-                this.BindThemeForeground(stBtn, active ? "Theme.TextOnAccent" : "Theme.TextPrimary");
-                this.MarkButtonLocalChrome(stBtn);
-                stBtn.Click += (object s, RoutedEventArgs e) => {
-                    self._xamlActiveVsmGroup = capGroup;
-                    self._xamlActiveVsmState = capState;
-                    self._xamlNewVsmGroupDraft = capGroup;
-                    self._xamlSbName = capState + "_Transition";
-                    if (self._xamlSbTitleText != null) {
-                        self._xamlSbTitleText.Text = self._xamlSbName;
-                    }
-                    string prevEnc = self.EncodePayloadPair("extra.groupName", capGroup) +
-                                     self.EncodePayloadPair("textPayload", capState) +
-                                     self.EncodePayloadPair("extra.recording", self._xamlVsmRecording ? "1" : "0");
-                    self.DispatchCommand("xaml_vsm_preview_state", prevEnc);
+                var grpHdrBtn = new Button();
+                var grpHdrGrid = new Grid();
+                grpHdrGrid.SetColumnDefinitions("Auto,*,Auto");
+                grpHdrGrid.ColumnSpacing = 5.0f;
+                grpHdrGrid.IsHitTestVisible = false;
+                var chevIcon = this.MakeVectorIcon(isCollapsed ? "chevron_right" : "chevron_down", 9.5f, "Theme.TextMuted");
+                UIElement.SetGridColumn(chevIcon, 0);
+                var grpHdrTb = new TextBlock(grpName + " (" + EditorMath.IntToStr(grpStateCount) + ")");
+                grpHdrTb.FontSize = 11.0f;
+                grpHdrTb.FontWeight = "SemiBold";
+                grpHdrTb.VerticalAlignment = VerticalAlignment.Center;
+                this.BindThemeForeground(grpHdrTb, "Theme.TextSecondary");
+                UIElement.SetGridColumn(grpHdrTb, 1);
+                grpHdrGrid.AddChild(chevIcon);
+                grpHdrGrid.AddChild(grpHdrTb);
+                if (grpActiveSt.Length > 0 && grpActiveSt != "Normal") {
+                    var orthoPill = new Border();
+                    orthoPill.CornerRadius = new CornerRadius(3.0f);
+                    orthoPill.Padding = new Thickness(4.0f, 0.5f, 4.0f, 0.5f);
+                    this.BindThemeBackground(orthoPill, "Theme.AccentSubtle");
+                    var orthoTb = new TextBlock("● " + grpActiveSt);
+                    orthoTb.FontSize = 10.0f;
+                    this.BindThemeForeground(orthoTb, "Theme.AccentHover");
+                    orthoPill.Child = orthoTb;
+                    UIElement.SetGridColumn(orthoPill, 2);
+                    grpHdrGrid.AddChild(orthoPill);
+                }
+                grpHdrBtn.SetContent(grpHdrGrid);
+                grpHdrBtn.Height = 22.0f;
+                grpHdrBtn.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                grpHdrBtn.Padding = new Thickness(4.0f, 1.0f, 4.0f, 1.0f);
+                grpHdrBtn.CornerRadius = new CornerRadius(3.0f);
+                grpHdrBtn.BorderThickness = new Thickness(0.0f);
+                this.BindThemeBackground(grpHdrBtn, "Theme.Transparent");
+                this.BindThemeBorder(grpHdrBtn, "Theme.Transparent");
+                this.MarkButtonLocalChrome(grpHdrBtn);
+                grpHdrBtn.Click += (object s, RoutedEventArgs e) => {
+                    self.ToggleVsmGroupCollapsed(capHeaderGroup);
                     self.RebuildXamlStatesAndResourcesUi();
-                    self.RefreshStatusBarForActiveContext();
                 };
-                UIElement.SetGridColumn(stBtn, 0);
+                this._xamlStatesBody.AddChild(grpHdrBtn);
 
-                var btnRemSt = this.MakeTinyButton("×", "Remove VisualState '" + stName + "'", "Theme.BgInput", "Theme.TextMuted", "");
-                btnRemSt.Width = 20.0f;
-                btnRemSt.Height = 24.0f;
-                this.MarkButtonLocalChrome(btnRemSt);
-                btnRemSt.Click += (object s, RoutedEventArgs e) => {
-                    string remEnc = self.EncodePayloadPair("extra.groupName", capGroup) +
-                                    self.EncodePayloadPair("textPayload", capState);
-                    self.DispatchCommand("xaml_vsm_remove_state", remEnc);
-                };
-                UIElement.SetGridColumn(btnRemSt, 1);
+                if (isCollapsed) { continue; }
 
-                itemGrid.AddChild(stBtn);
-                itemGrid.AddChild(btnRemSt);
-                this._xamlStatesBody.AddChild(itemGrid);
+                for (int i = 0; i < count; i += 1) {
+                    string rowGrp = this._xamlStateNames.Length > 0 ? this._xamlStateGroups[i] : (i < 4 ? "CommonStates" : "GameplayStates");
+                    if (rowGrp != grpName) { continue; }
+                    string stName = this._xamlStateNames.Length > 0 ? this._xamlStateNames[i] : defaultStates[i];
+                    string durLbl = (this._xamlStateDurations.Length > i && this._xamlStateDurations[i].Length > 0)
+                        ? this._xamlStateDurations[i]
+                        : this._xamlVsmTransitionSec;
+                    string capState = stName;
+                    string capGroup = rowGrp;
+                    bool primaryActive = (this._xamlActiveVsmState == stName && (this._xamlActiveVsmGroup == rowGrp || this._xamlActiveVsmGroup.Length == 0));
+                    bool orthoActive = (!primaryActive && this._xamlActiveVsmState != "Base" && grpActiveSt == stName && stName != "Normal");
+                    bool active = primaryActive || orthoActive;
+
+                    var itemGrid = new Grid();
+                    itemGrid.SetColumnDefinitions("*,22");
+                    itemGrid.ColumnSpacing = 3.0f;
+                    itemGrid.Margin = new Thickness(8.0f, 0.0f, 0.0f, 0.0f);
+
+                    var stBtn = new Button();
+                    var stRow = new StackPanel();
+                    stRow.Orientation = Orientation.Horizontal;
+                    stRow.Spacing = 5.0f;
+                    stRow.VerticalAlignment = VerticalAlignment.Center;
+                    stRow.IsHitTestVisible = false;
+                    if (primaryActive) {
+                        stRow.AddChild(this.MakeVectorIcon(this._xamlVsmRecording ? "record_dot" : "chevron_right", 9.5f, this._xamlVsmRecording ? "Theme.TextOnAccent" : "Theme.AccentHover"));
+                    } else if (orthoActive) {
+                        stRow.AddChild(this.MakeVectorIcon("check", 9.5f, "Theme.AccentHover"));
+                    }
+                    var stLbl = new TextBlock(stName + "   (" + durLbl + ")");
+                    stLbl.FontSize = 11.5f;
+                    stLbl.FontWeight = active ? "SemiBold" : "Normal";
+                    stLbl.VerticalAlignment = VerticalAlignment.Center;
+                    this.BindThemeForeground(stLbl, primaryActive ? (this._xamlVsmRecording ? "Theme.TextOnAccent" : "Theme.TextPrimary") : (orthoActive ? "Theme.AccentHover" : "Theme.TextSecondary"));
+                    stRow.AddChild(stLbl);
+                    stBtn.SetContent(stRow);
+                    stBtn.Height = 23.0f;
+                    stBtn.FontSize = 11.5f;
+                    stBtn.HorizontalContentAlignment = HorizontalAlignment.Left;
+                    stBtn.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
+                    stBtn.CornerRadius = new CornerRadius(3.5f);
+                    stBtn.BorderThickness = active && !(primaryActive && this._xamlVsmRecording) ? new Thickness(2.0f, 0.0f, 0.0f, 0.0f) : new Thickness(0.0f);
+                    this.BindThemeBorder(stBtn, active && !(primaryActive && this._xamlVsmRecording) ? "Theme.Accent" : "Theme.Transparent");
+                    this.BindThemeBackground(stBtn, primaryActive ? (this._xamlVsmRecording ? "Theme.Danger" : "Theme.BgSelected") : (orthoActive ? "Theme.BgHeader" : "Theme.BgSurface"));
+                    this.BindThemeForeground(stBtn, active ? "Theme.TextPrimary" : "Theme.TextSecondary");
+                    this.MarkButtonLocalChrome(stBtn);
+                    stBtn.Click += (object s, RoutedEventArgs e) => {
+                        self._xamlActiveVsmGroup = capGroup;
+                        self._xamlActiveVsmState = capState;
+                        self._xamlNewVsmGroupDraft = capGroup;
+                        self.SetActiveVsmStateForGroup(capGroup, capState);
+                        self._xamlSbName = capState + "_Transition";
+                        self.SyncStoryboardTitleVisual();
+                        if (!self._xamlVsmRecording && capState == "Normal") {
+                            self._xamlSbScrubPreviewActive = false;
+                        }
+                        string prevEnc = self.EncodePayloadPair("extra.groupName", capGroup) +
+                                         self.EncodePayloadPair("textPayload", capState) +
+                                         self.EncodePayloadPair("extra.composeGroups", "1") +
+                                         self.EncodePayloadPair("extra.snapInstant", self._xamlVsmSnapInstant ? "1" : "0") +
+                                         self.EncodePayloadPair("extra.recording", self._xamlVsmRecording ? "1" : "0");
+                        self.DispatchCommand("xaml_vsm_preview_state", prevEnc);
+                        self.SyncAllRecordingChrome();
+                        self.RebuildXamlStatesAndResourcesUi();
+                        self.SyncXamlInspectorPlayheadValues();
+                        self.RefreshStatusBarForActiveContext();
+                    };
+                    UIElement.SetGridColumn(stBtn, 0);
+
+                    var btnRemSt = this.MakeIconButton("close", "Remove VisualState '" + stName + "'", "Theme.Transparent", "Theme.TextMuted", "");
+                    btnRemSt.Width = 22.0f;
+                    btnRemSt.Height = 23.0f;
+                    btnRemSt.BorderThickness = new Thickness(0.0f);
+                    this.BindThemeBorder(btnRemSt, "Theme.Transparent");
+                    this.SetPureIconButtonContent(btnRemSt, "close", "Theme.TextMuted", 10.0f);
+                    this.MarkButtonLocalChrome(btnRemSt);
+                    btnRemSt.Click += (object s, RoutedEventArgs e) => {
+                        string remEnc = self.EncodePayloadPair("extra.groupName", capGroup) +
+                                        self.EncodePayloadPair("textPayload", capState);
+                        self.DispatchCommand("xaml_vsm_remove_state", remEnc);
+                    };
+                    UIElement.SetGridColumn(btnRemSt, 1);
+
+                    itemGrid.AddChild(stBtn);
+                    itemGrid.AddChild(btnRemSt);
+                    this._xamlStatesBody.AddChild(itemGrid);
+                }
             }
         }
 
@@ -1019,89 +2115,125 @@ public partial class StudioShell {
             this.ClearPanelChildrenSafely(this._xamlResourcesBody);
             if (this._xamlResKeys == null || this._xamlResKeys.Length == 0) {
                 var emptyTb = new TextBlock("No <Resources>, App.xaml, or MergedDictionaries keys indexed yet.");
-                emptyTb.FontSize = 10.5f;
+                emptyTb.FontSize = 11.5f;
                 emptyTb.TextWrapping = TextWrapping.Wrap;
                 this.BindThemeForeground(emptyTb, "Theme.TextMuted");
                 this._xamlResourcesBody.AddChild(emptyTb);
             } else {
-                for (int ri = 0; ri < this._xamlResKeys.Length; ri += 1) {
-                    string rKey = this._xamlResKeys[ri];
-                    string rKind = this._xamlResKinds[ri];
-                    string rVal = this._xamlResValues[ri];
-                    string rScope = (this._xamlResScopes != null && ri < this._xamlResScopes.Length) ? this._xamlResScopes[ri] : "Local";
-                    string rFile = (this._xamlResFiles != null && ri < this._xamlResFiles.Length) ? this._xamlResFiles[ri] : "";
-                    int rLine = (this._xamlResLines != null && ri < this._xamlResLines.Length) ? this._xamlResLines[ri] : 1;
-                    string capKey = rKey;
-                    string capFile = rFile;
-                    int capLine = rLine;
+                for (int pass = 0; pass < 2; pass += 1) {
+                    bool wantColorGroup = (pass == 0);
+                    bool addedHdr = false;
+                    for (int ri = 0; ri < this._xamlResKeys.Length; ri += 1) {
+                        string rKey = this._xamlResKeys[ri];
+                        string rKind = this._xamlResKinds[ri];
+                        string rVal = this._xamlResValues[ri];
+                        bool isCol = this.IsColorOrBrushResourceItem(rKind, rVal);
+                        if (isCol != wantColorGroup) { continue; }
+                        if (!addedHdr) {
+                            var grpLbl = new TextBlock(wantColorGroup ? "DESIGN TOKENS · COLORS & BRUSHES" : "STYLES, TEMPLATES & METRICS");
+                            grpLbl.FontSize = 10.0f;
+                            grpLbl.FontWeight = "SemiBold";
+                            grpLbl.Margin = new Thickness(2.0f, pass == 0 ? 0.0f : 4.0f, 0.0f, 1.0f);
+                            this.BindThemeForeground(grpLbl, "Theme.TextMuted");
+                            this._xamlResourcesBody.AddChild(grpLbl);
+                            addedHdr = true;
+                        }
+                        string rScope = (this._xamlResScopes != null && ri < this._xamlResScopes.Length) ? this._xamlResScopes[ri] : "Local";
+                        string rFile = (this._xamlResFiles != null && ri < this._xamlResFiles.Length) ? this._xamlResFiles[ri] : "";
+                        int rLine = (this._xamlResLines != null && ri < this._xamlResLines.Length) ? this._xamlResLines[ri] : 1;
+                        int useCnt = (this._xamlResUsageCounts != null && ri < this._xamlResUsageCounts.Length) ? this._xamlResUsageCounts[ri] : 0;
+                        string capKey = rKey;
+                        string capKind = rKind;
+                        string capVal = rVal;
+                        string capFile = rFile;
+                        int capLine = rLine;
 
-                    var resRow = new Grid();
-                    resRow.SetColumnDefinitions("16,Auto,*,Auto,Auto");
-                    resRow.ColumnSpacing = 4.0f;
+                        var resRow = new Grid();
+                        resRow.SetColumnDefinitions("16,Auto,*,Auto,Auto,Auto");
+                        resRow.ColumnSpacing = 4.0f;
 
-                    var swatch = new Border();
-                    swatch.Width = 14.0f;
-                    swatch.Height = 14.0f;
-                    swatch.CornerRadius = new CornerRadius(3.0f);
-                    swatch.BorderThickness = new Thickness(1.0f);
-                    this.BindThemeBorder(swatch, "Theme.Border");
-                    if (rVal.StartsWith("#") && (rVal.Length == 7 || rVal.Length == 9)) {
-                        swatch.Background = new SolidColorBrush(rVal);
-                    } else {
-                        this.BindThemeBackground(swatch, "Theme.Accent");
+                        var swatch = new Border();
+                        swatch.Width = 14.0f;
+                        swatch.Height = 14.0f;
+                        swatch.CornerRadius = new CornerRadius(3.0f);
+                        swatch.BorderThickness = new Thickness(1.0f);
+                        this.BindThemeBorder(swatch, "Theme.Border");
+                        if (rVal.StartsWith("#") && (rVal.Length == 7 || rVal.Length == 9)) {
+                            swatch.Background = new SolidColorBrush(rVal);
+                        } else {
+                            this.BindThemeBackground(swatch, isCol ? "Theme.Accent" : "Theme.Purple");
+                        }
+                        swatch.VerticalAlignment = VerticalAlignment.Center;
+                        if (isCol) {
+                            swatch.SetToolTip("Click to edit Design Token color '" + rKey + "' in-place");
+                            swatch.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
+                                self.OpenResourceTokenColorMenu(swatch, capKey, capVal);
+                                if (e != null) { e.Handled = true; }
+                            };
+                        }
+                        UIElement.SetGridColumn(swatch, 0);
+
+                        string scopeFg = "Theme.AccentHover";
+                        if (rScope == "App") { scopeFg = "Theme.Purple"; }
+                        else if (rScope == "Merged") { scopeFg = "Theme.Warning"; }
+                        var scopeBadge = new Border();
+                        scopeBadge.CornerRadius = new CornerRadius(3.0f);
+                        scopeBadge.Padding = new Thickness(4.0f, 1.0f, 4.0f, 1.0f);
+                        scopeBadge.VerticalAlignment = VerticalAlignment.Center;
+                        this.BindThemeBackground(scopeBadge, "Theme.BgInput");
+                        var scopeTb = new TextBlock(rScope);
+                        scopeTb.FontSize = 11.0f;
+                        scopeTb.FontWeight = "SemiBold";
+                        this.BindThemeForeground(scopeTb, scopeFg);
+                        scopeBadge.Child = scopeTb;
+                        UIElement.SetGridColumn(scopeBadge, 1);
+
+                        var lbl = new TextBlock(rKey + (rVal.StartsWith("#") ? ("  " + rVal) : (" · " + rKind)));
+                        lbl.FontSize = 11.5f;
+                        lbl.TextTrimming = TextTrimming.CharacterEllipsis;
+                        lbl.VerticalAlignment = VerticalAlignment.Center;
+                        this.BindThemeForeground(lbl, "Theme.TextPrimary");
+                        UIElement.SetGridColumn(lbl, 2);
+
+                        var usePill = new TextBlock("×" + EditorMath.IntToStr(useCnt));
+                        usePill.FontSize = 10.5f;
+                        usePill.VerticalAlignment = VerticalAlignment.Center;
+                        this.BindThemeForeground(usePill, useCnt > 0 ? "Theme.Info" : "Theme.TextMuted");
+                        UIElement.SetGridColumn(usePill, 3);
+
+                        var gotoBtn = this.MakeIconButton("goto_code", "Jump to Resource Definition '" + rKey + "'", "Theme.BgInput", "Theme.AccentHover", "");
+                        gotoBtn.Width = 22.0f;
+                        gotoBtn.Height = 22.0f;
+                        this.MarkButtonLocalChrome(gotoBtn);
+                        gotoBtn.Click += (object s, RoutedEventArgs e) => {
+                            string gEnc = self.EncodePayloadPair("textPayload", capKey) +
+                                          self.EncodePayloadPair("assetPath", capFile) +
+                                          self.EncodePayloadPair("codeLine", EditorMath.IntToStr(capLine));
+                            self.DispatchCommand("xaml_goto_resource", gEnc);
+                        };
+                        UIElement.SetGridColumn(gotoBtn, 4);
+
+                        var applyBtn = this.MakeTinyButton("Apply", "Apply '" + rKey + "' to Selected Element", "Theme.BgInput", "Theme.Success", "");
+                        applyBtn.Height = 22.0f;
+                        applyBtn.FontSize = 11.5f;
+                        this.MarkButtonLocalChrome(applyBtn);
+                        applyBtn.Click += (object s, RoutedEventArgs e) => {
+                            self.ApplyXamlResourceTokenToSelected(capKey, capKind);
+                        };
+                        UIElement.SetGridColumn(applyBtn, 5);
+
+                        resRow.AddChild(swatch);
+                        resRow.AddChild(scopeBadge);
+                        resRow.AddChild(lbl);
+                        resRow.AddChild(usePill);
+                        resRow.AddChild(gotoBtn);
+                        resRow.AddChild(applyBtn);
+                        this._xamlResourcesBody.AddChild(resRow);
                     }
-                    swatch.VerticalAlignment = VerticalAlignment.Center;
-                    UIElement.SetGridColumn(swatch, 0);
-
-                    string scopeFg = "Theme.AccentHover";
-                    if (rScope == "App") { scopeFg = "Theme.Purple"; }
-                    else if (rScope == "Merged") { scopeFg = "Theme.Warning"; }
-                    var scopeBadge = new TextBlock("[" + rScope + "]");
-                    scopeBadge.FontSize = 9.0f;
-                    scopeBadge.FontWeight = "Bold";
-                    scopeBadge.VerticalAlignment = VerticalAlignment.Center;
-                    this.BindThemeForeground(scopeBadge, scopeFg);
-                    UIElement.SetGridColumn(scopeBadge, 1);
-
-                    var lbl = new TextBlock(rKey + " · " + rKind);
-                    lbl.FontSize = 10.0f;
-                    lbl.VerticalAlignment = VerticalAlignment.Center;
-                    lbl.SetToolTip(rKey + " (" + rKind + ") = " + rVal + (rFile.Length > 0 ? ("\n" + rFile + ":" + EditorMath.IntToStr(rLine)) : ""));
-                    this.BindThemeForeground(lbl, "Theme.TextPrimary");
-                    UIElement.SetGridColumn(lbl, 2);
-
-                    var gotoBtn = this.MakeTinyButton("↗", "Jump to Resource Definition '" + rKey + "'", "Theme.BgInput", "Theme.AccentHover", "");
-                    gotoBtn.Width = 20.0f;
-                    gotoBtn.Height = 19.0f;
-                    this.MarkButtonLocalChrome(gotoBtn);
-                    gotoBtn.Click += (object s, RoutedEventArgs e) => {
-                        string gEnc = self.EncodePayloadPair("textPayload", capKey) +
-                                      self.EncodePayloadPair("assetPath", capFile) +
-                                      self.EncodePayloadPair("codeLine", EditorMath.IntToStr(capLine));
-                        self.DispatchCommand("xaml_goto_resource", gEnc);
-                    };
-                    UIElement.SetGridColumn(gotoBtn, 3);
-
-                    string targetBrushProp = (this._xamlInspBrushTarget != null && this._xamlInspBrushTarget.Length > 0) ? this._xamlInspBrushTarget : "Background";
-                    var applyBtn = this.MakeTinyButton("Apply", "Bind Selected Element " + targetBrushProp + " to {DynamicResource " + rKey + "}", "Theme.BgInput", "Theme.Success", "");
-                    applyBtn.Height = 19.0f;
-                    this.MarkButtonLocalChrome(applyBtn);
-                    applyBtn.Click += (object s, RoutedEventArgs e) => {
-                        string bProp = (self._xamlInspBrushTarget != null && self._xamlInspBrushTarget.Length > 0) ? self._xamlInspBrushTarget : "Background";
-                        string expr = "{DynamicResource " + capKey + "}";
-                        self.CommitXamlAttrEdit(self._xamlCtxSelectedId, bProp, expr);
-                    };
-                    UIElement.SetGridColumn(applyBtn, 4);
-
-                    resRow.AddChild(swatch);
-                    resRow.AddChild(scopeBadge);
-                    resRow.AddChild(lbl);
-                    resRow.AddChild(gotoBtn);
-                    resRow.AddChild(applyBtn);
-                    this._xamlResourcesBody.AddChild(resRow);
                 }
             }
         }
+        this.SyncXamlStatesScrollBarAutoHide();
     }
 
     // ========================================================================
@@ -1117,30 +2249,10 @@ public partial class StudioShell {
         this._sbTrackEnds = new float[0];
         this._sbTrackFroms = new float[0];
         this._sbTrackTos = new float[0];
-
-        this._sbTrackTargets.Push("");
-        this._sbTrackProps.Push("Opacity");
-        this._sbTrackKinds.Push("Double");
-        this._sbTrackKeysSpecs.Push("0.00:0.15,0.35:1.00");
-        this._sbTrackSplineSpecs.Push("0.22,1.00,0.36,1.00");
-        this._sbTrackStarts.Push(0.0f);
-        this._sbTrackEnds.Push(0.35f);
-        this._sbTrackFroms.Push(0.15f);
-        this._sbTrackTos.Push(1.0f);
-
-        this._sbTrackTargets.Push("");
-        this._sbTrackProps.Push("ScaleX");
-        this._sbTrackKinds.Push("Double");
-        this._sbTrackKeysSpecs.Push("0.00:0.90,0.35:1.00");
-        this._sbTrackSplineSpecs.Push("0.22,1.00,0.36,1.00");
-        this._sbTrackStarts.Push(0.0f);
-        this._sbTrackEnds.Push(0.35f);
-        this._sbTrackFroms.Push(0.90f);
-        this._sbTrackTos.Push(1.0f);
-
+        this._sbHasDomTracks = false;
         this._sbSelectedTrackIdx = 0;
-        this._sbSelectedKeyIdx = 1;
-        this._sbSelectedKeyIsEnd = true;
+        this._sbSelectedKeyIdx = 0;
+        this._sbSelectedKeyIsEnd = false;
     }
 
     public string FormatFixed2(float v) {
@@ -1348,14 +2460,35 @@ public partial class StudioShell {
         return this.FormatFixed2(v0 + (v1 - v0) * eased);
     }
 
+    public string FormatCompactStoryboardTitle(string rawName) {
+        if (rawName == null || rawName.Length == 0) { return "Normal"; }
+        if (rawName.EndsWith("_Transition") && rawName.Length > 11) {
+            return rawName.Substring(0, rawName.Length - 11);
+        }
+        return rawName;
+    }
+
+    public void SyncStoryboardTitleVisual() {
+        if (this._xamlSbTitleText == null) { return; }
+        string fullName = (this._xamlSbName != null && this._xamlSbName.Length > 0) ? this._xamlSbName : "Normal_Transition";
+        this._xamlSbTitleText.Text = this.FormatCompactStoryboardTitle(fullName);
+        this._xamlSbTitleText.SetToolTip(fullName);
+    }
+
     public void UpdateStoryboardTimeReadout() {
         if (this._xamlSbTimeReadout != null) {
-            this._xamlSbTimeReadout.Text = this.FormatFixed2(this._xamlSbPlayheadSec) + "s / " + this.FormatFixed2(this._xamlSbDurationSec) + "s";
+            this._xamlSbTimeReadout.Text = this.FormatFixed2(this._xamlSbPlayheadSec) + "/" + this.FormatFixed2(this._xamlSbDurationSec) + "s";
         }
     }
 
     public void SyncStoryboardKeyValueBox() {
-        if (this._xamlSbKeyValBox == null || this._sbTrackTargets == null || this._sbTrackTargets.Length == 0) { return; }
+        if (this._xamlSbKeyValBox == null) { return; }
+        if (this._sbTrackTargets == null || this._sbTrackTargets.Length == 0) {
+            this._suppressSbKeyValBox = true;
+            this._xamlSbKeyValBox.Text = "";
+            this._suppressSbKeyValBox = false;
+            return;
+        }
         int idx = EditorMath.Clampi(this._sbSelectedTrackIdx, 0, this._sbTrackTargets.Length - 1);
         string kind = (this._sbTrackKinds != null && idx < this._sbTrackKinds.Length) ? this._sbTrackKinds[idx] : "Double";
         string kSpec = (this._sbTrackKeysSpecs != null && idx < this._sbTrackKeysSpecs.Length) ? this._sbTrackKeysSpecs[idx] : "";
@@ -1368,6 +2501,324 @@ public partial class StudioShell {
         this._suppressSbKeyValBox = true;
         this._xamlSbKeyValBox.Text = kv.Length > 0 ? kv[kIdx] : "0.00";
         this._suppressSbKeyValBox = false;
+    }
+
+    public string NormalizeStoryboardPropKey(string rawProp) {
+        if (rawProp == null || rawProp.Length == 0) { return ""; }
+        string s = rawProp.Trim();
+        if (s.StartsWith("(") && s.EndsWith(")")) {
+            s = s.Substring(1, s.Length - 2);
+        }
+        if (s.Contains("SolidColorBrush.Color")) {
+            int dot = s.IndexOf(".");
+            int paren = s.IndexOf(")");
+            if (dot >= 0 && paren > dot) {
+                s = s.Substring(dot + 1, paren - dot - 1);
+            }
+        }
+        if (s.EndsWith(".Color")) {
+            s = s.Substring(0, s.Length - 6);
+        }
+        if (s.Contains("ScaleTransform.ScaleX")) { return "ScaleX"; }
+        if (s.Contains("ScaleTransform.ScaleY")) { return "ScaleY"; }
+        if (s.Contains("TranslateTransform.X")) { return "TranslateX"; }
+        if (s.Contains("TranslateTransform.Y")) { return "TranslateY"; }
+        if (s.Contains("RotateTransform.Angle")) { return "RotateAngle"; }
+        if (s == "Rotation" || s == "Angle") { return "RotateAngle"; }
+        if (s.StartsWith("UIElement.") || s.StartsWith("FrameworkElement.") || s.StartsWith("Control.") || s.StartsWith("Shape.")) {
+            int d = s.IndexOf(".");
+            if (d >= 0 && d + 1 < s.Length) {
+                s = s.Substring(d + 1);
+            }
+        }
+        return s;
+    }
+
+    public bool StoryboardPropMatches(string trackProp, string inspProp) {
+        string a = this.NormalizeStoryboardPropKey(trackProp);
+        string b = this.NormalizeStoryboardPropKey(inspProp);
+        if (a.Length == 0 || b.Length == 0) { return false; }
+        if (a == b) { return true; }
+        if (b == "RenderTransform" &&
+            (a == "ScaleX" || a == "ScaleY" || a == "Scale" || a == "TranslateX" || a == "TranslateY" || a == "RotateAngle")) {
+            return true;
+        }
+        return false;
+    }
+
+    public int FindActiveStoryboardTrackIndex(string elemName, string propName) {
+        if (this._sbTrackTargets == null || this._sbTrackProps == null || this._sbTrackTargets.Length == 0) { return -1; }
+        string wantName = elemName == null ? "" : elemName.Trim();
+        for (int i = 0; i < this._sbTrackTargets.Length && i < this._sbTrackProps.Length; i += 1) {
+            if (!this.StoryboardPropMatches(this._sbTrackProps[i], propName)) { continue; }
+            string tgt = this._sbTrackTargets[i] == null ? "" : this._sbTrackTargets[i].Trim();
+            if (wantName.Length > 0 && tgt == wantName) {
+                return i;
+            }
+            if (wantName.Length == 0 && tgt.Length == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    public bool IsStoryboardLiveEvalActive() {
+        return this._xamlVsmRecording || this._xamlSbPlaying || this._xamlSbScrubPreviewActive;
+    }
+
+    public int TryEvalActiveStoryboardProperty(string elemName, string propName, ref string outVal, ref string outSbName) {
+        outVal = "";
+        outSbName = (this._xamlSbName != null && this._xamlSbName.Length > 0) ? this._xamlSbName : "Storyboard";
+        int idx = this.FindActiveStoryboardTrackIndex(elemName, propName);
+        if (idx < 0) { return 0; }
+        string kind = (this._sbTrackKinds != null && idx < this._sbTrackKinds.Length) ? this._sbTrackKinds[idx] : "Double";
+        string kSpec = (this._sbTrackKeysSpecs != null && idx < this._sbTrackKeysSpecs.Length) ? this._sbTrackKeysSpecs[idx] : "";
+        float[] kt = new float[0];
+        string[] kv = new string[0];
+        this.ParseTrackKeys(kSpec, kind, ref kt, ref kv);
+        for (int k = 0; k < kt.Length; k += 1) {
+            if (Math.Absf(kt[k] - this._xamlSbPlayheadSec) <= 0.015f) {
+                outVal = kv[k];
+                return 2;
+            }
+        }
+        outVal = this.EvaluateTrackValueStringAtTime(idx, this._xamlSbPlayheadSec);
+        return 1;
+    }
+
+    public string InferStoryboardTrackKind(string propName, string valStr) {
+        string pn = propName == null ? "" : propName;
+        string vs = valStr == null ? "" : valStr.Trim();
+        if (this.IsBrushOrColorXamlProp(pn) || vs.StartsWith("#")) {
+            return "Color";
+        }
+        if (pn == "Visibility" || vs == "Visible" || vs == "Collapsed" || vs == "Hidden" ||
+            vs == "True" || vs == "False" || vs == "true" || vs == "false") {
+            return "Discrete";
+        }
+        return "Double";
+    }
+
+    public void UpsertLocalStoryboardTrackKeyframe(string elemName, string propName, string valStr, float timeSec) {
+        if (this._sbTrackTargets == null) {
+            this.InitDefaultStoryboardTracks();
+        }
+        float tIns = (float)EditorMath.RoundToInt(Math.Clampf(timeSec, 0.0f, Math.Maxf(0.1f, this._xamlSbDurationSec)) * 100.0f) * 0.01f;
+        if (tIns > this._xamlSbDurationSec) {
+            this._xamlSbDurationSec = tIns;
+        }
+        string cleanVal = valStr == null ? "" : valStr.Trim();
+        int idx = this.FindActiveStoryboardTrackIndex(elemName, propName);
+        if (idx < 0) {
+            string kind = this.InferStoryboardTrackKind(propName, cleanVal);
+            string trackProp = (kind == "Color" && !propName.EndsWith(".Color")) ? (propName + ".Color") : propName;
+            if (cleanVal.Length == 0) {
+                if (kind == "Color") { cleanVal = "#FF007ACC"; }
+                else if (kind == "Discrete") { cleanVal = "Visible"; }
+                else { cleanVal = "1.00"; }
+            }
+            string vNorm = cleanVal;
+            if (kind == "Double") {
+                vNorm = this.FormatFixed2(ParseUtil.ParseFloat(cleanVal, 1.0f));
+            }
+            string kSpec = this.FormatFixed2(tIns) + ":" + vNorm;
+            this._sbTrackTargets.Push(elemName == null ? "" : elemName);
+            this._sbTrackProps.Push(trackProp);
+            this._sbTrackKinds.Push(kind);
+            this._sbTrackKeysSpecs.Push(kSpec);
+            this._sbTrackSplineSpecs.Push(this.FormatCurrentSplineSpec());
+            this._sbTrackStarts.Push(tIns);
+            this._sbTrackEnds.Push(tIns);
+            float fNum = ParseUtil.ParseFloat(vNorm, 0.0f);
+            this._sbTrackFroms.Push(fNum);
+            this._sbTrackTos.Push(fNum);
+            this._sbSelectedTrackIdx = this._sbTrackTargets.Length - 1;
+            this._sbSelectedKeyIdx = 0;
+            this._sbSelectedKeyIsEnd = false;
+        } else {
+            string kind = (this._sbTrackKinds != null && idx < this._sbTrackKinds.Length) ? this._sbTrackKinds[idx] : "Double";
+            float[] kt = new float[0];
+            string[] kv = new string[0];
+            this.ParseTrackKeys(this._sbTrackKeysSpecs[idx], kind, ref kt, ref kv);
+            string vNorm = cleanVal;
+            if (vNorm.Length == 0) {
+                vNorm = this.EvaluateTrackValueStringAtTime(idx, tIns);
+            } else if (kind == "Double") {
+                vNorm = this.FormatFixed2(ParseUtil.ParseFloat(cleanVal, 1.0f));
+            } else if (kind == "Color") {
+                if (!vNorm.StartsWith("#") && (vNorm.Length == 6 || vNorm.Length == 8)) { vNorm = "#" + vNorm; }
+                vNorm = vNorm.ToUpper();
+            }
+            int existing = -1;
+            for (int k = 0; k < kt.Length; k += 1) {
+                if (Math.Absf(kt[k] - tIns) <= 0.015f) {
+                    existing = k;
+                    break;
+                }
+            }
+            if (existing >= 0) {
+                kv[existing] = vNorm;
+                this._sbSelectedKeyIdx = existing;
+            } else {
+                kt.Push(tIns);
+                kv.Push(vNorm);
+                string merged = this.EncodeTrackKeys(kt, kv);
+                this.ParseTrackKeys(merged, kind, ref kt, ref kv);
+                this._sbSelectedKeyIdx = 0;
+                for (int k = 0; k < kt.Length; k += 1) {
+                    if (Math.Absf(kt[k] - tIns) <= 0.015f) {
+                        this._sbSelectedKeyIdx = k;
+                        break;
+                    }
+                }
+            }
+            this._sbSelectedTrackIdx = idx;
+            this.CommitTrackKeysAt(idx, kt, kv);
+        }
+        this.SyncStoryboardKeyValueBox();
+        if (this._xamlSbDopeCanvas != null) { this._xamlSbDopeCanvas.InvalidateDraw(); }
+        if (this._xamlSbEasingCanvas != null) { this._xamlSbEasingCanvas.InvalidateDraw(); }
+    }
+
+    public void UpsertOrRemoveStoryboardKeyframeAtPlayhead(
+        int elemId, string propName, string fallbackVal, bool forceAddOnly, bool forceRemoveOnly) {
+        if (propName == null || propName.Length == 0) { return; }
+        string elemName = this.GetSelectedXamlElementName();
+        float tSec = (float)EditorMath.RoundToInt(Math.Clampf(this._xamlSbPlayheadSec, 0.0f, Math.Maxf(0.1f, this._xamlSbDurationSec)) * 100.0f) * 0.01f;
+        string tStr = this.FormatFixed2(tSec);
+        string sbNm = (this._xamlSbName != null && this._xamlSbName.Length > 0) ? this._xamlSbName : "Normal_Transition";
+
+        int idx = this.FindActiveStoryboardTrackIndex(elemName, propName);
+        int hitKeyIdx = -1;
+        float[] kt = new float[0];
+        string[] kv = new string[0];
+        if (idx >= 0) {
+            string kind = (this._sbTrackKinds != null && idx < this._sbTrackKinds.Length) ? this._sbTrackKinds[idx] : "Double";
+            this.ParseTrackKeys(this._sbTrackKeysSpecs[idx], kind, ref kt, ref kv);
+            for (int k = 0; k < kt.Length; k += 1) {
+                if (Math.Absf(kt[k] - tSec) <= 0.015f) {
+                    hitKeyIdx = k;
+                    break;
+                }
+            }
+        }
+
+        if (hitKeyIdx >= 0 && !forceAddOnly) {
+            // Remove existing keyframe at playhead
+            if (kt.Length > 1) {
+                var nextT = new float[0];
+                var nextV = new string[0];
+                for (int k = 0; k < kt.Length; k += 1) {
+                    if (k == hitKeyIdx) { continue; }
+                    nextT.Push(kt[k]);
+                    nextV.Push(kv[k]);
+                }
+                this._sbSelectedTrackIdx = idx;
+                this._sbSelectedKeyIdx = EditorMath.Clampi(hitKeyIdx, 0, nextT.Length - 1);
+                this.CommitTrackKeysAt(idx, nextT, nextV);
+            } else if (this._sbTrackTargets != null && idx >= 0 && idx < this._sbTrackTargets.Length) {
+                var nT = new string[0]; var nP = new string[0];
+                var nK = new string[0]; var nKs = new string[0]; var nSp = new string[0];
+                var nS = new float[0]; var nE = new float[0];
+                var nF = new float[0]; var nTo = new float[0];
+                for (int i = 0; i < this._sbTrackTargets.Length; i += 1) {
+                    if (i == idx) { continue; }
+                    nT.Push(this._sbTrackTargets[i]); nP.Push(this._sbTrackProps[i]);
+                    nK.Push(this._sbTrackKinds[i]); nKs.Push(this._sbTrackKeysSpecs[i]); nSp.Push(this._sbTrackSplineSpecs[i]);
+                    nS.Push(this._sbTrackStarts[i]); nE.Push(this._sbTrackEnds[i]);
+                    nF.Push(this._sbTrackFroms[i]); nTo.Push(this._sbTrackTos[i]);
+                }
+                this._sbTrackTargets = nT; this._sbTrackProps = nP;
+                this._sbTrackKinds = nK; this._sbTrackKeysSpecs = nKs; this._sbTrackSplineSpecs = nSp;
+                this._sbTrackStarts = nS; this._sbTrackEnds = nE;
+                this._sbTrackFroms = nF; this._sbTrackTos = nTo;
+                this._sbSelectedTrackIdx = nT.Length > 0 ? EditorMath.Clampi(this._sbSelectedTrackIdx, 0, nT.Length - 1) : 0;
+                this._sbSelectedKeyIdx = 0;
+            }
+            string remEnc = this.EncodePayloadPair("entityId", EditorMath.IntToStr(elemId)) +
+                            this.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(elemId)) +
+                            this.EncodePayloadPair("propPath", propName) +
+                            this.EncodePayloadPair("extra.sbName", sbNm) +
+                            this.EncodePayloadPair("extra.sbTime", tStr);
+            this.DispatchCommand("xaml_storyboard_remove_keyframe", remEnc);
+            this.SyncStoryboardKeyValueBox();
+            if (this.IsStoryboardLiveEvalActive()) {
+                this.ApplyXamlStoryboardPreviewAtTime(this._xamlSbPlayheadSec);
+            }
+            this.SyncXamlInspectorPlayheadValues();
+            if (this._xamlSbDopeCanvas != null) { this._xamlSbDopeCanvas.InvalidateDraw(); }
+            if (this._xamlSbEasingCanvas != null) { this._xamlSbEasingCanvas.InvalidateDraw(); }
+            return;
+        }
+
+        if (forceRemoveOnly) { return; }
+
+        // Insert or update keyframe at playhead without mutating base Local XAML attribute
+        string vIns = fallbackVal == null ? "" : fallbackVal.Trim();
+        if (idx >= 0 && vIns.Length == 0) {
+            vIns = this.EvaluateTrackValueStringAtTime(idx, tSec);
+        }
+        if (vIns.Length == 0) {
+            vIns = this.FindStagedXamlPropVal(propName, "");
+        }
+        if (vIns.Length == 0) {
+            string kInf = this.InferStoryboardTrackKind(propName, "");
+            if (kInf == "Color") { vIns = "#FF007ACC"; }
+            else if (kInf == "Discrete") { vIns = "Visible"; }
+            else if (propName == "Opacity") { vIns = "1.00"; }
+            else { vIns = "0.00"; }
+        }
+        this._xamlSbScrubPreviewActive = true;
+        this.UpsertLocalStoryboardTrackKeyframe(elemName, propName, vIns, tSec);
+
+        string addEnc = this.EncodePayloadPair("entityId", EditorMath.IntToStr(elemId)) +
+                        this.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(elemId)) +
+                        this.EncodePayloadPair("propPath", propName) +
+                        this.EncodePayloadPair("textPayload", vIns) +
+                        this.EncodePayloadPair("extra.vsmRecording", "0") +
+                        this.EncodePayloadPair("extra.sbRecording", "1") +
+                        this.EncodePayloadPair("extra.sbName", sbNm) +
+                        this.EncodePayloadPair("extra.sbTime", tStr);
+        this.DispatchCommand("xaml_set_attr", addEnc);
+        this.ApplyXamlStoryboardPreviewAtTime(this._xamlSbPlayheadSec);
+        this.SyncAllRecordingChrome();
+        this.SyncXamlInspectorPlayheadValues();
+    }
+
+    public string BuildRecordingStateLabel() {
+        string grp = (this._xamlActiveVsmGroup != null && this._xamlActiveVsmGroup.Length > 0) ? this._xamlActiveVsmGroup : "CommonStates";
+        string st = (this._xamlActiveVsmState != null && this._xamlActiveVsmState.Length > 0) ? this._xamlActiveVsmState : "Normal";
+        return grp + " / " + st;
+    }
+
+    public void SyncAllRecordingChrome() {
+        if (this._xamlVsmRecordFrame != null) {
+            this.BindThemeBorder(this._xamlVsmRecordFrame, this._xamlVsmRecording ? "Theme.Danger" : "Theme.Border");
+            this._xamlVsmRecordFrame.BorderThickness = new Thickness(this._xamlVsmRecording ? 2.0f : 1.0f);
+        }
+        string stateLbl = this.BuildRecordingStateLabel();
+        string timeLbl = this.FormatFixed2(this._xamlSbPlayheadSec) + "s";
+        this.SyncXamlArtboardRecordingFrame(this._xamlVsmRecording, stateLbl, timeLbl);
+        this.RefreshXamlInspectorRecordingBanner(this._xamlVsmRecording, stateLbl, timeLbl);
+        if (this.XamlAdornerCanvas != null) { this.XamlAdornerCanvas.InvalidateDraw(); }
+    }
+
+    public void SetXamlVsmRecording(bool active) {
+        this._xamlVsmRecording = active;
+        if (!active) {
+            if (this._xamlSbPlaying) {
+                this.SetXamlStoryboardPlayingState(false);
+            }
+            this._xamlSbScrubPreviewActive = false;
+            this._lastMountedPreviewXaml = "";
+            this.MountLiveXamlPreviewTree(this.HostGetXamlBuffer());
+        } else {
+            this.ApplyXamlStoryboardPreviewAtTime(this._xamlSbPlayheadSec);
+        }
+        this.SyncAllRecordingChrome();
+        this.RebuildXamlStatesAndResourcesUi();
+        this.RebuildBlendXamlInspector(this._xamlLastInspectedTag, this._xamlCtxSelectedId, this._xamlLastInspectedLine1);
+        this.RefreshStatusBarForActiveContext();
     }
 
     public void InsertStoryboardKeyAtPlayhead() {
@@ -1405,6 +2856,7 @@ public partial class StudioShell {
         }
         this.CommitTrackKeysAt(idx, kt, kv);
         this.SyncStoryboardKeyValueBox();
+        this.SyncXamlInspectorPlayheadValues();
         if (this._xamlSbDopeCanvas != null) { this._xamlSbDopeCanvas.InvalidateDraw(); }
     }
 
@@ -1428,6 +2880,7 @@ public partial class StudioShell {
         this.CommitTrackKeysAt(idx, nextT, nextV);
         this.SyncStoryboardKeyValueBox();
         this.ApplyXamlStoryboardPreviewAtTime(this._xamlSbPlayheadSec);
+        this.SyncXamlInspectorPlayheadValues();
         if (this._xamlSbDopeCanvas != null) { this._xamlSbDopeCanvas.InvalidateDraw(); }
     }
 
@@ -1457,6 +2910,7 @@ public partial class StudioShell {
         this.CommitTrackKeysAt(idx, kt, kv);
         this.SyncStoryboardKeyValueBox();
         this.ApplyXamlStoryboardPreviewAtTime(this._xamlSbPlayheadSec);
+        this.SyncXamlInspectorPlayheadValues();
         if (this._xamlSbDopeCanvas != null) { this._xamlSbDopeCanvas.InvalidateDraw(); }
     }
 
@@ -1542,6 +2996,9 @@ public partial class StudioShell {
 
     public void SetXamlStoryboardPlayingState(bool play) {
         this._xamlSbPlaying = play;
+        if (play) {
+            this._xamlSbScrubPreviewActive = true;
+        }
         if (this._btnSbPlay != null) {
             this.BindThemeBackground(this._btnSbPlay, play ? "Theme.Success" : "Theme.BgInput");
             this.SetPureIconButtonContent(this._btnSbPlay, play ? "pause" : "play", play ? "Theme.TextOnAccent" : "Theme.Success", 12.0f);
@@ -1549,10 +3006,12 @@ public partial class StudioShell {
         string enc = this.EncodePayloadPair("boolVal", play ? "true" : "false") +
                      this.EncodePayloadPair("extra.playing", play ? "1" : "0");
         this.DispatchCommand("xaml_storyboard_set_playing", enc);
+        this.SyncXamlInspectorPlayheadValues();
     }
 
     public bool HostStepXamlStoryboard(float dtSeconds) {
         if (!this._xamlSbPlaying) { return false; }
+        this._xamlSbScrubPreviewActive = true;
         float dt = Math.Clampf(dtSeconds, 0.0f, 0.1f);
         float nextSec = this._xamlSbPlayheadSec + dt;
         if (nextSec >= this._xamlSbDurationSec) {
@@ -1562,6 +3021,8 @@ public partial class StudioShell {
                 this._xamlSbPlayheadSec = this._xamlSbDurationSec;
                 this.UpdateStoryboardTimeReadout();
                 this.ApplyXamlStoryboardPreviewAtTime(this._xamlSbPlayheadSec);
+                this.SyncAllRecordingChrome();
+                this.SyncXamlInspectorPlayheadValues();
                 this.SetXamlStoryboardPlayingState(false);
                 if (this._xamlSbDopeCanvas != null) { this._xamlSbDopeCanvas.InvalidateDraw(); }
                 if (this._xamlSbEasingCanvas != null) { this._xamlSbEasingCanvas.InvalidateDraw(); }
@@ -1571,6 +3032,8 @@ public partial class StudioShell {
         this._xamlSbPlayheadSec = nextSec;
         this.UpdateStoryboardTimeReadout();
         this.ApplyXamlStoryboardPreviewAtTime(this._xamlSbPlayheadSec);
+        this.SyncAllRecordingChrome();
+        this.SyncXamlInspectorPlayheadValues();
         if (this._xamlSbDopeCanvas != null) { this._xamlSbDopeCanvas.InvalidateDraw(); }
         if (this._xamlSbEasingCanvas != null) { this._xamlSbEasingCanvas.InvalidateDraw(); }
         return true;
@@ -1662,6 +3125,7 @@ public partial class StudioShell {
         this._xamlSbLooping = true;
         this._sbScrubDragging = false;
         this._sbKeyDragging = false;
+        this._xamlSbScrubPreviewActive = false;
         this._sbEaseDragHandle = 0;
         if (this._sbTrackTargets == null) {
             this.InitDefaultStoryboardTracks();
@@ -1671,28 +3135,37 @@ public partial class StudioShell {
         host.SetRowDefinitions("34,*");
 
         var bar = this.MakeStandardToolBar();
+        bar.Padding = new Thickness(2.0f, 2.0f, 4.0f, 2.0f);
         UIElement.SetGridRow(bar, 0);
 
-        this._xamlSbTitleText = new TextBlock(this._xamlSbName);
-        this._xamlSbTitleText.FontSize = 11.0f;
+        this._xamlSbTitleText = new TextBlock(this.FormatCompactStoryboardTitle(this._xamlSbName));
+        this._xamlSbTitleText.FontSize = 11.5f;
         this._xamlSbTitleText.FontWeight = "Bold";
-        this._xamlSbTitleText.FontFamily = "JetBrains Mono, Cascadia Code, Consolas";
+        this._xamlSbTitleText.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
         this._xamlSbTitleText.VerticalAlignment = VerticalAlignment.Center;
-        this._xamlSbTitleText.Margin = new Thickness(4.0f, 0.0f, 6.0f, 0.0f);
+        this._xamlSbTitleText.MaxWidth = 86.0f;
+        this._xamlSbTitleText.TextTrimming = TextTrimming.CharacterEllipsis;
+        this._xamlSbTitleText.Margin = new Thickness(2.0f, 0.0f, 4.0f, 0.0f);
+        this._xamlSbTitleText.SetToolTip(this._xamlSbName);
         this.BindThemeForeground(this._xamlSbTitleText, "Theme.AccentHover");
 
         // Transport Controls: Rewind | Play/Pause | Stop | Loop
         var btnRewind = this.MakeCompactIconButton("prev_key", "Rewind Playhead to 0.00s", "Theme.BgInput", "Theme.TextSecondary", "");
+        btnRewind.Width = 22.0f;
         this.MarkButtonLocalChrome(btnRewind);
         btnRewind.Click += (object s, RoutedEventArgs e) => {
             self._xamlSbPlayheadSec = 0.0f;
+            self._xamlSbScrubPreviewActive = true;
             self.UpdateStoryboardTimeReadout();
             self.ApplyXamlStoryboardPreviewAtTime(0.0f);
+            self.SyncAllRecordingChrome();
+            self.SyncXamlInspectorPlayheadValues();
             if (self._xamlSbDopeCanvas != null) { self._xamlSbDopeCanvas.InvalidateDraw(); }
             if (self._xamlSbEasingCanvas != null) { self._xamlSbEasingCanvas.InvalidateDraw(); }
         };
 
         this._btnSbPlay = this.MakeCompactIconButton("play", "Play / Pause UI Storyboard Preview on Live Artboard", "Theme.BgInput", "Theme.Success", "");
+        this._btnSbPlay.Width = 22.0f;
         this.MarkButtonLocalChrome(this._btnSbPlay);
         this._btnSbPlay.Click += (object s, RoutedEventArgs e) => {
             if (!self._xamlSbPlaying && self._xamlSbPlayheadSec >= self._xamlSbDurationSec - 0.01f) {
@@ -1702,34 +3175,39 @@ public partial class StudioShell {
         };
 
         var btnStop = this.MakeCompactIconButton("stop", "Stop Storyboard & Restore Design-Time XAML Preview", "Theme.BgInput", "Theme.Danger", "");
+        btnStop.Width = 22.0f;
         this.MarkButtonLocalChrome(btnStop);
         btnStop.Click += (object s, RoutedEventArgs e) => {
             self.SetXamlStoryboardPlayingState(false);
             self._xamlSbPlayheadSec = 0.0f;
+            self._xamlSbScrubPreviewActive = false;
             self.UpdateStoryboardTimeReadout();
             self._lastMountedPreviewXaml = "";
             self.MountLiveXamlPreviewTree(self.HostGetXamlBuffer());
+            self.SyncAllRecordingChrome();
+            self.SyncXamlInspectorPlayheadValues();
             if (self._xamlSbDopeCanvas != null) { self._xamlSbDopeCanvas.InvalidateDraw(); }
             if (self._xamlSbEasingCanvas != null) { self._xamlSbEasingCanvas.InvalidateDraw(); }
         };
 
-        this._btnSbLoop = this.MakeCompactIconButton("loop", "Toggle Loop Playback", "Theme.AccentSubtle", "Theme.AccentHover", "");
-        this.MarkButtonLocalChrome(this._btnSbLoop);
+        this._btnSbLoop = this.MakeCompactIconButton("loop", "Toggle Loop Playback", "Theme.Transparent", "Theme.AccentHover", "");
+        this._btnSbLoop.Width = 22.0f;
+        this.ApplyFlatIconToggleVisualWithColor(this._btnSbLoop, "loop", this._xamlSbLooping, "Theme.AccentHover", "Theme.TextMuted", 12.0f);
         this._btnSbLoop.Click += (object s, RoutedEventArgs e) => {
             self._xamlSbLooping = !self._xamlSbLooping;
-            self.BindThemeBackground(self._btnSbLoop, self._xamlSbLooping ? "Theme.AccentSubtle" : "Theme.BgInput");
-            self.SetPureIconButtonContent(self._btnSbLoop, "loop", self._xamlSbLooping ? "Theme.AccentHover" : "Theme.TextMuted", 12.0f);
+            self.ApplyFlatIconToggleVisualWithColor(self._btnSbLoop, "loop", self._xamlSbLooping, "Theme.AccentHover", "Theme.TextMuted", 12.0f);
         };
 
-        this._xamlSbTimeReadout = new TextBlock("0.25s / 1.00s");
-        this._xamlSbTimeReadout.FontSize = 10.5f;
-        this._xamlSbTimeReadout.FontFamily = "JetBrains Mono, Cascadia Code, Consolas";
+        this._xamlSbTimeReadout = new TextBlock("0.25/1.00s");
+        this._xamlSbTimeReadout.FontSize = 11.0f;
+        this._xamlSbTimeReadout.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
         this._xamlSbTimeReadout.VerticalAlignment = VerticalAlignment.Center;
-        this._xamlSbTimeReadout.Margin = new Thickness(4.0f, 0.0f, 4.0f, 0.0f);
+        this._xamlSbTimeReadout.Margin = new Thickness(2.0f, 0.0f, 2.0f, 0.0f);
         this.BindThemeForeground(this._xamlSbTimeReadout, "Theme.TextPrimary");
 
-        // + Track Context Menu (Double + Color + Discrete)
-        var btnAddTrack = this.MakeTinyButton("+ Track", "Add Double, Color, or Discrete Animation Track", "Theme.BgInput", "Theme.AccentHover", "");
+        // + Track Context Menu (Double + Color + Discrete) — icon button with toggle-dismiss
+        var btnAddTrack = this.MakeCompactIconButton("add", "Add Double, Color, or Discrete Animation Track", "Theme.BgInput", "Theme.AccentHover", "");
+        btnAddTrack.Width = 22.0f;
         this.MarkButtonLocalChrome(btnAddTrack);
         var addTrackMenu = new ContextMenu();
         this.PrepareCleanContextMenu(addTrackMenu);
@@ -1744,7 +3222,7 @@ public partial class StudioShell {
             string capP = trProps[ti];
             float capF = trFroms[ti];
             float capT = trTos[ti];
-            var mi = new MenuItem("Double · " + capP + " (" + this.FormatFixed2(capF) + " -> " + this.FormatFixed2(capT) + ")");
+            var mi = this.MakeStudioMenuItem("keyframe_add", "Double · " + capP + " (" + this.FormatFixed2(capF) + " -> " + this.FormatFixed2(capT) + ")", "", false, false, "Theme.AccentHover");
             mi.Click += (object s, RoutedEventArgs e) => { self.AddStoryboardTrack(capP, capF, capT); };
             addTrackMenu.AddItem(mi);
         }
@@ -1761,7 +3239,7 @@ public partial class StudioShell {
         for (int ci = 0; ci < 3; ci += 1) {
             string capCp = colProps[ci];
             string capCs = colSpecs[ci];
-            var miCol = new MenuItem("Color · " + capCp);
+            var miCol = this.MakeStudioMenuItem("material", "Color · " + capCp, "", false, false, "Theme.Warning");
             miCol.Click += (object s, RoutedEventArgs e) => {
                 self.AddStoryboardTypedTrack(capCp, "Color", capCs);
             };
@@ -1769,7 +3247,7 @@ public partial class StudioShell {
         }
 
         addTrackMenu.AddItem(new Separator());
-        var miDisc = new MenuItem("Discrete · Visibility (Visible -> Collapsed)");
+        var miDisc = this.MakeStudioMenuItem("eye", "Discrete · Visibility (Visible -> Collapsed)", "", false, false, "Theme.Purple");
         miDisc.Click += (object s, RoutedEventArgs e) => {
             self.AddStoryboardTypedTrack("Visibility", "Discrete", "0.00:Visible,0.50:Collapsed");
         };
@@ -1777,14 +3255,19 @@ public partial class StudioShell {
 
         btnAddTrack.ContextMenu = addTrackMenu;
         btnAddTrack.Click += (object s, RoutedEventArgs e) => {
+            if (addTrackMenu.IsOpen) {
+                addTrackMenu.IsOpen = false;
+                return;
+            }
             addTrackMenu.PlacementTarget = btnAddTrack;
             addTrackMenu.IsOpen = true;
         };
 
         var btnRemTrack = this.MakeCompactIconButton("trash", "Remove Selected Track", "Theme.BgInput", "Theme.TextMuted", "");
+        btnRemTrack.Width = 22.0f;
         this.MarkButtonLocalChrome(btnRemTrack);
         btnRemTrack.Click += (object s, RoutedEventArgs e) => {
-            if (self._sbTrackTargets == null || self._sbTrackTargets.Length <= 1) { return; }
+            if (self._sbTrackTargets == null || self._sbTrackTargets.Length == 0) { return; }
             int rem = EditorMath.Clampi(self._sbSelectedTrackIdx, 0, self._sbTrackTargets.Length - 1);
             var nT = new string[0]; var nP = new string[0];
             var nK = new string[0]; var nKs = new string[0]; var nSp = new string[0];
@@ -1801,41 +3284,40 @@ public partial class StudioShell {
             self._sbTrackKinds = nK; self._sbTrackKeysSpecs = nKs; self._sbTrackSplineSpecs = nSp;
             self._sbTrackStarts = nS; self._sbTrackEnds = nE;
             self._sbTrackFroms = nF; self._sbTrackTos = nTo;
-            self._sbSelectedTrackIdx = EditorMath.Clampi(self._sbSelectedTrackIdx, 0, nT.Length - 1);
+            self._sbSelectedTrackIdx = nT.Length > 0 ? EditorMath.Clampi(self._sbSelectedTrackIdx, 0, nT.Length - 1) : 0;
             self._sbSelectedKeyIdx = 0;
-            self.LoadSplineFromTrack(self._sbSelectedTrackIdx);
+            if (nT.Length > 0) { self.LoadSplineFromTrack(self._sbSelectedTrackIdx); }
             self.SyncStoryboardKeyValueBox();
+            self.SyncXamlInspectorPlayheadValues();
             if (self._xamlSbDopeCanvas != null) { self._xamlSbDopeCanvas.InvalidateDraw(); }
         };
 
-        // Multi-Keyframe Insert / Delete Buttons
-        var btnAddKey = this.MakeTinyButton("+ Key", "Insert Keyframe at Current Playhead Time", "Theme.AccentSubtle", "Theme.AccentHover", "");
+        // Multi-Keyframe Insert / Delete Icon Buttons
+        var btnAddKey = this.MakeCompactIconButton("keyframe_add", "Insert Keyframe at Current Playhead Time", "Theme.Transparent", "Theme.AccentHover", "");
+        btnAddKey.Width = 22.0f;
         this.MarkButtonLocalChrome(btnAddKey);
         btnAddKey.Click += (object s, RoutedEventArgs e) => {
             self.InsertStoryboardKeyAtPlayhead();
         };
 
-        var btnDelKey = this.MakeTinyButton("Del Key", "Delete Selected Keyframe from Active Track", "Theme.BgInput", "Theme.Danger", "");
+        var btnDelKey = this.MakeCompactIconButton("keyframe_del", "Delete Selected Keyframe from Active Track", "Theme.Transparent", "Theme.Danger", "");
+        btnDelKey.Width = 22.0f;
         this.MarkButtonLocalChrome(btnDelKey);
         btnDelKey.Click += (object s, RoutedEventArgs e) => {
             self.DeleteSelectedStoryboardKey();
         };
 
         // Selected Keyframe Value / #RRGGBB / Discrete Input
-        var keyValLbl = new TextBlock("Val:");
-        keyValLbl.FontSize = 10.0f;
-        keyValLbl.VerticalAlignment = VerticalAlignment.Center;
-        this.BindThemeForeground(keyValLbl, "Theme.TextMuted");
-
         this._xamlSbKeyValBox = new TextBox();
+        this.StyleStudioTextBox(this._xamlSbKeyValBox);
+        this._xamlSbKeyValBox.PlaceholderText = "Val";
         this._xamlSbKeyValBox.MinWidth = 0.0f;
         this._xamlSbKeyValBox.MinHeight = 0.0f;
-        this._xamlSbKeyValBox.Width = 76.0f;
-        this._xamlSbKeyValBox.Height = 21.0f;
-        this._xamlSbKeyValBox.FontSize = 10.0f;
-        this._xamlSbKeyValBox.FontFamily = "JetBrains Mono, Cascadia Code, Consolas";
-        this._xamlSbKeyValBox.Padding = new Thickness(4.0f, 1.0f, 4.0f, 1.0f);
-        this._xamlSbKeyValBox.SetToolTip("Selected Keyframe Value (Number, #AARRGGBB Color, or Discrete Enum)");
+        this._xamlSbKeyValBox.Width = 44.0f;
+        this._xamlSbKeyValBox.Height = 22.0f;
+        this._xamlSbKeyValBox.FontSize = 11.0f;
+        this._xamlSbKeyValBox.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
+        this._xamlSbKeyValBox.Padding = new Thickness(3.0f, 1.0f, 3.0f, 1.0f);
         this._xamlSbKeyValBox.KeyDown += (object s, KeyEventArgs ke) => {
             if (ke.Key == KeyCode.Enter) {
                 self.CommitStoryboardKeyBoxEdit();
@@ -1846,31 +3328,54 @@ public partial class StudioShell {
             self.CommitStoryboardKeyBoxEdit();
         };
 
-        // Easing Curve Presets
-        this._btnSbEaseLinear = this.MakeTinyButton("Linear", "Linear Easing (0.33, 0.33, 0.67, 0.67)", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.MarkButtonLocalChrome(this._btnSbEaseLinear);
-        this._btnSbEaseLinear.Click += (object s, RoutedEventArgs e) => { self.SetXamlStoryboardEasing("Linear"); };
+        // Single Easing Preset Dropdown (replaces 5 separate buttons)
+        this._btnSbEaseDrop = this.MakeDropdownButton("CubicOut", "Select KeySpline Easing Preset", "Theme.BgInput", "Theme.TextSecondary");
+        this._btnSbEaseDrop.Height = 22.0f;
+        this._btnSbEaseDrop.FontSize = 11.0f;
+        this._btnSbEaseDrop.Padding = new Thickness(5.0f, 0.0f, 4.0f, 0.0f);
+        this.SetDropdownButtonLabel(this._btnSbEaseDrop, "CubicOut", "Theme.TextSecondary");
+        this.MarkButtonLocalChrome(this._btnSbEaseDrop);
+        this._btnSbEaseDrop.Click += (object s, RoutedEventArgs e) => {
+            if (self._sbEaseMenu != null && self._sbEaseMenu.IsOpen &&
+                self.IsSameElement(self._sbEaseMenu.PlacementTarget, self._btnSbEaseDrop)) {
+                self._sbEaseMenu.IsOpen = false;
+                return;
+            }
+            if (self._sbEaseMenu == null) {
+                var cm = new ContextMenu();
+                self.PrepareCleanContextMenu(cm);
+                string[] eNames = new string[5];
+                eNames[0] = "Linear"; eNames[1] = "CubicOut"; eNames[2] = "EaseInOut"; eNames[3] = "BackOut"; eNames[4] = "Spring";
+                for (int ei = 0; ei < 5; ei += 1) {
+                    string capE = eNames[ei];
+                    var mi = self.MakeStudioMenuItem("", capE, "", false, false, "Theme.TextSecondary");
+                    mi.Click += (object s2, RoutedEventArgs e2) => { self.SetXamlStoryboardEasing(capE); };
+                    cm.AddItem(mi);
+                }
+                self._sbEaseMenu = cm;
+            }
+            self._sbEaseMenu.PlacementTarget = self._btnSbEaseDrop;
+            self._sbEaseMenu.IsOpen = true;
+        };
 
-        this._btnSbEaseCubic = this.MakeTinyButton("CubicOut", "Cubic EaseOut (0.22, 1.0, 0.36, 1.0)", "Theme.Accent", "Theme.TextOnAccent", "");
-        this.MarkButtonLocalChrome(this._btnSbEaseCubic);
-        this._btnSbEaseCubic.Click += (object s, RoutedEventArgs e) => { self.SetXamlStoryboardEasing("CubicOut"); };
+        this._btnSbCurveToggle = this.MakeCompactIconButton("sliders", "Show / Hide KeySpline Bezier Curve Drawer", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnSbCurveToggle.Width = 22.0f;
+        this.MarkButtonLocalChrome(this._btnSbCurveToggle);
+        this._btnSbCurveToggle.Click += (object s, RoutedEventArgs e) => {
+            self.SetStoryboardCurveDrawerExpanded(!self._xamlSbCurveExpanded);
+        };
 
-        this._btnSbEaseInOut = this.MakeTinyButton("InOut", "Smooth EaseInOut (0.42, 0.0, 0.58, 1.0)", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.MarkButtonLocalChrome(this._btnSbEaseInOut);
-        this._btnSbEaseInOut.Click += (object s, RoutedEventArgs e) => { self.SetXamlStoryboardEasing("EaseInOut"); };
-
-        this._btnSbEaseBack = this.MakeTinyButton("BackOut", "Overshoot BackOut (0.34, 1.32, 0.64, 1.0)", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.MarkButtonLocalChrome(this._btnSbEaseBack);
-        this._btnSbEaseBack.Click += (object s, RoutedEventArgs e) => { self.SetXamlStoryboardEasing("BackOut"); };
-
-        this._btnSbEaseSpring = this.MakeTinyButton("Spring", "Snappy UI Spring (0.18, 1.38, 0.32, 1.0)", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.MarkButtonLocalChrome(this._btnSbEaseSpring);
-        this._btnSbEaseSpring.Click += (object s, RoutedEventArgs e) => { self.SetXamlStoryboardEasing("Spring"); };
-
-        var btnWriteXaml = this.MakeTinyButton("Write XAML", "Serialize Multi-Keyframe Storyboard & KeySpline Curves into XAML DOM", "Theme.BgInput", "Theme.Success", "");
-        this.SetDualIconButtonContent(btnWriteXaml, "save", "", "Write XAML", "Theme.Success", "Theme.TextSecondary", 11.0f);
+        var btnWriteXaml = this.MakeCompactIconButton("save", "Write Storyboard & KeySpline Curves to XAML DOM", "Theme.BgInput", "Theme.Success", "");
+        btnWriteXaml.Width = 22.0f;
         this.MarkButtonLocalChrome(btnWriteXaml);
         btnWriteXaml.Click += (object s, RoutedEventArgs e) => { self.CommitStoryboardToXamlDom(); };
+
+        Separator sep1 = this.MakeToolbarSeparator();
+        sep1.Margin = new Thickness(2.0f, 0.0f, 2.0f, 0.0f);
+        Separator sep2 = this.MakeToolbarSeparator();
+        sep2.Margin = new Thickness(2.0f, 0.0f, 2.0f, 0.0f);
+        Separator sep3 = this.MakeToolbarSeparator();
+        sep3.Margin = new Thickness(2.0f, 0.0f, 2.0f, 0.0f);
 
         bar.AddItem(this._xamlSbTitleText);
         bar.AddItem(btnRewind);
@@ -1878,24 +3383,22 @@ public partial class StudioShell {
         bar.AddItem(btnStop);
         bar.AddItem(this._btnSbLoop);
         bar.AddItem(this._xamlSbTimeReadout);
-        bar.AddItem(this.MakeToolbarSeparator());
+        bar.AddItem(sep1);
         bar.AddItem(btnAddTrack);
         bar.AddItem(btnRemTrack);
         bar.AddItem(btnAddKey);
         bar.AddItem(btnDelKey);
-        bar.AddItem(keyValLbl);
         bar.AddItem(this._xamlSbKeyValBox);
-        bar.AddItem(this.MakeToolbarSeparator());
-        bar.AddItem(this._btnSbEaseLinear);
-        bar.AddItem(this._btnSbEaseCubic);
-        bar.AddItem(this._btnSbEaseInOut);
-        bar.AddItem(this._btnSbEaseBack);
-        bar.AddItem(this._btnSbEaseSpring);
-        bar.AddItem(this.MakeToolbarSeparator());
+        bar.AddItem(sep2);
+        bar.AddItem(this._btnSbEaseDrop);
+        bar.AddItem(this._btnSbCurveToggle);
+        bar.AddItem(sep3);
         bar.AddItem(btnWriteXaml);
 
         var body = new Grid();
-        body.SetColumnDefinitions("*,224");
+        this._xamlSbBodyGrid = body;
+        this._xamlSbCurveExpanded = false;
+        body.SetColumnDefinitions("*,0");
         body.ColumnSpacing = 0.0f;
         UIElement.SetGridRow(body, 1);
 
@@ -1912,14 +3415,65 @@ public partial class StudioShell {
         this._xamlSbDopeCanvas.MouseLeftButtonUp += (object s, MouseButtonEventArgs e) => {
             self.OnStoryboardDopeMouseUp(e);
         };
+        this._xamlSbDopeCanvas.MouseWheel += (object s, MouseWheelEventArgs e) => {
+            self.OnStoryboardDopeMouseWheel(e);
+        };
         UIElement.SetGridColumn(this._xamlSbDopeCanvas, 0);
 
         var easeCard = new Border();
-        this.BindThemeBackground(easeCard, "Theme.BgSurface");
+        this._xamlSbEaseCard = easeCard;
+        easeCard.Visibility = Visibility.Collapsed;
+        this.BindThemeBackground(easeCard, "Theme.BgPanel");
         this.BindThemeBorder(easeCard, "Theme.Border");
         easeCard.BorderThickness = new Thickness(1.0f, 0.0f, 0.0f, 0.0f);
         easeCard.Padding = new Thickness(6.0f, 4.0f, 6.0f, 4.0f);
         UIElement.SetGridColumn(easeCard, 1);
+
+        var easeCol = new Grid();
+        easeCol.SetRowDefinitions("Auto,Auto,*");
+
+        this._xamlSbEaseHdrText = new TextBlock("Curve · CubicOut");
+        this._xamlSbEaseHdrText.FontSize = 11.5f;
+        this._xamlSbEaseHdrText.FontWeight = "SemiBold";
+        this.BindThemeForeground(this._xamlSbEaseHdrText, "Theme.TextSecondary");
+        UIElement.SetGridRow(this._xamlSbEaseHdrText, 0);
+
+        var sbPresetRow = new StackPanel();
+        string[] sbIds = new string[5];
+        sbIds[0] = "Linear"; sbIds[1] = "CubicOut"; sbIds[2] = "EaseInOut"; sbIds[3] = "BackOut"; sbIds[4] = "Spring";
+        string[] sbShort = new string[5];
+        sbShort[0] = "Linear"; sbShort[1] = "Out"; sbShort[2] = "InOut"; sbShort[3] = "Back"; sbShort[4] = "Spring";
+        Button[] sbBtns = new Button[5];
+        for (int pi = 0; pi < 5; pi += 1) {
+            string capId = sbIds[pi];
+            var pb = new Button();
+            pb.Height = 20.0f;
+            pb.Padding = new Thickness(4.5f, 0.0f, 4.5f, 0.0f);
+            pb.FontSize = 11.0f;
+            pb.SetContent(sbShort[pi]);
+            this.StyleRestrainedTogglePill(pb, capId == "CubicOut", true);
+            pb.Click += (object s2, RoutedEventArgs e2) => {
+                self.SetXamlStoryboardEasing(capId);
+            };
+            sbBtns[pi] = pb;
+            sbPresetRow.AddChild(pb);
+        }
+        this._btnSbEaseLinear = sbBtns[0];
+        this._btnSbEaseCubic = sbBtns[1];
+        this._btnSbEaseInOut = sbBtns[2];
+        this._btnSbEaseBack = sbBtns[3];
+        this._btnSbEaseSpring = sbBtns[4];
+        Border sbPresetWell = this.MakeSegmentedCapsuleHost(sbPresetRow);
+        sbPresetWell.Margin = new Thickness(0.0f, 3.0f, 0.0f, 4.0f);
+        UIElement.SetGridRow(sbPresetWell, 1);
+
+        var sbCanvasCard = new Border();
+        sbCanvasCard.BorderThickness = new Thickness(1.0f);
+        sbCanvasCard.CornerRadius = new CornerRadius(4.0f);
+        this.BindThemeBackground(sbCanvasCard, "Theme.BgDeep");
+        this.BindThemeBorder(sbCanvasCard, "Theme.Border");
+        UIElement.SetGridRow(sbCanvasCard, 2);
+
         this._xamlSbEasingCanvas = new CustomDrawElement((DrawingContext dc) => {
             self.RenderXamlStoryboardEasingCurve(dc);
         });
@@ -1933,7 +3487,11 @@ public partial class StudioShell {
         this._xamlSbEasingCanvas.MouseLeftButtonUp += (object s, MouseButtonEventArgs e) => {
             self.OnStoryboardEasingMouseUp(e);
         };
-        easeCard.Child = this._xamlSbEasingCanvas;
+        sbCanvasCard.Child = this._xamlSbEasingCanvas;
+        easeCol.AddChild(this._xamlSbEaseHdrText);
+        easeCol.AddChild(sbPresetWell);
+        easeCol.AddChild(sbCanvasCard);
+        easeCard.Child = easeCol;
 
         body.AddChild(this._xamlSbDopeCanvas);
         body.AddChild(easeCard);
@@ -1945,22 +3503,51 @@ public partial class StudioShell {
         return host;
     }
 
-    public void SyncEasingPresetButtons() {
-        Button[] eBtns = new Button[5];
-        eBtns[0] = this._btnSbEaseLinear;
-        eBtns[1] = this._btnSbEaseCubic;
-        eBtns[2] = this._btnSbEaseInOut;
-        eBtns[3] = this._btnSbEaseBack;
-        eBtns[4] = this._btnSbEaseSpring;
-        string[] eNames = new string[5];
-        eNames[0] = "Linear"; eNames[1] = "CubicOut"; eNames[2] = "EaseInOut"; eNames[3] = "BackOut"; eNames[4] = "Spring";
-        for (int i = 0; i < 5; i += 1) {
-            if (eBtns[i] != null) {
-                bool on = (this._xamlSbEasingPreset == eNames[i]);
-                this.BindThemeBackground(eBtns[i], on ? "Theme.Accent" : "Theme.BgInput");
-                this.BindThemeForeground(eBtns[i], on ? "Theme.TextOnAccent" : "Theme.TextSecondary");
-            }
+    public void SetStoryboardCurveDrawerExpanded(bool expanded) {
+        this._xamlSbCurveExpanded = expanded;
+        if (this._xamlSbBodyGrid != null) {
+            this._xamlSbBodyGrid.SetColumnDefinitions(expanded ? "*,224" : "*,0");
         }
+        if (this._xamlSbEaseCard != null) {
+            this._xamlSbEaseCard.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (this._btnSbCurveToggle != null) {
+            this.BindThemeBackground(this._btnSbCurveToggle, expanded ? "Theme.BgToggleActive" : "Theme.BgInput");
+            this.SetPureIconButtonContent(this._btnSbCurveToggle, "sliders",
+                expanded ? "Theme.AccentHover" : "Theme.TextSecondary", 12.0f);
+        }
+        if (this._xamlSbDopeCanvas != null) { this._xamlSbDopeCanvas.InvalidateDraw(); }
+        if (this._xamlSbEasingCanvas != null) { this._xamlSbEasingCanvas.InvalidateDraw(); }
+    }
+
+    public void OnStoryboardDopeMouseWheel(MouseWheelEventArgs e) {
+        if (e == null || this._xamlSbDopeCanvas == null) { return; }
+        Point pt = e.GetPosition(this._xamlSbDopeCanvas);
+        bool ctrl = KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl());
+        if (!ctrl && pt.Y > 22.0f) { return; }
+        float dy = Math.Absf(e.DeltaY) >= 20.0f ? (e.DeltaY / 120.0f) : e.DeltaY;
+        if (Math.Absf(dy) <= 0.001f) { return; }
+        float factor = dy > 0.0f ? 0.85f : 1.18f;
+        this._xamlSbDurationSec = Math.Clampf(this._xamlSbDurationSec * factor, 0.20f, 10.00f);
+        this._xamlSbPlayheadSec = Math.Clampf(this._xamlSbPlayheadSec, 0.0f, this._xamlSbDurationSec);
+        this.UpdateStoryboardTimeReadout();
+        this._xamlSbDopeCanvas.InvalidateDraw();
+        e.Handled = true;
+    }
+
+    public void SyncEasingPresetButtons() {
+        string lbl = (this._xamlSbEasingPreset != null && this._xamlSbEasingPreset.Length > 0) ? this._xamlSbEasingPreset : "CubicOut";
+        if (this._btnSbEaseDrop != null) {
+            this.SetDropdownButtonLabel(this._btnSbEaseDrop, lbl, "Theme.TextSecondary");
+        }
+        if (this._xamlSbEaseHdrText != null) {
+            this._xamlSbEaseHdrText.Text = this.LocText("HdrEasingCurve", "Curve") + " · " + lbl;
+        }
+        if (this._btnSbEaseLinear != null) { this.StyleRestrainedTogglePill(this._btnSbEaseLinear, lbl == "Linear", true); }
+        if (this._btnSbEaseCubic != null) { this.StyleRestrainedTogglePill(this._btnSbEaseCubic, lbl == "CubicOut", true); }
+        if (this._btnSbEaseInOut != null) { this.StyleRestrainedTogglePill(this._btnSbEaseInOut, lbl == "EaseInOut", true); }
+        if (this._btnSbEaseBack != null) { this.StyleRestrainedTogglePill(this._btnSbEaseBack, lbl == "BackOut", true); }
+        if (this._btnSbEaseSpring != null) { this.StyleRestrainedTogglePill(this._btnSbEaseSpring, lbl == "Spring", true); }
     }
 
     public void SetXamlStoryboardEasing(string preset) {
@@ -1983,18 +3570,19 @@ public partial class StudioShell {
         }
         this.SyncEasingPresetButtons();
         this.ApplyXamlStoryboardPreviewAtTime(this._xamlSbPlayheadSec);
+        this.SyncXamlInspectorPlayheadValues();
         if (this._xamlSbEasingCanvas != null) { this._xamlSbEasingCanvas.InvalidateDraw(); }
     }
 
     public float DopeXToSec(float px, float w) {
-        float hdrW = 176.0f;
+        float hdrW = 142.0f;
         float spanW = Math.Maxf(80.0f, w - hdrW - 24.0f);
         float norm = Math.Clampf((px - (hdrW + 12.0f)) / spanW, 0.0f, 1.0f);
         return norm * this._xamlSbDurationSec;
     }
 
     public float SecToDopeX(float sec, float w) {
-        float hdrW = 176.0f;
+        float hdrW = 142.0f;
         float spanW = Math.Maxf(80.0f, w - hdrW - 24.0f);
         float dur = Math.Maxf(0.1f, this._xamlSbDurationSec);
         return hdrW + 12.0f + spanW * Math.Clampf(sec / dur, 0.0f, 1.0f);
@@ -2004,9 +3592,23 @@ public partial class StudioShell {
         if (e == null || this._xamlSbDopeCanvas == null) { return; }
         Point pt = e.GetPosition(this._xamlSbDopeCanvas);
         float w = this._xamlSbDopeCanvas.ActualWidth > 40.0f ? this._xamlSbDopeCanvas.ActualWidth : 480.0f;
-        float hdrW = 176.0f;
+        float hdrW = 142.0f;
         float rulerH = 20.0f;
         float rowH = 26.0f;
+
+        if (this._sbTrackTargets == null || this._sbTrackTargets.Length == 0) {
+            float hEmpty = this._xamlSbDopeCanvas.ActualHeight > 30.0f ? this._xamlSbDopeCanvas.ActualHeight : 115.0f;
+            float pillW = 148.0f;
+            float pillH = 24.0f;
+            float pillX = hdrW + Math.Maxf(16.0f, (w - hdrW - pillW) * 0.5f);
+            float pillY = rulerH + Math.Maxf(10.0f, (hEmpty - rulerH - pillH) * 0.5f + 8.0f);
+            if (pt.X >= pillX && pt.X <= pillX + pillW && pt.Y >= pillY && pt.Y <= pillY + pillH) {
+                this.AddStoryboardTrack("Opacity", 0.0f, 1.0f);
+                this.SyncXamlInspectorPlayheadValues();
+                e.Handled = true;
+                return;
+            }
+        }
 
         if (this._sbTrackTargets != null && this._sbTrackTargets.Length > 0 && pt.Y > rulerH) {
             int rowIdx = (int)EditorMath.Floorf((pt.Y - rulerH) / rowH);
@@ -2054,9 +3656,12 @@ public partial class StudioShell {
 
         if (pt.X >= hdrW) {
             this._sbScrubDragging = true;
+            this._xamlSbScrubPreviewActive = true;
             this._xamlSbPlayheadSec = this.DopeXToSec(pt.X, w);
             this.UpdateStoryboardTimeReadout();
             this.ApplyXamlStoryboardPreviewAtTime(this._xamlSbPlayheadSec);
+            this.SyncAllRecordingChrome();
+            this.SyncXamlInspectorPlayheadValues();
             this._xamlSbDopeCanvas.CaptureMouse();
             this._xamlSbDopeCanvas.InvalidateDraw();
             if (this._xamlSbEasingCanvas != null) { this._xamlSbEasingCanvas.InvalidateDraw(); }
@@ -2083,8 +3688,11 @@ public partial class StudioShell {
                 float maxT = (kIdx + 1 < kt.Length) ? (kt[kIdx + 1] - 0.02f) : this._xamlSbDurationSec;
                 if (maxT < minT) { maxT = minT; }
                 kt[kIdx] = Math.Clampf(snappedSec, minT, maxT);
+                this._xamlSbScrubPreviewActive = true;
                 this.CommitTrackKeysAt(idx, kt, kv);
                 this.ApplyXamlStoryboardPreviewAtTime(this._xamlSbPlayheadSec);
+                this.SyncAllRecordingChrome();
+                this.SyncXamlInspectorPlayheadValues();
                 this._xamlSbDopeCanvas.InvalidateDraw();
                 if (this._xamlSbEasingCanvas != null) { this._xamlSbEasingCanvas.InvalidateDraw(); }
             }
@@ -2092,9 +3700,12 @@ public partial class StudioShell {
         }
 
         if (this._sbScrubDragging) {
+            this._xamlSbScrubPreviewActive = true;
             this._xamlSbPlayheadSec = snappedSec;
             this.UpdateStoryboardTimeReadout();
             this.ApplyXamlStoryboardPreviewAtTime(this._xamlSbPlayheadSec);
+            this.SyncAllRecordingChrome();
+            this.SyncXamlInspectorPlayheadValues();
             this._xamlSbDopeCanvas.InvalidateDraw();
             if (this._xamlSbEasingCanvas != null) { this._xamlSbEasingCanvas.InvalidateDraw(); }
         }
@@ -2115,7 +3726,7 @@ public partial class StudioShell {
         float h = this._xamlSbDopeCanvas != null && this._xamlSbDopeCanvas.ActualHeight > 30.0f ? this._xamlSbDopeCanvas.ActualHeight : 115.0f;
         dc.FillRect(0.0f, 0.0f, w, h, this.ThemeRgba("Theme.BgCanvas", 255u), -1);
 
-        float hdrW = 176.0f;
+        float hdrW = 142.0f;
         float rulerH = 20.0f;
         float rowH = 26.0f;
 
@@ -2124,20 +3735,30 @@ public partial class StudioShell {
         dc.DrawLine(hdrW, 0.0f, hdrW, h, this.ThemeRgba("Theme.Border", 255u), 1.0f);
         dc.DrawLine(0.0f, rulerH, w, rulerH, this.ThemeRgba("Theme.Border", 255u), 1.0f);
 
-        dc.DrawText("TARGET · PROPERTY", 8.0f, 2.0f, hdrW - 14.0f, 16.0f, "", 9.0f, this.ThemeRgba("Theme.TextMuted", 220u), HorizontalAlignment.Left, VerticalAlignment.Center);
+        dc.DrawText("TARGET · PROPERTY", 8.0f, 2.0f, hdrW - 14.0f, 16.0f, "", 10.5f, this.ThemeRgba("Theme.TextMuted", 220u), HorizontalAlignment.Left, VerticalAlignment.Center);
 
         uint gridCol = this.ThemeRgba("Theme.BorderSubtle", 170u);
         uint tickCol = this.ThemeRgba("Theme.TextMuted", 210u);
         float dur = Math.Maxf(0.1f, this._xamlSbDurationSec);
 
+        float spanW = Math.Maxf(80.0f, w - hdrW - 24.0f);
         for (int t = 0; t <= 8; t += 1) {
             float sec = dur * ((float)t / 8.0f);
             float tx = this.SecToDopeX(sec, w);
             bool isMaj = (t % 2 == 0);
+            bool showLbl = (spanW >= 235.0f) ? isMaj : (t == 0 || t == 4 || t == 8);
             if (isMaj) {
                 dc.DrawLine(tx, rulerH - 5.0f, tx, h, gridCol, 1.0f);
-                string lbl = this.FormatFixed2(sec) + "s";
-                dc.DrawText(lbl, tx - 18.0f, 1.0f, 36.0f, 14.0f, "", 9.0f, tickCol, HorizontalAlignment.Center, VerticalAlignment.Center);
+                if (showLbl) {
+                    string lbl = this.FormatFixed2(sec) + "s";
+                    if (t == 0) {
+                        dc.DrawText(lbl, tx + 2.0f, 1.0f, 44.0f, 14.0f, "", 10.5f, tickCol, HorizontalAlignment.Left, VerticalAlignment.Center);
+                    } else if (t == 8) {
+                        dc.DrawText(lbl, tx - 42.0f, 1.0f, 42.0f, 14.0f, "", 10.5f, tickCol, HorizontalAlignment.Right, VerticalAlignment.Center);
+                    } else {
+                        dc.DrawText(lbl, tx - 21.0f, 1.0f, 42.0f, 14.0f, "", 10.5f, tickCol, HorizontalAlignment.Center, VerticalAlignment.Center);
+                    }
+                }
             } else {
                 dc.DrawLine(tx, rulerH - 3.0f, tx, rulerH, tickCol, 0.8f);
             }
@@ -2156,6 +3777,27 @@ public partial class StudioShell {
         uint barStroke = this.ThemeRgba("Theme.AccentHover", 150u);
 
         int trCount = this._sbTrackTargets != null ? this._sbTrackTargets.Length : 0;
+        if (trCount == 0) {
+            dc.DrawText("No animated tracks", 8.0f, rulerH + 10.0f, hdrW - 14.0f, 16.0f, "", 11.0f,
+                this.ThemeRgba("Theme.TextMuted", 215u), HorizontalAlignment.Left, VerticalAlignment.Center);
+            dc.DrawText("Ctrl+Wheel: Zoom", 8.0f, rulerH + 26.0f, hdrW - 14.0f, 14.0f, "", 10.0f,
+                this.ThemeRgba("Theme.TextMuted", 165u), HorizontalAlignment.Left, VerticalAlignment.Center);
+
+            string hintTxt = "Honest State · Toggle [● Record] or click below to keyframe";
+            dc.DrawText(hintTxt, hdrW + 14.0f, rulerH + 8.0f, Math.Maxf(120.0f, w - hdrW - 28.0f), 16.0f, "", 11.0f,
+                this.ThemeRgba("Theme.TextSecondary", 220u), HorizontalAlignment.Center, VerticalAlignment.Center);
+
+            float pillW = 148.0f;
+            float pillH = 24.0f;
+            float pillX = hdrW + Math.Maxf(16.0f, (w - hdrW - pillW) * 0.5f);
+            float pillY = rulerH + Math.Maxf(10.0f, (h - rulerH - pillH) * 0.5f + 8.0f);
+            uint ctaFill = ParseUtil.PackArgb(235u, 0u, 122u, 204u);
+            uint ctaStroke = ParseUtil.PackArgb(255u, 55u, 148u, 255u);
+            dc.FillRoundedRect(pillX, pillY, pillW, pillH, 4.0f, 4.0f, ctaFill, -1);
+            dc.StrokeRoundedRect(pillX, pillY, pillW, pillH, 4.0f, 4.0f, ctaStroke, 1.0f);
+            dc.DrawText("+ Add Opacity Track", pillX + 6.0f, pillY + 2.0f, pillW - 12.0f, pillH - 4.0f, "", 11.0f,
+                whiteRgba, HorizontalAlignment.Center, VerticalAlignment.Center);
+        }
         for (int r = 0; r < trCount; r += 1) {
             float ry = rulerH + (float)r * rowH;
             if (ry > h) { break; }
@@ -2175,7 +3817,7 @@ public partial class StudioShell {
                 ? ("#" + this._sbTrackTargets[r])
                 : defaultLabelTarget;
             string rowTitle = tLbl + "." + this._sbTrackProps[r];
-            dc.DrawText(rowTitle, 8.0f, ry + 1.0f, hdrW - 12.0f, 14.0f, "", 10.0f,
+            dc.DrawText(rowTitle, 8.0f, ry + 1.0f, hdrW - 12.0f, 14.0f, "", 11.5f,
                 isSelRow ? whiteRgba : this.ThemeRgba("Theme.TextPrimary", 245u),
                 HorizontalAlignment.Left, VerticalAlignment.Center);
 
@@ -2183,7 +3825,7 @@ public partial class StudioShell {
             if (kt.Length >= 2) {
                 subTxt = kv[0] + " -> " + kv[kv.Length - 1] + (kt.Length > 2 ? (" (" + EditorMath.IntToStr(kt.Length) + "k)") : "");
             }
-            dc.DrawText(subTxt, 8.0f, ry + 13.0f, hdrW - 12.0f, 11.0f, "", 8.5f,
+            dc.DrawText(subTxt, 8.0f, ry + 13.0f, hdrW - 12.0f, 12.0f, "", 10.5f,
                 this.ThemeRgba("Theme.TextMuted", 215u), HorizontalAlignment.Left, VerticalAlignment.Center);
 
             if (kt.Length > 0) {
@@ -2227,8 +3869,8 @@ public partial class StudioShell {
         float w = this._xamlSbEasingCanvas.ActualWidth > 30.0f ? this._xamlSbEasingCanvas.ActualWidth : 210.0f;
         float h = this._xamlSbEasingCanvas.ActualHeight > 30.0f ? this._xamlSbEasingCanvas.ActualHeight : 110.0f;
         float padL = 16.0f;
-        float padT = 28.0f;
-        float padB = 22.0f;
+        float padT = 10.0f;
+        float padB = 20.0f;
         float gw = Math.Maxf(30.0f, w - padL * 2.0f);
         float gh = Math.Maxf(24.0f, h - padT - padB);
         float x0 = padL;
@@ -2273,8 +3915,8 @@ public partial class StudioShell {
         float w = this._xamlSbEasingCanvas.ActualWidth > 30.0f ? this._xamlSbEasingCanvas.ActualWidth : 210.0f;
         float h = this._xamlSbEasingCanvas.ActualHeight > 30.0f ? this._xamlSbEasingCanvas.ActualHeight : 110.0f;
         float padL = 16.0f;
-        float padT = 28.0f;
-        float padB = 22.0f;
+        float padT = 10.0f;
+        float padB = 20.0f;
         float gw = Math.Maxf(30.0f, w - padL * 2.0f);
         float gh = Math.Maxf(24.0f, h - padT - padB);
         this.UpdateEasingHandleFromPoint(pt.X, pt.Y, padL, padT + gh, gw, gh);
@@ -2292,14 +3934,11 @@ public partial class StudioShell {
         if (dc == null) { return; }
         float w = this._xamlSbEasingCanvas != null && this._xamlSbEasingCanvas.ActualWidth > 30.0f ? this._xamlSbEasingCanvas.ActualWidth : 210.0f;
         float h = this._xamlSbEasingCanvas != null && this._xamlSbEasingCanvas.ActualHeight > 30.0f ? this._xamlSbEasingCanvas.ActualHeight : 110.0f;
-        dc.FillRoundedRect(0.0f, 0.0f, w, h, 4.0f, 4.0f, this.ThemeRgba("Theme.BgCanvas", 255u), -1);
-
-        dc.DrawText("KeySpline · " + this._xamlSbEasingPreset, 6.0f, 2.0f, w - 12.0f, 13.0f, "", 9.5f,
-            this.ThemeRgba("Theme.AccentHover", 240u), HorizontalAlignment.Left, VerticalAlignment.Center);
+        dc.FillRoundedRect(0.0f, 0.0f, w, h, 4.0f, 4.0f, this.ThemeRgba("Theme.BgDeep", 255u), -1);
 
         float padL = 16.0f;
-        float padT = 28.0f;
-        float padB = 22.0f;
+        float padT = 10.0f;
+        float padB = 20.0f;
         float gw = Math.Maxf(30.0f, w - padL * 2.0f);
         float gh = Math.Maxf(24.0f, h - padT - padB);
         float x0 = padL;
@@ -2359,7 +3998,7 @@ public partial class StudioShell {
 
         string bezTxt = "(" + this.FormatFixed2(this._sbBezX1) + ", " + this.FormatFixed2(this._sbBezY1) + ", " +
                         this.FormatFixed2(this._sbBezX2) + ", " + this.FormatFixed2(this._sbBezY2) + ")";
-        dc.DrawText(bezTxt, 4.0f, h - 14.0f, w - 8.0f, 12.0f, "", 8.5f,
+        dc.DrawText(bezTxt, 4.0f, h - 15.0f, w - 8.0f, 13.0f, "", 10.5f,
             this.ThemeRgba("Theme.TextMuted", 215u), HorizontalAlignment.Center, VerticalAlignment.Center);
     }
 }

@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "T1-F02-05",
+  "title": "save_layout and restore_layout round-trip preserves 5-slot split configuration and bottom deck active tab",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F02",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "apply_preset_save_reset_and_restore_layout",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "apply_layout_preset", "preset": "Animation" },
+        { "action": "save_layout", "path": "temp_layout.cfg" },
+        { "action": "query_ui_layout", "save_as": "anim_lay" },
+        { "action": "apply_layout_preset", "preset": "Default" },
+        { "action": "query_ui_layout", "save_as": "def_lay" },
+        { "action": "restore_layout", "path": "temp_layout.cfg" },
+        { "action": "query_ui_layout", "save_as": "restored_lay" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "file_exists", "path": "temp_layout.cfg" },
+        { "type": "state_equals", "json_path": "variables.restored_lay.slots.animation.visible", "expected": true },
+        { "type": "state_contains", "json_path": "variables.restored_lay.dock_layout_spec", "expected": "animation" },
+        { "type": "layout_bounds", "target": "document_stage", "found": true, "visible": true, "no_overlap_with": ["animation", "hierarchy", "project", "inspector"] }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

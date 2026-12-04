@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "T2-F09-03",
+  "title": ".aseq referencing missing entity ID scrubs safely without crash",
+  "tier": 2,
+  "milestone": "M2",
+  "feature": "F09",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "animations/BrokenTarget.aseq": "@aero-seq guid=c3000097-0001-4000-8000-000000000097 name=\"BrokenTarget\" duration=1.5 loop=false\n[float_track entity=99999 path=\"Transform/PositionX\"]\nkey t=0.0000 v=0.0 in=0.0 out=0.0 mode=0\nkey t=1.5000 v=5.0 in=0.0 out=0.0 mode=0\n"
+    }
+  },
+  "steps": [
+    {
+      "name": "scrub_aseq_with_missing_entity",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "animations/BrokenTarget.aseq" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "seq_seek", "payload": { "sequencerTime": 0.75 } },
+        { "action": "execute_command", "command": "validate_project" },
+        { "action": "query_diagnostics" },
+        { "action": "capture_bmp", "out_path": "broken_seq.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.document_tabs.active_editor_mode", "expected": "Sequencer" },
+        {
+          "type": "bmp_visual_check",
+          "path": "broken_seq.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

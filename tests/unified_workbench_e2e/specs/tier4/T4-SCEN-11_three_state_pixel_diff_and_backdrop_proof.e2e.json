@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "id": "T4-SCEN-11",
+  "title": "3-State Pixel-Diff & Live Backdrop compositing proof across States 1, 2, and 3 (ON vs OFF)",
+  "tier": 4,
+  "milestone": "M4",
+  "feature": "SCEN",
+  "timeout_sec": 90,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "capture_states_1_2_3_and_live_backdrop_toggles",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "s1.bmp", "width": 1440, "height": 860 },
+        { "action": "select_entity", "entity_id": 6 },
+        { "action": "execute_command", "command": "drill_down", "asset_path": "ui/HudWorkbench.xaml", "entity_id": 6 },
+        { "action": "execute_command", "command": "toggle_live_backdrop", "bool_val": true, "payload": { "extras": { "enabled": true } } },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "s2_lb_on.bmp", "width": 1440, "height": 860 },
+        { "action": "execute_command", "command": "toggle_live_backdrop", "bool_val": false, "payload": { "extras": { "enabled": false } } },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "s2_lb_off.bmp", "width": 1440, "height": 860 },
+        { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 39, "codeCol": 18 } },
+        { "action": "execute_command", "command": "drill_down", "asset_path": "animations/BoostOrb.amob" },
+        { "action": "execute_command", "command": "toggle_live_backdrop", "bool_val": true, "payload": { "extras": { "enabled": true } } },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "s3_lb_on.bmp", "width": 1440, "height": 860 },
+        { "action": "execute_command", "command": "toggle_live_backdrop", "bool_val": false, "payload": { "extras": { "enabled": false } } },
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "s3_lb_off.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        {
+          "type": "bmp_visual_check",
+          "path": "s1.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.50, "min_unique_colors": 16, "min_stddev": 0.04 }
+          ]
+        },
+        {
+          "type": "bmp_visual_check",
+          "path": "s2_lb_on.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.50, "min_unique_colors": 16, "min_stddev": 0.04 },
+            { "kind": "bmp_region_luma", "region": { "nx": 0.22, "ny": 0.14, "nw": 0.12, "nh": 0.12 }, "min_luma": 0.05, "max_luma": 0.35 }
+          ]
+        },
+        {
+          "type": "bmp_visual_check",
+          "path": "s3_lb_on.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.50, "min_unique_colors": 16, "min_stddev": 0.04 },
+            { "kind": "bmp_region_luma", "region": { "nx": 0.22, "ny": 0.14, "nw": 0.12, "nh": 0.12 }, "min_luma": 0.05, "max_luma": 0.35 }
+          ]
+        },
+        { "type": "bmp_diff", "path_a": "s1.bmp", "path_b": "s2_lb_on.bmp", "region": { "nx": 0.20, "ny": 0.11, "nw": 0.60, "nh": 0.85 }, "min_changed_ratio": 0.05 },
+        { "type": "bmp_diff", "path_a": "s2_lb_on.bmp", "path_b": "s3_lb_on.bmp", "region": { "nx": 0.20, "ny": 0.11, "nw": 0.60, "nh": 0.85 }, "min_changed_ratio": 0.05 },
+        { "type": "bmp_diff", "path_a": "s2_lb_on.bmp", "path_b": "s2_lb_off.bmp", "region": { "nx": 0.22, "ny": 0.14, "nw": 0.56, "nh": 0.50 }, "min_changed_ratio": 0.02 },
+        { "type": "bmp_diff", "path_a": "s3_lb_on.bmp", "path_b": "s3_lb_off.bmp", "region": { "nx": 0.22, "ny": 0.14, "nw": 0.56, "nh": 0.50 }, "min_changed_ratio": 0.015 }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

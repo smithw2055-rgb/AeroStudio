@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "id": "T1-F06-01",
+  "title": ".ascene Stage context bar renders [2D | 3D], Gizmos, shading, camera, Grid, and non-blank 3D viewport inside Document Stage",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F06",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "open_main_world_and_verify_scene_context_bar_and_stage",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "query_document_tabs", "save_as": "tabs" },
+        { "action": "query_ui_layout", "save_as": "layout" },
+        { "action": "read_member", "member": "_btnVpMode2D", "save_as": "btn_2d" },
+        { "action": "read_member", "member": "_btnVpMode3D", "save_as": "btn_3d" },
+        { "action": "read_member", "member": "_btnVpGizmoSelect", "save_as": "btn_select" },
+        { "action": "read_member", "member": "_btnVpGizmoMove", "save_as": "btn_move" },
+        { "action": "read_member", "member": "_btnVpGizmoRotate", "save_as": "btn_rotate" },
+        { "action": "read_member", "member": "_btnVpGizmoScale", "save_as": "btn_scale" },
+        { "action": "read_member", "member": "_btnVpGizmoSnap", "save_as": "btn_snap" },
+        { "action": "read_member", "member": "_btnVpShading", "save_as": "btn_shading" },
+        { "action": "read_member", "member": "_btnVpCamMenu", "save_as": "btn_cam" },
+        { "action": "read_member", "member": "_btnVpGrid", "save_as": "btn_grid" },
+        { "action": "capture_bmp", "out_path": "scene_stage.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.tabs.active_editor_mode", "expected": "Scene" },
+        { "type": "layout_bounds", "target": "document_stage", "found": true, "visible": true, "min_width": 500, "within_window": true },
+        { "type": "state_equals", "json_path": "state.ui_layout.chrome.SceneContextBar.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.btn_2d.object_ref", "expected": true },
+        { "type": "state_equals", "json_path": "variables.btn_3d.object_ref", "expected": true },
+        { "type": "state_equals", "json_path": "variables.btn_select.object_ref", "expected": true },
+        { "type": "state_equals", "json_path": "variables.btn_move.object_ref", "expected": true },
+        { "type": "state_equals", "json_path": "variables.btn_rotate.object_ref", "expected": true },
+        { "type": "state_equals", "json_path": "variables.btn_scale.object_ref", "expected": true },
+        { "type": "state_equals", "json_path": "variables.btn_snap.object_ref", "expected": true },
+        { "type": "state_equals", "json_path": "variables.btn_shading.object_ref", "expected": true },
+        { "type": "state_equals", "json_path": "variables.btn_cam.object_ref", "expected": true },
+        { "type": "state_equals", "json_path": "variables.btn_grid.object_ref", "expected": true },
+        {
+          "type": "bmp_visual_check",
+          "path": "scene_stage.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "region": { "nx": 0.21, "ny": 0.12, "nw": 0.56, "nh": 0.54 }, "min_non_black_ratio": 0.15, "min_unique_colors": 16 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

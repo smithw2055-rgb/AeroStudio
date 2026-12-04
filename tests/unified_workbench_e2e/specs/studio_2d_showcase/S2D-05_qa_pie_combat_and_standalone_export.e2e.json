@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "id": "S2D-05",
+  "title": "Role 5 QA & Build Engineer (2d_cyber_knight): Live PIE with aero_runtime_host (MoveRight/Jump/Attack, HUD sync, Remote Outliner), Prebuilt Player Export (CyberKnight.exe + game.aeropak), and standalone 30-frame run",
+  "tier": 4,
+  "milestone": "M5",
+  "feature": "S2D",
+  "timeout_sec": 300,
+  "workspace": {
+    "clone_from": "examples/2d_cyber_knight",
+    "overlay_dir": null,
+    "extra_files": {},
+    "watch_repo_paths": [
+      "examples/2d_cyber_knight"
+    ]
+  },
+  "steps": [
+    {
+      "name": "live_pie_combat_remote_outliner_and_export_player_bundle",
+      "type": "driver_session",
+      "enable_runtime_host": true,
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "open_asset", "path": "scenes/NeonRuins.ascene" },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "query_runtime_host", "save_as": "rt_idle" },
+
+        { "action": "execute_command", "command": "play" },
+        { "action": "step_frames", "count": 2, "dt": 0.033 },
+        { "action": "query_runtime_host", "save_as": "rt_t0" },
+
+        { "action": "execute_command", "command": "game_input_down", "payload": { "inputAction": "MoveRight" } },
+        { "action": "step_frames", "count": 10, "dt": 0.033 },
+        { "action": "execute_command", "command": "game_input_down", "payload": { "inputAction": "Jump" } },
+        { "action": "step_frames", "count": 4, "dt": 0.033 },
+        { "action": "execute_command", "command": "game_input_up", "payload": { "inputAction": "Jump" } },
+        { "action": "execute_command", "command": "game_input_down", "payload": { "inputAction": "Attack" } },
+        { "action": "step_frames", "count": 6, "dt": 0.033 },
+        { "action": "execute_command", "command": "game_input_up", "payload": { "inputAction": "Attack" } },
+        { "action": "execute_command", "command": "game_input_up", "payload": { "inputAction": "MoveRight" } },
+        { "action": "step_frames", "count": 2, "dt": 0.033 },
+
+        { "action": "execute_command", "command": "set_outliner_pie_mode", "text": "Local" },
+        { "action": "execute_command", "command": "set_outliner_pie_mode", "text": "Remote" },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+
+        { "action": "query_runtime_host", "save_as": "rt_t1" },
+        { "action": "query_play_state", "save_as": "ps_live" },
+        { "action": "capture_bmp", "out_path": "s2d_05_qa_pie_combat.bmp", "width": 1440, "height": 860, "save_as": "bmp_pie" },
+        { "action": "execute_command", "command": "stop" },
+
+        { "action": "execute_command", "command": "open_build_publish_modal" },
+        {
+          "action": "execute_command",
+          "command": "execute_build_publish",
+          "payload": {
+            "extras": {
+              "mode": "player",
+              "preset": "release",
+              "outDir": "export_win64",
+              "exeName": "CyberKnight.exe",
+              "singleFile": false
+            }
+          }
+        },
+        { "action": "execute_command", "command": "export_aot" },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "query_authoring_state", "save_as": "auth_after_export" },
+        { "action": "query_diagnostics", "save_as": "diag_after_export" },
+        { "action": "capture_bmp", "out_path": "s2d_05_qa_build_publish.bmp", "width": 1440, "height": 860, "save_as": "bmp_export" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": [
+        "[unified_e2e_driver] OK"
+      ],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.rt_idle.connected", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ps_live.run_mode", "expected": "LaunchExternalHost" },
+        { "type": "state_equals", "json_path": "variables.ps_live.is_running", "expected": true },
+        { "type": "state_equals", "json_path": "variables.auth_after_export.aot_report.succeeded", "expected": true },
+        { "type": "file_exists", "paths": ["export_win64/CyberKnight.exe", "export_win64/cooked_assets/game.aeropak"] },
+        { "type": "bytes_min_size", "path": "export_win64/cooked_assets/game.aeropak", "min_bytes": 512 },
+        {
+          "type": "bmp_visual_check",
+          "path": "s2d_05_qa_pie_combat.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.30, "min_unique_colors": 16 }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "run_exported_cyberknight_standalone_exe_30_frames",
+      "type": "exec",
+      "executable": "${WORKSPACE}/export_win64/CyberKnight.exe",
+      "args": ["--frames", "30"],
+      "cwd": "${WORKSPACE}/export_win64",
+      "expected_exit_code": 0,
+      "assert_stderr_not_contains": [
+        "FATAL",
+        "Assertion failed"
+      ]
+    },
+    {
+      "name": "verify_pie_gameplay_movement_pak_import_sidecars_and_standalone_telemetry",
+      "type": "python_check",
+      "code": "import json, pathlib, re, subprocess\nws = pathlib.Path(r'''${WORKSPACE}''')\nst = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nv = st['variables']\n\n# 1) Live PIE player entity moved right under MoveRight + Jump + Attack\nt0 = v['rt_t0']['live_by_name']\nt1 = v['rt_t1']['live_by_name']\nplayer_key = 'Player' if 'Player' in t0 else ('CyberKnightHero' if 'CyberKnightHero' in t0 else next(iter(t0.keys())))\nassert player_key in t0 and player_key in t1, f'Player entity missing in live scene tree: {list(t0.keys())}'\nx0, y0 = float(t0[player_key]['pos_x']), float(t0[player_key]['pos_y'])\nx1, y1 = float(t1[player_key]['pos_x']), float(t1[player_key]['pos_y'])\nassert x1 > x0 + 0.15, f'Expected live PIE player to move right (x0={x0}, x1={x1})'\n\n# 2) Verify game.aeropak header & packed .import sidecars\npak_bytes = (ws / 'export_win64' / 'cooked_assets' / 'game.aeropak').read_bytes()\nassert pak_bytes[:4] == b'APAK', f'Invalid game.aeropak magic: {pak_bytes[:4]!r}'\nfor sidecar in (b'textures/CyberAtlas.png.import', b'textures/NeonTileset.png.import', b'textures/HudPanel9Slice.png.import', b'animations/CyberKnight.amob.import'):\n    assert sidecar in pak_bytes, f'Missing packed .import sidecar in game.aeropak: {sidecar!r}'\n\n# 3) Run CyberKnight.exe --frames 30 and assert entities > 0 and pak_entries > 0\nproc = subprocess.run([str(ws / 'export_win64' / 'CyberKnight.exe'), '--frames', '30'], cwd=str(ws / 'export_win64'), capture_output=True, text=True, timeout=30)\nassert proc.returncode == 0, f'CyberKnight.exe failed ({proc.returncode}): {proc.stdout}\\n{proc.stderr}'\nout = proc.stdout + '\\n' + proc.stderr\nm_ent = re.search(r'entities=(\\d+)', out)\nm_pak = re.search(r'pak_entries=(\\d+)', out)\nassert m_ent and int(m_ent.group(1)) > 0, f'Expected entities > 0 in player output: {out}'\nassert m_pak and int(m_pak.group(1)) > 0, f'Expected pak_entries > 0 in player output: {out}'\nprint('S2D-05 PIE + Standalone EXE + .aeropak sidecar assertions passed!')\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": [
+        "examples/2d_cyber_knight",
+        "examples/3d_physics_playground",
+        "src",
+        "include",
+        "ui"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "id": "T4-SCEN-02",
+  "title": "UI/Motion full authoring loop on cloned hud_ui_workbench: MotionView, Binding Pill, Design Data Legendary, Split .rs, Events & Validate",
+  "tier": 4,
+  "milestone": "M4",
+  "feature": "SCEN",
+  "timeout_sec": 90,
+  "workspace": {
+    "clone_from": "examples/hud_ui_workbench",
+    "overlay_dir": null,
+    "extra_files": {
+      "sampledata/Default.json": {
+        "TitleText": "AERO HUD WORKBENCH",
+        "ScoreLabel": "Boost Count: 0",
+        "EnergyBar": 40,
+        "SquadTitle": "Vanguard UI",
+        "ShieldCapacity": 75.0
+      },
+      "sampledata/Legendary.json": {
+        "TitleText": "OVERDRIVE: LEGENDARY HUD",
+        "ScoreLabel": "Boost Count: 999",
+        "EnergyBar": 100,
+        "SquadTitle": "Apex Vanguard",
+        "ShieldCapacity": 100.0
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "create_boostorb_amob_and_insert_motionview",
+      "type": "driver_session",
+      "no_ui": true,
+      "actions": [
+        { "action": "create_amob_fixture", "out_path": "${WORKSPACE}/animations/BoostOrb.amob", "preset": "BoostOrb" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "file_exists", "path": "animations/BoostOrb.amob" }
+      ]
+    },
+    {
+      "name": "add_motionview_to_hudworkbench_xaml",
+      "type": "python_check",
+      "code": "import os, pathlib\np = pathlib.Path(os.environ['AERO_WORKSPACE']) / 'ui' / 'HudWorkbench.xaml'\ntxt = p.read_text(encoding='utf-8')\nmv = '                <MotionView x:Name=\"BoostOrb\" Source=\"animations/BoostOrb.amob\" StateMachine=\"SkillOrbSM\" Width=\"120\" Height=\"120\"/>\\n'\ntarget = '                </StackPanel>'\nassert target in txt\np.write_text(txt.replace(target, mv + target, 1), encoding='utf-8')\n",
+      "expected_exit_code": 0
+    },
+    {
+      "name": "full_ui_authoring_binding_design_data_split_rs_and_validate",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 25, "codeCol": 18 } },
+        { "action": "execute_command", "command": "xaml_apply_binding", "payload": { "propPath": "Value", "textPayload": "ShieldCapacity", "extras": { "mode": "OneWay" } } },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "Legendary", "extras": { "preset": "Legendary" } } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "hud_leg.bmp", "width": 1440, "height": 860 },
+        { "action": "execute_command", "command": "toggle_split_rs" },
+        { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 27, "codeCol": 18 } },
+        { "action": "execute_command", "command": "xaml_bind_event_handler", "payload": { "propPath": "Click", "textPayload": "OnScen02Boost" } },
+        { "action": "execute_command", "command": "save_xaml" },
+        { "action": "save_hotreload" },
+        { "action": "execute_command", "command": "validate_project" },
+        { "action": "query_diagnostics", "save_as": "diag" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "xml_utf8_valid", "path": "ui/HudWorkbench.xaml" },
+        { "type": "text_contains", "path": "ui/HudWorkbench.xaml", "value": "<MotionView" },
+        { "type": "text_contains", "path": "ui/HudWorkbench.xaml", "value": "Value=\"{Binding ShieldCapacity" },
+        { "type": "text_contains", "path": "ui/HudWorkbench.xaml", "value": "Click=\"OnScen02Boost\"" },
+        { "type": "text_contains", "path": "scripts/HudWorkbench.rs", "value": "void OnScen02Boost" },
+        { "type": "state_equals", "json_path": "variables.diag.validation.error_count", "expected": 0 },
+        {
+          "type": "bmp_visual_check",
+          "path": "hud_leg.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/hud_ui_workbench", "examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

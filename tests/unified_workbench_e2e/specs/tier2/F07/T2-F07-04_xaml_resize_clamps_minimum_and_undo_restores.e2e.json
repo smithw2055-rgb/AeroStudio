@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "T2-F07-04",
+  "title": "Negative XAML resize clamps to positive minimum dimensions and undo restores original Width",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F07",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/ui_motion_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "negative_resize_and_undo_restore",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/Hud.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 22, "codeCol": 18 } },
+        { "action": "execute_command", "command": "xaml_resize_selected", "payload": { "xamlResizeDx": -500.0, "xamlResizeDy": -500.0, "xamlHandleIndex": 7 } },
+        { "action": "save_all" },
+        { "action": "capture_bmp", "out_path": "resized_clamped.bmp", "width": 1440, "height": 860 },
+        { "action": "execute_command", "command": "undo" },
+        { "action": "save_all" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "xml_utf8_valid", "path": "ui/Hud.xaml" },
+        { "type": "text_contains", "path": "ui/Hud.xaml", "value": "Width=\"140\"" },
+        { "type": "text_not_contains", "path": "ui/Hud.xaml", "values": ["Width=\"0\"", "Width=\"-"] },
+        {
+          "type": "bmp_visual_check",
+          "path": "resized_clamped.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

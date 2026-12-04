@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "T3-PAIR-10",
+  "title": "F11xF16: Inspector Events pill generates handler on MotionView and focuses it in Split .rs",
+  "tier": 3,
+  "milestone": "M3",
+  "feature": "PAIR",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "bind_motionview_event_and_open_split_rs",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 39, "codeCol": 18 } },
+        { "action": "execute_command", "command": "xaml_bind_event_handler", "payload": { "propPath": "OnActivated", "textPayload": "OnPairOrbActivated" } },
+        { "action": "execute_command", "command": "toggle_split_rs" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "save_xaml" },
+        { "action": "query_document_tabs", "save_as": "tabs" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_contains", "json_path": "variables.tabs.active_script_path", "expected": "HudWorkbench.rs" },
+        { "type": "xml_utf8_valid", "path": "ui/HudWorkbench.xaml" },
+        { "type": "text_contains", "path": "ui/HudWorkbench.xaml", "value": "OnActivated=\"OnPairOrbActivated\"" },
+        { "type": "text_contains", "path": "scripts/HudWorkbench.rs", "value": "void OnPairOrbActivated" }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

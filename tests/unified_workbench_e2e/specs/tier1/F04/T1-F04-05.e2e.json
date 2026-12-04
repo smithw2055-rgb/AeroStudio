@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "T1-F04-05",
+  "title": "Unified Hierarchy displays RealScript symbol outline for .rs and navigates on code_goto_line",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F04",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "open_rs_verify_script_hierarchy_and_goto_line",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "scripts/HudController.rs" },
+        { "action": "read_member", "member": "_hierarchyMode", "save_as": "scr_mode" },
+        { "action": "read_member", "target": "CodeWorkbench", "member": "CaretLine", "save_as": "caret_before" },
+        { "action": "execute_command", "command": "code_goto_line", "payload": { "codeLine": 12 } },
+        { "action": "read_member", "target": "CodeWorkbench", "member": "CaretLine", "save_as": "caret_after" },
+        { "action": "read_member", "target": "CodeHoverStatusText", "member": "Text", "save_as": "caret_status" },
+        { "action": "query_ui_layout", "save_as": "layout" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.scr_mode", "expected": "script" },
+        { "type": "state_equals", "json_path": "variables.caret_before", "expected": 0 },
+        { "type": "state_equals", "json_path": "variables.caret_after", "expected": 11 },
+        { "type": "state_equals", "json_path": "variables.caret_status", "expected": "Ln 12, Col 1" },
+        { "type": "layout_bounds", "target": "hierarchy", "found": true, "visible": true, "within_window": true }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

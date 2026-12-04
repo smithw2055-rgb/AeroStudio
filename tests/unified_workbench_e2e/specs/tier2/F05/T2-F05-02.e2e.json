@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "T2-F05-02",
+  "title": "Unicode filenames inside nested subdirectories are indexed by refresh_assets and openable via open_asset",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F05",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/ui_motion_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "ui/sub/测试_HUD.xaml": "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" Title=\"Unicode HUD\" Width=\"640\" Height=\"360\"><Grid x:Name=\"Root\"><TextBlock x:Name=\"Label\" Text=\"测试界面\" /></Grid></Window>\n"
+    }
+  },
+  "steps": [
+    {
+      "name": "refresh_and_open_unicode_nested_xaml",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "refresh_assets" },
+        { "action": "open_asset", "path": "ui/sub/测试_HUD.xaml" },
+        { "action": "query_document_tabs", "save_as": "tabs" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.tabs.active_editor_mode", "expected": "Xaml" },
+        { "type": "state_contains", "json_path": "variables.tabs.active_xaml_path", "expected": "测试_HUD.xaml" }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

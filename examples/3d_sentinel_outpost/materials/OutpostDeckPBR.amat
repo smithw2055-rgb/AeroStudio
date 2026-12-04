@@ -1,0 +1,11 @@
+@aero-material guid=b0737b5e-9720-415b-b206-1e615d130fa7 version=1 name="OutpostDeckPBR"
+albedo=0.8200,0.8600,0.9200,1.0000
+metallic=0.7200
+roughness=0.4800
+emissive=0.0000,0.0000,0.0000,1.0000
+base_color_tex="textures/OutpostDeck_Albedo.png"
+normal_tex="textures/OutpostDeck_Normal.png"
+metallic_roughness_tex="textures/OutpostDeck_MR.png"
+double_sided=false
+alpha_blend=false
+unlit=false

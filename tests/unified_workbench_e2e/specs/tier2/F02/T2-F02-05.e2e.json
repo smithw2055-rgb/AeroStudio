@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "T2-F02-05",
+  "title": "Tearing off Inspector and redocking restores Slot 4 cleanly to the right column",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F02",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "tearoff_and_redock_inspector",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "tearoff_pane:inspector" },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "query_play_state", "save_as": "torn" },
+        { "action": "execute_command", "command": "redock_pane:inspector" },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "query_play_state", "save_as": "redocked" },
+        { "action": "query_ui_layout", "save_as": "layout" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.torn.tear_off_window_count", "expected": 1 },
+        { "type": "state_equals", "json_path": "variables.redocked.tear_off_window_count", "expected": 0 },
+        { "type": "layout_bounds", "target": "inspector", "found": true, "visible": true, "min_width": 120, "within_window": true, "no_overlap_with": ["document_stage", "hierarchy", "project"] }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

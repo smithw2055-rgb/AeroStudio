@@ -155,12 +155,13 @@ void StudioWorkbenchSession::SyncAutoSaveToUi() {
     (void)appHost_.InvokeScriptMethod(
         rootObj, "HostSetAutoSaveState",
         {aero::UnifiedValue{cfg.enabled},
-         aero::UnifiedValue{static_cast<double>(cfg.intervalSeconds)},
+         aero::UnifiedValue{aero::FloatValue{static_cast<float>(cfg.intervalSeconds)}},
          aero::UnifiedValue{isDirty},
          aero::UnifiedValue{aero::StringValue{std::string_view{statusText}}}});
 
     const auto& rec = autoSave_.PendingRecovery();
-    const std::string snapStr = rec.snapshotPath.generic_string();
+    const auto snapU8 = rec.snapshotPath.generic_u8string();
+    const std::string snapStr(reinterpret_cast<const char*>(snapU8.data()), snapU8.size());
     (void)appHost_.InvokeScriptMethod(
         rootObj, "HostSetAutoSaveRecoveryPrompt",
         {aero::UnifiedValue{rec.hasPendingRecovery},
@@ -253,7 +254,7 @@ bool StudioWorkbenchSession::LocateValidationIssue(std::string_view issueId) {
                 {aero::UnifiedValue{aero::StringValue{std::string_view{iss->sourcePath}}}});
             (void)appHost_.InvokeScriptMethod(
                 rootObj, "HostActivateDockPane",
-                {aero::UnifiedValue{aero::StringValue{std::string_view{"assets"}}}});
+                {aero::UnifiedValue{aero::StringValue{std::string_view{"project"}}}});
         }
         return true;
     }
@@ -346,6 +347,34 @@ bool StudioWorkbenchSession::ApplyValidationQuickFix(std::string_view issueId) {
                             afterText = clip.SerializeToText();
                         }
                     }
+                }
+            }
+        } else if (rec->kind == AssetKind::Xaml) {
+            aero::XamlDomDocument dom;
+            if (aero::XamlDomDocument::Parse(beforeText, dom, nullptr)) {
+                const std::string val = (issue.quickFixKind == ValidationQuickFixKind::RelinkAsset)
+                    ? issue.quickFixCandidate
+                    : std::string{};
+                bool patchedAny = false;
+                for (const auto& el : dom.Elements()) {
+                    const std::string tag = el.localName.empty() ? el.rawName : el.localName;
+                    if (tag != "MotionView") continue;
+                    const auto srcOpt = dom.GetAttributeValue(el.id, "Source");
+                    if (!srcOpt || *srcOpt != issue.brokenTarget) continue;
+                    if (!issue.entityName.empty() && issue.entityName != "MotionView") {
+                        const auto xn = dom.GetAttributeValue(el.id, "x:Name");
+                        if (!xn || *xn != issue.entityName) continue;
+                    }
+                    if (val.empty()) {
+                        (void)dom.RemoveAttributeInPlace(el.id, "Source", nullptr);
+                    } else {
+                        (void)dom.SetAttributeInPlace(el.id, "Source", val, nullptr);
+                    }
+                    patchedAny = true;
+                    break;
+                }
+                if (patchedAny) {
+                    afterText = dom.SourceText();
                 }
             }
         }

@@ -1,0 +1,114 @@
+{
+  "format": "aeroproj-v2",
+  "projectName": "CyberKnight2D",
+  "engineVersion": "0.2.0",
+  "capabilities": [
+    "scene2d",
+    "ui",
+    "motion",
+    "script"
+  ],
+  "startupScenePath": "scenes/NeonRuins.ascene",
+  "startupXamlPath": "ui/CyberHud.xaml",
+  "runtimeExecutable": "",
+  "runtimeArgs": "",
+  "useTextOfpaShards": false,
+  "defaultRenderMode": "2D",
+  "physicsBackend2D": "Deterministic",
+  "physicsBackend3D": "Deterministic",
+  "audioBackend": "WASAPI",
+  "targetWidth": 1280,
+  "targetHeight": 720,
+  "inputActions": [
+    {
+      "actionName": "MoveLeft",
+      "keys": [
+        "A",
+        "Left"
+      ],
+      "mouseButtons": [],
+      "axisName": "Move",
+      "axisScale": -1.0
+    },
+    {
+      "actionName": "MoveRight",
+      "keys": [
+        "D",
+        "Right"
+      ],
+      "mouseButtons": [],
+      "axisName": "Move",
+      "axisScale": 1.0
+    },
+    {
+      "actionName": "Jump",
+      "keys": [
+        "Space",
+        "W",
+        "Up"
+      ],
+      "mouseButtons": [],
+      "axisName": "",
+      "axisScale": 1.0
+    },
+    {
+      "actionName": "Attack",
+      "keys": [
+        "J",
+        "Enter"
+      ],
+      "mouseButtons": [
+        "Left"
+      ],
+      "axisName": "",
+      "axisScale": 1.0
+    },
+    {
+      "actionName": "Pause",
+      "keys": [
+        "P"
+      ],
+      "mouseButtons": [],
+      "axisName": "",
+      "axisScale": 1.0
+    }
+  ],
+  "physicsLayers": {
+    "layerNames": [
+      "Default",
+      "Player",
+      "Enemy",
+      "World",
+      "Collectible",
+      "Hazard",
+      "Projectile",
+      "Trigger",
+      "Layer8",
+      "Layer9",
+      "Layer10",
+      "Layer11",
+      "Layer12",
+      "Layer13",
+      "Layer14",
+      "Layer15"
+    ],
+    "collisionMatrix": [
+      65535,
+      65535,
+      65535,
+      65535,
+      65535,
+      65535,
+      65535,
+      65535,
+      65535,
+      65535,
+      65535,
+      65535,
+      65535,
+      65535,
+      65535,
+      65535
+    ]
+  }
+}

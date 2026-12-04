@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "id": "T1-F18-04",
+  "title": "Legacy aeroproj-v1/v2 without explicit capabilities infers exact token sets from defaultRenderMode",
+  "tier": 1,
+  "milestone": "M4",
+  "feature": "F18",
+  "timeout_sec": 90,
+  "workspace": {
+    "clone_from": "fixtures/legacy_v1_migrated",
+    "overlay_dir": null,
+    "extra_files": {
+      "ui_v2_no_caps/project.aeroproj": {
+        "format": "aeroproj-v2",
+        "projectName": "UiV2Fallback",
+        "engineVersion": "0.2.0",
+        "startupXamlPath": "ui/Hud.xaml",
+        "startupScenePath": "",
+        "runtimeExecutable": "",
+        "runtimeArgs": "",
+        "useTextOfpaShards": false,
+        "defaultRenderMode": "UI",
+        "targetWidth": 1280,
+        "targetHeight": 720
+      },
+      "ui_v2_no_caps/ui/Hud.xaml": "<!-- @aero-asset guid=a1000001-0001-4000-8000-000000000099 -->\n<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" x:Class=\"UiV2Fallback.Hud\" Title=\"UI Fallback\" Width=\"800\" Height=\"450\" Background=\"#FF0B1120\">\n  <Grid><TextBlock x:Name=\"TitleLabel\" Text=\"UI FALLBACK\"/></Grid>\n</Window>\n",
+      "game2d_v1_no_caps/project.aeroproj": {
+        "format": "aeroproj-v1",
+        "projectName": "Game2DV1Fallback",
+        "engineVersion": "0.1.0",
+        "startupScenePath": "scenes/Level2D.ascene",
+        "useTextOfpaShards": false,
+        "defaultRenderMode": "2D",
+        "targetWidth": 1280,
+        "targetHeight": 720
+      },
+      "game2d_v1_no_caps/scenes/Level2D.ascene": "@aero-scene guid=b2000001-0001-4000-8000-000000000099 version=1 name=\"Level2D\"\n\n[entity id=1]\nname=\"OrthoCam2D\"\nunique_name=\"MainCam2D\"\nparent=0\nactive=true\npos=0.0000,1.0000,10.0000\nrot=0.0000,0.0000,0.0000\nscale=1.0000,1.0000,1.0000\ncamera.projection=1\ncamera.fov=60.0000\ncamera.ortho_half_h=5.5000\ncamera.near=0.1000\ncamera.far=200.0000\ncamera.primary=true\n"
+    }
+  },
+  "steps": [
+    {
+      "name": "verify_legacy_v1_3d_inference",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_capabilities", "save_as": "caps_v1_3d" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.caps_v1_3d.has_explicit_capabilities", "expected": false },
+        { "type": "state_equals", "json_path": "variables.caps_v1_3d.effective_capabilities", "expected": ["scene3d", "scene2d", "ui", "motion", "script"] },
+        { "type": "state_contains", "json_path": "variables.caps_v1_3d.host_capabilities_summary", "expected": "scene3d" }
+      ]
+    },
+    {
+      "name": "verify_ui_example_inference",
+      "type": "driver_session",
+      "project": "${WORKSPACE}/ui_v2_no_caps",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_capabilities", "save_as": "caps_ui" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.caps_ui.has_explicit_capabilities", "expected": false },
+        { "type": "state_equals", "json_path": "variables.caps_ui.effective_capabilities", "expected": ["ui", "motion", "script"] },
+        { "type": "state_contains", "json_path": "variables.caps_ui.host_capabilities_summary", "expected": "ui" }
+      ]
+    },
+    {
+      "name": "verify_2d_example_inference",
+      "type": "driver_session",
+      "project": "${WORKSPACE}/game2d_v1_no_caps",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_capabilities", "save_as": "caps_2d" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.caps_2d.has_explicit_capabilities", "expected": false },
+        { "type": "state_equals", "json_path": "variables.caps_2d.effective_capabilities", "expected": ["scene2d", "ui", "motion", "script"] },
+        { "type": "state_contains", "json_path": "variables.caps_2d.host_capabilities_summary", "expected": "scene2d" }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/hud_ui_workbench", "examples/2d_platformer", "examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

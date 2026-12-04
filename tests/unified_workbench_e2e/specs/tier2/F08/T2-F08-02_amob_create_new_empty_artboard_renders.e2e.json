@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "id": "T2-F08-02",
+  "title": "Creating a new empty .amob artboard renders cleanly without crash",
+  "tier": 2,
+  "milestone": "M2",
+  "feature": "F08",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/ui_motion_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "create_new_empty_amob_artboard",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/Hud.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        {
+          "action": "execute_command",
+          "command": "motion_create_new",
+          "text": "EmptyRig",
+          "payload": {
+            "extras": {
+              "targetFolder": "animations",
+              "width": 160.0,
+              "height": 160.0,
+              "openAfterCreate": true
+            }
+          }
+        },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_motion_state" },
+        { "action": "query_document_tabs" },
+        { "action": "capture_bmp", "out_path": "empty_amob.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.motion_state.loaded", "expected": true },
+        { "type": "state_equals", "json_path": "state.motion_state.artboard_width", "expected": 160.0 },
+        { "type": "state_equals", "json_path": "state.document_tabs.active_editor_mode", "expected": "Motion" },
+        {
+          "type": "bmp_visual_check",
+          "path": "empty_amob.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "T3-PAIR-09",
+  "title": "F10xF16: Deep breadcrumb drill-down to BoostOrb.amob works with Split .rs and pops cleanly",
+  "tier": 3,
+  "milestone": "M3",
+  "feature": "PAIR",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "drill_depth_3_toggle_split_rs_and_pop",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "select_entity", "entity_id": 6 },
+        { "action": "execute_command", "command": "drill_down", "asset_path": "ui/HudWorkbench.xaml", "entity_id": 6 },
+        { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 39, "codeCol": 18 } },
+        { "action": "execute_command", "command": "drill_down", "asset_path": "animations/BoostOrb.amob" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "amob_nosplit.bmp", "width": 1440, "height": 860 },
+        { "action": "execute_command", "command": "toggle_split_rs" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_breadcrumbs", "save_as": "b_split" },
+        { "action": "query_document_tabs", "save_as": "t_split" },
+        { "action": "capture_bmp", "out_path": "amob_split.bmp", "width": 1440, "height": 860 },
+        { "action": "execute_command", "command": "breadcrumb_pop" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_breadcrumbs", "save_as": "b_pop" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.b_split.depth", "expected": 3 },
+        { "type": "state_equals", "json_path": "variables.b_split.segments", "expected": ["MainWorld.ascene", "HudWorkbench.xaml", "BoostOrb.amob"] },
+        { "type": "state_equals", "json_path": "variables.t_split.active_editor_mode", "expected": "Motion" },
+        { "type": "state_contains", "json_path": "variables.t_split.active_script_path", "expected": ".rs" },
+        { "type": "state_equals", "json_path": "variables.b_pop.depth", "expected": 2 },
+        { "type": "bmp_diff", "path_a": "amob_nosplit.bmp", "path_b": "amob_split.bmp", "min_changed_ratio": 0.002 }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

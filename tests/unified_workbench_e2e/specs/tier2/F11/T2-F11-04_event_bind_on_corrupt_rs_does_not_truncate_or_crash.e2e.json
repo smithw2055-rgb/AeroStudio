@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "T2-F11-04",
+  "title": "Binding event handler with broken .rs code-behind syntax never crashes or truncates .rs file",
+  "tier": 2,
+  "milestone": "M3",
+  "feature": "F11",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "scripts/HudWorkbench.rs": "module Game3D; public partial class HudWorkbench : Window { BROKEN SYNTAX {{{\n"
+    }
+  },
+  "steps": [
+    {
+      "name": "bind_event_on_broken_rs_safely",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 41, "codeCol": 18 } },
+        {
+          "action": "execute_command",
+          "command": "xaml_bind_event_handler",
+          "payload": { "propPath": "Click", "textPayload": "OnBrokenTest" }
+        },
+        { "action": "query_diagnostics" }
+      ],
+      "expected_exit_codes": [0, 1],
+      "assertions": [
+        { "type": "layout_bounds", "target": "LayoutRoot", "found": true, "visible": true },
+        { "type": "text_contains", "path": "scripts/HudWorkbench.rs", "value": "BROKEN SYNTAX {{{" }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

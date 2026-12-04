@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "id": "T1-F01-02",
+  "title": "Selecting an existing open document tab switches active stage without duplicating the tab",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F01",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "switch_between_open_tabs_via_select_document_tab",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "close_document_tab", "asset_path": "scripts/Beacon.rs" },
+        { "action": "execute_command", "command": "close_document_tab", "asset_path": "graphs/EnemyAI.agraph" },
+        { "action": "execute_command", "command": "close_document_tab", "asset_path": "animations/IntroCutscene.aseq" },
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "query_document_tabs", "save_as": "before_switch" },
+        { "action": "execute_command", "command": "select_document_tab", "asset_path": "scenes/MainWorld.ascene" },
+        { "action": "query_document_tabs", "save_as": "after_select_scene" },
+        { "action": "read_member", "member": "_activeStageDocKind", "save_as": "kind_scene" },
+        { "action": "execute_command", "command": "select_document_tab", "asset_path": "ui/HudWorkbench.xaml" },
+        { "action": "query_document_tabs", "save_as": "after_select_xaml" },
+        { "action": "read_member", "member": "_activeStageDocKind", "save_as": "kind_xaml" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.before_switch.host_open_document_tab_count", "expected": 2 },
+        { "type": "state_equals", "json_path": "variables.after_select_scene.active_editor_mode", "expected": "Scene" },
+        { "type": "state_equals", "json_path": "variables.after_select_scene.host_open_document_tab_count", "expected": 2 },
+        { "type": "state_contains", "json_path": "variables.after_select_scene.host_active_document_tab_path", "expected": "MainWorld.ascene" },
+        { "type": "state_equals", "json_path": "variables.kind_scene", "expected": "scene" },
+        { "type": "state_equals", "json_path": "variables.after_select_xaml.active_editor_mode", "expected": "Xaml" },
+        { "type": "state_equals", "json_path": "variables.after_select_xaml.host_open_document_tab_count", "expected": 2 },
+        { "type": "state_contains", "json_path": "variables.after_select_xaml.host_active_document_tab_path", "expected": "HudWorkbench.xaml" },
+        { "type": "state_equals", "json_path": "variables.kind_xaml", "expected": "xaml" },
+        { "type": "state_contains", "json_path": "variables.after_select_xaml.open_xaml_tabs[0]", "expected": "HudWorkbench.xaml" }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

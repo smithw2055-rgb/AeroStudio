@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "T2-F18-04",
+  "title": "Corrupt JSON in project.aeroproj fails OpenProject cleanly with non-zero exit and zero crash",
+  "tier": 2,
+  "milestone": "M4",
+  "feature": "F18",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/ui_motion_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "project.aeroproj": "{ \"format\": \"aeroproj-v2\", \"capabilities\": [ BROKEN JSON :::"
+    }
+  },
+  "steps": [
+    {
+      "name": "cli_headless_smoke_rejects_corrupt_aeroproj",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/aero_studio.exe",
+      "args": ["--headless-smoke", "--project", "${WORKSPACE}", "--lang", "en"],
+      "expected_exit_codes": [1, 2],
+      "assert_stderr_not_contains": ["Assertion failed"]
+    },
+    {
+      "name": "driver_open_project_rejects_corrupt_aeroproj",
+      "type": "driver_session",
+      "no_ui": true,
+      "actions": [
+        { "action": "validate_project", "project_dir": "${WORKSPACE}" }
+      ],
+      "expected_exit_code": 1,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": false },
+        { "type": "state_equals", "json_path": "actions[0].ok", "expected": false }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

@@ -140,6 +140,9 @@ add_library(aero_studio_authoring STATIC
     src/editor/editors/XamlDesignDataSynthesizer.cpp
     src/editor/editors/TimelineClip.cpp
     src/editor/editors/SequencerEditorController.cpp
+    src/editor/motion/RiveToMotionCompiler.cpp
+    src/editor/motion/MotionEditorCApi.cpp
+    src/editor/editors/MotionAuthoringController.cpp
     src/editor/editors/SpriteSheetSlicer.cpp
     src/editor/editors/VisualGraphEditorController.cpp
     src/editor/profiler/FrameProfilerAndRewind.cpp
@@ -151,6 +154,7 @@ target_link_libraries(aero_studio_authoring
     PUBLIC
         aero_studio_foundation
         aero_studio_bridge
+        AeroGUI::aerogui_compiler
         RealScript::Extensibility
         RealScript::AotSupport
 )
@@ -179,6 +183,9 @@ target_link_libraries(aero_studio_core
         aero_studio_bridge
         aero_studio_authoring
 )
+if(WIN32)
+    target_link_libraries(aero_studio_core PUBLIC ole32 shell32 uuid winmm)
+endif()
 aerostudio_apply_common_warnings(aero_studio_core)
 aerostudio_apply_rtti(aero_studio_core)
 
@@ -247,4 +254,29 @@ if(AEROSTUDIO_BUILD_TESTS)
     aerostudio_add_test_suite(authoring_controllers_tests     tests/authoring_controllers_tests.cpp)
     aerostudio_add_test_suite(debugger_aot_and_plugins_tests  tests/debugger_aot_and_plugins_tests.cpp)
     aerostudio_add_test_suite(studio_workbench_e2e_tests      tests/studio_workbench_e2e_tests.cpp)
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/motion_editor_c99_test.c")
+        add_executable(motion_editor_c99_test tests/motion_editor_c99_test.c)
+        target_link_libraries(motion_editor_c99_test PRIVATE aero_studio_authoring)
+        target_compile_definitions(motion_editor_c99_test PRIVATE
+            AERO_SAMPLES_DIR="${AEROGUI2_BUILD_DIR}/../Samples"
+        )
+        if(MSVC)
+            target_compile_options(motion_editor_c99_test PRIVATE /TC /std:c11 /W4 /WX /utf-8)
+        else()
+            set_target_properties(motion_editor_c99_test PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
+        endif()
+        add_test(NAME motion_editor_c99_test COMMAND motion_editor_c99_test)
+    endif()
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/motion_editor_live_patch_tests.cpp")
+        add_executable(motion_editor_live_patch_tests tests/motion_editor_live_patch_tests.cpp)
+        target_link_libraries(motion_editor_live_patch_tests PRIVATE aero_studio_authoring)
+        target_compile_definitions(motion_editor_live_patch_tests PRIVATE
+            AERO_SAMPLES_DIR="${AEROGUI2_BUILD_DIR}/../Samples"
+        )
+        aerostudio_apply_common_warnings(motion_editor_live_patch_tests)
+        aerostudio_apply_rtti(motion_editor_live_patch_tests)
+        add_test(NAME motion_editor_live_patch_tests COMMAND motion_editor_live_patch_tests)
+    endif()
 endif()

@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "T2-F11-05",
+  "title": "Editing Margin on StackPanel child in Inspector does not inject Canvas.Left",
+  "tier": 2,
+  "milestone": "M3",
+  "feature": "F11",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "set_margin_on_stackpanel_child",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 41, "codeCol": 18 } },
+        {
+          "action": "execute_command",
+          "command": "xaml_set_attr",
+          "payload": { "propPath": "Margin", "textPayload": "8,12,8,4" }
+        },
+        { "action": "execute_command", "command": "save_xaml" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "xml_utf8_valid", "path": "ui/HudWorkbench.xaml" },
+        { "type": "text_contains", "path": "ui/HudWorkbench.xaml", "value": "Margin=\"8,12,8,4\"" },
+        { "type": "text_not_contains", "path": "ui/HudWorkbench.xaml", "value": "Canvas.Left" }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

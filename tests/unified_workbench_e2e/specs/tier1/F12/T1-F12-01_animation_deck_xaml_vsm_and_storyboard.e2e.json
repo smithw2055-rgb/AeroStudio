@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "T1-F12-01",
+  "title": "Animation bottom deck displays HudStates VSM and Storyboard context when XAML is active",
+  "tier": 1,
+  "milestone": "M2",
+  "feature": "F12",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "open_xaml_and_focus_animation_deck",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "focus_pane_animation" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_ui_layout" },
+        { "action": "read_member", "member": "_xamlActiveVsmGroup", "save_as": "vsm_group" },
+        { "action": "read_member", "member": "_xamlActiveVsmState", "save_as": "vsm_state" },
+        { "action": "read_member", "member": "_xamlSbPlayheadSec", "save_as": "sb_t" },
+        { "action": "capture_bmp", "out_path": "anim_xaml.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.ui_layout.slots.animation.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.vsm_group", "expected": "HudStates" },
+        {
+          "type": "bmp_visual_check",
+          "path": "anim_xaml.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "region": { "nx": 0.20, "ny": 0.70, "nw": 0.60, "nh": 0.28 }, "min_non_black_ratio": 0.15, "min_unique_colors": 3 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

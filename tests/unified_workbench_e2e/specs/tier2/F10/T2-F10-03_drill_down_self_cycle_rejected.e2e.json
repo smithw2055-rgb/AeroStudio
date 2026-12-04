@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "T2-F10-03",
+  "title": "Self-cycle drill_down into active XAML document is rejected without infinite loop",
+  "tier": 2,
+  "milestone": "M3",
+  "feature": "F10",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "reject_self_cycle_drill_down",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "drill_down", "asset_path": "ui/HudWorkbench.xaml" }
+      ],
+      "expected_exit_code": 1,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": false },
+        { "type": "state_equals", "json_path": "actions[2].ok", "expected": false },
+        { "type": "layout_bounds", "target": "LayoutRoot", "found": true, "visible": true }
+      ]
+    },
+    {
+      "name": "verify_cycle_bounded_and_diagnosed",
+      "type": "python_check",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\ndepth = s['state']['breadcrumbs']['depth']\nerrs = s['state']['diagnostics']['console']['error_count']\nassert depth <= 2, f'Expected bounded depth <= 2, got {depth}'\nassert errs >= 1, f'Expected console error_count >= 1 on cycle drill_down, got {errs}'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

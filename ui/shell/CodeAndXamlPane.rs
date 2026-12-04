@@ -12,6 +12,10 @@ public partial class StudioShell {
     public float[] _xamlElYs;
     public float[] _xamlElWs;
     public float[] _xamlElHs;
+    public int[] _xamlElDepths;
+    public int[] _xamlElZOrders;
+    public bool[] _xamlElHitTestable;
+    public bool[] _xamlElCanFreeMove;
     public bool[] _xamlGuideVertical;
     public float[] _xamlGuidePos;
     public float[] _xamlGuideStart;
@@ -32,7 +36,7 @@ public partial class StudioShell {
     public float[] _xamlTrackLengths;
 
     // Four-Mode Split Viewport & L-Shaped Toolbar State (P0: Sections 2.1 & 2.2)
-    public int _xamlSplitMode = 1; // 0=UI Only, 1=Vertical (L/R), 2=Horizontal (T/B), 3=XAML Only
+    public int _xamlSplitMode = 0; // 0=UI Only, 1=Vertical (L/R), 2=Horizontal (T/B), 3=XAML Only
     public bool _xamlSplitSwapped = false;
     public float _xamlSplitRatio = 0.52f;
     public string _xamlActiveTool = "select"; // select, direct, pan, eyedropper, styledropper, shape, pen, panel, text, media
@@ -44,8 +48,60 @@ public partial class StudioShell {
     public bool _xamlSnapGridOn = false;
     public bool _xamlSnapGuidesOn = true;
     public bool _xamlShowGridRailsOn = true;
+    public bool _xamlAlwaysShowOutlines = false;
+    public bool _xamlShow9SliceGuides = false;
     public bool _xamlSampleDataOn = true;
+    public bool _xamlInlinePreviewOn = false;
+    public string[] _xamlDiscoveredUserControls;
+    public string _xamlThemePresetsPipe = "Default|BuiltIn:Light|BuiltIn:CyberNeon|BuiltIn:HighContrast";
+    public string _xamlActiveThemeDict = "Default";
+    public Button _btnXamlThemePreset = null;
+    public ContextMenu _xamlThemeMenu = null;
+    public string _xamlLastBreadcrumbIds = "";
+    public string _xamlLastBreadcrumbLabels = "";
+    public bool _xamlArtboardResizeActive = false;
+    public int _xamlArtboardResizeEdge = 0; // 1=Right, 2=Bottom, 3=Corner
+    public float _xamlArtboardResizeStartX = 0.0f;
+    public float _xamlArtboardResizeStartY = 0.0f;
+    public float _xamlArtboardResizeOrigW = 800.0f;
+    public float _xamlArtboardResizeOrigH = 450.0f;
+    public float _xamlXfTx = 0.0f;
+    public float _xamlXfTy = 0.0f;
+    public float _xamlXfSx = 1.0f;
+    public float _xamlXfSy = 1.0f;
+    public float _xamlXfKx = 0.0f;
+    public float _xamlXfKy = 0.0f;
+    public bool _xamlXfDragActive = false;
+    public int _xamlXfDragHandle = -1;
+    public float _xamlXfOrigTx = 0.0f;
+    public float _xamlXfOrigTy = 0.0f;
+    public float _xamlXfOrigSx = 1.0f;
+    public float _xamlXfOrigSy = 1.0f;
+    public float[] _xamlPathVertXs;
+    public float[] _xamlPathVertYs;
+    public int _xamlPathDragVertIdx = -1;
+    public ViewportSurface XamlInlinePreviewSurface;
+    public Border _xamlPreviewOverlayWrap;
+    public Button _btnXamlPreviewToggle;
+    public Border _xamlPreviewToggleTrack;
+    public Border _xamlPreviewToggleKnob;
+    public TextBlock _xamlPreviewToggleLbl;
+    public Button _btnXamlPreviewReload;
+    public Button _btnXamlViewMenu;
+    public Button _btnXamlAlignMenu;
+    public Button _btnXamlSplitMenu;
+    public ContextMenu _xamlViewOptionsMenu;
+    public ContextMenu _xamlAlignOptionsMenu;
+    public ContextMenu _xamlSplitLayoutMenu;
     public float _xamlArtboardZoom = 1.0f;
+    public TextBlock _xamlZoomLabelText = null;
+    public Button _btnXamlVsmTimeline = null;
+    public ContextMenu _xamlArtboardContextMenu = null;
+    public bool _xamlMmbPanActive = false;
+    public bool _xamlRmbCandidate = false;
+    public bool _xamlRmbDidPan = false;
+    public float _xamlRmbStartX = 0.0f;
+    public float _xamlRmbStartY = 0.0f;
     public float _xamlPanX = 44.0f;
     public float _xamlPanY = 44.0f;
     public bool _xamlPanDragActive = false;
@@ -59,6 +115,12 @@ public partial class StudioShell {
     public bool _xamlHasExplicitDesignSize = true;
     public bool _xamlIsResourceDict = false;
     public bool _xamlDidInitialFit = false;
+    public bool _xamlPendingRealFit = false;
+    public bool _xamlSpaceHeld = false;
+    public bool _xamlDragMoved = false;
+    public bool _xamlClickSentOnDown = false;
+    public float _xamlDragStartScreenX = 0.0f;
+    public float _xamlDragStartScreenY = 0.0f;
     public string _xamlActiveDocTitle = "HudWorkbench";
     public string _lastMountedPreviewXaml = "";
     public bool _suppressXamlLiveEdit = false;
@@ -90,6 +152,8 @@ public partial class StudioShell {
     // L-Toolbar & Split UI references
     public Border _xamlTopContextBar;
     public Border _xamlLeftToolStrip;
+    public ScrollViewer _xamlLeftToolScroll;
+    public UIElement _xamlInsertDefaultAnchor;
     public StackPanel _xamlBreadcrumbPanel;
     public StackPanel _xamlArtboardEnvGroup;
     public StackPanel _xamlSnapAlignGroup;
@@ -117,9 +181,22 @@ public partial class StudioShell {
     public Button _btnXamlAddButton;
     public Button[] _xamlToolButtons;
     public string[] _xamlToolIds;
+    public string[] _xamlToolIcons;
+    public string[] _xamlToolKinds;
+    public bool[] _xamlToolHasFlyout;
+    public Popup _xamlToolFlyoutPopup;
+    public StackPanel _xamlToolFlyoutRow;
+    public string _xamlOpenFlyoutToolId = "";
+    internal string _xamlToolBeforeFlyout = "select";
+    internal bool _xamlFlyoutSubToolChosen = false;
+    internal bool _xamlClosingFlyoutExplicitly = false;
+    internal bool _xamlPopupDismissedOnPointerDown = false;
+    internal bool _xamlSuppressArtboardClickInsert = false;
+    internal bool _xamlRubberbandDismissGuard = false;
 
     // Quick Insert Component Popup (Ctrl+Space)
     public Popup XamlInsertComponentPopup;
+    public Button _btnCodeDiagBadge;
     public TextBox _xamlInsertSearchBox;
     public StackPanel _xamlInsertListPanel;
     public string _xamlInsertCategory = "Built-in";
@@ -127,9 +204,17 @@ public partial class StudioShell {
     public Button _btnInsTabUser;
     public Button _btnInsTabTemplates;
 
-    // Direct Manipulation, Grid Splitter, Flow Slot, 2D Rotate/Pivot & Inline Text Edit State
+    // Direct Manipulation, Grid Splitter, Flow Slot, Marquee Selection, 2D Rotate/Pivot & Inline Text Edit State
     public bool _xamlDragActive = false;
     public bool _xamlRubberbandActive = false;
+    public bool _xamlMarqueeSelectActive = false;
+    public bool _xamlMarqueeMoved = false;
+    public bool _xamlMarqueeAdditive = false;
+    public float _xamlMarqueeStartLX = 0.0f;
+    public float _xamlMarqueeStartLY = 0.0f;
+    public float _xamlMarqueeCurLX = 0.0f;
+    public float _xamlMarqueeCurLY = 0.0f;
+    public bool _xamlFlowDragActive = false;
     public int _xamlDragHandle = -1;
     public int _xamlHoveredElemId = -1;
     public string _xamlHoveredElemTag = "";
@@ -163,16 +248,28 @@ public partial class StudioShell {
     public float _xamlAdornerAngleDeg = 0.0f;
     public float _xamlAdornerPivotX = 0.5f;
     public float _xamlAdornerPivotY = 0.5f;
+    public bool _xamlAdornerLocked = false;
+    public bool _xamlAdornerCanFreeMove = false;
+    public string _xamlAdornerParentTag = "";
+    public bool _xamlLayoutLockedCueActive = false;
+    public string _xamlLayoutLockedCueText = "";
+    public int[] _xamlLockedElemIds;
     public bool _xamlRotateDragActive = false;
     public bool _xamlPivotDragActive = false;
     public float _xamlRotateStartAngleDeg = 0.0f;
     public float _xamlRotateOrigDeg = 0.0f;
+    public int _xamlHoverRotateZone = 0; // 0=none, 1=top knob, 2..5=outer corners TL/TR/BL/BR
     public Canvas _xamlInlineOverlayCanvas;
     public TextBox _xamlInlineEditBox;
     public bool _xamlInlineEditActive = false;
     public int _xamlInlineEditElemId = -1;
     public string _xamlInlineEditPropName = "Text";
     public bool _xamlInlineEditCommitted = false;
+
+    // Blend Red Recording Frame Chrome State (synchronized via SyncXamlArtboardRecordingFrame)
+    public bool _xamlArtboardRecActive = false;
+    public string _xamlArtboardRecStateLabel = "";
+    public string _xamlArtboardRecTimeLabel = "";
 
     // XAML Code Workbench LSP & Diagnostics State
     public string[] _stagingXamlCompletions;
@@ -181,15 +278,44 @@ public partial class StudioShell {
     public int _lastXamlHoverLine = -1;
     public int _lastXamlHoverCol = -1;
     public string _xamlCodeHoverInfo = "";
+    private Grid _codePaneHostGrid;
+    private ScrollViewer _codeTabBarScroll;
+    private Border _splitRsHeaderBar;
+    private TextBlock _splitRsHeaderTitle;
+    private Border _splitRsPromptBanner;
+    private TextBlock _splitRsPromptText;
+    private StackPanel _splitRsPromptButtons;
+    internal Button _btnXamlDesignDataPreset;
+    internal ContextMenu _designDataPresetMenu;
+    internal Button _btnXamlSplitScript;
+    internal string _activeDesignDataPresetUi = "Default";
+    internal bool _designDataEnabledUi = true;
+    private Grid _xamlHostGrid;
+    private Button _btnXamlPillDesign;
+    internal Button _btnXamlPillSplit;
+    private Button _btnXamlPillCode;
+    private Button _btnXamlBackdropPill;
 
     public Grid BuildCodeEditorPane() {
         var self = this;
         var codeHost = new Grid();
+        this._codePaneHostGrid = codeHost;
         codeHost.SetRowDefinitions("30,34,*,24");
 
         var tabBar = new ScrollViewer();
-        tabBar.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+        this._codeTabBarScroll = tabBar;
+        tabBar.HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden;
         tabBar.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
+        ScrollViewer capCodeTabScroll = tabBar;
+        tabBar.MouseWheel += (object s, MouseWheelEventArgs e) => {
+            if (e == null || e.Handled || capCodeTabScroll == null) { return; }
+            float raw = Math.Absf(e.DeltaX) > Math.Absf(e.DeltaY) ? e.DeltaX : e.DeltaY;
+            float step = Math.Absf(raw) >= 20.0f ? (raw / 120.0f) : raw;
+            if (Math.Absf(step) > 0.0001f && capCodeTabScroll.ScrollableWidth > 0.5f) {
+                capCodeTabScroll.ScrollToHorizontalOffset(capCodeTabScroll.HorizontalOffset - step * 48.0f);
+                e.Handled = true;
+            }
+        };
         UIElement.SetGridRow(tabBar, 0);
         this.CodeTabStrip = new StackPanel();
         this.CodeTabStrip.Orientation = Orientation.Horizontal;
@@ -197,30 +323,53 @@ public partial class StudioShell {
         this.CodeTabStrip.Margin = new Thickness(4.0f, 3.0f, 4.0f, 2.0f);
         tabBar.Content = this.CodeTabStrip;
 
+        this._splitRsHeaderBar = new Border();
+        this._splitRsHeaderBar.Padding = new Thickness(8.0f, 2.0f, 6.0f, 2.0f);
+        this._splitRsHeaderBar.BorderThickness = new Thickness(1.0f, 0.0f, 0.0f, 1.0f);
+        this.BindThemeBackground(this._splitRsHeaderBar, "Theme.BgHeader");
+        this.BindThemeBorder(this._splitRsHeaderBar, "Theme.Border");
+        this._splitRsHeaderBar.Visibility = Visibility.Collapsed;
+        UIElement.SetGridRow(this._splitRsHeaderBar, 0);
+        var splitHdrGrid = new Grid();
+        splitHdrGrid.SetColumnDefinitions("*,Auto");
+        this._splitRsHeaderTitle = new TextBlock("Split .rs");
+        this._splitRsHeaderTitle.FontSize = 12.0f;
+        this._splitRsHeaderTitle.FontWeight = "Bold";
+        this._splitRsHeaderTitle.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(this._splitRsHeaderTitle, "Theme.AccentHover");
+        UIElement.SetGridColumn(this._splitRsHeaderTitle, 0);
+        var btnCloseSplitRs = this.MakeIconCloseButton("Close Companion .rs Split");
+        UIElement.SetGridColumn(btnCloseSplitRs, 1);
+        btnCloseSplitRs.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("toggle_split_rs", "");
+        };
+        splitHdrGrid.AddChild(this._splitRsHeaderTitle);
+        splitHdrGrid.AddChild(btnCloseSplitRs);
+        this._splitRsHeaderBar.Child = splitHdrGrid;
+
         var codeHeader = this.MakeStandardToolBar();
-        codeHeader.BorderThickness = new Thickness(0.0f, 1.0f, 0.0f, 1.0f);
+        codeHeader.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 1.0f);
         UIElement.SetGridRow(codeHeader, 1);
 
-        this._btnCodeComplete = this.MakeTinyButton("Complete", "Trigger RealScript IntelliSense (Ctrl+Space)", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.SetDualIconButtonContent(this._btnCodeComplete, "complete", "BtnComplete", "Complete", "Theme.AccentHover", "Theme.TextSecondary", 11.5f);
+        this._btnCodeComplete = this.MakeCompactIconButton("complete", "Trigger RealScript IntelliSense (Ctrl+Space)", "Theme.BgInput", "Theme.AccentHover", "");
         this._btnCodeComplete.Click += (object s, RoutedEventArgs e) => { self.RequestCodeComplete(); };
-        this._btnCodeFormat = this.MakeTinyButton("Format", "Format Current Script via RealScript Language Server", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.SetDualIconButtonContent(this._btnCodeFormat, "format", "BtnFormat", "Format", "Theme.TextSecondary", "Theme.TextSecondary", 11.5f);
+        this._btnCodeFormat = this.MakeCompactIconButton("format", "Format Current Script via RealScript Language Server", "Theme.BgInput", "Theme.TextSecondary", "");
         this._btnCodeFormat.Click += (object s, RoutedEventArgs e) => { self.RequestCodeFormat(); };
-        this._btnCodeSave = this.MakeTinyButton("Save & Hot-Reload", "Save Script & Trigger Live Hot-Reload (Ctrl+S)", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.SetDualIconButtonContent(this._btnCodeSave, "save", "BtnSave", "Save & HotReload", "Theme.Success", "Theme.TextSecondary", 11.5f);
+        this._btnCodeSave = this.MakeTinyButton("Save", "Save Script & Trigger Live Hot-Reload (Ctrl+S)", "Theme.BgInput", "Theme.TextSecondary", "");
+        this.SetDualIconButtonContent(this._btnCodeSave, "save", "BtnSave", "Save", "Theme.Success", "Theme.TextSecondary", 11.5f);
         this._btnCodeSave.Click += (object s, RoutedEventArgs e) => { self.RequestSaveScript(); };
-        var btnTearOff = this.MakeIconButton("tearoff", "Detach / Redock Script Editor in Secondary OS Window", "Theme.BgInput", "Theme.TextSecondary", "toggle_tearoff_code");
+        var btnTearOff = this.MakeCompactIconButton("tearoff", "Detach / Redock Script Editor in Secondary OS Window", "Theme.BgInput", "Theme.TextSecondary", "toggle_tearoff_code");
 
+        codeHeader.AddItem(this._btnCodeSave);
+        codeHeader.AddItem(this.MakeToolbarSeparator());
         codeHeader.AddItem(this._btnCodeComplete);
         codeHeader.AddItem(this._btnCodeFormat);
-        codeHeader.AddItem(this.MakeToolbarSeparator());
-        codeHeader.AddItem(this._btnCodeSave);
         codeHeader.AddItem(btnTearOff);
 
         this.CodeWorkbench = new CodeEditorView();
         this.CodeWorkbench.Language = "rs";
         this.CodeWorkbench.FontSize = 13.0f;
+        this.CodeWorkbench.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
         UIElement.SetGridRow(this.CodeWorkbench, 2);
         this.CodeWorkbench.SaveRequested += (object s, EventArgs e) => { self.RequestSaveScript(); };
         this.CodeWorkbench.CaretMoved += (object s, EventArgs e) => { self.UpdateCodeCaretStatus(); };
@@ -232,24 +381,246 @@ public partial class StudioShell {
         this.CodeWorkbench.KeyDown += (object s, KeyEventArgs e) => { self.OnCodeWorkbenchKeyDown(e); };
         this.CodeWorkbench.MouseMove += (object s, MouseEventArgs e) => { self.OnCodeWorkbenchMouseMove(e); };
 
+        var codeBodyHost = new Grid();
+        UIElement.SetGridRow(codeBodyHost, 2);
+        codeBodyHost.AddChild(this.CodeWorkbench);
+
+        this._splitRsPromptBanner = new Border();
+        this._splitRsPromptBanner.Padding = new Thickness(14.0f);
+        this._splitRsPromptBanner.Margin = new Thickness(12.0f);
+        this._splitRsPromptBanner.CornerRadius = new CornerRadius(6.0f);
+        this._splitRsPromptBanner.BorderThickness = new Thickness(1.0f);
+        this._splitRsPromptBanner.VerticalAlignment = VerticalAlignment.Top;
+        this.BindThemeBackground(this._splitRsPromptBanner, "Theme.BgSurface");
+        this.BindThemeBorder(this._splitRsPromptBanner, "Theme.BorderStrong");
+        this._splitRsPromptBanner.Visibility = Visibility.Collapsed;
+        var promptStack = new StackPanel();
+        promptStack.Orientation = Orientation.Vertical;
+        promptStack.Spacing = 8.0f;
+        this._splitRsPromptText = new TextBlock(this.LocText("NoCompanionScriptPrompt", "No companion .rs script found for this document."));
+        this._splitRsPromptText.FontSize = 12.0f;
+        this._splitRsPromptText.TextWrapping = TextWrapping.Wrap;
+        this.BindThemeForeground(this._splitRsPromptText, "Theme.TextPrimary");
+        this._splitRsPromptButtons = new StackPanel();
+        this._splitRsPromptButtons.Orientation = Orientation.Vertical;
+        this._splitRsPromptButtons.Spacing = 4.0f;
+        promptStack.AddChild(this._splitRsPromptText);
+        promptStack.AddChild(this._splitRsPromptButtons);
+        this._splitRsPromptBanner.Child = promptStack;
+        codeBodyHost.AddChild(this._splitRsPromptBanner);
+
         var hoverBar = new Border();
         this.BindThemeBackground(hoverBar, "Theme.BgPanel");
         this.BindThemeBorder(hoverBar, "Theme.Border");
         hoverBar.BorderThickness = new Thickness(0.0f, 1.0f, 0.0f, 0.0f);
-        hoverBar.Padding = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
+        hoverBar.Padding = new Thickness(8.0f, 1.0f, 8.0f, 1.0f);
         UIElement.SetGridRow(hoverBar, 3);
+        var hoverGrid = new Grid();
+        hoverGrid.SetColumnDefinitions("*,Auto");
+        hoverGrid.ColumnSpacing = 8.0f;
         this.CodeHoverStatusText = new TextBlock("Ln 1, Col 1 | Ready");
-        this.CodeHoverStatusText.FontSize = 11.0f;
-        this.CodeHoverStatusText.FontFamily = "JetBrains Mono, Cascadia Code, Consolas";
+        this.CodeHoverStatusText.FontSize = 11.5f;
+        this.CodeHoverStatusText.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
         this.BindThemeForeground(this.CodeHoverStatusText, "Theme.TextMuted");
         this.CodeHoverStatusText.VerticalAlignment = VerticalAlignment.Center;
-        hoverBar.Child = this.CodeHoverStatusText;
+        UIElement.SetGridColumn(this.CodeHoverStatusText, 0);
+
+        this._btnCodeDiagBadge = this.MakeTinyButton("0 Problems", "Open Bottom Problems & Diagnostics Panel", "Theme.Transparent", "Theme.TextMuted", "");
+        this._btnCodeDiagBadge.Height = 22.0f;
+        this._btnCodeDiagBadge.BorderThickness = new Thickness(0.0f);
+        this.SetIconChipContent(this._btnCodeDiagBadge, "check", "0 Problems", "Theme.Success", "Theme.TextMuted", 11.0f);
+        this.MarkButtonLocalChrome(this._btnCodeDiagBadge);
+        this._btnCodeDiagBadge.Click += (object s, RoutedEventArgs e) => { self.OpenBottomProblemsPane(); };
+        UIElement.SetGridColumn(this._btnCodeDiagBadge, 1);
+
+        hoverGrid.AddChild(this.CodeHoverStatusText);
+        hoverGrid.AddChild(this._btnCodeDiagBadge);
+        hoverBar.Child = hoverGrid;
 
         codeHost.AddChild(tabBar);
+        codeHost.AddChild(this._splitRsHeaderBar);
         codeHost.AddChild(codeHeader);
-        codeHost.AddChild(this.CodeWorkbench);
+        codeHost.AddChild(codeBodyHost);
         codeHost.AddChild(hoverBar);
         return codeHost;
+    }
+
+    public void RefreshSplitRsPaneChrome() {
+        bool inCompanion = this._splitRsActive && this._activeStageDocKind != "script" && this._activeStageDocKind != "empty" && this._activeStageDocKind != "asset";
+        if (this._codePaneHostGrid != null) {
+            bool tabsShown = !inCompanion && this._scriptTabPaths != null && this._scriptTabPaths.Length > 1;
+            this._codePaneHostGrid.SetRowDefinitions(inCompanion ? "26,34,*,24" : (tabsShown ? "30,34,*,24" : "0,34,*,24"));
+        }
+        if (this._codeTabBarScroll != null) {
+            this._codeTabBarScroll.Visibility = (!inCompanion && this._scriptTabPaths != null && this._scriptTabPaths.Length > 1) ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (this._splitRsHeaderBar != null) {
+            this._splitRsHeaderBar.Visibility = inCompanion ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (this._splitRsHeaderTitle != null && inCompanion) {
+            string label = (this._splitRsPath != null && this._splitRsPath.Length > 0) ? this._splitRsPath : "Companion .rs";
+            this._splitRsHeaderTitle.Text = this.LocText("BtnSplitRs", "Split .rs") + ": " + label;
+        }
+        if (this._splitRsPromptBanner != null) {
+            bool showPrompt = inCompanion && this._splitRsNeedsPrompt;
+            this._splitRsPromptBanner.Visibility = showPrompt ? Visibility.Visible : Visibility.Collapsed;
+            if (showPrompt && this._splitRsPromptButtons != null) {
+                this.ClearPanelChildrenSafely(this._splitRsPromptButtons);
+                var self = this;
+                string sug = (this._splitRsSuggestedRel != null && this._splitRsSuggestedRel.Length > 0)
+                    ? this._splitRsSuggestedRel
+                    : "scripts/CompanionScript.rs";
+                var btnCreate = this.MakeTinyButton(
+                    this.LocText("BtnCreateScript", "Create") + ": " + sug,
+                    "Create Paired RealScript Companion File",
+                    "Theme.Accent", "Theme.TextOnAccent", "");
+                btnCreate.Height = 24.0f;
+                btnCreate.Click += (object s, RoutedEventArgs e) => {
+                    self.DispatchCommand("create_companion_script", self.EncodePayloadPair("assetPath", sug));
+                };
+                this._splitRsPromptButtons.AddChild(btnCreate);
+                if (this._splitRsCandidateCsv != null && this._splitRsCandidateCsv.Length > 0) {
+                    string[] cands = this._splitRsCandidateCsv.Split("|");
+                    int lim = cands.Length < 6 ? cands.Length : 6;
+                    for (int ci = 0; ci < lim; ci += 1) {
+                        string capP = cands[ci];
+                        if (capP == null || capP.Length == 0) { continue; }
+                        var btnSel = this.MakeTinyButton(
+                            this.LocText("BtnSelectScript", "Open") + ": " + capP,
+                            "Open Existing Script in Companion Split",
+                            "Theme.BgInput", "Theme.TextPrimary", "");
+                        btnSel.Height = 22.0f;
+                        btnSel.Click += (object s2, RoutedEventArgs e2) => {
+                            self.DispatchCommand("select_companion_script", self.EncodePayloadPair("assetPath", capP));
+                        };
+                        this._splitRsPromptButtons.AddChild(btnSel);
+                    }
+                }
+            }
+        }
+    }
+
+    public void SyncAllSplitRsStageButtons() {
+        bool act = this._splitRsActive;
+        if (this._btnVpSplitScript != null) {
+            this.BindThemeBackground(this._btnVpSplitScript, act ? "Theme.Accent" : "Theme.BgInput");
+            this.SetDualIconButtonContent(this._btnVpSplitScript, "script_rs", "BtnSplitRs", "Split .rs",
+                act ? "Theme.TextOnAccent" : "Theme.AccentHover",
+                act ? "Theme.TextOnAccent" : "Theme.TextSecondary", 11.5f);
+        }
+        if (this._btnXamlSplitScript != null) {
+            this.BindThemeBackground(this._btnXamlSplitScript, act ? "Theme.Accent" : "Theme.BgInput");
+            this.SetDualIconButtonContent(this._btnXamlSplitScript, "script_rs", "BtnSplitRs", "Split .rs",
+                act ? "Theme.TextOnAccent" : "Theme.AccentHover",
+                act ? "Theme.TextOnAccent" : "Theme.TextSecondary", 11.5f);
+        }
+        if (this._btnXamlBackdropPill != null) {
+            string bdIc = this._liveBackdropEnabled ? "Theme.TextOnAccent" : "Theme.AccentHover";
+            this.MarkButtonLocalChrome(this._btnXamlBackdropPill);
+            if (this._liveBackdropEnabled) {
+                this._btnXamlBackdropPill.Background = new SolidColorBrush("#FF007ACC");
+            } else {
+                this.BindThemeBackground(this._btnXamlBackdropPill, "Theme.BgInput");
+            }
+            this._btnXamlBackdropPill.Width = 26.0f;
+            this._btnXamlBackdropPill.Height = 22.0f;
+            this._btnXamlBackdropPill.Padding = new Thickness(0.0f);
+            this.SetPureIconButtonContent(this._btnXamlBackdropPill, "scene", bdIc, 12.5f);
+            this._btnXamlBackdropPill.SetToolTip(this.LocText("BtnLiveBackdrop", "Toggle 3D/2D Scene Live Backdrop Overlay"));
+        }
+        this.RefreshDesignDataPresetButtons();
+        if (this._btnMotionSplitScript != null) {
+            this.StyleActionToggleButton(this._btnMotionSplitScript, act);
+            this.SetDualIconButtonContent(this._btnMotionSplitScript, "script_rs", "BtnSplitRs", "Split .rs",
+                act ? "Theme.TextOnAccent" : "Theme.AccentHover",
+                act ? "Theme.TextOnAccent" : "Theme.TextSecondary", 11.5f);
+        }
+        if (this._btnSeqSplitScript != null) {
+            this.StyleActionToggleButton(this._btnSeqSplitScript, act);
+            this.SetDualIconButtonContent(this._btnSeqSplitScript, "script_rs", "BtnSplitRs", "Split .rs",
+                act ? "Theme.TextOnAccent" : "Theme.AccentHover",
+                act ? "Theme.TextOnAccent" : "Theme.TextSecondary", 11.5f);
+        }
+        if (this._btnGraphSplitScript != null) {
+            this.BindThemeBackground(this._btnGraphSplitScript, act ? "Theme.Accent" : "Theme.BgInput");
+            this.SetDualIconButtonContent(this._btnGraphSplitScript, "script_rs", "BtnSplitRs", "Split .rs",
+                act ? "Theme.TextOnAccent" : "Theme.AccentHover",
+                act ? "Theme.TextOnAccent" : "Theme.TextSecondary", 11.5f);
+        }
+    }
+
+    public void OpenDesignDataPresetMenu(Button anchor) {
+        if (anchor == null) { return; }
+        var self = this;
+        if (this._designDataPresetMenu != null && this._designDataPresetMenu.IsOpen &&
+            this.IsSameElement(this._designDataPresetMenu.PlacementTarget, anchor)) {
+            this._designDataPresetMenu.IsOpen = false;
+            return;
+        }
+        if (this._designDataPresetMenu != null) {
+            this._designDataPresetMenu.IsOpen = false;
+            this._designDataPresetMenu.DisposeSubtree();
+            this._designDataPresetMenu = null;
+        }
+        var cm = new ContextMenu();
+        this.PrepareCleanContextMenu(cm);
+
+        string[] ids = new string[4];
+        ids[0] = "Default"; ids[1] = "Empty"; ids[2] = "Legendary"; ids[3] = "LocalizationLong";
+        string[] lbls = new string[4];
+        lbls[0] = this.LocText("PresetDesignDefault", "Default");
+        lbls[1] = this.LocText("PresetEmpty", "Empty");
+        lbls[2] = this.LocText("PresetLegendary", "Legendary");
+        lbls[3] = this.LocText("PresetLocalizationLong", "Localization Long-Text");
+
+        for (int i = 0; i < 4; i += 1) {
+            string capId = ids[i];
+            string capLbl = lbls[i];
+            bool sel = (this._activeDesignDataPresetUi == capId);
+            var mi = this.MakeStudioMenuItem("apply", capLbl, "", true, sel, sel ? "Theme.AccentHover" : "Theme.TextPrimary");
+            mi.Click += (object s2, RoutedEventArgs e2) => {
+                string enc = self.EncodePayloadPair("textPayload", capId) + self.EncodePayloadPair("extra.preset", capId);
+                self.DispatchCommand("set_design_data_preset", enc);
+            };
+            cm.AddItem(mi);
+        }
+        cm.AddItem(new Separator());
+        string curPreset = (this._activeDesignDataPresetUi != null && this._activeDesignDataPresetUi.Length > 0)
+            ? this._activeDesignDataPresetUi
+            : "Default";
+        var miEditJson = this.MakeStudioMenuItem("code_dom", this.BpLoc("MenuEditSampleDataJson", "Edit Sample Data JSON", "编辑示例数据 JSON"), "", false, false, "Theme.Info");
+        miEditJson.Click += (object s3, RoutedEventArgs e3) => {
+            self.DispatchCommand("xaml_open_sample_data_json", "");
+        };
+        cm.AddItem(miEditJson);
+        this._designDataPresetMenu = cm;
+        cm.PlacementTarget = anchor;
+        cm.IsOpen = true;
+    }
+
+    public void RefreshDesignDataPresetButtons() {
+        string disp = (this._activeDesignDataPresetUi != null && this._activeDesignDataPresetUi.Length > 0)
+            ? this._activeDesignDataPresetUi
+            : "Default";
+        if (disp == "LocalizationLong") { disp = this.LocText("PresetLocalizationLong", "Loc Long-Text"); }
+        else if (disp == "Default") { disp = this.LocText("PresetDesignDefault", "Default"); }
+        else if (disp == "Empty") { disp = this.LocText("PresetEmpty", "Empty"); }
+        else if (disp == "Legendary") { disp = this.LocText("PresetLegendary", "Legendary"); }
+        string fullTxt = this.LocText("BtnDesignData", "Design Data") + ": " + disp;
+        string xamlTxt = this._splitRsActive ? disp : fullTxt;
+        string fg = this._designDataEnabledUi ? "Theme.AccentHover" : "Theme.TextSecondary";
+        if (this._btnXamlDesignDataPreset != null) {
+            this.SetDropdownButtonLabel(this._btnXamlDesignDataPreset, xamlTxt, fg);
+        }
+        if (this._btnMotionDesignDataPreset != null) {
+            this.SetDropdownButtonLabel(this._btnMotionDesignDataPreset, fullTxt, fg);
+        }
+    }
+
+    public void HostSetDesignDataPresets(string presetsPipe, string activePreset, bool enabled) {
+        this._activeDesignDataPresetUi = (activePreset != null && activePreset.Length > 0) ? activePreset : "Default";
+        this._designDataEnabledUi = enabled;
+        this.RefreshDesignDataPresetButtons();
     }
 
     public void WireXamlPaletteButtonDrag(Button btn, string controlKind) {
@@ -261,53 +632,252 @@ public partial class StudioShell {
         };
     }
 
-    public Button MakeLeftStripToolButton(string toolId, string defaultDrawKind, string iconName, string tipText, ContextMenu subMenu) {
+    public void SetLeftStripToolVisual(Button btn, string iconName, bool isActive, bool hasSubTools) {
+        if (btn == null) { return; }
+        string fgKey = isActive ? "Theme.AccentHover" : "Theme.TextSecondary";
+        if (!hasSubTools) {
+            this.SetPureIconButtonContent(btn, iconName, fgKey, 13.5f);
+            return;
+        }
+        var cell = new Grid();
+        cell.Width = 24.0f;
+        cell.Height = 24.0f;
+        cell.IsHitTestVisible = false;
+
+        Path mainIcon = this.MakeVectorIcon(iconName, 13.0f, fgKey);
+        mainIcon.HorizontalAlignment = HorizontalAlignment.Center;
+        mainIcon.VerticalAlignment = VerticalAlignment.Center;
+        cell.AddChild(mainIcon);
+
+        Path corner = this.MakeVectorIcon("flyout_corner", 5.5f, isActive ? "Theme.AccentHover" : "Theme.TextMuted");
+        corner.HorizontalAlignment = HorizontalAlignment.Right;
+        corner.VerticalAlignment = VerticalAlignment.Bottom;
+        corner.Margin = new Thickness(0.0f, 0.0f, 1.0f, 1.0f);
+        cell.AddChild(corner);
+
+        this.ReplaceButtonContentSafely(btn, cell);
+    }
+
+    public int FindLeftStripToolIndex(string toolId) {
+        if (this._xamlToolIds == null || toolId == null) { return -1; }
+        for (int i = 0; i < this._xamlToolIds.Length; i += 1) {
+            if (this._xamlToolIds[i] == toolId) { return i; }
+        }
+        return -1;
+    }
+
+    public void CloseXamlToolFlyout() {
+        if (this._xamlToolFlyoutPopup != null && this._xamlToolFlyoutPopup.IsOpen) {
+            bool prevExplicit = this._xamlClosingFlyoutExplicitly;
+            this._xamlClosingFlyoutExplicitly = true;
+            this._xamlToolFlyoutPopup.IsOpen = false;
+            this._xamlClosingFlyoutExplicitly = prevExplicit;
+        }
+        this._xamlOpenFlyoutToolId = "";
+    }
+
+    public void EnsureXamlToolFlyoutPopup() {
+        if (this._xamlToolFlyoutPopup != null) { return; }
+        var self = this;
+        this._xamlToolFlyoutPopup = new Popup();
+        this._xamlToolFlyoutPopup.Placement = "Right";
+        this._xamlToolFlyoutPopup.HorizontalOffset = 4.0f;
+        this._xamlToolFlyoutPopup.VerticalOffset = 4.0f;
+        this._xamlToolFlyoutPopup.StaysOpen = false;
+        this._xamlToolFlyoutPopup.Closed += (object s, EventArgs e) => {
+            self._xamlOpenFlyoutToolId = "";
+            if (!self._xamlClosingFlyoutExplicitly) {
+                self._xamlPopupDismissedOnPointerDown = true;
+            }
+        };
+
+        var card = new Border();
+        card.Padding = new Thickness(4.0f);
+        this.StyleFloatingOverlaySurface(card, 6.0f);
+
+        this._xamlToolFlyoutRow = new StackPanel();
+        this._xamlToolFlyoutRow.Orientation = Orientation.Horizontal;
+        this._xamlToolFlyoutRow.Spacing = 3.0f;
+        card.Child = this._xamlToolFlyoutRow;
+        this._xamlToolFlyoutPopup.Child = card;
+    }
+
+    public void OpenXamlToolFlyout(string toolId, Button anchorBtn) {
+        if (anchorBtn == null || toolId == null || toolId.Length == 0) { return; }
+        this.EnsureXamlToolFlyoutPopup();
+        if (this._xamlToolFlyoutPopup.IsOpen && this._xamlOpenFlyoutToolId == toolId) {
+            this.CloseXamlToolFlyout();
+            return;
+        }
+
+        string[] subKinds = new string[0];
+        string[] subIcons = new string[0];
+        string[] subTips = new string[0];
+
+        if (toolId == "shape") {
+            subKinds.Push("Border"); subIcons.Push("shape_border"); subTips.Push("Border (<Border>) — Rounded container & frame");
+            subKinds.Push("Rectangle"); subIcons.Push("shape_rect"); subTips.Push("Rectangle (<Rectangle>) — Vector rectangle shape");
+            subKinds.Push("Ellipse"); subIcons.Push("shape_ellipse"); subTips.Push("Ellipse (<Ellipse>) — Circle / oval vector shape");
+            subKinds.Push("Line"); subIcons.Push("shape_line"); subTips.Push("Line (<Line>) — Vector line segment");
+        } else if (toolId == "pen") {
+            subKinds.Push("PathChamfer"); subIcons.Push("pen_chamfer"); subTips.Push("Sci-Fi Chamfer Frame (<Path>)");
+            subKinds.Push("PathHex"); subIcons.Push("pen_hex"); subTips.Push("Hexagon Skill Slot (<Path>)");
+        } else if (toolId == "panel") {
+            subKinds.Push("Grid"); subIcons.Push("layout_grid"); subTips.Push("Grid (<Grid>) — Rows & columns layout");
+            subKinds.Push("StackPanel"); subIcons.Push("widget_stack"); subTips.Push("StackPanel (<StackPanel>) — Linear stack flow");
+            subKinds.Push("Canvas"); subIcons.Push("layout_canvas"); subTips.Push("Canvas (<Canvas>) — Absolute X/Y positioning");
+            subKinds.Push("WrapPanel"); subIcons.Push("layout_wrap"); subTips.Push("WrapPanel (<WrapPanel>) — Auto-wrapping flow");
+            subKinds.Push("DockPanel"); subIcons.Push("layout_dock"); subTips.Push("DockPanel (<DockPanel>) — Edge-docked layout");
+            subKinds.Push("ScrollViewer"); subIcons.Push("layout_scroll"); subTips.Push("ScrollViewer (<ScrollViewer>) — Scrollable viewport");
+        } else if (toolId == "text") {
+            subKinds.Push("TextBlock"); subIcons.Push("widget_text"); subTips.Push("TextBlock (<TextBlock>) — Static / bound label");
+            subKinds.Push("TextBox"); subIcons.Push("widget_textbox"); subTips.Push("TextBox (<TextBox>) — Editable text input");
+        } else if (toolId == "media") {
+            subKinds.Push("Image"); subIcons.Push("media_img"); subTips.Push("Image (<Image>) — Texture / sprite display");
+            subKinds.Push("RenderTargetView"); subIcons.Push("backdrop_3d"); subTips.Push("RenderTargetView (<RenderTargetView>) — 3D viewport feed");
+        }
+
+        if (subKinds.Length <= 1) { return; }
+
+        this.ClearPanelChildrenSafely(this._xamlToolFlyoutRow);
+        var self = this;
+        int toolIdx = this.FindLeftStripToolIndex(toolId);
+        string activeSubKind = (toolIdx >= 0 && toolIdx < this._xamlToolKinds.Length)
+            ? this._xamlToolKinds[toolIdx]
+            : this._xamlDrawControlKind;
+
+        for (int si = 0; si < subKinds.Length; si += 1) {
+            string capTool = toolId;
+            string capKind = subKinds[si];
+            string capIcon = subIcons[si];
+            string capTip = subTips[si];
+            bool isCur = (capKind == activeSubKind);
+
+            var sb = new Button();
+            sb.Width = 28.0f;
+            sb.Height = 28.0f;
+            sb.Padding = new Thickness(0.0f);
+            sb.CornerRadius = new CornerRadius(3.0f);
+            sb.BorderThickness = new Thickness(0.0f);
+            sb.HorizontalContentAlignment = HorizontalAlignment.Center;
+            sb.VerticalContentAlignment = VerticalAlignment.Center;
+            this.BindThemeBackground(sb, "Theme.Transparent");
+            this.BindThemeBorder(sb, "Theme.Transparent");
+            this.MarkButtonLocalChrome(sb);
+            this.SetPureIconButtonContent(sb, capIcon, isCur ? "Theme.AccentHover" : "Theme.TextSecondary", 15.0f);
+            sb.SetToolTip(capTip);
+
+            sb.Click += (object s, RoutedEventArgs e) => {
+                int idx = self.FindLeftStripToolIndex(capTool);
+                if (idx >= 0 && idx < self._xamlToolKinds.Length) {
+                    self._xamlToolKinds[idx] = capKind;
+                    self._xamlToolIcons[idx] = capIcon;
+                    if (idx < self._xamlToolButtons.Length && self._xamlToolButtons[idx] != null) {
+                        self._xamlToolButtons[idx].SetToolTip(capTip + " (Click to switch sub-tools)");
+                    }
+                }
+                self._xamlFlyoutSubToolChosen = true;
+                self._xamlDrawControlKind = capKind;
+                self.CloseXamlToolFlyout();
+                self.SelectXamlModalTool(capTool);
+            };
+            this.WireXamlPaletteButtonDrag(sb, capKind);
+            this._xamlToolFlyoutRow.AddChild(sb);
+        }
+
+        this._xamlToolFlyoutPopup.PlacementTarget = anchorBtn;
+        this._xamlOpenFlyoutToolId = toolId;
+        this._xamlToolFlyoutPopup.IsOpen = true;
+    }
+
+    public Button MakeLeftStripToolButton(string toolId, string defaultDrawKind, string iconName, string tipText, bool hasSubTools) {
         var self = this;
         string capTool = toolId;
-        string capKind = defaultDrawKind;
+        bool capHasFlyout = hasSubTools;
         var btn = new Button();
-        btn.Width = 28.0f;
-        btn.Height = 28.0f;
+        btn.Width = 26.0f;
+        btn.Height = 26.0f;
         btn.Padding = new Thickness(0.0f);
         btn.CornerRadius = new CornerRadius(4.0f);
         btn.BorderThickness = new Thickness(1.0f);
         btn.HorizontalAlignment = HorizontalAlignment.Center;
         btn.HorizontalContentAlignment = HorizontalAlignment.Center;
         btn.VerticalContentAlignment = VerticalAlignment.Center;
-        this.BindThemeBackground(btn, "Theme.BgInput");
-        this.BindThemeBorder(btn, "Theme.BorderSubtle");
+        this.BindThemeBackground(btn, "Theme.Transparent");
+        this.BindThemeBorder(btn, "Theme.Transparent");
         this.MarkButtonLocalChrome(btn);
-        this.SetPureIconButtonContent(btn, iconName, "Theme.TextSecondary", 15.0f);
+        this.SetLeftStripToolVisual(btn, iconName, false, hasSubTools);
         btn.SetToolTip(tipText);
-        if (subMenu != null) {
-            btn.ContextMenu = subMenu;
-        }
+
         btn.Click += (object s, RoutedEventArgs e) => {
-            if (capKind.Length > 0) {
-                self._xamlDrawControlKind = capKind;
+            int idx = self.FindLeftStripToolIndex(capTool);
+            string curKind = (idx >= 0 && idx < self._xamlToolKinds.Length) ? self._xamlToolKinds[idx] : defaultDrawKind;
+            if (curKind != null && curKind.Length > 0) {
+                self._xamlDrawControlKind = curKind;
             }
-            self.SelectXamlModalTool(capTool);
+            if (capHasFlyout) {
+                bool wasOpen = (self._xamlToolFlyoutPopup != null && self._xamlToolFlyoutPopup.IsOpen && self._xamlOpenFlyoutToolId == capTool);
+                if (wasOpen) {
+                    self.CloseXamlToolFlyout();
+                    if (!self._xamlFlyoutSubToolChosen) {
+                        string prev = (self._xamlToolBeforeFlyout != null && self._xamlToolBeforeFlyout.Length > 0 && self._xamlToolBeforeFlyout != capTool)
+                            ? self._xamlToolBeforeFlyout
+                            : "select";
+                        self.SelectXamlModalTool(prev);
+                    }
+                } else {
+                    if (self._xamlActiveTool != capTool) {
+                        self._xamlToolBeforeFlyout = (self._xamlActiveTool != null && self._xamlActiveTool.Length > 0 && !self.IsCreationToolActive())
+                            ? self._xamlActiveTool
+                            : "select";
+                    }
+                    self._xamlFlyoutSubToolChosen = false;
+                    self.SelectXamlModalTool(capTool);
+                    self.OpenXamlToolFlyout(capTool, btn);
+                }
+            } else {
+                self.CloseXamlToolFlyout();
+                if (self._xamlActiveTool == capTool && capTool != "select" && defaultDrawKind != null && defaultDrawKind.Length > 0) {
+                    self.SelectXamlModalTool("select");
+                } else {
+                    self.SelectXamlModalTool(capTool);
+                }
+            }
         };
-        if (capKind.Length > 0) {
-            this.WireXamlPaletteButtonDrag(btn, capKind);
+        if (capHasFlyout) {
+            btn.MouseRightButtonDown += (object s, MouseButtonEventArgs e) => {
+                if (self._xamlActiveTool != capTool) {
+                    self._xamlToolBeforeFlyout = (self._xamlActiveTool != null && self._xamlActiveTool.Length > 0 && !self.IsCreationToolActive())
+                        ? self._xamlActiveTool
+                        : "select";
+                }
+                self._xamlFlyoutSubToolChosen = false;
+                self.OpenXamlToolFlyout(capTool, btn);
+                if (e != null) { e.Handled = true; }
+            };
+        }
+        if (defaultDrawKind != null && defaultDrawKind.Length > 0) {
             btn.PreviewMouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
-                if (e.ClickCount >= 2) {
-                    self._xamlDrawControlKind = capKind;
-                    self.DispatchCommand("xaml_insert_control", self.EncodePayloadPair("textPayload", capKind));
-                    e.Handled = true;
+                int idx = self.FindLeftStripToolIndex(capTool);
+                string curKind = (idx >= 0 && idx < self._xamlToolKinds.Length) ? self._xamlToolKinds[idx] : defaultDrawKind;
+                if (e != null && e.ClickCount == 1) {
+                    self.BeginDragCandidate("xaml_control", "xaml", 0, "", "", curKind, e.X, e.Y);
                 }
             };
         }
         this._xamlToolButtons.Push(btn);
         this._xamlToolIds.Push(capTool);
+        this._xamlToolIcons.Push(iconName);
+        this._xamlToolKinds.Push(defaultDrawKind == null ? "" : defaultDrawKind);
+        this._xamlToolHasFlyout.Push(hasSubTools);
         return btn;
     }
 
     public Border MakeLeftStripDivider() {
         var sep = new Border();
         sep.Height = 1.0f;
-        sep.Width = 22.0f;
-        sep.Margin = new Thickness(0.0f, 5.0f, 0.0f, 5.0f);
+        sep.Width = 16.0f;
+        sep.Margin = new Thickness(0.0f, 3.0f, 0.0f, 3.0f);
         sep.HorizontalAlignment = HorizontalAlignment.Center;
         this.BindThemeBackground(sep, "Theme.Border");
         return sep;
@@ -321,13 +891,13 @@ public partial class StudioShell {
         b.Width = 24.0f;
         b.Height = 24.0f;
         b.Padding = new Thickness(0.0f);
-        b.CornerRadius = new CornerRadius(4.0f);
-        b.BorderThickness = new Thickness(1.0f);
+        b.CornerRadius = new CornerRadius(3.0f);
+        b.BorderThickness = new Thickness(0.0f);
         b.VerticalAlignment = VerticalAlignment.Center;
         b.HorizontalContentAlignment = HorizontalAlignment.Center;
         b.VerticalContentAlignment = VerticalAlignment.Center;
-        this.BindThemeBackground(b, "Theme.BgInput");
-        this.BindThemeBorder(b, "Theme.BorderSubtle");
+        this.BindThemeBackground(b, "Theme.Transparent");
+        this.BindThemeBorder(b, "Theme.Transparent");
         this.MarkButtonLocalChrome(b);
         this.SetPureIconButtonContent(b, iconName, "Theme.TextSecondary", 13.5f);
         b.SetToolTip(tip);
@@ -351,6 +921,10 @@ public partial class StudioShell {
         this._xamlElYs = new float[0];
         this._xamlElWs = new float[0];
         this._xamlElHs = new float[0];
+        this._xamlElDepths = new int[0];
+        this._xamlElZOrders = new int[0];
+        this._xamlElHitTestable = new bool[0];
+        this._xamlElCanFreeMove = new bool[0];
         this._xamlGuideVertical = new bool[0];
         this._xamlGuidePos = new float[0];
         this._xamlGuideStart = new float[0];
@@ -365,6 +939,12 @@ public partial class StudioShell {
         this._xamlTrackLengths = new float[0];
         this._xamlToolButtons = new Button[0];
         this._xamlToolIds = new string[0];
+        this._xamlToolIcons = new string[0];
+        this._xamlToolKinds = new string[0];
+        this._xamlToolHasFlyout = new bool[0];
+        this._xamlOpenFlyoutToolId = "";
+        this._xamlAdornerLocked = false;
+        this._xamlLockedElemIds = new int[0];
         this._xamlTabPaths = new string[0];
         this._xamlTabTitles = new string[0];
         this._xamlTabActive = new bool[0];
@@ -377,10 +957,11 @@ public partial class StudioShell {
         this._cachedXamlDiags = new CodeDiagnosticItem[0];
 
         var xamlHost = new Grid();
+        this._xamlHostGrid = xamlHost;
         xamlHost.SetRowDefinitions("28,32,Auto,*");
         this._xamlKeyObjectId = -1;
         this._xamlActiveGridId = -1;
-        this._xamlSplitMode = 1;
+        this._xamlSplitMode = 0;
         this._xamlSplitSwapped = false;
         this._xamlSplitRatio = 0.52f;
         this._xamlSplitDragging = false;
@@ -393,8 +974,20 @@ public partial class StudioShell {
         this._xamlSnapGridOn = false;
         this._xamlSnapGuidesOn = true;
         this._xamlShowGridRailsOn = true;
+        this._xamlAlwaysShowOutlines = false;
+        this._xamlShow9SliceGuides = false;
+        this._xamlDiscoveredUserControls = new string[0];
+        this._xamlPathVertXs = new float[0];
+        this._xamlPathVertYs = new float[0];
+        this._xamlPathDragVertIdx = -1;
+        this._xamlArtboardResizeActive = false;
+        this._xamlXfDragActive = false;
         this._xamlSampleDataOn = true;
+        this._xamlInlinePreviewOn = false;
         this._xamlArtboardZoom = 1.0f;
+        this._xamlMmbPanActive = false;
+        this._xamlRmbCandidate = false;
+        this._xamlRmbDidPan = false;
         this._xamlPanX = 44.0f;
         this._xamlPanY = 44.0f;
         this._xamlPanDragActive = false;
@@ -408,6 +1001,12 @@ public partial class StudioShell {
         this._xamlHasExplicitDesignSize = true;
         this._xamlIsResourceDict = false;
         this._xamlDidInitialFit = false;
+        this._xamlPendingRealFit = false;
+        this._xamlSpaceHeld = false;
+        this._xamlDragMoved = false;
+        this._xamlClickSentOnDown = false;
+        this._xamlDragStartScreenX = 0.0f;
+        this._xamlDragStartScreenY = 0.0f;
         this._xamlActiveDocTitle = "HudWorkbench";
         this._lastMountedPreviewXaml = "";
         this._suppressXamlLiveEdit = false;
@@ -464,6 +1063,13 @@ public partial class StudioShell {
         this._lastXamlHoverLine = -1;
         this._lastXamlHoverCol = -1;
         this._xamlCodeHoverInfo = "";
+        this._activeDesignDataPresetUi = "Default";
+        this._designDataEnabledUi = true;
+        this._xamlOpenFlyoutToolId = "";
+        this._xamlAdornerParentTag = "";
+        this._xamlLayoutLockedCueText = "";
+        this._xamlArtboardRecStateLabel = "";
+        this._xamlArtboardRecTimeLabel = "";
 
         // ====================================================================
         // 0. Multi-File XAML Document Tab Strip (Row 0, 28px)
@@ -481,9 +1087,19 @@ public partial class StudioShell {
         xamlTabRowGrid.ColumnSpacing = 4.0f;
 
         var xamlTabScroll = new ScrollViewer();
-        xamlTabScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+        xamlTabScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden;
         xamlTabScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
         UIElement.SetGridColumn(xamlTabScroll, 0);
+        ScrollViewer capXamlTabScroll = xamlTabScroll;
+        this._xamlTabStripBar.MouseWheel += (object s, MouseWheelEventArgs e) => {
+            if (e == null || e.Handled || capXamlTabScroll == null) { return; }
+            float raw = Math.Absf(e.DeltaX) > Math.Absf(e.DeltaY) ? e.DeltaX : e.DeltaY;
+            float step = Math.Absf(raw) >= 20.0f ? (raw / 120.0f) : raw;
+            if (Math.Absf(step) > 0.0001f && capXamlTabScroll.ScrollableWidth > 0.5f) {
+                capXamlTabScroll.ScrollToHorizontalOffset(capXamlTabScroll.HorizontalOffset - step * 48.0f);
+                e.Handled = true;
+            }
+        };
 
         this.XamlTabStrip = new StackPanel();
         this.XamlTabStrip.Orientation = Orientation.Horizontal;
@@ -491,10 +1107,9 @@ public partial class StudioShell {
         this.XamlTabStrip.VerticalAlignment = VerticalAlignment.Center;
         xamlTabScroll.Content = this.XamlTabStrip;
 
-        this._btnNewXamlTab = this.MakeTinyButton("+", "New XAML Document / ResourceDictionary", "Theme.BgInput", "Theme.AccentHover", "");
-        this._btnNewXamlTab.Width = 24.0f;
+        this._btnNewXamlTab = this.MakeCompactIconButton("add", "New XAML Document / ResourceDictionary", "Theme.Transparent", "Theme.TextSecondary", "");
+        this._btnNewXamlTab.Width = 22.0f;
         this._btnNewXamlTab.Height = 22.0f;
-        this.MarkButtonLocalChrome(this._btnNewXamlTab);
         UIElement.SetGridColumn(this._btnNewXamlTab, 1);
         this._btnNewXamlTab.Click += (object s, RoutedEventArgs e) => {
             self.DispatchCommand("new_xaml", "");
@@ -506,11 +1121,11 @@ public partial class StudioShell {
         this.RebuildDefaultXamlTabPlaceholder();
 
         // ====================================================================
-        // 1. Top Context Bar (Row 1, Fixed 32px height, Scrollable Left + Pinned Right)
+        // 1. Top Context Bar (Row 1, Fixed 32px height, Orthogonal Stage Bar)
         // ====================================================================
         this._xamlTopContextBar = new Border();
         this._xamlTopContextBar.Height = 32.0f;
-        this._xamlTopContextBar.Padding = new Thickness(6.0f, 3.0f, 6.0f, 3.0f);
+        this._xamlTopContextBar.Padding = new Thickness(4.0f, 2.0f, 4.0f, 2.0f);
         this._xamlTopContextBar.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 1.0f);
         this._xamlTopContextBar.ClipToBounds = true;
         this.BindThemeBackground(this._xamlTopContextBar, "Theme.BgHeader");
@@ -519,61 +1134,135 @@ public partial class StudioShell {
 
         var topGrid = new Grid();
         topGrid.SetColumnDefinitions("*,Auto");
-        topGrid.ColumnSpacing = 6.0f;
+        topGrid.ColumnSpacing = 4.0f;
 
         var leftScroll = new ScrollViewer();
+        leftScroll.ClipToBounds = true;
+        leftScroll.Margin = new Thickness(0.0f);
         leftScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden;
         leftScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
         UIElement.SetGridColumn(leftScroll, 0);
 
         var leftFlow = new StackPanel();
         leftFlow.Orientation = Orientation.Horizontal;
-        leftFlow.Spacing = 4.0f;
+        leftFlow.Spacing = 3.0f;
         leftFlow.VerticalAlignment = VerticalAlignment.Center;
         leftScroll.Content = leftFlow;
 
         // Segment 1: Scope Breadcrumbs + Save & HotReload
+        var crumbCluster = new StackPanel();
+        crumbCluster.Orientation = Orientation.Horizontal;
+        crumbCluster.Spacing = 3.0f;
+        crumbCluster.VerticalAlignment = VerticalAlignment.Center;
+
         this._xamlBreadcrumbPanel = new StackPanel();
         this._xamlBreadcrumbPanel.Orientation = Orientation.Horizontal;
         this._xamlBreadcrumbPanel.Spacing = 2.0f;
+        this._xamlBreadcrumbPanel.MaxWidth = 175.0f;
+        this._xamlBreadcrumbPanel.ClipToBounds = true;
         this._xamlBreadcrumbPanel.VerticalAlignment = VerticalAlignment.Center;
         var rootCrumb = new TextBlock("Root");
-        rootCrumb.FontSize = 11.0f;
+        rootCrumb.FontSize = 11.5f;
         rootCrumb.FontWeight = "Bold";
         this.BindThemeForeground(rootCrumb, "Theme.AccentHover");
         this._xamlBreadcrumbPanel.AddChild(rootCrumb);
 
-        this._btnXamlSave = this.MakeTinyButton("Save & HotReload", "Save Active XAML & Hot-Reload Preview (Ctrl+S)", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.SetDualIconButtonContent(this._btnXamlSave, "save", "MenuSaveXaml", "Save XAML", "Theme.Success", "Theme.TextSecondary", 11.5f);
+        this._btnXamlSave = this.MakeCompactIconButton("save", "Save Active XAML & Hot-Reload Preview (Ctrl+S)", "Theme.Transparent", "Theme.Success", "");
+        this._btnXamlSave.Width = 22.0f;
+        this._btnXamlSave.Height = 22.0f;
+        this._btnXamlSave.Visibility = Visibility.Collapsed;
         this._btnXamlSave.Click += (object s, RoutedEventArgs e) => { self.RequestSaveXaml(); };
 
-        leftFlow.AddChild(this._xamlBreadcrumbPanel);
-        leftFlow.AddChild(this._btnXamlSave);
+        crumbCluster.AddChild(this._xamlBreadcrumbPanel);
+        crumbCluster.AddChild(this._btnXamlSave);
+        leftFlow.AddChild(crumbCluster);
 
-        // Segment 2: Artboard Resolution, Zoom, Checkerboard & 3D Backdrop
+        // Segment 1.5: Interactive Live Preview Capsule (No overlap, distinct from Canvas/Split/XAML!)
+        var modeDivider = this.MakeToolbarSeparator();
+        leftFlow.AddChild(modeDivider);
+
+        this._btnXamlPreviewToggle = this.MakeTinyButton("", "Toggle Interactive Artboard Preview (F5 / Esc returns to Edit Canvas)", "Theme.Transparent", "Theme.TextSecondary", "");
+        this._btnXamlPreviewToggle.Height = 22.0f;
+        this._btnXamlPreviewToggle.Padding = new Thickness(0.0f);
+        this._btnXamlPreviewToggle.CornerRadius = new CornerRadius(3.5f);
+        this._btnXamlPreviewToggle.BorderThickness = new Thickness(0.0f);
+        this._btnXamlPreviewToggle.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        this._btnXamlPreviewToggle.VerticalContentAlignment = VerticalAlignment.Stretch;
+        this.BindThemeBackground(this._btnXamlPreviewToggle, "Theme.Transparent");
+        this.BindThemeBorder(this._btnXamlPreviewToggle, "Theme.Transparent");
+
+        this._xamlPreviewToggleTrack = new Border();
+        this._xamlPreviewToggleTrack.Height = 22.0f;
+        this._xamlPreviewToggleTrack.CornerRadius = new CornerRadius(3.5f);
+        this._xamlPreviewToggleTrack.BorderThickness = new Thickness(1.0f);
+        this._xamlPreviewToggleTrack.Padding = new Thickness(6.0f, 1.0f, 7.0f, 1.0f);
+        this._xamlPreviewToggleTrack.VerticalAlignment = VerticalAlignment.Center;
+        this._xamlPreviewToggleTrack.IsHitTestVisible = false;
+
+        var toggleRow = new StackPanel();
+        toggleRow.Orientation = Orientation.Horizontal;
+        toggleRow.Spacing = 5.0f;
+        toggleRow.VerticalAlignment = VerticalAlignment.Center;
+        toggleRow.IsHitTestVisible = false;
+
+        this._xamlPreviewToggleKnob = new Border();
+        this._xamlPreviewToggleKnob.Width = 7.5f;
+        this._xamlPreviewToggleKnob.Height = 7.5f;
+        this._xamlPreviewToggleKnob.CornerRadius = new CornerRadius(4.0f);
+        this._xamlPreviewToggleKnob.BorderThickness = new Thickness(1.0f);
+        this._xamlPreviewToggleKnob.VerticalAlignment = VerticalAlignment.Center;
+
+        this._xamlPreviewToggleLbl = new TextBlock("Live");
+        this._xamlPreviewToggleLbl.FontSize = 11.0f;
+        this._xamlPreviewToggleLbl.FontWeight = "Medium";
+        this._xamlPreviewToggleLbl.VerticalAlignment = VerticalAlignment.Center;
+
+        toggleRow.AddChild(this._xamlPreviewToggleKnob);
+        toggleRow.AddChild(this._xamlPreviewToggleLbl);
+        this._xamlPreviewToggleTrack.Child = toggleRow;
+        this._btnXamlPreviewToggle.SetContent(this._xamlPreviewToggleTrack);
+        this.MarkButtonLocalChrome(this._btnXamlPreviewToggle);
+        this.SyncXamlPreviewToggleVisual();
+        this._btnXamlPreviewToggle.Click += (object s, RoutedEventArgs e) => {
+            self.RequestXamlInlinePreviewMode(!self._xamlInlinePreviewOn, false);
+        };
+        leftFlow.AddChild(this._btnXamlPreviewToggle);
+
+        this._btnXamlPreviewReload = this.MakeTopBarIconBtn("refresh", "Hot-Reload Interactive Preview", "", -1);
+        this._btnXamlPreviewReload.Visibility = Visibility.Collapsed;
+        this._btnXamlPreviewReload.Click += (object s, RoutedEventArgs e) => {
+            self.RequestXamlInlinePreviewMode(true, true);
+        };
+        leftFlow.AddChild(this._btnXamlPreviewReload);
+
+        // Segment 2: Stage Preset & Zoom Capsule (Compact so 870px stage never clips)
         this._xamlArtboardEnvGroup = new StackPanel();
         this._xamlArtboardEnvGroup.Orientation = Orientation.Horizontal;
         this._xamlArtboardEnvGroup.Spacing = 3.0f;
         this._xamlArtboardEnvGroup.VerticalAlignment = VerticalAlignment.Center;
 
-        this._btnXamlResPreset = this.MakeTinyButton("Free Stage", "Select Target HUD Aspect / Safe Area Frame", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.MarkButtonLocalChrome(this._btnXamlResPreset);
+        this._btnXamlResPreset = this.MakeDropdownButton("Free", "Stage Viewport Preset", "Theme.BgInput", "Theme.TextSecondary");
+        this._btnXamlResPreset.Height = 22.0f;
+        this._btnXamlResPreset.Padding = new Thickness(5.0f, 1.0f, 5.0f, 1.0f);
+        this._btnXamlResPreset.MarkLocalProperty("Padding");
         var resMenu = new ContextMenu();
         this.PrepareCleanContextMenu(resMenu);
-        string[] resOpts = new string[6];
-        resOpts[0] = "Free Stage";
-        resOpts[1] = "800x450";
-        resOpts[2] = "1280x720";
-        resOpts[3] = "1920x1080";
-        resOpts[4] = "800x480";
-        resOpts[5] = "TV Safe 90%";
-        for (int ri = 0; ri < 6; ri += 1) {
+        var resOpts = new string[0];
+        resOpts.Push("Free Stage");
+        resOpts.Push("800x450");
+        resOpts.Push("1280x720");
+        resOpts.Push("1920x1080");
+        resOpts.Push("800x480");
+        resOpts.Push("TV Safe 90%");
+        for (int ri = 0; ri < resOpts.Length; ri += 1) {
             string capRes = resOpts[ri];
-            var mi = new MenuItem(capRes);
+            var mi = this.MakeStudioMenuItem("split_ui", capRes, "", false, false, "Theme.TextMuted");
             mi.Click += (object s, RoutedEventArgs e) => {
                 self._xamlResolutionLabel = capRes;
-                if (self._btnXamlResPreset != null) { self._btnXamlResPreset.SetContent(capRes); }
+                string shortRes = capRes == "Free Stage" ? "Free" : (capRes == "TV Safe 90%" ? "TV 90%" : capRes);
+                if (self._btnXamlResPreset != null) { self.SetDropdownButtonLabel(self._btnXamlResPreset, shortRes, "Theme.TextSecondary"); }
                 self.ApplyXamlStageConstraints();
+                self.DispatchCommand("xaml_refresh_bounds", "");
                 if (capRes != "Free Stage" && capRes != "TV Safe 90%") {
                     self.FitXamlArtboardToView();
                 } else if (self.XamlAdornerCanvas != null) {
@@ -584,165 +1273,358 @@ public partial class StudioShell {
         }
         this._btnXamlResPreset.ContextMenu = resMenu;
         this._btnXamlResPreset.Click += (object s, RoutedEventArgs e) => {
+            if (resMenu.IsOpen) {
+                resMenu.IsOpen = false;
+                return;
+            }
+            self._btnXamlResPreset.SetToolTip("");
             resMenu.PlacementTarget = self._btnXamlResPreset;
             resMenu.IsOpen = true;
         };
 
-        this._btnXamlZoom = this.MakeTinyButton("100%", "Artboard Zoom & Reset Pan (Ctrl+MouseWheel / Ctrl+0)", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.MarkButtonLocalChrome(this._btnXamlZoom);
+        this._btnXamlZoom = this.MakeDropdownButton("100%", "Artboard Zoom (Ctrl+Wheel / Pinch / Ctrl+0; MMB/RMB Drag or Scroll to Pan)", "Theme.BgInput", "Theme.TextSecondary");
+        this._btnXamlZoom.Height = 22.0f;
+        this._btnXamlZoom.MinWidth = 58.0f;
+        this._btnXamlZoom.Padding = new Thickness(7.0f, 1.0f, 6.0f, 1.0f);
+        this._btnXamlZoom.MarkLocalProperty("Padding");
+        var zoomBtnContent = new StackPanel();
+        zoomBtnContent.Orientation = Orientation.Horizontal;
+        zoomBtnContent.Spacing = 4.0f;
+        zoomBtnContent.VerticalAlignment = VerticalAlignment.Center;
+        zoomBtnContent.IsHitTestVisible = false;
+        this._xamlZoomLabelText = new TextBlock("100%");
+        this._xamlZoomLabelText.FontSize = 11.5f;
+        this._xamlZoomLabelText.MinWidth = 34.0f;
+        this._xamlZoomLabelText.TextAlignment = TextAlignment.Right;
+        this._xamlZoomLabelText.VerticalAlignment = VerticalAlignment.Center;
+        this._xamlZoomLabelText.IsHitTestVisible = false;
+        this.BindThemeForeground(this._xamlZoomLabelText, "Theme.TextSecondary");
+        Path zoomChev = this.MakeVectorIcon("chevron_down", 8.5f, "Theme.TextMuted");
+        zoomChev.VerticalAlignment = VerticalAlignment.Center;
+        zoomBtnContent.AddChild(this._xamlZoomLabelText);
+        zoomBtnContent.AddChild(zoomChev);
+        this._btnXamlZoom.SetContent(zoomBtnContent);
         var zoomMenu = new ContextMenu();
         this.PrepareCleanContextMenu(zoomMenu);
-        float[] zLevels = new float[0];
-        zLevels.Push(0.35f); zLevels.Push(0.50f); zLevels.Push(0.75f); zLevels.Push(1.00f); zLevels.Push(1.25f); zLevels.Push(1.50f);
-        string[] zLabels = new string[6];
-        zLabels[0] = "35%"; zLabels[1] = "50%"; zLabels[2] = "75%"; zLabels[3] = "100% (Reset View)"; zLabels[4] = "125%"; zLabels[5] = "150%";
-        for (int zi = 0; zi < 6; zi += 1) {
+        var zLevels = new float[0];
+        zLevels.Push(0.35f); zLevels.Push(0.50f); zLevels.Push(0.75f); zLevels.Push(1.00f); zLevels.Push(1.25f); zLevels.Push(1.50f); zLevels.Push(2.00f);
+        var zLabels = new string[0];
+        zLabels.Push("35%"); zLabels.Push("50%"); zLabels.Push("75%"); zLabels.Push("100% (Reset)"); zLabels.Push("125%"); zLabels.Push("150%"); zLabels.Push("200%");
+        for (int zi = 0; zi < zLevels.Length; zi += 1) {
             float capZ = zLevels[zi];
-            var zmi = new MenuItem(zLabels[zi]);
+            var zmi = this.MakeStudioMenuItem("search", zLabels[zi], Math.Absf(capZ - 1.0f) < 0.01f ? "Ctrl+0" : "", false, false, "Theme.TextSecondary");
             zmi.Click += (object s, RoutedEventArgs e) => {
                 if (Math.Absf(capZ - 1.0f) < 0.01f) {
                     self._xamlPanX = 44.0f;
                     self._xamlPanY = 44.0f;
+                    self.SetXamlArtboardZoom(1.0f);
+                } else {
+                    self.ZoomXamlArtboardAroundCenter(capZ);
                 }
-                self.SetXamlArtboardZoom(capZ);
             };
             zoomMenu.AddItem(zmi);
         }
+        zoomMenu.AddItem(this.MakeStudioMenuSeparator());
+        var zmiFit = this.MakeStudioMenuItem("fit_view", "Fit to View", "Ctrl+1", false, false, "Theme.AccentHover");
+        zmiFit.Click += (object s, RoutedEventArgs e) => {
+            self.FitXamlArtboardToView();
+        };
+        zoomMenu.AddItem(zmiFit);
         this._btnXamlZoom.ContextMenu = zoomMenu;
         this._btnXamlZoom.Click += (object s, RoutedEventArgs e) => {
+            if (zoomMenu.IsOpen) {
+                zoomMenu.IsOpen = false;
+                return;
+            }
+            self._btnXamlZoom.SetToolTip("");
             zoomMenu.PlacementTarget = self._btnXamlZoom;
             zoomMenu.IsOpen = true;
         };
 
-        this._btnXamlFit = this.MakeTinyButton("Fit", "Fit Artboard Stage to Split Viewport (Ctrl+1)", "Theme.BgInput", "Theme.AccentHover", "");
-        this.MarkButtonLocalChrome(this._btnXamlFit);
+        this._btnXamlFit = this.MakeTopBarIconBtn("fit_view", "Fit Artboard Stage to Viewport (Ctrl+1)", "", -1);
+        this._btnXamlFit.Height = 22.0f;
+        this._btnXamlFit.Width = 22.0f;
+        this.ApplyFlatIconToggleVisual(this._btnXamlFit, "fit_view", false, 12.5f);
         this._btnXamlFit.Click += (object s, RoutedEventArgs e) => {
             self.FitXamlArtboardToView();
         };
 
-        this._btnXamlChecker = this.MakeTopBarIconBtn("checkerboard", "Toggle Studio Canvas Dot-Grid Backdrop (Makes Dark HUDs Visible)", "", -1);
-        this.BindThemeBackground(this._btnXamlChecker, "Theme.Accent");
-        this.SetPureIconButtonContent(this._btnXamlChecker, "checkerboard", "Theme.TextOnAccent", 13.0f);
-        this._btnXamlChecker.Click += (object s, RoutedEventArgs e) => {
+        // Compact View & Snapping Dropdown (vector icon button + vector icons & checkmarks!)
+        this._btnXamlViewMenu = this.MakeIconDropdownButton("eye", "View", "Canvas Overlays & Snapping Options (Grid, Rulers, 3D Backdrop, Guides, Snap)", "Theme.BgInput", "Theme.TextSecondary", "Theme.TextSecondary");
+        this._btnXamlViewMenu.Height = 22.0f;
+        this._btnXamlViewMenu.Padding = new Thickness(5.0f, 1.0f, 5.0f, 1.0f);
+        this._btnXamlViewMenu.MarkLocalProperty("Padding");
+        this._btnXamlViewMenu.Click += (object s, RoutedEventArgs e) => {
+            if (self._xamlViewOptionsMenu != null && self._xamlViewOptionsMenu.IsOpen &&
+                self.IsSameElement(self._xamlViewOptionsMenu.PlacementTarget, self._btnXamlViewMenu)) {
+                self._xamlViewOptionsMenu.IsOpen = false;
+                return;
+            }
+            if (self._xamlViewOptionsMenu != null) {
+                self._xamlViewOptionsMenu.IsOpen = false;
+                self._xamlViewOptionsMenu.DisposeSubtree();
+                self._xamlViewOptionsMenu = null;
+            }
+            var cm = new ContextMenu();
+            self.PrepareCleanContextMenu(cm);
+
+            var miChk = self.MakeStudioMenuItem("checkerboard", "Canvas Dot-Grid Backdrop", "", true, self._xamlCheckerGridOn, self._xamlCheckerGridOn ? "Theme.AccentHover" : "Theme.TextMuted");
+            miChk.Click += (object s2, RoutedEventArgs e2) => {
+                self._xamlCheckerGridOn = !self._xamlCheckerGridOn;
+                if (self.XamlAdornerCanvas != null) { self.XamlAdornerCanvas.InvalidateDraw(); }
+            };
+            cm.AddItem(miChk);
+
+            var miRul = self.MakeStudioMenuItem("ruler", "Pixel Rulers & Crosshair", "", true, self._xamlRulersOn, self._xamlRulersOn ? "Theme.AccentHover" : "Theme.TextMuted");
+            miRul.Click += (object s2, RoutedEventArgs e2) => {
+                self._xamlRulersOn = !self._xamlRulersOn;
+                if (self.XamlAdornerCanvas != null) { self.XamlAdornerCanvas.InvalidateDraw(); }
+            };
+            cm.AddItem(miRul);
+
+            var mi3d = self.MakeStudioMenuItem("backdrop_3d", "3D Scene Backdrop Overlay", "", true, self._xaml3DBackdropOn, self._xaml3DBackdropOn ? "Theme.AccentHover" : "Theme.TextMuted");
+            mi3d.Click += (object s2, RoutedEventArgs e2) => {
+                self.SetXaml3DBackdrop(!self._xaml3DBackdropOn);
+            };
+            cm.AddItem(mi3d);
+
+            cm.AddItem(self.MakeStudioMenuSeparator());
+
+            var miGuides = self.MakeStudioMenuItem("align_snap", "Smart Alignment Guides", "", true, self._xamlSnapGuidesOn, self._xamlSnapGuidesOn ? "Theme.AccentHover" : "Theme.TextMuted");
+            miGuides.Click += (object s2, RoutedEventArgs e2) => {
+                self._xamlSnapGuidesOn = !self._xamlSnapGuidesOn;
+                self.DispatchCommand("xaml_toggle_alignment_guides", "");
+            };
+            cm.AddItem(miGuides);
+
+            var miSnap = self.MakeStudioMenuItem("snap", "8px Layout Grid Snap", "", true, self._xamlSnapGridOn, self._xamlSnapGridOn ? "Theme.AccentHover" : "Theme.TextMuted");
+            miSnap.Click += (object s2, RoutedEventArgs e2) => {
+                self._xamlSnapGridOn = !self._xamlSnapGridOn;
+                string stepStr = self._xamlSnapGridOn ? "8" : "1";
+                self.DispatchCommand("xaml_set_grid_snap", self.EncodePayloadPair("extra.gridStep", stepStr));
+                if (self.XamlAdornerCanvas != null) { self.XamlAdornerCanvas.InvalidateDraw(); }
+            };
+            cm.AddItem(miSnap);
+
+            var miRails = self.MakeStudioMenuItem("layout_grid", "Grid Row/Column Track Rails", "", true, self._xamlShowGridRailsOn, self._xamlShowGridRailsOn ? "Theme.AccentHover" : "Theme.TextMuted");
+            miRails.Click += (object s2, RoutedEventArgs e2) => {
+                self._xamlShowGridRailsOn = !self._xamlShowGridRailsOn;
+                if (self.XamlAdornerCanvas != null) { self.XamlAdornerCanvas.InvalidateDraw(); }
+            };
+            cm.AddItem(miRails);
+
+            var miOutlines = self.MakeStudioMenuItem("gizmo_rect", "Always Show All Element Outlines", "", true, self._xamlAlwaysShowOutlines, self._xamlAlwaysShowOutlines ? "Theme.AccentHover" : "Theme.TextMuted");
+            miOutlines.Click += (object s2, RoutedEventArgs e2) => {
+                self._xamlAlwaysShowOutlines = !self._xamlAlwaysShowOutlines;
+                if (self.XamlAdornerCanvas != null) { self.XamlAdornerCanvas.InvalidateDraw(); }
+            };
+            cm.AddItem(miOutlines);
+
+            var miSlice = self.MakeStudioMenuItem("collider_2d", "9-Slice Margin Guides (Image / Border)", "", true, self._xamlShow9SliceGuides, self._xamlShow9SliceGuides ? "Theme.Warning" : "Theme.TextMuted");
+            miSlice.Click += (object s2, RoutedEventArgs e2) => {
+                self._xamlShow9SliceGuides = !self._xamlShow9SliceGuides;
+                if (self.XamlAdornerCanvas != null) { self.XamlAdornerCanvas.InvalidateDraw(); }
+            };
+            cm.AddItem(miSlice);
+
+            self._xamlViewOptionsMenu = cm;
+            cm.PlacementTarget = self._btnXamlViewMenu;
+            cm.IsOpen = true;
+        };
+
+        this._btnXamlGridSnap = this.MakeTopBarIconBtn("grid", "Toggle 8px Layout Grid & Dot Backdrop", "", -1);
+        this._btnXamlGridSnap.Height = 22.0f;
+        this._btnXamlGridSnap.Width = 22.0f;
+        this.ApplyFlatIconToggleVisual(this._btnXamlGridSnap, "grid", this._xamlCheckerGridOn, 12.5f);
+        this._btnXamlGridSnap.Click += (object s, RoutedEventArgs e) => {
             self._xamlCheckerGridOn = !self._xamlCheckerGridOn;
-            self.BindThemeBackground(self._btnXamlChecker, self._xamlCheckerGridOn ? "Theme.Accent" : "Theme.BgInput");
-            self.SetPureIconButtonContent(self._btnXamlChecker, "checkerboard", self._xamlCheckerGridOn ? "Theme.TextOnAccent" : "Theme.TextSecondary", 13.0f);
+            self.ApplyFlatIconToggleVisual(self._btnXamlGridSnap, "grid", self._xamlCheckerGridOn, 12.5f);
             if (self.XamlAdornerCanvas != null) { self.XamlAdornerCanvas.InvalidateDraw(); }
-        };
-
-        this._btnXamlRulers = this.MakeTopBarIconBtn("ruler", "Toggle Pixel Rulers & Cursor Crosshair Ticks", "", -1);
-        this.BindThemeBackground(this._btnXamlRulers, "Theme.Accent");
-        this.SetPureIconButtonContent(this._btnXamlRulers, "ruler", "Theme.TextOnAccent", 13.0f);
-        this._btnXamlRulers.Click += (object s, RoutedEventArgs e) => {
-            self._xamlRulersOn = !self._xamlRulersOn;
-            self.BindThemeBackground(self._btnXamlRulers, self._xamlRulersOn ? "Theme.Accent" : "Theme.BgInput");
-            self.SetPureIconButtonContent(self._btnXamlRulers, "ruler", self._xamlRulersOn ? "Theme.TextOnAccent" : "Theme.TextSecondary", 13.0f);
-            if (self.XamlAdornerCanvas != null) { self.XamlAdornerCanvas.InvalidateDraw(); }
-        };
-
-        this._btnXamlBackdrop = this.MakeTinyButton("Stage Backdrop", "Overlay XAML Artboard Over Stage Backdrop / External Runtime Surface", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.MarkButtonLocalChrome(this._btnXamlBackdrop);
-        this.SetDualIconButtonContent(this._btnXamlBackdrop, "backdrop_3d", "", "Stage", "Theme.AccentHover", "Theme.TextSecondary", 11.5f);
-        this._btnXamlBackdrop.Click += (object s, RoutedEventArgs e) => {
-            self.SetXaml3DBackdrop(!self._xaml3DBackdropOn);
         };
 
         this._xamlArtboardEnvGroup.AddChild(this.MakeToolbarSeparator());
         this._xamlArtboardEnvGroup.AddChild(this._btnXamlResPreset);
         this._xamlArtboardEnvGroup.AddChild(this._btnXamlZoom);
         this._xamlArtboardEnvGroup.AddChild(this._btnXamlFit);
-        this._xamlArtboardEnvGroup.AddChild(this._btnXamlChecker);
-        this._xamlArtboardEnvGroup.AddChild(this._btnXamlRulers);
-        this._xamlArtboardEnvGroup.AddChild(this._btnXamlBackdrop);
+        this._xamlArtboardEnvGroup.AddChild(this._btnXamlGridSnap);
+        this._xamlArtboardEnvGroup.AddChild(this._btnXamlViewMenu);
         leftFlow.AddChild(this._xamlArtboardEnvGroup);
 
-        // Segment 3: Snap Controls + 6 Align + 2 Distribute Buttons
+        // Segment 3: Compact Align & Distribute Dropdown (with dedicated vector icons!)
         this._xamlSnapAlignGroup = new StackPanel();
         this._xamlSnapAlignGroup.Orientation = Orientation.Horizontal;
-        this._xamlSnapAlignGroup.Spacing = 2.0f;
+        this._xamlSnapAlignGroup.Spacing = 3.0f;
         this._xamlSnapAlignGroup.VerticalAlignment = VerticalAlignment.Center;
 
-        this._btnXamlSnapGuides = this.MakeTopBarIconBtn("align_snap", "Toggle Smart Alignment & Baseline Guides", "", -1);
-        this.BindThemeBackground(this._btnXamlSnapGuides, "Theme.Accent");
-        this.SetPureIconButtonContent(this._btnXamlSnapGuides, "align_snap", "Theme.TextOnAccent", 13.0f);
-        this._btnXamlSnapGuides.Click += (object s, RoutedEventArgs e) => {
-            self._xamlSnapGuidesOn = !self._xamlSnapGuidesOn;
-            self.BindThemeBackground(self._btnXamlSnapGuides, self._xamlSnapGuidesOn ? "Theme.Accent" : "Theme.BgInput");
-            self.SetPureIconButtonContent(self._btnXamlSnapGuides, "align_snap", self._xamlSnapGuidesOn ? "Theme.TextOnAccent" : "Theme.TextSecondary", 13.0f);
-            self.DispatchCommand("xaml_toggle_alignment_guides", "");
-        };
+        this._btnXamlAlignMenu = this.MakeIconDropdownButton("align_left", "", "Align & Distribute Selected Elements", "Theme.BgInput", "Theme.TextSecondary", "Theme.TextSecondary");
+        this._btnXamlAlignMenu.Height = 22.0f;
+        this._btnXamlAlignMenu.Padding = new Thickness(5.0f, 1.0f, 4.0f, 1.0f);
+        this._btnXamlAlignMenu.MarkLocalProperty("Padding");
+        this._btnXamlAlignMenu.Click += (object s, RoutedEventArgs e) => {
+            if (self._xamlAlignOptionsMenu != null && self._xamlAlignOptionsMenu.IsOpen &&
+                self.IsSameElement(self._xamlAlignOptionsMenu.PlacementTarget, self._btnXamlAlignMenu)) {
+                self._xamlAlignOptionsMenu.IsOpen = false;
+                return;
+            }
+            if (self._xamlAlignOptionsMenu != null) {
+                self._xamlAlignOptionsMenu.IsOpen = false;
+                self._xamlAlignOptionsMenu.DisposeSubtree();
+                self._xamlAlignOptionsMenu = null;
+            }
+            var cm = new ContextMenu();
+            self.PrepareCleanContextMenu(cm);
+            var aLabels = new string[0];
+            aLabels.Push("Align Left");
+            aLabels.Push("Align Horizontal Center");
+            aLabels.Push("Align Right");
+            aLabels.Push("Align Top");
+            aLabels.Push("Align Vertical Center");
+            aLabels.Push("Align Bottom");
+            var aIcons = new string[0];
+            aIcons.Push("align_left");
+            aIcons.Push("align_center_h");
+            aIcons.Push("align_right");
+            aIcons.Push("align_top");
+            aIcons.Push("align_center_v");
+            aIcons.Push("align_bottom");
+            for (int ai = 0; ai < aLabels.Length; ai += 1) {
+                if (ai == 3) { cm.AddItem(self.MakeStudioMenuSeparator()); }
+                int capAi = ai;
+                var mi = self.MakeStudioMenuItem(aIcons[ai], aLabels[ai], "", false, false, "Theme.TextSecondary");
+                mi.Click += (object s2, RoutedEventArgs e2) => {
+                    self.DispatchCommand("xaml_align_selected", self.EncodePayloadPair("extra.alignMode", EditorMath.IntToStr(capAi)));
+                };
+                cm.AddItem(mi);
+            }
+            cm.AddItem(self.MakeStudioMenuSeparator());
+            var miDistH = self.MakeStudioMenuItem("dist_h", "Distribute Horizontally", ">=3", false, false, "Theme.TextSecondary");
+            miDistH.Click += (object s2, RoutedEventArgs e2) => {
+                self.DispatchCommand("xaml_distribute_selected", self.EncodePayloadPair("extra.horizontal", "1"));
+            };
+            cm.AddItem(miDistH);
+            var miDistV = self.MakeStudioMenuItem("dist_v", "Distribute Vertically", ">=3", false, false, "Theme.TextSecondary");
+            miDistV.Click += (object s2, RoutedEventArgs e2) => {
+                self.DispatchCommand("xaml_distribute_selected", self.EncodePayloadPair("extra.horizontal", "0"));
+            };
+            cm.AddItem(miDistV);
 
-        this._btnXamlGridSnap = this.MakeTopBarIconBtn("snap", "Toggle 8px Layout Grid Snapping (Off = 1px Crisp Pixel Rounding)", "", -1);
-        this._btnXamlGridSnap.Click += (object s, RoutedEventArgs e) => {
-            self._xamlSnapGridOn = !self._xamlSnapGridOn;
-            self.BindThemeBackground(self._btnXamlGridSnap, self._xamlSnapGridOn ? "Theme.Accent" : "Theme.BgInput");
-            self.SetPureIconButtonContent(self._btnXamlGridSnap, "snap", self._xamlSnapGridOn ? "Theme.TextOnAccent" : "Theme.TextSecondary", 13.0f);
-            string stepStr = self._xamlSnapGridOn ? "8" : "1";
-            self.DispatchCommand("xaml_set_grid_snap", self.EncodePayloadPair("extra.gridStep", stepStr));
-            if (self.XamlAdornerCanvas != null) { self.XamlAdornerCanvas.InvalidateDraw(); }
+            self._xamlAlignOptionsMenu = cm;
+            cm.PlacementTarget = self._btnXamlAlignMenu;
+            cm.IsOpen = true;
         };
-
-        this._btnXamlGridRails = this.MakeTopBarIconBtn("grid", "Toggle Blend Grid Row/Column Rail Adorners", "", -1);
-        this.BindThemeBackground(this._btnXamlGridRails, "Theme.Accent");
-        this.SetPureIconButtonContent(this._btnXamlGridRails, "grid", "Theme.TextOnAccent", 13.0f);
-        this._btnXamlGridRails.Click += (object s, RoutedEventArgs e) => {
-            self._xamlShowGridRailsOn = !self._xamlShowGridRailsOn;
-            self.BindThemeBackground(self._btnXamlGridRails, self._xamlShowGridRailsOn ? "Theme.Accent" : "Theme.BgInput");
-            self.SetPureIconButtonContent(self._btnXamlGridRails, "grid", self._xamlShowGridRailsOn ? "Theme.TextOnAccent" : "Theme.TextSecondary", 13.0f);
-            if (self.XamlAdornerCanvas != null) { self.XamlAdornerCanvas.InvalidateDraw(); }
+        this._btnXamlVsmTimeline = this.MakeCompactIconButton("autokey", "Visual States (VSM) & Storyboard Timeline", "Theme.BgInput", "Theme.BadgeXaml", "");
+        this._btnXamlVsmTimeline.Width = 22.0f;
+        this._btnXamlVsmTimeline.Height = 22.0f;
+        this._btnXamlVsmTimeline.Click += (object s, RoutedEventArgs e) => {
+            if (self.MainDock != null) {
+                self.MainDock.ActivatePane("animation");
+            }
         };
-
-        this._xamlSnapAlignGroup.AddChild(this.MakeToolbarSeparator());
-        this._xamlSnapAlignGroup.AddChild(this._btnXamlSnapGuides);
-        this._xamlSnapAlignGroup.AddChild(this._btnXamlGridSnap);
-        this._xamlSnapAlignGroup.AddChild(this._btnXamlGridRails);
-        this._xamlSnapAlignGroup.AddChild(this.MakeTopBarIconBtn("align_left", "Align Left (Single: Parent/Cell | Multi: Key Object)", "", 0));
-        this._xamlSnapAlignGroup.AddChild(this.MakeTopBarIconBtn("align_center_h", "Align Horizontal Center", "", 1));
-        this._xamlSnapAlignGroup.AddChild(this.MakeTopBarIconBtn("align_right", "Align Right", "", 2));
-        this._xamlSnapAlignGroup.AddChild(this.MakeTopBarIconBtn("align_top", "Align Top", "", 3));
-        this._xamlSnapAlignGroup.AddChild(this.MakeTopBarIconBtn("align_center_v", "Align Vertical Center", "", 4));
-        this._xamlSnapAlignGroup.AddChild(this.MakeTopBarIconBtn("align_bottom", "Align Bottom", "", 5));
-        this._xamlSnapAlignGroup.AddChild(this.MakeTopBarIconBtn("dist_h", "Distribute Horizontally (>=3 Selected)", "dist_h", -1));
-        this._xamlSnapAlignGroup.AddChild(this.MakeTopBarIconBtn("dist_v", "Distribute Vertically (>=3 Selected)", "dist_v", -1));
+        this._xamlSnapAlignGroup.AddChild(this._btnXamlAlignMenu);
+        this._xamlSnapAlignGroup.AddChild(this._btnXamlVsmTimeline);
         leftFlow.AddChild(this._xamlSnapAlignGroup);
 
-        // Segment 4 (Right): Four-State Split Capsule + Swap
-        var rightCapsule = new StackPanel();
-        rightCapsule.Orientation = Orientation.Horizontal;
-        rightCapsule.Spacing = 2.0f;
-        rightCapsule.VerticalAlignment = VerticalAlignment.Center;
-        UIElement.SetGridColumn(rightCapsule, 1);
+        // Segment 4 (Right): [Design | Split | Code] | [Backdrop] | [Data] | right-pinned [Split .rs]
+        var rightWrap = new StackPanel();
+        rightWrap.Orientation = Orientation.Horizontal;
+        rightWrap.Spacing = 3.0f;
+        rightWrap.VerticalAlignment = VerticalAlignment.Center;
+        UIElement.SetGridColumn(rightWrap, 1);
 
-        this._btnXamlModeUi = this.MakeTopBarIconBtn("split_ui", "UI Artboard Only (Alt+1)", "", -1);
-        this._btnXamlModeUi.Click += (object s, RoutedEventArgs e) => { self.SetXamlSplitViewMode(0); };
-        this._btnXamlModeSplitV = this.MakeTopBarIconBtn("split_v", "Vertical Split: UI | XAML (Alt+2)", "", -1);
-        this._btnXamlModeSplitV.Click += (object s, RoutedEventArgs e) => { self.SetXamlSplitViewMode(1); };
-        this._btnXamlModeSplitH = this.MakeTopBarIconBtn("split_h", "Horizontal Split: UI / XAML (Alt+3)", "", -1);
-        this._btnXamlModeSplitH.Click += (object s, RoutedEventArgs e) => { self.SetXamlSplitViewMode(2); };
-        this._btnXamlModeCode = this.MakeTopBarIconBtn("split_code", "XAML Source Only (Alt+4)", "", -1);
-        this._btnXamlModeCode.Click += (object s, RoutedEventArgs e) => { self.SetXamlSplitViewMode(3); };
-        this._btnXamlSwap = this.MakeTopBarIconBtn("swap_panes", "Swap Artboard & XAML Editor Order", "", -1);
-        this._btnXamlSwap.Click += (object s, RoutedEventArgs e) => { self.ToggleXamlSplitSwap(); };
+        var splitPillWrap = new Border();
+        this.BindThemeBackground(splitPillWrap, "Theme.BgDeep");
+        this.BindThemeBorder(splitPillWrap, "Theme.BorderSubtle");
+        splitPillWrap.BorderThickness = new Thickness(1.0f);
+        splitPillWrap.CornerRadius = new CornerRadius(4.5f);
+        splitPillWrap.Padding = new Thickness(2.0f);
+        var splitPillStack = new StackPanel();
+        splitPillStack.Orientation = Orientation.Horizontal;
+        splitPillStack.Spacing = 2.0f;
+        this._btnXamlPillDesign = this.MakeTinyButton(this.LocText("ModeCanvas", "Canvas"), "Artboard Canvas Only (Alt+1)", "Theme.BgToggleActive", "Theme.TextPrimary", "");
+        this._btnXamlPillDesign.Height = 20.0f;
+        this._btnXamlPillDesign.Padding = new Thickness(6.0f, 0.0f, 6.0f, 0.0f);
+        this.StyleRestrainedTogglePill(this._btnXamlPillDesign, true, true);
+        this._btnXamlPillDesign.Click += (object s, RoutedEventArgs e) => { self.SetXamlSplitViewMode(0); };
+        this._btnXamlPillSplit = this.MakeDropdownButton("Split", "Split Canvas + XAML (Click again for Vertical / Horizontal / Swap)", "Theme.Transparent", "Theme.TextMuted");
+        this._btnXamlPillSplit.Height = 20.0f;
+        this._btnXamlPillSplit.Padding = new Thickness(6.0f, 0.0f, 5.0f, 0.0f);
+        this.StyleRestrainedTogglePill(this._btnXamlPillSplit, false, true);
+        this._btnXamlPillSplit.Click += (object s, RoutedEventArgs e) => {
+            if (self._xamlSplitMode == 1 || self._xamlSplitMode == 2) {
+                self.OpenXamlSplitChoiceMenu(self._btnXamlPillSplit);
+            } else {
+                self.SetXamlSplitViewMode(1);
+            }
+        };
+        this._btnXamlPillCode = this.MakeTinyButton("XAML", "XAML Markup Only (Alt+4)", "Theme.Transparent", "Theme.TextMuted", "");
+        this._btnXamlPillCode.Height = 20.0f;
+        this._btnXamlPillCode.Padding = new Thickness(6.0f, 0.0f, 6.0f, 0.0f);
+        this.StyleRestrainedTogglePill(this._btnXamlPillCode, false, true);
+        this._btnXamlPillCode.Click += (object s, RoutedEventArgs e) => { self.SetXamlSplitViewMode(3); };
+        splitPillStack.AddChild(this._btnXamlPillDesign);
+        splitPillStack.AddChild(this._btnXamlPillSplit);
+        splitPillStack.AddChild(this._btnXamlPillCode);
+        splitPillWrap.Child = splitPillStack;
+        rightWrap.AddChild(splitPillWrap);
 
-        rightCapsule.AddChild(this._btnXamlModeUi);
-        rightCapsule.AddChild(this._btnXamlModeSplitV);
-        rightCapsule.AddChild(this._btnXamlModeSplitH);
-        rightCapsule.AddChild(this._btnXamlModeCode);
-        rightCapsule.AddChild(this._btnXamlSwap);
+        // Kept non-null & hidden for backward compatibility; split choices folded into _btnXamlPillSplit
+        this._btnXamlSplitMenu = this.MakeIconDropdownButton("split_v", "Split V", "Switch Designer / XAML Split Layout & Swap Panes (Alt+1..4)", "Theme.BgInput", "Theme.AccentHover", "Theme.TextSecondary");
+        this._btnXamlSplitMenu.Height = 22.0f;
+        this._btnXamlSplitMenu.Visibility = Visibility.Collapsed;
+        this._btnXamlSplitMenu.Click += (object s, RoutedEventArgs e) => {
+            self.OpenXamlSplitChoiceMenu(self._btnXamlSplitMenu);
+        };
+        rightWrap.AddChild(this._btnXamlSplitMenu);
+
+        this._btnXamlBackdropPill = this.MakeCompactIconButton("scene", "Toggle 3D/2D Scene Live Backdrop Overlay", "Theme.BgInput", "Theme.AccentHover", "");
+        this._btnXamlBackdropPill.Width = 26.0f;
+        this._btnXamlBackdropPill.Height = 22.0f;
+        this._btnXamlBackdropPill.Click += (object s, RoutedEventArgs e) => {
+            string enc = self.EncodePayloadPair("extra.enabled", self._liveBackdropEnabled ? "0" : "1");
+            self.DispatchCommand("toggle_live_backdrop", enc);
+        };
+        rightWrap.AddChild(this._btnXamlBackdropPill);
+
+        this._btnXamlDesignDataPreset = this.MakeDropdownButton("Data: Default", "Switch Non-Destructive Design Data Preset", "Theme.BgInput", "Theme.TextSecondary");
+        this._btnXamlDesignDataPreset.Height = 22.0f;
+        this._btnXamlDesignDataPreset.Padding = new Thickness(5.0f, 1.0f, 5.0f, 1.0f);
+        this._btnXamlDesignDataPreset.MarkLocalProperty("Padding");
+        this._btnXamlDesignDataPreset.Click += (object s, RoutedEventArgs e) => {
+            self.OpenDesignDataPresetMenu(self._btnXamlDesignDataPreset);
+        };
+        rightWrap.AddChild(this._btnXamlDesignDataPreset);
+
+        this._btnXamlThemePreset = this.MakeIconDropdownButton("material", "", "Preview Theme ResourceDictionary Skin on Artboard (Non-Destructive)", "Theme.BgInput", "Theme.Purple", "Theme.TextSecondary");
+        this._btnXamlThemePreset.Height = 22.0f;
+        this._btnXamlThemePreset.Padding = new Thickness(5.0f, 1.0f, 4.0f, 1.0f);
+        this._btnXamlThemePreset.MarkLocalProperty("Padding");
+        this._btnXamlThemePreset.Click += (object s, RoutedEventArgs e) => {
+            self.OpenXamlThemePreviewMenu(self._btnXamlThemePreset);
+        };
+        rightWrap.AddChild(this._btnXamlThemePreset);
+
+        rightWrap.AddChild(this.MakeToolbarSeparator());
+
+        this._btnXamlSplitScript = this.MakeTinyButton(this.LocText("BtnSplitRs", "Split .rs"), "Toggle Companion .rs Script Split", "Theme.BgInput", "Theme.TextSecondary", "toggle_split_rs");
+        this._btnXamlSplitScript.Height = 22.0f;
+        this._btnXamlSplitScript.Padding = new Thickness(5.0f, 1.0f, 5.0f, 1.0f);
+        this._btnXamlSplitScript.MarkLocalProperty("Padding");
+        this.SetDualIconButtonContent(this._btnXamlSplitScript, "script_rs", "BtnSplitRs", "Split .rs", "Theme.AccentHover", "Theme.TextSecondary", 11.5f);
+        rightWrap.AddChild(this._btnXamlSplitScript);
 
         topGrid.AddChild(leftScroll);
-        topGrid.AddChild(rightCapsule);
+        topGrid.AddChild(rightWrap);
         this._xamlTopContextBar.Child = topGrid;
 
         // ====================================================================
-        // 1.5 Template Isolation Scope Banner (Row 2, Prominent Purple/Cyan)
+        // 1.5 Template Isolation Scope Banner (Row 2, Theme.* Tokens)
         // ====================================================================
         this._xamlIsolationBanner = new Border();
         this._xamlIsolationBanner.Height = 26.0f;
         this._xamlIsolationBanner.Padding = new Thickness(10.0f, 2.0f, 10.0f, 2.0f);
         this._xamlIsolationBanner.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 1.0f);
-        this._xamlIsolationBanner.Background = new SolidColorBrush("#FF1E1B4B");
-        this._xamlIsolationBanner.BorderBrush = new SolidColorBrush("#FF06B6D4");
+        this.BindThemeBackground(this._xamlIsolationBanner, "Theme.BgCardHeader");
+        this.BindThemeBorder(this._xamlIsolationBanner, "Theme.BadgeXaml");
         this._xamlIsolationBanner.Visibility = Visibility.Collapsed;
         UIElement.SetGridRow(this._xamlIsolationBanner, 2);
 
@@ -751,23 +1633,23 @@ public partial class StudioShell {
         isoRow.ColumnSpacing = 8.0f;
 
         this._xamlIsolationLabel = new TextBlock("Scope: ControlTemplate");
-        this._xamlIsolationLabel.FontSize = 11.0f;
+        this._xamlIsolationLabel.FontSize = 12.0f;
         this._xamlIsolationLabel.FontWeight = "Bold";
-        this._xamlIsolationLabel.Foreground = new SolidColorBrush("#FF67E8F9");
+        this.BindThemeForeground(this._xamlIsolationLabel, "Theme.BadgeXaml");
         this._xamlIsolationLabel.VerticalAlignment = VerticalAlignment.Center;
         UIElement.SetGridColumn(this._xamlIsolationLabel, 0);
 
         this._btnXamlExitScope = new Button();
-        this._btnXamlExitScope.SetContent("← Exit Template Scope");
-        this._btnXamlExitScope.Height = 20.0f;
-        this._btnXamlExitScope.FontSize = 10.5f;
+        this._btnXamlExitScope.Height = 22.0f;
+        this._btnXamlExitScope.FontSize = 11.5f;
         this._btnXamlExitScope.Padding = new Thickness(8.0f, 0.0f, 8.0f, 0.0f);
         this._btnXamlExitScope.CornerRadius = new CornerRadius(4.0f);
         this._btnXamlExitScope.BorderThickness = new Thickness(1.0f);
-        this._btnXamlExitScope.Background = new SolidColorBrush("#FF312E81");
-        this._btnXamlExitScope.BorderBrush = new SolidColorBrush("#FF22D3EE");
-        this._btnXamlExitScope.Foreground = new SolidColorBrush("#FFF8FAFC");
+        this.BindThemeBackground(this._btnXamlExitScope, "Theme.AccentSubtle");
+        this.BindThemeBorder(this._btnXamlExitScope, "Theme.BadgeXaml");
+        this.BindThemeForeground(this._btnXamlExitScope, "Theme.TextPrimary");
         this.MarkButtonLocalChrome(this._btnXamlExitScope);
+        this.SetDualIconButtonContent(this._btnXamlExitScope, "exit_iso", "BtnExitTemplateScope", "Exit Template Scope", "Theme.BadgeXaml", "Theme.TextPrimary", 11.5f);
         UIElement.SetGridColumn(this._btnXamlExitScope, 1);
         this._btnXamlExitScope.Click += (object s, RoutedEventArgs e) => {
             self.DispatchCommand("xaml_exit_template_scope", "");
@@ -786,7 +1668,7 @@ public partial class StudioShell {
 
         this._xamlLeftToolStrip = new Border();
         this._xamlLeftToolStrip.Width = 36.0f;
-        this._xamlLeftToolStrip.Padding = new Thickness(4.0f, 6.0f, 4.0f, 6.0f);
+        this._xamlLeftToolStrip.Padding = new Thickness(3.0f, 4.0f, 3.0f, 4.0f);
         this._xamlLeftToolStrip.BorderThickness = new Thickness(0.0f, 0.0f, 1.0f, 0.0f);
         this.BindThemeBackground(this._xamlLeftToolStrip, "Theme.BgHeader");
         this.BindThemeBorder(this._xamlLeftToolStrip, "Theme.Border");
@@ -795,106 +1677,74 @@ public partial class StudioShell {
         var stripDockGrid = new Grid();
         stripDockGrid.SetRowDefinitions("*,Auto");
 
+        var toolScroll = new ScrollViewer();
+        toolScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+        toolScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
+        UIElement.SetGridRow(toolScroll, 0);
+        this._xamlLeftToolScroll = toolScroll;
+
         var toolCol = new StackPanel();
         toolCol.Orientation = Orientation.Vertical;
         toolCol.Spacing = 2.0f;
-        UIElement.SetGridRow(toolCol, 0);
+        toolCol.HorizontalAlignment = HorizontalAlignment.Center;
 
-        // Submenus for multi-control tool families
-        var shapeMenu = new ContextMenu();
-        this.PrepareCleanContextMenu(shapeMenu);
-        string[] shapeKinds = new string[4];
-        shapeKinds[0] = "Border"; shapeKinds[1] = "Rectangle"; shapeKinds[2] = "Ellipse"; shapeKinds[3] = "Line";
-        for (int si = 0; si < 4; si += 1) {
-            string capK = shapeKinds[si];
-            var mi = new MenuItem("<" + capK + ">");
-            mi.Click += (object s, RoutedEventArgs e) => { self._xamlDrawControlKind = capK; self.SelectXamlModalTool("shape"); };
-            shapeMenu.AddItem(mi);
-        }
-
-        var pathMenu = new ContextMenu();
-        this.PrepareCleanContextMenu(pathMenu);
-        var miChamfer = new MenuItem("Sci-Fi Chamfer Armor Frame (<Path>)");
-        miChamfer.Click += (object s, RoutedEventArgs e) => { self._xamlDrawControlKind = "PathChamfer"; self.SelectXamlModalTool("pen"); };
-        var miHex = new MenuItem("Hexagon Skill Slot (<Path>)");
-        miHex.Click += (object s, RoutedEventArgs e) => { self._xamlDrawControlKind = "PathHex"; self.SelectXamlModalTool("pen"); };
-        pathMenu.AddItem(miChamfer);
-        pathMenu.AddItem(miHex);
-
-        var panelMenu = new ContextMenu();
-        this.PrepareCleanContextMenu(panelMenu);
-        string[] panelKinds = new string[6];
-        panelKinds[0] = "Grid"; panelKinds[1] = "StackPanel"; panelKinds[2] = "Canvas";
-        panelKinds[3] = "WrapPanel"; panelKinds[4] = "DockPanel"; panelKinds[5] = "ScrollViewer";
-        for (int pi = 0; pi < 6; pi += 1) {
-            string capP = panelKinds[pi];
-            var mi = new MenuItem("<" + capP + ">");
-            mi.Click += (object s, RoutedEventArgs e) => { self._xamlDrawControlKind = capP; self.SelectXamlModalTool("panel"); };
-            panelMenu.AddItem(mi);
-        }
-
-        var textMenu = new ContextMenu();
-        this.PrepareCleanContextMenu(textMenu);
-        var miTb = new MenuItem("<TextBlock>");
-        miTb.Click += (object s, RoutedEventArgs e) => { self._xamlDrawControlKind = "TextBlock"; self.SelectXamlModalTool("text"); };
-        var miTbx = new MenuItem("<TextBox>");
-        miTbx.Click += (object s, RoutedEventArgs e) => { self._xamlDrawControlKind = "TextBox"; self.SelectXamlModalTool("text"); };
-        textMenu.AddItem(miTb);
-        textMenu.AddItem(miTbx);
-
-        var mediaMenu = new ContextMenu();
-        this.PrepareCleanContextMenu(mediaMenu);
-        var miImg = new MenuItem("<Image>");
-        miImg.Click += (object s, RoutedEventArgs e) => { self._xamlDrawControlKind = "Image"; self.SelectXamlModalTool("media"); };
-        var miRtv = new MenuItem("<RenderTargetView> (3D Viewport Feed)");
-        miRtv.Click += (object s, RoutedEventArgs e) => { self._xamlDrawControlKind = "RenderTargetView"; self.SelectXamlModalTool("media"); };
-        mediaMenu.AddItem(miImg);
-        mediaMenu.AddItem(miRtv);
-
-        // Group 1: Selection & Navigation
-        toolCol.AddChild(this.MakeLeftStripToolButton("select", "", "cursor_select", "Selection Tool (V) — Select, Move, Resize &Ctrl+Click Key Object", null));
-        toolCol.AddChild(this.MakeLeftStripToolButton("direct", "", "cursor_direct", "Direct Selection (A) — Pierce Nested Containers to Select Leaf Controls", null));
-        toolCol.AddChild(this.MakeLeftStripToolButton("pan", "", "hand_pan", "Pan & Zoom Artboard (H / Hold Space)", null));
+        // Group 1: Selection, Transform & Navigation
+        toolCol.AddChild(this.MakeLeftStripToolButton("select", "", "cursor_select", "Layout Selection Tool (V) — Select, Move, Resize Layout & Click Edge Pins", false));
+        toolCol.AddChild(this.MakeLeftStripToolButton("direct", "", "cursor_direct", "Direct Selection (A) — Pierce Containers & Drag <Path> Vertices", false));
+        toolCol.AddChild(this.MakeLeftStripToolButton("transform", "", "gizmo_rect", "RenderTransform Tool (E) — Translate, Scale & Rotate without Layout Reflow", false));
+        toolCol.AddChild(this.MakeLeftStripToolButton("pan", "", "hand_pan", "Pan & Zoom Artboard (H / Hold Space)", false));
         toolCol.AddChild(this.MakeLeftStripDivider());
 
         // Group 2: Sampling & Styling
-        toolCol.AddChild(this.MakeLeftStripToolButton("eyedropper", "", "eyedropper", "Color Eyedropper (I) — Pick Brush Color from Element", null));
-        toolCol.AddChild(this.MakeLeftStripToolButton("styledropper", "", "style_dropper", "Style Dropper (K) — Copy & Stamp Visual Appearance Across Controls", null));
+        toolCol.AddChild(this.MakeLeftStripToolButton("eyedropper", "", "eyedropper", "Color Eyedropper (I) — Pick Brush Color from Element", false));
+        toolCol.AddChild(this.MakeLeftStripToolButton("styledropper", "", "style_dropper", "Style Dropper (K) — Copy & Stamp Visual Appearance Across Controls", false));
         toolCol.AddChild(this.MakeLeftStripDivider());
 
-        // Group 3: Vector & Shapes
-        toolCol.AddChild(this.MakeLeftStripToolButton("shape", "Border", "shape_rect", "Border & Shapes (M) — Right-Click for Border / Rectangle / Ellipse / Line", shapeMenu));
-        toolCol.AddChild(this.MakeLeftStripToolButton("pen", "PathChamfer", "pen_path", "Pen / Sci-Fi Path Presets (P) — Right-Click for Chamfer / Hex Geometry", pathMenu));
+        // Group 3: Vector & Shapes (Multi-tool flyout at bottom-right)
+        toolCol.AddChild(this.MakeLeftStripToolButton("shape", "Border", "shape_border", "Shapes (M) — Border / Rectangle / Ellipse / Line (Click to switch sub-tools)", true));
+        toolCol.AddChild(this.MakeLeftStripToolButton("pen", "PathChamfer", "pen_chamfer", "Vector Path Presets (P) — Chamfer / Hexagon (Click to switch sub-tools)", true));
         toolCol.AddChild(this.MakeLeftStripDivider());
 
-        // Group 4: Layout & Controls
-        toolCol.AddChild(this.MakeLeftStripToolButton("panel", "Grid", "layout_grid", "Layout Panels (G) — Right-Click for Grid / StackPanel / Canvas / WrapPanel", panelMenu));
-        this._btnXamlAddButton = this.MakeLeftStripToolButton("button", "Button", "widget_btn", "Button Control — Drag onto Artboard or Click to Draw", null);
+        // Group 4: Layout & Controls (Multi-tool flyout at bottom-right)
+        toolCol.AddChild(this.MakeLeftStripToolButton("panel", "Grid", "layout_grid", "Layout Panels (G) — Grid / StackPanel / Canvas / WrapPanel / DockPanel / ScrollViewer", true));
+        this._btnXamlAddButton = this.MakeLeftStripToolButton("button", "Button", "widget_btn", "Button Control (B) — Drag onto Artboard or Click to Draw", false);
         toolCol.AddChild(this._btnXamlAddButton);
-        toolCol.AddChild(this.MakeLeftStripToolButton("text", "TextBlock", "widget_text", "Text Controls (T) — Right-Click for TextBlock / TextBox", textMenu));
-        toolCol.AddChild(this.MakeLeftStripToolButton("media", "Image", "media_img", "Media & 3D Viewport (U) — Right-Click for Image / RenderTargetView", mediaMenu));
+        toolCol.AddChild(this.MakeLeftStripToolButton("text", "TextBlock", "widget_text", "Text Controls (T) — TextBlock / TextBox (Click to switch sub-tools)", true));
+        toolCol.AddChild(this.MakeLeftStripToolButton("media", "Image", "media_img", "Media & 3D Viewport (U) — Image / RenderTargetView (Click to switch sub-tools)", true));
+        toolScroll.Content = toolCol;
+
+        // Forward wheel & touchpad two-finger vertical scroll anywhere on the left strip
+        this._xamlLeftToolStrip.MouseWheel += (object s, MouseWheelEventArgs e) => {
+            if (e == null || e.Handled || self._xamlLeftToolScroll == null) { return; }
+            float dy = Math.Absf(e.DeltaY) >= 20.0f ? (e.DeltaY / 120.0f) : e.DeltaY;
+            if (Math.Absf(dy) > 0.0001f && self._xamlLeftToolScroll.ScrollableHeight > 0.5f) {
+                self._xamlLeftToolScroll.ScrollToVerticalOffset(self._xamlLeftToolScroll.VerticalOffset - dy * 40.0f);
+                e.Handled = true;
+            }
+        };
 
         // Group 5 (Bottom-Pinned): Insert Component Library (+ / Ctrl+Space)
         var btnInsertPopup = new Button();
-        btnInsertPopup.Width = 28.0f;
-        btnInsertPopup.Height = 28.0f;
+        btnInsertPopup.Width = 26.0f;
+        btnInsertPopup.Height = 26.0f;
+        btnInsertPopup.Margin = new Thickness(0.0f, 4.0f, 0.0f, 0.0f);
         btnInsertPopup.Padding = new Thickness(0.0f);
-        btnInsertPopup.CornerRadius = new CornerRadius(5.0f);
+        btnInsertPopup.CornerRadius = new CornerRadius(4.0f);
         btnInsertPopup.BorderThickness = new Thickness(1.0f);
         btnInsertPopup.HorizontalAlignment = HorizontalAlignment.Center;
         btnInsertPopup.HorizontalContentAlignment = HorizontalAlignment.Center;
         btnInsertPopup.VerticalContentAlignment = VerticalAlignment.Center;
-        this.BindThemeBackground(btnInsertPopup, "Theme.Accent");
-        this.BindThemeBorder(btnInsertPopup, "Theme.BorderStrong");
+        this.BindThemeBackground(btnInsertPopup, "Theme.BgInput");
+        this.BindThemeBorder(btnInsertPopup, "Theme.Border");
         this.MarkButtonLocalChrome(btnInsertPopup);
-        this.SetPureIconButtonContent(btnInsertPopup, "add", "Theme.TextOnAccent", 15.0f);
-        btnInsertPopup.SetToolTip("Insert Component Library (Ctrl+Space) — Built-in / UserControls / Templates");
+        this.SetPureIconButtonContent(btnInsertPopup, "add", "Theme.AccentHover", 13.5f);
+        btnInsertPopup.SetToolTip("Insert Component Library (Shift+A) — Built-in / UserControls / Templates");
         UIElement.SetGridRow(btnInsertPopup, 1);
         btnInsertPopup.Click += (object s, RoutedEventArgs e) => {
-            self.OpenXamlQuickInsertPopup();
+            self.OpenXamlQuickInsertPopupAt(btnInsertPopup, "Right");
         };
 
-        stripDockGrid.AddChild(toolCol);
+        stripDockGrid.AddChild(toolScroll);
         stripDockGrid.AddChild(btnInsertPopup);
         this._xamlLeftToolStrip.Child = stripDockGrid;
         this.BuildXamlQuickInsertPopup(btnInsertPopup);
@@ -921,7 +1771,8 @@ public partial class StudioShell {
         this._xaml3DBackdropImage.IsHitTestVisible = false;
 
         this._xaml3DBackdropDim = new Border();
-        this._xaml3DBackdropDim.Background = new SolidColorBrush("#880D1017");
+        this.BindThemeBackground(this._xaml3DBackdropDim, "Theme.BgModalScrim");
+        this._xaml3DBackdropDim.Opacity = 0.55f;
         this._xaml3DBackdropDim.Visibility = Visibility.Collapsed;
         this._xaml3DBackdropDim.IsHitTestVisible = false;
 
@@ -950,6 +1801,15 @@ public partial class StudioShell {
         this.XamlAdornerCanvas.MouseRightButtonDown += (object s, MouseButtonEventArgs e) => {
             self.OnXamlAdornerRightDown(e);
         };
+        this.XamlAdornerCanvas.MouseRightButtonUp += (object s, MouseButtonEventArgs e) => {
+            self.OnXamlAdornerRightUp(e);
+        };
+        this.XamlAdornerCanvas.MouseMiddleButtonDown += (object s, MouseButtonEventArgs e) => {
+            self.OnXamlAdornerMiddleDown(e);
+        };
+        this.XamlAdornerCanvas.MouseMiddleButtonUp += (object s, MouseButtonEventArgs e) => {
+            self.OnXamlAdornerMiddleUp(e);
+        };
         this.XamlAdornerCanvas.MouseMove += (object s, MouseEventArgs e) => {
             self.OnXamlAdornerMouseMove(e);
         };
@@ -961,6 +1821,11 @@ public partial class StudioShell {
         };
         this.XamlAdornerCanvas.KeyDown += (object s, KeyEventArgs e) => {
             self.OnXamlArtboardKeyDown(e);
+        };
+        this.XamlAdornerCanvas.KeyUp += (object s, KeyEventArgs e) => {
+            if (e != null && e.Key == KeyCode.Space) {
+                self._xamlSpaceHeld = false;
+            }
         };
 
         // Layer 3: ResourceDictionary Design Tokens & Templates Visual Gallery Overlay
@@ -984,7 +1849,7 @@ public partial class StudioShell {
         UIElement.SetGridColumn(galleryTitle, 0);
 
         this._xamlGalleryCountBadge = new TextBlock("0 resources");
-        this._xamlGalleryCountBadge.FontSize = 11.0f;
+        this._xamlGalleryCountBadge.FontSize = 11.5f;
         this.BindThemeForeground(this._xamlGalleryCountBadge, "Theme.AccentHover");
         this._xamlGalleryCountBadge.VerticalAlignment = VerticalAlignment.Center;
         UIElement.SetGridColumn(this._xamlGalleryCountBadge, 1);
@@ -1029,17 +1894,70 @@ public partial class StudioShell {
         };
         this._xamlInlineOverlayCanvas.AddChild(this._xamlInlineEditBox);
 
+        // Layer 2.5: Inline Interactive Live Preview Surface (toggled directly in canvas, zero overlay clutter!)
+        this._xamlPreviewOverlayWrap = new Border();
+        this._xamlPreviewOverlayWrap.BorderThickness = new Thickness(0.0f);
+        this.BindThemeBackground(this._xamlPreviewOverlayWrap, "Theme.BgCanvas");
+        this._xamlPreviewOverlayWrap.ClipToBounds = true;
+        this._xamlPreviewOverlayWrap.Visibility = Visibility.Collapsed;
+
+        this.XamlInlinePreviewSurface = new ViewportSurface();
+        this.XamlInlinePreviewSurface.TextureUri = "viewport://xaml_preview";
+        this.XamlInlinePreviewSurface.OverlayBadgeText = "";
+        this.XamlInlinePreviewSurface.FlowDirection = "LeftToRight";
+        this.XamlInlinePreviewSurface.HorizontalAlignment = HorizontalAlignment.Stretch;
+        this.XamlInlinePreviewSurface.VerticalAlignment = VerticalAlignment.Stretch;
+        this.XamlInlinePreviewSurface.ViewportPointerDown += (object s, ViewportInputEventArgs e) => {
+            string pl = self.EncodePayloadPair("pointerX", self.FloatToStr(e.NormalizedX)) +
+                        self.EncodePayloadPair("pointerY", self.FloatToStr(e.NormalizedY)) +
+                        self.EncodePayloadPair("button", EditorMath.IntToStr(e.Button)) +
+                        self.EncodePayloadPair("extra.hasPointer", "1");
+            self.DispatchCommand("game_viewport_pointer_down", pl);
+        };
+        this.XamlInlinePreviewSurface.ViewportPointerMove += (object s, ViewportInputEventArgs e) => {
+            string pl = self.EncodePayloadPair("pointerX", self.FloatToStr(e.NormalizedX)) +
+                        self.EncodePayloadPair("pointerY", self.FloatToStr(e.NormalizedY)) +
+                        self.EncodePayloadPair("extra.hasPointer", "1");
+            self.DispatchCommand("game_viewport_pointer_move", pl);
+        };
+        this.XamlInlinePreviewSurface.ViewportPointerUp += (object s, ViewportInputEventArgs e) => {
+            string pl = self.EncodePayloadPair("pointerX", self.FloatToStr(e.NormalizedX)) +
+                        self.EncodePayloadPair("pointerY", self.FloatToStr(e.NormalizedY)) +
+                        self.EncodePayloadPair("button", EditorMath.IntToStr(e.Button)) +
+                        self.EncodePayloadPair("extra.hasPointer", "1");
+            self.DispatchCommand("game_viewport_pointer_up", pl);
+        };
+        this.XamlInlinePreviewSurface.ViewportWheel += (object s, ViewportInputEventArgs e) => {
+            string pl = self.EncodePayloadPair("pointerX", self.FloatToStr(e.NormalizedX)) +
+                        self.EncodePayloadPair("pointerY", self.FloatToStr(e.NormalizedY)) +
+                        self.EncodePayloadPair("floatVal", self.FloatToStr(e.WheelDelta)) +
+                        self.EncodePayloadPair("extra.hasPointer", "1");
+            self.DispatchCommand("game_viewport_wheel", pl);
+        };
+        this.XamlInlinePreviewSurface.KeyDown += (object s, KeyEventArgs e) => {
+            if (e != null && e.Key == KeyCode.Escape) {
+                self.RequestXamlInlinePreviewMode(false, false);
+                e.Handled = true;
+                return;
+            }
+            self.OnGameViewportKey(e, true);
+        };
+        this.XamlInlinePreviewSurface.KeyUp += (object s, KeyEventArgs e) => {
+            self.OnGameViewportKey(e, false);
+        };
+        this._xamlPreviewOverlayWrap.Child = this.XamlInlinePreviewSurface;
+
         this._xamlArtboardOuterWrap.AddChild(this._xaml3DBackdropImage);
         this._xamlArtboardOuterWrap.AddChild(this._xaml3DBackdropDim);
         this._xamlArtboardOuterWrap.AddChild(this.XamlLiveCanvasHost);
         this._xamlArtboardOuterWrap.AddChild(this.XamlAdornerCanvas);
+        this._xamlArtboardOuterWrap.AddChild(this._xamlPreviewOverlayWrap);
         this._xamlArtboardOuterWrap.AddChild(this._xamlGalleryOverlay);
         this._xamlArtboardOuterWrap.AddChild(this._xamlInlineOverlayCanvas);
 
         // Interactive Split Divider
         this._xamlSplitDivider = new Border();
         this.BindThemeBackground(this._xamlSplitDivider, "Theme.Border");
-        this._xamlSplitDivider.SetToolTip("Drag to Resize Split Ratio (Double-Click to Reset 50/50)");
         var gripDot = new Border();
         gripDot.Width = 3.0f;
         gripDot.Height = 28.0f;
@@ -1077,6 +1995,7 @@ public partial class StudioShell {
             if (self._xamlSplitDragging) {
                 self._xamlSplitDragging = false;
                 self._xamlSplitDivider.ReleaseMouseCapture();
+                self.DispatchCommand("xaml_refresh_bounds", "");
                 e.Handled = true;
             }
         };
@@ -1089,7 +2008,7 @@ public partial class StudioShell {
         this.XamlCodeWorkbench = new CodeEditorView();
         this.XamlCodeWorkbench.Language = "xaml";
         this.XamlCodeWorkbench.FontSize = 12.5f;
-        this.XamlCodeWorkbench.FontFamily = "JetBrains Mono, Cascadia Code, Consolas";
+        this.XamlCodeWorkbench.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
         UIElement.SetGridRow(this.XamlCodeWorkbench, 0);
         this.XamlCodeWorkbench.SaveRequested += (object s, EventArgs e) => { self.RequestSaveXaml(); };
         this.XamlCodeWorkbench.TextChanged += (object s, TextChangedEventArgs e) => {
@@ -1123,8 +2042,8 @@ public partial class StudioShell {
         xamlStatusBar.Padding = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
         UIElement.SetGridRow(xamlStatusBar, 1);
         this._xamlCodeStatusText = new TextBlock("✓ Valid XAML  |  Ln 1, Col 1");
-        this._xamlCodeStatusText.FontSize = 10.5f;
-        this._xamlCodeStatusText.FontFamily = "JetBrains Mono, Cascadia Code, Consolas";
+        this._xamlCodeStatusText.FontSize = 11.5f;
+        this._xamlCodeStatusText.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
         this.BindThemeForeground(this._xamlCodeStatusText, "Theme.Success");
         this._xamlCodeStatusText.VerticalAlignment = VerticalAlignment.Center;
         xamlStatusBar.Child = this._xamlCodeStatusText;
@@ -1148,77 +2067,79 @@ public partial class StudioShell {
         this.ApplyXamlStageConstraints();
         this.ApplyXamlArtboardTransform();
         this.ApplyXamlSplitLayout();
-
-        if (this._paneXaml != null) {
-            this._paneXaml.SetContent(xamlHost);
-        }
         return xamlHost;
     }
 
     public void BuildXamlQuickInsertPopup(UIElement anchor) {
         var self = this;
+        this._xamlInsertDefaultAnchor = anchor;
         this.XamlInsertComponentPopup = new Popup();
         this.XamlInsertComponentPopup.PlacementTarget = anchor;
         this.XamlInsertComponentPopup.Placement = "Right";
         this.XamlInsertComponentPopup.StaysOpen = false;
+        this.XamlInsertComponentPopup.Closed += (object s, EventArgs e) => {
+            if (!self._xamlClosingFlyoutExplicitly) {
+                self._xamlPopupDismissedOnPointerDown = true;
+            }
+        };
 
         var card = new Border();
-        card.Width = 264.0f;
-        card.Padding = new Thickness(6.0f);
-        card.CornerRadius = new CornerRadius(6.0f);
-        card.BorderThickness = new Thickness(1.0f);
-        this.BindThemeBackground(card, "Theme.BgSurface");
-        this.BindThemeBorder(card, "Theme.BorderStrong");
+        card.Width = 268.0f;
+        card.Padding = new Thickness(7.0f);
+        this.StyleFloatingOverlaySurface(card, 6.0f);
 
         var col = new StackPanel();
         col.Orientation = Orientation.Vertical;
-        col.Spacing = 5.0f;
+        col.Spacing = 6.0f;
 
-        var title = new TextBlock("Insert Component (Ctrl+Space)");
-        title.FontSize = 11.0f;
-        title.FontWeight = "Bold";
-        this.BindThemeForeground(title, "Theme.AccentHover");
+        var title = new TextBlock("Insert Component (Shift+A)");
+        title.FontSize = 11.5f;
+        title.FontWeight = "SemiBold";
+        this.BindThemeForeground(title, "Theme.TextPrimary");
         col.AddChild(title);
 
         var tabs = new StackPanel();
         tabs.Orientation = Orientation.Horizontal;
-        tabs.Spacing = 3.0f;
-        this._btnInsTabBuiltIn = this.MakeTinyButton("Built-in", "Built-in Aero.UI Controls", "Theme.Accent", "Theme.TextOnAccent", "");
-        this.MarkButtonLocalChrome(this._btnInsTabBuiltIn);
+        tabs.Spacing = 2.0f;
+        this._btnInsTabBuiltIn = this.MakeTinyButton("Built-in", "Built-in Aero.UI Controls", "Theme.BgToggleActive", "Theme.TextPrimary", "");
+        this._btnInsTabBuiltIn.Height = 20.0f;
+        this.StyleRestrainedTogglePill(this._btnInsTabBuiltIn, true, true);
         this._btnInsTabBuiltIn.Click += (object s, RoutedEventArgs e) => { self.SelectXamlInsertTab("Built-in"); };
-        this._btnInsTabUser = this.MakeTinyButton("UserControls", "Project Reusable HUD Widgets", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.MarkButtonLocalChrome(this._btnInsTabUser);
+        this._btnInsTabUser = this.MakeTinyButton("UserControls", "Project Reusable HUD Widgets", "Theme.Transparent", "Theme.TextMuted", "");
+        this._btnInsTabUser.Height = 20.0f;
+        this.StyleRestrainedTogglePill(this._btnInsTabUser, false, true);
         this._btnInsTabUser.Click += (object s, RoutedEventArgs e) => { self.SelectXamlInsertTab("UserControls"); };
-        this._btnInsTabTemplates = this.MakeTinyButton("Templates", "Sci-Fi Vector & Bar Templates", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.MarkButtonLocalChrome(this._btnInsTabTemplates);
+        this._btnInsTabTemplates = this.MakeTinyButton("Templates", "Sci-Fi Vector & Bar Templates", "Theme.Transparent", "Theme.TextMuted", "");
+        this._btnInsTabTemplates.Height = 20.0f;
+        this.StyleRestrainedTogglePill(this._btnInsTabTemplates, false, true);
         this._btnInsTabTemplates.Click += (object s, RoutedEventArgs e) => { self.SelectXamlInsertTab("Templates"); };
         tabs.AddChild(this._btnInsTabBuiltIn);
         tabs.AddChild(this._btnInsTabUser);
         tabs.AddChild(this._btnInsTabTemplates);
-        col.AddChild(tabs);
+        col.AddChild(this.MakeSegmentedCapsuleHost(tabs));
 
         this._xamlInsertSearchBox = new TextBox();
-        this._xamlInsertSearchBox.PlaceholderText = "Search controls (Button, Grid, SkillSlot...)";
-        this._xamlInsertSearchBox.MinWidth = 0.0f;
-        this._xamlInsertSearchBox.MinHeight = 0.0f;
-        this._xamlInsertSearchBox.Height = 24.0f;
-        this._xamlInsertSearchBox.FontSize = 11.0f;
+        Border insSearchWrap = this.WrapStudioSearchBox(this._xamlInsertSearchBox, "Search controls (Button, Grid, SkillSlot...)");
         this._xamlInsertSearchBox.TextChanged += (object s, TextChangedEventArgs e) => {
             self.RebuildXamlInsertCatalogList();
         };
         this._xamlInsertSearchBox.KeyDown += (object s, KeyEventArgs e) => {
             if (e.Key == KeyCode.Escape) {
+                self._xamlClosingFlyoutExplicitly = true;
                 self.XamlInsertComponentPopup.IsOpen = false;
+                self._xamlClosingFlyoutExplicitly = false;
                 e.Handled = true;
             }
         };
-        col.AddChild(this._xamlInsertSearchBox);
+        col.AddChild(insSearchWrap);
 
         var scroll = new ScrollViewer();
-        scroll.MaxHeight = 220.0f;
+        scroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+        scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        scroll.MaxHeight = 224.0f;
         this._xamlInsertListPanel = new StackPanel();
         this._xamlInsertListPanel.Orientation = Orientation.Vertical;
-        this._xamlInsertListPanel.Spacing = 2.0f;
+        this._xamlInsertListPanel.Spacing = 4.0f;
         scroll.Content = this._xamlInsertListPanel;
         col.AddChild(scroll);
 
@@ -1232,80 +2153,251 @@ public partial class StudioShell {
         bool b1 = this._xamlInsertCategory == "UserControls";
         bool b2 = this._xamlInsertCategory == "Templates";
         if (this._btnInsTabBuiltIn != null) {
-            this.BindThemeBackground(this._btnInsTabBuiltIn, b0 ? "Theme.Accent" : "Theme.BgInput");
-            this.BindThemeForeground(this._btnInsTabBuiltIn, b0 ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+            this.StyleRestrainedTogglePill(this._btnInsTabBuiltIn, b0, true);
         }
         if (this._btnInsTabUser != null) {
-            this.BindThemeBackground(this._btnInsTabUser, b1 ? "Theme.Accent" : "Theme.BgInput");
-            this.BindThemeForeground(this._btnInsTabUser, b1 ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+            this.StyleRestrainedTogglePill(this._btnInsTabUser, b1, true);
         }
         if (this._btnInsTabTemplates != null) {
-            this.BindThemeBackground(this._btnInsTabTemplates, b2 ? "Theme.Accent" : "Theme.BgInput");
-            this.BindThemeForeground(this._btnInsTabTemplates, b2 ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+            this.StyleRestrainedTogglePill(this._btnInsTabTemplates, b2, true);
         }
         this.RebuildXamlInsertCatalogList();
     }
 
     public void OpenXamlQuickInsertPopup() {
+        this.OpenXamlQuickInsertPopupAt(this._xamlInsertDefaultAnchor, "Right");
+    }
+
+    public void OpenXamlQuickInsertPopupAt(UIElement anchor, string placement) {
         if (this.XamlInsertComponentPopup == null) { return; }
+        UIElement target = anchor != null ? anchor : this._xamlInsertDefaultAnchor;
+        string place = (placement != null && placement.Length > 0) ? placement : "Bottom";
+        if (this.XamlInsertComponentPopup.IsOpen &&
+            this.IsSameElement(this.XamlInsertComponentPopup.PlacementTarget, target)) {
+            this._xamlClosingFlyoutExplicitly = true;
+            this.XamlInsertComponentPopup.IsOpen = false;
+            this._xamlClosingFlyoutExplicitly = false;
+            return;
+        }
+        if (this.XamlInsertComponentPopup.IsOpen) {
+            this._xamlClosingFlyoutExplicitly = true;
+            this.XamlInsertComponentPopup.IsOpen = false;
+            this._xamlClosingFlyoutExplicitly = false;
+        }
+        this.XamlInsertComponentPopup.PlacementTarget = target;
+        this.XamlInsertComponentPopup.Placement = place;
+        this.XamlInsertComponentPopup.HorizontalOffset = (place == "Right") ? 4.0f : 0.0f;
+        this.XamlInsertComponentPopup.VerticalOffset = (place == "Right") ? -178.0f : 2.0f;
         this.RebuildXamlInsertCatalogList();
         this.XamlInsertComponentPopup.IsOpen = true;
+        this.HookAutoHideScrollBarsSubtree(this.XamlInsertComponentPopup.Child);
         if (this._xamlInsertSearchBox != null) {
             this._xamlInsertSearchBox.Focus();
         }
     }
 
+    public void SyncInsertTileMonochromeState(Button tileBtn, Path ic, string iconName, TextBlock lbl, bool hovered) {
+        if (tileBtn != null) {
+            this.BindThemeBackground(tileBtn, hovered ? "Theme.BgHover" : "Theme.BgInput");
+            this.BindThemeBorder(tileBtn, hovered ? "Theme.Border" : "Theme.BorderSubtle");
+            this.MarkButtonLocalChrome(tileBtn);
+        }
+        string iconTok = hovered ? "Theme.TextOnAccent" : "Theme.TextMuted";
+        string lblTok = hovered ? "Theme.TextOnAccent" : "Theme.TextMuted";
+        if (ic != null) {
+            if (this.IsStrokedIcon(iconName)) {
+                ic.Stroke = this.ThemeBrush(iconTok);
+                ic.SetResourceReference("Stroke", iconTok);
+            } else {
+                ic.Fill = this.ThemeBrush(iconTok);
+                ic.SetResourceReference("Fill", iconTok);
+            }
+        }
+        if (lbl != null) {
+            this.BindThemeForeground(lbl, lblTok);
+        }
+    }
+
+    private Button MakeXamlInsertIconTile(
+        string capKind,
+        string shortTitle,
+        string fullTip,
+        string iconName,
+        bool isUserControl) {
+        var self = this;
+        var tileBtn = new Button();
+        tileBtn.Height = 46.0f;
+        tileBtn.Padding = new Thickness(3.0f, 4.0f, 3.0f, 3.0f);
+        tileBtn.CornerRadius = new CornerRadius(4.5f);
+        tileBtn.BorderThickness = new Thickness(1.0f);
+        tileBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+        tileBtn.HorizontalContentAlignment = HorizontalAlignment.Center;
+        tileBtn.VerticalContentAlignment = VerticalAlignment.Center;
+        tileBtn.SetToolTip(fullTip);
+        this.BindThemeBackground(tileBtn, "Theme.BgInput");
+        this.BindThemeBorder(tileBtn, "Theme.BorderSubtle");
+        this.BindThemeForeground(tileBtn, "Theme.TextMuted");
+
+        var tileCol = new StackPanel();
+        tileCol.Orientation = Orientation.Vertical;
+        tileCol.Spacing = 3.0f;
+        tileCol.HorizontalAlignment = HorizontalAlignment.Center;
+        tileCol.VerticalAlignment = VerticalAlignment.Center;
+        tileCol.IsHitTestVisible = false;
+
+        Path ic = this.MakeVectorIcon(iconName, 15.0f, "Theme.TextMuted");
+        ic.HorizontalAlignment = HorizontalAlignment.Center;
+        tileCol.AddChild(ic);
+
+        var lbl = new TextBlock(shortTitle);
+        lbl.FontSize = 10.0f;
+        lbl.TextTrimming = TextTrimming.CharacterEllipsis;
+        lbl.HorizontalAlignment = HorizontalAlignment.Center;
+        this.BindThemeForeground(lbl, "Theme.TextMuted");
+        tileCol.AddChild(lbl);
+
+        tileBtn.SetContent(tileCol);
+        this.MarkButtonLocalChrome(tileBtn);
+
+        Button capTile = tileBtn;
+        Path capIc = ic;
+        string capIconName = iconName;
+        TextBlock capLbl = lbl;
+        tileBtn.MouseEnter += (object s, MouseEventArgs e) => {
+            self.SyncInsertTileMonochromeState(capTile, capIc, capIconName, capLbl, true);
+        };
+        tileBtn.MouseLeave += (object s, MouseEventArgs e) => {
+            self.SyncInsertTileMonochromeState(capTile, capIc, capIconName, capLbl, false);
+        };
+
+        if (!isUserControl) {
+            this.WireXamlPaletteButtonDrag(tileBtn, capKind);
+        }
+        string capturedKind = capKind;
+        tileBtn.Click += (object s, RoutedEventArgs e) => {
+            if (self.XamlInsertComponentPopup != null) {
+                self._xamlClosingFlyoutExplicitly = true;
+                self.XamlInsertComponentPopup.IsOpen = false;
+                self._xamlClosingFlyoutExplicitly = false;
+            }
+            self.DispatchCommand("xaml_insert_control", self.EncodePayloadPair("textPayload", capturedKind));
+        };
+        return tileBtn;
+    }
+
     public void RebuildXamlInsertCatalogList() {
         if (this._xamlInsertListPanel == null) { return; }
         this.ClearPanelChildrenSafely(this._xamlInsertListPanel);
-        var self = this;
         string q = (this._xamlInsertSearchBox != null && this._xamlInsertSearchBox.Text != null)
             ? this._xamlInsertSearchBox.Text.Trim().ToLower()
             : "";
 
         string[] kinds = new string[16];
+        string[] shortNames = new string[16];
         string[] labels = new string[16];
+        string[] icons = new string[16];
         string[] cats = new string[16];
-        kinds[0] = "Grid"; labels[0] = "Grid (Row/Column Layout)"; cats[0] = "Built-in";
-        kinds[1] = "StackPanel"; labels[1] = "StackPanel (Directional Flow)"; cats[1] = "Built-in";
-        kinds[2] = "Border"; labels[2] = "Border (Rounded Card)"; cats[2] = "Built-in";
-        kinds[3] = "Button"; labels[3] = "Button (Interactive Command)"; cats[3] = "Built-in";
-        kinds[4] = "TextBlock"; labels[4] = "TextBlock (Typography Label)"; cats[4] = "Built-in";
-        kinds[5] = "TextBox"; labels[5] = "TextBox (Editable Input)"; cats[5] = "Built-in";
-        kinds[6] = "ProgressBar"; labels[6] = "ProgressBar (HUD Meter)"; cats[6] = "Built-in";
-        kinds[7] = "Slider"; labels[7] = "Slider (Range Control)"; cats[7] = "Built-in";
-        kinds[8] = "CheckBox"; labels[8] = "CheckBox (Boolean Toggle)"; cats[8] = "Built-in";
-        kinds[9] = "Canvas"; labels[9] = "Canvas (Absolute Coordinates)"; cats[9] = "Built-in";
-        kinds[10] = "Image"; labels[10] = "Image (2D Sprite / Atlas)"; cats[10] = "Built-in";
-        kinds[11] = "RenderTargetView"; labels[11] = "RenderTargetView (Live 3D Feed)"; cats[11] = "Built-in";
-        kinds[12] = "SkillSlot"; labels[12] = "SkillSlot (Action Bar Slot)"; cats[12] = "UserControls";
-        kinds[13] = "PathChamfer"; labels[13] = "Sci-Fi Chamfer Armor Frame"; cats[13] = "Templates";
-        kinds[14] = "PathHex"; labels[14] = "Sci-Fi Hexagon Badge"; cats[14] = "Templates";
-        kinds[15] = "HealthHudBar"; labels[15] = "Sci-Fi Armor HealthBar"; cats[15] = "Templates";
+        kinds[0] = "Grid"; shortNames[0] = "Grid"; labels[0] = "Grid (Row/Column Layout)"; icons[0] = "layout_grid"; cats[0] = "Built-in";
+        kinds[1] = "StackPanel"; shortNames[1] = "StackPanel"; labels[1] = "StackPanel (Directional Flow)"; icons[1] = "widget_stack"; cats[1] = "Built-in";
+        kinds[2] = "Border"; shortNames[2] = "Border"; labels[2] = "Border (Rounded Card)"; icons[2] = "shape_border"; cats[2] = "Built-in";
+        kinds[3] = "Button"; shortNames[3] = "Button"; labels[3] = "Button (Interactive Command)"; icons[3] = "widget_btn"; cats[3] = "Built-in";
+        kinds[4] = "TextBlock"; shortNames[4] = "TextBlock"; labels[4] = "TextBlock (Typography Label)"; icons[4] = "widget_text"; cats[4] = "Built-in";
+        kinds[5] = "TextBox"; shortNames[5] = "TextBox"; labels[5] = "TextBox (Editable Input)"; icons[5] = "widget_textbox"; cats[5] = "Built-in";
+        kinds[6] = "ProgressBar"; shortNames[6] = "Progress"; labels[6] = "ProgressBar (HUD Meter)"; icons[6] = "widget_progress"; cats[6] = "Built-in";
+        kinds[7] = "Slider"; shortNames[7] = "Slider"; labels[7] = "Slider (Range Control)"; icons[7] = "widget_slider"; cats[7] = "Built-in";
+        kinds[8] = "CheckBox"; shortNames[8] = "CheckBox"; labels[8] = "CheckBox (Boolean Toggle)"; icons[8] = "widget_check"; cats[8] = "Built-in";
+        kinds[9] = "Canvas"; shortNames[9] = "Canvas"; labels[9] = "Canvas (Absolute Coordinates)"; icons[9] = "layout_canvas"; cats[9] = "Built-in";
+        kinds[10] = "Image"; shortNames[10] = "Image"; labels[10] = "Image (2D Sprite / Atlas)"; icons[10] = "media_img"; cats[10] = "Built-in";
+        kinds[11] = "RenderTargetView"; shortNames[11] = "3D View"; labels[11] = "RenderTargetView (Live 3D Feed)"; icons[11] = "backdrop_3d"; cats[11] = "Built-in";
+        kinds[12] = "SkillSlot"; shortNames[12] = "SkillSlot"; labels[12] = "SkillSlot (Action Bar Slot)"; icons[12] = "prefab"; cats[12] = "UserControls";
+        kinds[13] = "PathChamfer"; shortNames[13] = "Chamfer"; labels[13] = "Sci-Fi Chamfer Armor Frame"; icons[13] = "pen_chamfer"; cats[13] = "Templates";
+        kinds[14] = "PathHex"; shortNames[14] = "HexBadge"; labels[14] = "Sci-Fi Hexagon Badge"; icons[14] = "pen_hex"; cats[14] = "Templates";
+        kinds[15] = "HealthHudBar"; shortNames[15] = "HealthBar"; labels[15] = "Sci-Fi Armor HealthBar"; icons[15] = "widget_progress"; cats[15] = "Templates";
 
+        var tiles = new Button[0];
         for (int i = 0; i < 16; i += 1) {
             if (q.Length == 0 && cats[i] != this._xamlInsertCategory) { continue; }
             if (q.Length > 0 && !kinds[i].ToLower().Contains(q) && !labels[i].ToLower().Contains(q)) { continue; }
-            string capKind = kinds[i];
-            var rowBtn = new Button();
-            rowBtn.SetContent(labels[i]);
-            rowBtn.Height = 24.0f;
-            rowBtn.FontSize = 11.0f;
-            rowBtn.HorizontalContentAlignment = HorizontalAlignment.Left;
-            rowBtn.Padding = new Thickness(7.0f, 1.0f, 7.0f, 1.0f);
-            rowBtn.CornerRadius = new CornerRadius(4.0f);
-            rowBtn.BorderThickness = new Thickness(1.0f);
-            this.BindThemeBackground(rowBtn, "Theme.BgInput");
-            this.BindThemeBorder(rowBtn, "Theme.BorderSubtle");
-            this.BindThemeForeground(rowBtn, "Theme.TextPrimary");
-            this.MarkButtonLocalChrome(rowBtn);
-            this.WireXamlPaletteButtonDrag(rowBtn, capKind);
-            rowBtn.Click += (object s, RoutedEventArgs e) => {
-                if (self.XamlInsertComponentPopup != null) { self.XamlInsertComponentPopup.IsOpen = false; }
-                self.DispatchCommand("xaml_insert_control", self.EncodePayloadPair("textPayload", capKind));
-            };
-            this._xamlInsertListPanel.AddChild(rowBtn);
+            tiles.Push(this.MakeXamlInsertIconTile(
+                kinds[i], shortNames[i], labels[i], icons[i], false));
         }
+        if (this._xamlDiscoveredUserControls != null) {
+            for (int ui = 0; ui < this._xamlDiscoveredUserControls.Length; ui += 1) {
+                string ucName = this._xamlDiscoveredUserControls[ui];
+                if (ucName == null || ucName.Length == 0 || ucName == "SkillSlot") { continue; }
+                if (q.Length == 0 && this._xamlInsertCategory != "UserControls") { continue; }
+                if (q.Length > 0 && !ucName.ToLower().Contains(q)) { continue; }
+                tiles.Push(this.MakeXamlInsertIconTile(
+                    "local:" + ucName, ucName, ucName + " (Project UserControl)", "prefab", true));
+            }
+        }
+
+        int colCount = 4;
+        Grid curRow = null;
+        for (int ti = 0; ti < tiles.Length; ti += 1) {
+            int colIdx = ti % colCount;
+            if (colIdx == 0) {
+                curRow = new Grid();
+                curRow.SetColumnDefinitions("*,*,*,*");
+                curRow.ColumnSpacing = 4.0f;
+                this._xamlInsertListPanel.AddChild(curRow);
+            }
+            UIElement.SetGridColumn(tiles[ti], colIdx);
+            curRow.AddChild(tiles[ti]);
+        }
+    }
+
+    public void HostSetXamlUserControls(string namesPipe) {
+        this._xamlDiscoveredUserControls = (namesPipe != null && namesPipe.Length > 0)
+            ? namesPipe.Split("|")
+            : new string[0];
+    }
+
+    public void HostSetXamlThemeDictionaries(string themesPipe, string activeTheme) {
+        if (themesPipe != null && themesPipe.Length > 0) {
+            this._xamlThemePresetsPipe = themesPipe;
+        }
+        this._xamlActiveThemeDict = (activeTheme != null && activeTheme.Length > 0) ? activeTheme : "Default";
+    }
+
+    public void OpenXamlThemePreviewMenu(Button anchor) {
+        if (anchor == null) { return; }
+        var self = this;
+        if (this._xamlThemeMenu != null && this._xamlThemeMenu.IsOpen &&
+            this.IsSameElement(this._xamlThemeMenu.PlacementTarget, anchor)) {
+            this._xamlThemeMenu.IsOpen = false;
+            return;
+        }
+        if (this._xamlThemeMenu != null) {
+            this._xamlThemeMenu.IsOpen = false;
+            this._xamlThemeMenu.DisposeSubtree();
+            this._xamlThemeMenu = null;
+        }
+        var cm = new ContextMenu();
+        this.PrepareCleanContextMenu(cm);
+        string[] items = (this._xamlThemePresetsPipe != null && this._xamlThemePresetsPipe.Length > 0)
+            ? this._xamlThemePresetsPipe.Split("|")
+            : new string[0];
+        for (int i = 0; i < items.Length; i += 1) {
+            string rawT = items[i];
+            if (rawT == null || rawT.Length == 0) { continue; }
+            string disp = rawT;
+            if (rawT == "Default") { disp = "Document Default Theme"; }
+            else if (rawT == "BuiltIn:Light") { disp = "Daylight Clean (Light Preview)"; }
+            else if (rawT == "BuiltIn:CyberNeon") { disp = "Cyber Neon Faction Skin"; }
+            else if (rawT == "BuiltIn:HighContrast") { disp = "Accessibility High-Contrast"; }
+            bool isCurr = (rawT == this._xamlActiveThemeDict);
+            string capTheme = rawT;
+            var mi = this.MakeStudioMenuItem("material", disp, "", true, isCurr, isCurr ? "Theme.Purple" : "Theme.TextSecondary");
+            mi.Click += (object s2, RoutedEventArgs e2) => {
+                self._xamlActiveThemeDict = capTheme;
+                self.DispatchCommand("xaml_set_preview_theme", self.EncodePayloadPair("textPayload", capTheme));
+            };
+            cm.AddItem(mi);
+        }
+        this._xamlThemeMenu = cm;
+        cm.PlacementTarget = anchor;
+        cm.IsOpen = true;
     }
 
     public bool _xamlLiveParseOk = true;
@@ -1340,16 +2432,20 @@ public partial class StudioShell {
     public void FitXamlArtboardToView() {
         float viewW = 540.0f;
         float viewH = 420.0f;
+        bool hasRealSize = false;
         if (this.XamlAdornerCanvas != null && this.XamlAdornerCanvas.ActualWidth > 40.0f) {
             viewW = this.XamlAdornerCanvas.ActualWidth;
+            hasRealSize = true;
         } else if (this._xamlArtboardOuterWrap != null && this._xamlArtboardOuterWrap.ActualWidth > 40.0f) {
             viewW = this._xamlArtboardOuterWrap.ActualWidth;
+            hasRealSize = true;
         }
         if (this.XamlAdornerCanvas != null && this.XamlAdornerCanvas.ActualHeight > 40.0f) {
             viewH = this.XamlAdornerCanvas.ActualHeight;
         } else if (this._xamlArtboardOuterWrap != null && this._xamlArtboardOuterWrap.ActualHeight > 40.0f) {
             viewH = this._xamlArtboardOuterWrap.ActualHeight;
         }
+        this._xamlPendingRealFit = !hasRealSize;
 
         float stageW = this.GetEffectiveXamlStageWidth();
         float stageH = this.GetEffectiveXamlStageHeight();
@@ -1399,13 +2495,35 @@ public partial class StudioShell {
         }
     }
 
+    public void SyncXamlZoomButtonLabel() {
+        int pct = EditorMath.RoundToInt(this._xamlArtboardZoom * 100.0f);
+        string pctStr = EditorMath.IntToStr(pct) + "%";
+        if (this._xamlZoomLabelText != null) {
+            this._xamlZoomLabelText.Text = pctStr;
+        } else if (this._btnXamlZoom != null) {
+            this.SetDropdownButtonLabel(this._btnXamlZoom, pctStr, "Theme.TextSecondary");
+        }
+    }
+
     public void SetXamlArtboardZoom(float zoomVal) {
         this._xamlArtboardZoom = Math.Clampf(zoomVal, 0.15f, 4.00f);
-        if (this._btnXamlZoom != null) {
-            int pct = EditorMath.RoundToInt(this._xamlArtboardZoom * 100.0f);
-            this._btnXamlZoom.SetContent(EditorMath.IntToStr(pct) + "%");
-        }
+        this.SyncXamlZoomButtonLabel();
         this.ApplyXamlArtboardTransform();
+    }
+
+    public void ZoomXamlArtboardAroundCenter(float targetZoom) {
+        float nextZ = Math.Clampf(targetZoom, 0.15f, 4.00f);
+        float vw = (this.XamlAdornerCanvas != null && this.XamlAdornerCanvas.ActualWidth > 40.0f)
+            ? this.XamlAdornerCanvas.ActualWidth : 540.0f;
+        float vh = (this.XamlAdornerCanvas != null && this.XamlAdornerCanvas.ActualHeight > 40.0f)
+            ? this.XamlAdornerCanvas.ActualHeight : 420.0f;
+        float cx = vw * 0.5f;
+        float cy = vh * 0.5f;
+        float artX = this.XamlScreenToArtboardX(cx);
+        float artY = this.XamlScreenToArtboardY(cy);
+        this._xamlPanX = cx - artX * nextZ;
+        this._xamlPanY = cy - artY * nextZ;
+        this.SetXamlArtboardZoom(nextZ);
     }
 
     public float XamlScreenToArtboardX(float sx) {
@@ -1420,13 +2538,20 @@ public partial class StudioShell {
 
     public void OnXamlAdornerMouseWheel(MouseWheelEventArgs e) {
         if (e == null || this.XamlAdornerCanvas == null) { return; }
+        float dy = Math.Absf(e.DeltaY) >= 20.0f ? (e.DeltaY / 120.0f) : e.DeltaY;
+        float dx = Math.Absf(e.DeltaX) >= 20.0f ? (e.DeltaX / 120.0f) : e.DeltaX;
         bool ctrl = KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl());
         bool shift = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
-        if (ctrl || this._xamlActiveTool == "pan") {
+
+        // Ctrl+Wheel (and Windows Precision Touchpad pinch-to-zoom) zooms smoothly around cursor
+        if (ctrl && Math.Absf(dy) > 0.0001f) {
             Point mp = e.GetPosition(this.XamlAdornerCanvas);
             float beforeX = this.XamlScreenToArtboardX(mp.X);
             float beforeY = this.XamlScreenToArtboardY(mp.Y);
-            float factor = e.DeltaY > 0.0f ? 1.12f : 0.89f;
+            float clampedDy = Math.Clampf(dy, -3.0f, 3.0f);
+            float factor = clampedDy >= 0.0f
+                ? (1.0f + 0.12f * clampedDy)
+                : (1.0f / (1.0f - 0.12f * clampedDy));
             float nextZ = Math.Clampf(this._xamlArtboardZoom * factor, 0.15f, 4.00f);
             this._xamlArtboardZoom = nextZ;
             this._xamlPanX = mp.X - beforeX * nextZ;
@@ -1435,14 +2560,21 @@ public partial class StudioShell {
             e.Handled = true;
             return;
         }
-        if (shift) {
-            this._xamlPanX = this._xamlPanX + e.DeltaY * 28.0f;
-        } else {
-            this._xamlPanY = this._xamlPanY + e.DeltaY * 28.0f;
-            this._xamlPanX = this._xamlPanX + e.DeltaX * 28.0f;
+
+        // Scrollbar-like two-finger touchpad / wheel panning (vertical + horizontal; Shift+Wheel pans horizontally)
+        float panStep = 48.0f;
+        float panDx = dx * panStep;
+        float panDy = dy * panStep;
+        if (shift && Math.Absf(dx) < 0.0001f && Math.Absf(dy) > 0.0001f) {
+            panDx = dy * panStep;
+            panDy = 0.0f;
         }
-        this.ApplyXamlArtboardTransform();
-        e.Handled = true;
+        if (Math.Absf(panDx) > 0.0001f || Math.Absf(panDy) > 0.0001f) {
+            this._xamlPanX = this._xamlPanX + panDx;
+            this._xamlPanY = this._xamlPanY + panDy;
+            this.ApplyXamlArtboardTransform();
+            e.Handled = true;
+        }
     }
 
     public void UpdateXamlCodeFooterCaret() {
@@ -1464,8 +2596,74 @@ public partial class StudioShell {
         this.UpdateXamlCodeFooterCaret();
     }
 
+    public void CollapseInnerStageTabBars() {
+        if (this._xamlTabStripBar != null) {
+            this._xamlTabStripBar.Visibility = Visibility.Collapsed;
+        }
+        if (this._xamlHostGrid != null) {
+            this._xamlHostGrid.SetRowDefinitions("0,32,Auto,*");
+        }
+        if (this._codeTabBarScroll != null) {
+            this._codeTabBarScroll.Visibility = Visibility.Collapsed;
+        }
+        if (this._codePaneHostGrid != null) {
+            this._codePaneHostGrid.SetRowDefinitions("0,32,*,24");
+        }
+    }
+
+    internal void OpenXamlSplitChoiceMenu(Button anchor) {
+        var self = this;
+        if (this._xamlSplitLayoutMenu != null && this._xamlSplitLayoutMenu.IsOpen &&
+            this.IsSameElement(this._xamlSplitLayoutMenu.PlacementTarget, anchor)) {
+            this._xamlSplitLayoutMenu.IsOpen = false;
+            return;
+        }
+        if (this._xamlSplitLayoutMenu != null) {
+            this._xamlSplitLayoutMenu.IsOpen = false;
+            this._xamlSplitLayoutMenu.DisposeSubtree();
+            this._xamlSplitLayoutMenu = null;
+        }
+        var cm = new ContextMenu();
+        this.PrepareCleanContextMenu(cm);
+
+        var miV = this.MakeStudioMenuItem("split_v", "Split Vertical (Side-by-Side)", "Alt+2", true, this._xamlSplitMode == 1, this._xamlSplitMode == 1 ? "Theme.AccentHover" : "Theme.TextSecondary");
+        miV.Click += (object s2, RoutedEventArgs e2) => { self.SetXamlSplitViewMode(1); };
+        cm.AddItem(miV);
+
+        var miH = this.MakeStudioMenuItem("split_h", "Split Horizontal (Top / Bottom)", "Alt+3", true, this._xamlSplitMode == 2, this._xamlSplitMode == 2 ? "Theme.AccentHover" : "Theme.TextSecondary");
+        miH.Click += (object s2, RoutedEventArgs e2) => { self.SetXamlSplitViewMode(2); };
+        cm.AddItem(miH);
+
+        cm.AddItem(this.MakeStudioMenuSeparator());
+
+        bool canSwap = (this._xamlSplitMode == 1 || this._xamlSplitMode == 2);
+        var miSwap = this.MakeStudioMenuItem("swap_panes", "Swap Design & Code Panes", "", true, this._xamlSplitSwapped && canSwap, (this._xamlSplitSwapped && canSwap) ? "Theme.AccentHover" : "Theme.TextMuted");
+        miSwap.IsEnabled = canSwap;
+        miSwap.Click += (object s2, RoutedEventArgs e2) => { self.ToggleXamlSplitSwap(); };
+        cm.AddItem(miSwap);
+
+        this._xamlSplitLayoutMenu = cm;
+        cm.PlacementTarget = anchor;
+        cm.IsOpen = true;
+    }
+
     public void SetXamlSplitViewMode(int mode) {
         this._xamlSplitMode = EditorMath.Clampi(mode, 0, 3);
+        if (this._btnXamlPillDesign != null) {
+            bool on = (this._xamlSplitMode == 0);
+            this.StyleRestrainedTogglePill(this._btnXamlPillDesign, on, true);
+        }
+        if (this._btnXamlPillSplit != null) {
+            bool on = (this._xamlSplitMode == 1 || this._xamlSplitMode == 2);
+            string spTxt = (this._xamlSplitMode == 2) ? "Split H" : (this._xamlSplitMode == 1 ? "Split V" : "Split");
+            string spFg = on ? "Theme.TextPrimary" : "Theme.TextMuted";
+            this.StyleRestrainedTogglePill(this._btnXamlPillSplit, on, true);
+            this.SetDropdownButtonLabel(this._btnXamlPillSplit, spTxt, spFg);
+        }
+        if (this._btnXamlPillCode != null) {
+            bool on = (this._xamlSplitMode == 3);
+            this.StyleRestrainedTogglePill(this._btnXamlPillCode, on, true);
+        }
         this.ApplyXamlSplitLayout();
     }
 
@@ -1489,15 +2687,19 @@ public partial class StudioShell {
         bool showArtboard = (this._xamlSplitMode != 3);
         bool showCode = (this._xamlSplitMode != 0);
         bool showDivider = showArtboard && showCode;
+        bool inDesignCanvas = showArtboard && !this._xamlInlinePreviewOn;
 
         if (this._xamlLeftToolStrip != null) {
-            this._xamlLeftToolStrip.Visibility = showArtboard ? Visibility.Visible : Visibility.Collapsed;
+            this._xamlLeftToolStrip.Visibility = inDesignCanvas ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._xamlArtboardEnvGroup != null) {
             this._xamlArtboardEnvGroup.Visibility = showArtboard ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._xamlSnapAlignGroup != null) {
             this._xamlSnapAlignGroup.Visibility = showArtboard ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (this._btnXamlSwap != null) {
+            this._btnXamlSwap.Visibility = showDivider ? Visibility.Visible : Visibility.Collapsed;
         }
 
         this._xamlArtboardOuterWrap.Visibility = showArtboard ? Visibility.Visible : Visibility.Collapsed;
@@ -1551,44 +2753,119 @@ public partial class StudioShell {
             }
         }
 
-        Button[] mBtns = new Button[4];
-        mBtns[0] = this._btnXamlModeUi;
-        mBtns[1] = this._btnXamlModeSplitV;
-        mBtns[2] = this._btnXamlModeSplitH;
-        mBtns[3] = this._btnXamlModeCode;
-        string[] mIcons = new string[4];
-        mIcons[0] = "split_ui"; mIcons[1] = "split_v"; mIcons[2] = "split_h"; mIcons[3] = "split_code";
-        for (int mi = 0; mi < 4; mi += 1) {
-            if (mBtns[mi] != null) {
-                bool on = (this._xamlSplitMode == mi);
-                this.BindThemeBackground(mBtns[mi], on ? "Theme.Accent" : "Theme.BgInput");
-                this.SetPureIconButtonContent(mBtns[mi], mIcons[mi], on ? "Theme.TextOnAccent" : "Theme.TextSecondary", 13.5f);
-            }
-        }
-        if (this._btnXamlSwap != null) {
-            this.BindThemeBackground(this._btnXamlSwap, this._xamlSplitSwapped ? "Theme.Accent" : "Theme.BgInput");
-            this.SetPureIconButtonContent(this._btnXamlSwap, "swap_panes", this._xamlSplitSwapped ? "Theme.TextOnAccent" : "Theme.TextSecondary", 13.5f);
+        if (this._btnXamlSplitMenu != null) {
+            string spIcon = "split_v";
+            string spLbl = "Split V";
+            if (this._xamlSplitMode == 0) { spIcon = "split_ui"; spLbl = "Design"; }
+            else if (this._xamlSplitMode == 2) { spIcon = "split_h"; spLbl = "Split H"; }
+            else if (this._xamlSplitMode == 3) { spIcon = "split_code"; spLbl = "Code"; }
+            this.SetIconDropdownButtonContent(this._btnXamlSplitMenu, spIcon, spLbl, "Theme.AccentHover", "Theme.TextSecondary");
         }
         if (this.XamlAdornerCanvas != null) {
             this.XamlAdornerCanvas.InvalidateDraw();
         }
     }
 
-    public void SelectXamlModalTool(string toolId) {
-        this._xamlActiveTool = (toolId == null || toolId.Length == 0) ? "select" : toolId;
-        string[] icons = new string[11];
-        icons[0] = "cursor_select"; icons[1] = "cursor_direct"; icons[2] = "hand_pan";
-        icons[3] = "eyedropper"; icons[4] = "style_dropper";
-        icons[5] = "shape_rect"; icons[6] = "pen_path";
-        icons[7] = "layout_grid"; icons[8] = "widget_btn"; icons[9] = "widget_text"; icons[10] = "media_img";
-        for (int i = 0; i < this._xamlToolButtons.Length && i < this._xamlToolIds.Length; i += 1) {
-            bool active = (this._xamlToolIds[i] == this._xamlActiveTool);
-            this.BindThemeBackground(this._xamlToolButtons[i], active ? "Theme.Accent" : "Theme.BgInput");
-            this.BindThemeBorder(this._xamlToolButtons[i], active ? "Theme.BorderStrong" : "Theme.BorderSubtle");
-            if (i < 11) {
-                this.SetPureIconButtonContent(this._xamlToolButtons[i], icons[i], active ? "Theme.TextOnAccent" : "Theme.TextSecondary", 15.0f);
+    public void RequestXamlInlinePreviewMode(bool enabled, bool forceReload) {
+        if (enabled && this._xamlSplitMode == 3) {
+            // Switch out of Code-only view so user immediately sees the Live Preview canvas
+            this._xamlSplitMode = 1;
+            this.ApplyXamlSplitLayout();
+        }
+        string enc = this.EncodePayloadPair("boolVal", enabled ? "true" : "false") +
+                     this.EncodePayloadPair("extra.enabled", enabled ? "1" : "0") +
+                     this.EncodePayloadPair("extra.reload", forceReload ? "1" : "0");
+        this.DispatchCommand("xaml_set_preview_mode", enc);
+    }
+
+    public void SyncXamlPreviewToggleVisual() {
+        bool enabled = this._xamlInlinePreviewOn;
+        bool isLight = (this._activeThemeId == "Light");
+        bool isHc = (this._activeThemeId == "HighContrast");
+        bool isMid = (this._activeThemeId == "Midnight");
+
+        if (this._xamlPreviewToggleTrack != null) {
+            if (enabled) {
+                string liveBg = isLight ? "#FFDCFCE7" : (isHc ? "#FF002B12" : (isMid ? "#FF0A241A" : "#FF182D20"));
+                string liveBd = isLight ? "#FF16A34A" : (isHc ? "#FF00FF66" : (isMid ? "#FF059669" : "#FF2A6641"));
+                this._xamlPreviewToggleTrack.Background = new SolidColorBrush(liveBg);
+                this._xamlPreviewToggleTrack.BorderBrush = new SolidColorBrush(liveBd);
+            } else {
+                this.BindThemeBackground(this._xamlPreviewToggleTrack, "Theme.BgCanvas");
+                this.BindThemeBorder(this._xamlPreviewToggleTrack, "Theme.Border");
             }
         }
+        if (this._xamlPreviewToggleLbl != null) {
+            this._xamlPreviewToggleLbl.Text = enabled ? "Exit Live" : "Live";
+            this._xamlPreviewToggleLbl.FontWeight = enabled ? "SemiBold" : "Normal";
+            this._xamlPreviewToggleLbl.Margin = new Thickness(0.0f);
+            if (enabled) {
+                this.BindThemeForeground(this._xamlPreviewToggleLbl, "Theme.Success");
+            } else {
+                this.BindThemeForeground(this._xamlPreviewToggleLbl, "Theme.TextSecondary");
+            }
+        }
+        if (this._xamlPreviewToggleKnob != null) {
+            if (enabled) {
+                this.BindThemeBackground(this._xamlPreviewToggleKnob, "Theme.Success");
+                string knobBd = isLight ? "#FF15803D" : (isHc ? "#FF00FF66" : "#FF4CC75D");
+                this._xamlPreviewToggleKnob.BorderBrush = new SolidColorBrush(knobBd);
+            } else {
+                this.BindThemeBackground(this._xamlPreviewToggleKnob, "Theme.AccentHover");
+                this.BindThemeBorder(this._xamlPreviewToggleKnob, "Theme.Border");
+            }
+        }
+    }
+
+    public void HostSetXamlInlinePreviewMode(bool enabled) {
+        this._xamlInlinePreviewOn = enabled;
+        this.SyncXamlPreviewToggleVisual();
+        if (this._btnXamlPreviewReload != null) {
+            this._btnXamlPreviewReload.Visibility = Visibility.Collapsed;
+        }
+        if (this.XamlLiveCanvasHost != null) {
+            this.XamlLiveCanvasHost.Visibility = enabled ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (this.XamlAdornerCanvas != null) {
+            this.XamlAdornerCanvas.Visibility = enabled ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (this._xamlPreviewOverlayWrap != null) {
+            this._xamlPreviewOverlayWrap.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (enabled && this.XamlInlinePreviewSurface != null) {
+            this.XamlInlinePreviewSurface.Focus();
+        }
+        this.ApplyXamlSplitLayout();
+    }
+
+    public void SyncXamlToolStripVisualsOnly() {
+        if (this._xamlToolFlyoutPopup != null && this._xamlToolFlyoutPopup.IsOpen && this._xamlOpenFlyoutToolId != this._xamlActiveTool) {
+            this.CloseXamlToolFlyout();
+        }
+        for (int i = 0; i < this._xamlToolButtons.Length && i < this._xamlToolIds.Length; i += 1) {
+            bool active = (this._xamlToolIds[i] == this._xamlActiveTool);
+            this.StyleRestrainedTogglePill(this._xamlToolButtons[i], active, true);
+            string ic = (this._xamlToolIcons != null && i < this._xamlToolIcons.Length) ? this._xamlToolIcons[i] : "cursor_select";
+            bool hasFly = (this._xamlToolHasFlyout != null && i < this._xamlToolHasFlyout.Length) ? this._xamlToolHasFlyout[i] : false;
+            this.SetLeftStripToolVisual(this._xamlToolButtons[i], ic, active, hasFly);
+        }
+    }
+
+    public void SelectXamlModalTool(string toolId) {
+        string nextTool = (toolId == null || toolId.Length == 0) ? "select" : toolId;
+        if (nextTool == "eyedropper") {
+            this.StartXamlColorEyedropper("brush");
+            return;
+        }
+        if (this._xamlEyedropperActive) {
+            this._xamlEyedropperActive = false;
+            if (this._xamlEyedropperOverlay != null) {
+                this._xamlEyedropperOverlay.Visibility = Visibility.Collapsed;
+            }
+            this.SyncXamlEyedropperButtons();
+        }
+        this._xamlActiveTool = nextTool;
+        this.SyncXamlToolStripVisualsOnly();
     }
 
     public string GetXamlModalTool() {
@@ -1607,10 +2884,18 @@ public partial class StudioShell {
             this.XamlLiveCanvasHost.Background = new SolidColorBrush("#00000000");
         }
         if (this._btnXamlBackdrop != null) {
-            this.BindThemeBackground(this._btnXamlBackdrop, enabled ? "Theme.Accent" : "Theme.BgInput");
-            string fg = enabled ? "Theme.TextOnAccent" : "Theme.TextSecondary";
-            string ic = enabled ? "Theme.TextOnAccent" : "Theme.AccentHover";
-            this.SetDualIconButtonContent(this._btnXamlBackdrop, "backdrop_3d", "", enabled ? "Stage ON" : "Stage", ic, fg, 11.5f);
+            this.ApplyFlatIconToggleVisual(this._btnXamlBackdrop, "scene", enabled, 13.0f);
+        }
+        if (this._btnXamlBackdropPill != null) {
+            this.StyleActionToggleButton(this._btnXamlBackdropPill, enabled);
+            this._btnXamlBackdropPill.Width = 26.0f;
+            this._btnXamlBackdropPill.Height = 22.0f;
+            this._btnXamlBackdropPill.Padding = new Thickness(0.0f);
+            this.SetPureIconButtonContent(
+                this._btnXamlBackdropPill,
+                "scene",
+                enabled ? "Theme.AccentHover" : "Theme.TextSecondary",
+                12.5f);
         }
         if (this.XamlAdornerCanvas != null) {
             this.XamlAdornerCanvas.InvalidateDraw();
@@ -1636,7 +2921,7 @@ public partial class StudioShell {
             if (e.Key == KeyCode.D3) { this.SetXamlSplitViewMode(2); e.Handled = true; return; }
             if (e.Key == KeyCode.D4) { this.SetXamlSplitViewMode(3); e.Handled = true; return; }
         }
-        if (ctrl && e.Key == KeyCode.Space) {
+        if (shift && !ctrl && !alt && e.Key == KeyCode.A) {
             this.OpenXamlQuickInsertPopup();
             e.Handled = true;
             return;
@@ -1669,8 +2954,51 @@ public partial class StudioShell {
             return;
         }
         if (e.Key == KeyCode.Escape) {
+            if (this._xamlDragActive || this._xamlMarqueeSelectActive || this._xamlFlowDragActive ||
+                this._xamlXfDragActive || this._xamlRotateDragActive || this._xamlPivotDragActive ||
+                this._xamlLayoutLockedCueActive) {
+                if (this._xamlDragActive || this._xamlXfDragActive) {
+                    this._xamlAdornerX = this._xamlDragOrigX;
+                    this._xamlAdornerY = this._xamlDragOrigY;
+                    this._xamlAdornerW = this._xamlDragOrigW;
+                    this._xamlAdornerH = this._xamlDragOrigH;
+                }
+                if (this._xamlRotateDragActive) {
+                    this._xamlAdornerAngleDeg = this._xamlRotateOrigDeg;
+                    this.PreviewLiveRotateOnArtboard(this._xamlRotateOrigDeg, this._xamlAdornerPivotX, this._xamlAdornerPivotY);
+                }
+                this._xamlDragActive = false;
+                this._xamlDragMoved = false;
+                this._xamlMarqueeSelectActive = false;
+                this._xamlMarqueeMoved = false;
+                this._xamlFlowDragActive = false;
+                this._xamlFlowSlotVisible = false;
+                this._xamlXfDragActive = false;
+                this._xamlRotateDragActive = false;
+                this._xamlPivotDragActive = false;
+                this._xamlLayoutLockedCueActive = false;
+                this._xamlLayoutLockedCueText = "";
+                this._xamlLiveHasGuideX = false;
+                this._xamlLiveHasGuideY = false;
+                if (this.XamlAdornerCanvas != null) {
+                    this.XamlAdornerCanvas.ReleaseMouseCapture();
+                    this.XamlAdornerCanvas.InvalidateDraw();
+                }
+                e.Handled = true;
+                return;
+            }
+            if (this._xamlToolFlyoutPopup != null && this._xamlToolFlyoutPopup.IsOpen) {
+                this.CloseXamlToolFlyout();
+                e.Handled = true;
+                return;
+            }
             if (this._xamlInlineEditActive) {
                 this.CancelXamlInlineTextEdit();
+                e.Handled = true;
+                return;
+            }
+            if (this._xamlActiveTool != "select") {
+                this.SelectXamlModalTool("select");
                 e.Handled = true;
                 return;
             }
@@ -1681,24 +3009,79 @@ public partial class StudioShell {
             }
         }
         if (!ctrl && !alt) {
+            if (e.Key == KeyCode.F5) { this.RequestXamlInlinePreviewMode(!this._xamlInlinePreviewOn, false); e.Handled = true; return; }
+            if (e.Key == KeyCode.Space) { this._xamlSpaceHeld = true; e.Handled = true; return; }
             if (e.Key == KeyCode.V) { this.SelectXamlModalTool("select"); e.Handled = true; return; }
             if (e.Key == KeyCode.A) { this.SelectXamlModalTool("direct"); e.Handled = true; return; }
+            if (e.Key == KeyCode.E) { this.SelectXamlModalTool("transform"); e.Handled = true; return; }
             if (e.Key == KeyCode.H || e.Key == KeyCode.Z) { this.SelectXamlModalTool("pan"); e.Handled = true; return; }
             if (e.Key == KeyCode.I) { this.SelectXamlModalTool("eyedropper"); e.Handled = true; return; }
             if (e.Key == KeyCode.K) { this.SelectXamlModalTool("styledropper"); e.Handled = true; return; }
-            if (e.Key == KeyCode.M) { this._xamlDrawControlKind = "Border"; this.SelectXamlModalTool("shape"); e.Handled = true; return; }
-            if (e.Key == KeyCode.P) { this._xamlDrawControlKind = "PathChamfer"; this.SelectXamlModalTool("pen"); e.Handled = true; return; }
-            if (e.Key == KeyCode.G) { this._xamlDrawControlKind = "Grid"; this.SelectXamlModalTool("panel"); e.Handled = true; return; }
+            if (e.Key == KeyCode.M) {
+                int sIdx = this.FindLeftStripToolIndex("shape");
+                this._xamlDrawControlKind = (sIdx >= 0 && sIdx < this._xamlToolKinds.Length && this._xamlToolKinds[sIdx].Length > 0) ? this._xamlToolKinds[sIdx] : "Border";
+                this.SelectXamlModalTool("shape"); e.Handled = true; return;
+            }
+            if (e.Key == KeyCode.P) {
+                int pIdx = this.FindLeftStripToolIndex("pen");
+                this._xamlDrawControlKind = (pIdx >= 0 && pIdx < this._xamlToolKinds.Length && this._xamlToolKinds[pIdx].Length > 0) ? this._xamlToolKinds[pIdx] : "PathChamfer";
+                this.SelectXamlModalTool("pen"); e.Handled = true; return;
+            }
+            if (e.Key == KeyCode.G) {
+                int gIdx = this.FindLeftStripToolIndex("panel");
+                this._xamlDrawControlKind = (gIdx >= 0 && gIdx < this._xamlToolKinds.Length && this._xamlToolKinds[gIdx].Length > 0) ? this._xamlToolKinds[gIdx] : "Grid";
+                this.SelectXamlModalTool("panel"); e.Handled = true; return;
+            }
             if (e.Key == KeyCode.B) { this._xamlDrawControlKind = "Button"; this.SelectXamlModalTool("button"); e.Handled = true; return; }
-            if (e.Key == KeyCode.T) { this._xamlDrawControlKind = "TextBlock"; this.SelectXamlModalTool("text"); e.Handled = true; return; }
-            if (e.Key == KeyCode.U) { this._xamlDrawControlKind = "Image"; this.SelectXamlModalTool("media"); e.Handled = true; return; }
-            if (e.Key == KeyCode.Delete) { this.DispatchCommand("xaml_delete_selected", ""); e.Handled = true; return; }
+            if (e.Key == KeyCode.T) {
+                int tIdx = this.FindLeftStripToolIndex("text");
+                this._xamlDrawControlKind = (tIdx >= 0 && tIdx < this._xamlToolKinds.Length && this._xamlToolKinds[tIdx].Length > 0) ? this._xamlToolKinds[tIdx] : "TextBlock";
+                this.SelectXamlModalTool("text"); e.Handled = true; return;
+            }
+            if (e.Key == KeyCode.U) {
+                int uIdx = this.FindLeftStripToolIndex("media");
+                this._xamlDrawControlKind = (uIdx >= 0 && uIdx < this._xamlToolKinds.Length && this._xamlToolKinds[uIdx].Length > 0) ? this._xamlToolKinds[uIdx] : "Image";
+                this.SelectXamlModalTool("media"); e.Handled = true; return;
+            }
+            if (e.Key == KeyCode.Delete) {
+                if (!this._xamlAdornerLocked) {
+                    this.DispatchCommand("xaml_delete_selected", "");
+                }
+                e.Handled = true;
+                return;
+            }
+            if (this._xamlAdornerVisible && !this._xamlAdornerLocked && this._xamlAdornerElemId >= 0) {
+                float step = shift ? 8.0f : 1.0f;
+                float ndx = 0.0f;
+                float ndy = 0.0f;
+                if (e.Key == KeyCode.Left) { ndx = -step; }
+                else if (e.Key == KeyCode.Right) { ndx = step; }
+                else if (e.Key == KeyCode.Up) { ndy = -step; }
+                else if (e.Key == KeyCode.Down) { ndy = step; }
+                if (ndx != 0.0f || ndy != 0.0f) {
+                    float stW = this.GetEffectiveXamlStageWidth();
+                    float stH = this.GetEffectiveXamlStageHeight();
+                    string encN = this.EncodePayloadPair("xamlResizeDx", this.FloatToStr(ndx)) +
+                                  this.EncodePayloadPair("xamlResizeDy", this.FloatToStr(ndy)) +
+                                  this.EncodePayloadPair("xamlHandleIndex", "-1") +
+                                  this.EncodePayloadPair("extra.snapToGuides", "0") +
+                                  this.EncodePayloadPair("extra.gridStep", "1") +
+                                  this.EncodePayloadPair("extra.canvasW", this.FloatToStr(stW)) +
+                                  this.EncodePayloadPair("extra.canvasH", this.FloatToStr(stH)) +
+                                  this.EncodePayloadPair("extra.editPhase", "2") +
+                                  this.BuildVsmRecordingExtraPayload();
+                    this.DispatchCommand("xaml_resize_selected", encN);
+                    e.Handled = true;
+                    return;
+                }
+            }
         }
     }
 
     public void RequestSaveScript() {
         string text = this.CodeWorkbench != null ? this.CodeWorkbench.Text : "";
-        this.DispatchCommand("save_hotreload", this.EncodePayloadPair("textPayload", text));
+        bool inSplit = this._splitRsActive && this._activeStageDocKind != "script";
+        this.DispatchCommand(inSplit ? "save_companion_script" : "save_hotreload", this.EncodePayloadPair("textPayload", text));
     }
 
     public void RequestSaveXaml() {
@@ -1706,6 +3089,20 @@ public partial class StudioShell {
         string enc = this.EncodePayloadPair("xamlPayload", xamlText) +
                      this.EncodePayloadPair("textPayload", xamlText);
         this.DispatchCommand("save_xaml", enc);
+        if (this._xamlInlinePreviewOn) {
+            this.RequestXamlInlinePreviewMode(true, true);
+        }
+    }
+
+    public void RequestSaveActiveDocument() {
+        string k = this._activeStageDocKind;
+        if (k == "script") {
+            this.RequestSaveScript();
+        } else if (k == "xaml") {
+            this.RequestSaveXaml();
+        } else {
+            this.DispatchCommand("save_active_document", "");
+        }
     }
 
     public void RequestSaveAll() {
@@ -1726,6 +3123,7 @@ public partial class StudioShell {
 
     public void RequestCodeFormat() {
         if (this.CodeWorkbench == null) { return; }
+        this.CodeWorkbench.RecordExternalEditSnapshot();
         this.DispatchCommand("code_format", this.EncodePayloadPair("textPayload", this.CodeWorkbench.Text));
     }
 
@@ -1774,11 +3172,6 @@ public partial class StudioShell {
         if (this.CodeWorkbench != null) {
             this.CodeWorkbench.Language = lang;
         }
-        if (this._paneScript != null) {
-            this._paneScript.Title = (lang == "cs")
-                ? "Code (.cs)"
-                : this.LocText("PaneScript", "Code (.rs)");
-        }
     }
 
     public void HostGotoScriptLine(int line1Based, int col1Based) {
@@ -1816,6 +3209,19 @@ public partial class StudioShell {
         if (this.CodeTabStrip == null) { return; }
         this.CodeTabStrip.ClearChildren();
         var self = this;
+        string nextActiveScriptPath = "";
+        for (int ai = 0; ai < this._scriptTabPaths.Length && ai < this._scriptTabActive.Length; ai += 1) {
+            if (this._scriptTabActive[ai]) {
+                nextActiveScriptPath = this._scriptTabPaths[ai] == null ? "" : this._scriptTabPaths[ai];
+                break;
+            }
+        }
+        if (nextActiveScriptPath != this._lastActiveScriptTabPath) {
+            this._lastActiveScriptTabPath = nextActiveScriptPath;
+            if (this.CodeWorkbench != null) {
+                this.CodeWorkbench.ClearUndoHistory();
+            }
+        }
         for (int i = 0; i < this._scriptTabPaths.Length; i += 1) {
             string path = this._scriptTabPaths[i];
             string title = this._scriptTabTitles[i];
@@ -1828,9 +3234,8 @@ public partial class StudioShell {
 
             var tabBtn = new Button();
             tabBtn.SetContent(title);
-            tabBtn.SetToolTip(path);
             tabBtn.Height = 22.0f;
-            tabBtn.FontSize = 11.0f;
+            tabBtn.FontSize = 12.0f;
             tabBtn.Padding = new Thickness(7.0f, 0.0f, 7.0f, 0.0f);
             tabBtn.CornerRadius = new CornerRadius(4.0f);
             tabBtn.BorderThickness = new Thickness(1.0f);
@@ -1960,11 +3365,8 @@ public partial class StudioShell {
         if (estLine == this._lastXamlHoverLine && estCol == this._lastXamlHoverCol) { return; }
         this._lastXamlHoverLine = estLine;
         this._lastXamlHoverCol = estCol;
-        string txt = this.XamlCodeWorkbench.Text == null ? "" : this.XamlCodeWorkbench.Text;
         string enc = this.EncodePayloadPair("codeLine", EditorMath.IntToStr(estLine)) +
-                     this.EncodePayloadPair("codeCol", EditorMath.IntToStr(estCol)) +
-                     this.EncodePayloadPair("xamlPayload", txt) +
-                     this.EncodePayloadPair("textPayload", txt);
+                     this.EncodePayloadPair("codeCol", EditorMath.IntToStr(estCol));
         this.DispatchCommand("xaml_code_hover", enc);
     }
 
@@ -2045,14 +3447,14 @@ public partial class StudioShell {
         this.XamlTabStrip.ClearChildren();
         var tabBtn = new Button();
         tabBtn.SetContent(this._xamlActiveDocTitle + ".xaml");
-        tabBtn.Height = 22.0f;
-        tabBtn.FontSize = 11.0f;
-        tabBtn.Padding = new Thickness(8.0f, 0.0f, 8.0f, 0.0f);
-        tabBtn.CornerRadius = new CornerRadius(4.0f);
-        tabBtn.BorderThickness = new Thickness(1.0f);
-        this.BindThemeBorder(tabBtn, "Theme.BorderStrong");
-        this.BindThemeBackground(tabBtn, "Theme.Accent");
-        this.BindThemeForeground(tabBtn, "Theme.TextOnAccent");
+        tabBtn.Height = 24.0f;
+        tabBtn.FontSize = 12.0f;
+        tabBtn.Padding = new Thickness(10.0f, 0.0f, 10.0f, 0.0f);
+        tabBtn.CornerRadius = new CornerRadius(2.0f, 2.0f, 0.0f, 0.0f);
+        tabBtn.BorderThickness = new Thickness(0.0f, 2.0f, 0.0f, 0.0f);
+        this.BindThemeBorder(tabBtn, "Theme.Accent");
+        this.BindThemeBackground(tabBtn, "Theme.BgPanel");
+        this.BindThemeForeground(tabBtn, "Theme.TextPrimary");
         this.MarkButtonLocalChrome(tabBtn);
         this.XamlTabStrip.AddChild(tabBtn);
     }
@@ -2100,22 +3502,29 @@ public partial class StudioShell {
             bool dirty = this._xamlTabDirty[i];
             string capturedPath = path;
 
+            var tabWrap = new Border();
+            tabWrap.Height = 24.0f;
+            tabWrap.CornerRadius = new CornerRadius(2.0f, 2.0f, 0.0f, 0.0f);
+            tabWrap.BorderThickness = active ? new Thickness(0.0f, 2.0f, 0.0f, 0.0f) : new Thickness(0.0f);
+            this.BindThemeBorder(tabWrap, active ? "Theme.Accent" : "Theme.Transparent");
+            this.BindThemeBackground(tabWrap, active ? "Theme.BgPanel" : "Theme.Transparent");
+
             var row = new StackPanel();
             row.Orientation = Orientation.Horizontal;
-            row.Spacing = 2.0f;
+            row.Spacing = 0.0f;
+            row.VerticalAlignment = VerticalAlignment.Center;
 
             var tabBtn = new Button();
             string labelTxt = dirty ? (title + " ●") : title;
             tabBtn.SetContent(labelTxt);
-            tabBtn.SetToolTip(path);
             tabBtn.Height = 22.0f;
-            tabBtn.FontSize = 11.0f;
-            tabBtn.Padding = new Thickness(8.0f, 0.0f, 8.0f, 0.0f);
-            tabBtn.CornerRadius = new CornerRadius(4.0f);
-            tabBtn.BorderThickness = new Thickness(1.0f);
-            this.BindThemeBorder(tabBtn, active ? "Theme.BorderStrong" : "Theme.BorderSubtle");
-            this.BindThemeBackground(tabBtn, active ? "Theme.Accent" : "Theme.BgInput");
-            this.BindThemeForeground(tabBtn, active ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+            tabBtn.FontSize = 12.0f;
+            tabBtn.Padding = new Thickness(9.0f, 0.0f, this._xamlTabPaths.Length > 1 ? 4.0f : 9.0f, 0.0f);
+            tabBtn.CornerRadius = new CornerRadius(0.0f);
+            tabBtn.BorderThickness = new Thickness(0.0f);
+            this.BindThemeBorder(tabBtn, "Theme.Transparent");
+            this.BindThemeBackground(tabBtn, "Theme.Transparent");
+            this.BindThemeForeground(tabBtn, active ? "Theme.TextPrimary" : "Theme.TextMuted");
             this.MarkButtonLocalChrome(tabBtn);
             tabBtn.Click += (object s, RoutedEventArgs e) => {
                 string encOpen = self.EncodePayloadPair("assetPath", capturedPath) +
@@ -2128,15 +3537,16 @@ public partial class StudioShell {
                 var closeBtn = new Button();
                 closeBtn.Height = 22.0f;
                 closeBtn.Width = 20.0f;
+                closeBtn.Margin = new Thickness(0.0f, 0.0f, 3.0f, 0.0f);
                 closeBtn.Padding = new Thickness(0.0f);
-                closeBtn.CornerRadius = new CornerRadius(4.0f);
-                closeBtn.BorderThickness = new Thickness(1.0f);
+                closeBtn.CornerRadius = new CornerRadius(2.0f);
+                closeBtn.BorderThickness = new Thickness(0.0f);
                 closeBtn.HorizontalContentAlignment = HorizontalAlignment.Center;
                 closeBtn.VerticalContentAlignment = VerticalAlignment.Center;
-                this.BindThemeBackground(closeBtn, "Theme.BgInput");
-                this.BindThemeBorder(closeBtn, "Theme.BorderSubtle");
+                this.BindThemeBackground(closeBtn, "Theme.Transparent");
+                this.BindThemeBorder(closeBtn, "Theme.Transparent");
                 this.MarkButtonLocalChrome(closeBtn);
-                this.SetPureIconButtonContent(closeBtn, "close", "Theme.TextMuted", 9.0f);
+                this.SetPureIconButtonContent(closeBtn, "close", "Theme.TextMuted", 8.5f);
                 closeBtn.SetToolTip("Close " + title);
                 closeBtn.Click += (object s, RoutedEventArgs e) => {
                     string encClose = self.EncodePayloadPair("assetPath", capturedPath) +
@@ -2145,7 +3555,8 @@ public partial class StudioShell {
                 };
                 row.AddChild(closeBtn);
             }
-            this.XamlTabStrip.AddChild(row);
+            tabWrap.Child = row;
+            this.XamlTabStrip.AddChild(tabWrap);
         }
         if (this.XamlAdornerCanvas != null) {
             this.XamlAdornerCanvas.InvalidateDraw();
@@ -2157,7 +3568,7 @@ public partial class StudioShell {
         this._xamlIsolationRootElemId = rootElemId;
         this._xamlIsolationTitle = scopeTitle == null ? "" : scopeTitle;
         if (this._xamlIsolationBanner != null) {
-            this._xamlIsolationBanner.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+            this._xamlIsolationBanner.Visibility = Visibility.Collapsed;
         }
         if (this._xamlIsolationLabel != null) {
             string disp = this._xamlIsolationTitle.Length > 0
@@ -2165,6 +3576,7 @@ public partial class StudioShell {
                 : ("Template #" + EditorMath.IntToStr(rootElemId));
             this._xamlIsolationLabel.Text = "Scope: " + disp;
         }
+        this.HostSetXamlScopeBreadcrumb(this._xamlLastBreadcrumbIds, this._xamlLastBreadcrumbLabels);
         if (this.XamlAdornerCanvas != null) {
             this.XamlAdornerCanvas.InvalidateDraw();
         }
@@ -2184,10 +3596,10 @@ public partial class StudioShell {
             this._xamlGalleryOverlay.Visibility = isResourceDict ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this.XamlLiveCanvasHost != null) {
-            this.XamlLiveCanvasHost.Visibility = isResourceDict ? Visibility.Collapsed : Visibility.Visible;
+            this.XamlLiveCanvasHost.Visibility = (isResourceDict || this._xamlInlinePreviewOn) ? Visibility.Collapsed : Visibility.Visible;
         }
         if (this.XamlAdornerCanvas != null) {
-            this.XamlAdornerCanvas.Visibility = isResourceDict ? Visibility.Collapsed : Visibility.Visible;
+            this.XamlAdornerCanvas.Visibility = (isResourceDict || this._xamlInlinePreviewOn) ? Visibility.Collapsed : Visibility.Visible;
         }
 
         if (!isResourceDict && (!this._xamlDidInitialFit || sizeChanged)) {
@@ -2267,8 +3679,8 @@ public partial class StudioShell {
                 swatch.Background = new SolidColorBrush(rPrev);
             } else if (isTemplate) {
                 swatch.Background = new SolidColorBrush("#FF1E1B4B");
-                var tplLbl = new TextBlock("◈ " + (rPrev.Length > 0 ? rPrev : "ControlTemplate"));
-                tplLbl.FontSize = 10.5f;
+                var tplLbl = new TextBlock("ControlTemplate · " + (rPrev.Length > 0 ? rPrev : "Template"));
+                tplLbl.FontSize = 11.5f;
                 tplLbl.FontWeight = "Bold";
                 tplLbl.Foreground = new SolidColorBrush("#FF67E8F9");
                 tplLbl.HorizontalAlignment = HorizontalAlignment.Center;
@@ -2276,8 +3688,8 @@ public partial class StudioShell {
                 swatch.Child = tplLbl;
             } else if (isStyle) {
                 swatch.Background = new SolidColorBrush("#FF0F172A");
-                var styLbl = new TextBlock("✦ Style · " + (rPrev.Length > 0 ? rPrev : "UIElement"));
-                styLbl.FontSize = 10.5f;
+                var styLbl = new TextBlock("Style · " + (rPrev.Length > 0 ? rPrev : "UIElement"));
+                styLbl.FontSize = 11.5f;
                 styLbl.Foreground = new SolidColorBrush("#FFC084FC");
                 styLbl.HorizontalAlignment = HorizontalAlignment.Center;
                 styLbl.VerticalAlignment = VerticalAlignment.Center;
@@ -2285,7 +3697,7 @@ public partial class StudioShell {
             } else {
                 this.BindThemeBackground(swatch, "Theme.BgInput");
                 var valLbl = new TextBlock(rPrev.Length > 0 ? rPrev : rKind);
-                valLbl.FontSize = 10.5f;
+                valLbl.FontSize = 11.5f;
                 this.BindThemeForeground(valLbl, "Theme.TextSecondary");
                 valLbl.HorizontalAlignment = HorizontalAlignment.Center;
                 valLbl.VerticalAlignment = VerticalAlignment.Center;
@@ -2294,13 +3706,13 @@ public partial class StudioShell {
             col.AddChild(swatch);
 
             var keyTb = new TextBlock(rKey.Length > 0 ? rKey : ("#" + EditorMath.IntToStr(rElemId)));
-            keyTb.FontSize = 11.5f;
+            keyTb.FontSize = 12.0f;
             keyTb.FontWeight = "Bold";
             this.BindThemeForeground(keyTb, "Theme.TextPrimary");
             col.AddChild(keyTb);
 
             var metaTb = new TextBlock(rKind + (rPrev.Length > 0 ? (" · " + rPrev) : ""));
-            metaTb.FontSize = 10.0f;
+            metaTb.FontSize = 11.5f;
             this.BindThemeForeground(metaTb, "Theme.TextMuted");
             col.AddChild(metaTb);
 
@@ -2308,7 +3720,7 @@ public partial class StudioShell {
             string capKey = rKey;
             var actBtn = new Button();
             actBtn.Height = 22.0f;
-            actBtn.FontSize = 10.5f;
+            actBtn.FontSize = 11.5f;
             actBtn.CornerRadius = new CornerRadius(4.0f);
             actBtn.BorderThickness = new Thickness(1.0f);
             this.MarkButtonLocalChrome(actBtn);
@@ -2390,7 +3802,9 @@ public partial class StudioShell {
             this.ApplyXamlStageConstraints();
             UIElement prev = this.XamlLiveCanvasHost.Child;
             this.XamlLiveCanvasHost.Child = parsed;
+            parsed.ApplyTemplateSubtree();
             if (prev != null && prev != parsed) { prev.DisposeSubtree(); }
+            this.ApplyXamlArtboardTransform();
         }
     }
 
@@ -2401,6 +3815,10 @@ public partial class StudioShell {
             this._suppressXamlCaretEvents = true;
             this._suppressXamlLiveEdit = true;
             this.XamlCodeWorkbench.Text = safeSrc;
+            if (this._activeStageDocPath != this._lastActiveXamlDocPath) {
+                this._lastActiveXamlDocPath = this._activeStageDocPath == null ? "" : this._activeStageDocPath;
+                this.XamlCodeWorkbench.ClearUndoHistory();
+            }
             this._suppressXamlLiveEdit = false;
             this._suppressXamlCaretEvents = false;
         }
@@ -2432,15 +3850,27 @@ public partial class StudioShell {
         this._xamlElYs = new float[0];
         this._xamlElWs = new float[0];
         this._xamlElHs = new float[0];
+        this._xamlElDepths = new int[0];
+        this._xamlElZOrders = new int[0];
+        this._xamlElHitTestable = new bool[0];
+        this._xamlElCanFreeMove = new bool[0];
     }
 
     public void HostAddXamlElementBounds(int elemId, string tagName, float x, float y, float w, float h) {
+        this.HostAddXamlElementBoundsEx(elemId, tagName, x, y, w, h, 0, 0, true, false);
+    }
+
+    public void HostAddXamlElementBoundsEx(int elemId, string tagName, float x, float y, float w, float h, int depth, int zOrder, bool hitTestable, bool canFreeMove) {
         this._xamlElIds.Push(elemId);
         this._xamlElTags.Push(tagName == null ? "" : tagName);
         this._xamlElXs.Push(x);
         this._xamlElYs.Push(y);
         this._xamlElWs.Push(w);
         this._xamlElHs.Push(h);
+        this._xamlElDepths.Push(depth);
+        this._xamlElZOrders.Push(zOrder);
+        this._xamlElHitTestable.Push(hitTestable);
+        this._xamlElCanFreeMove.Push(canFreeMove);
     }
 
     public void HostClearXamlGuides() {
@@ -2496,37 +3926,90 @@ public partial class StudioShell {
     }
 
     public void HostSetXamlScopeBreadcrumb(string idsCsv, string labelsCsv) {
+        this._xamlLastBreadcrumbIds = idsCsv == null ? "" : idsCsv;
+        this._xamlLastBreadcrumbLabels = labelsCsv == null ? "" : labelsCsv;
         if (this._xamlBreadcrumbPanel == null) { return; }
         this.ClearPanelChildrenSafely(this._xamlBreadcrumbPanel);
         var self = this;
+        if (this._xamlIsolationActive) {
+            string isoShort = this._xamlIsolationTitle != null && this._xamlIsolationTitle.Length > 0
+                ? this._xamlIsolationTitle
+                : "Template";
+            if (isoShort.Length > 18) { isoShort = isoShort.Substring(0, 17) + "…"; }
+            var btnExitIso = this.MakeTinyButton("↩ " + isoShort, "Exit Isolated Template Scope (Esc)", "Theme.AccentSubtle", "Theme.BadgeXaml", "");
+            btnExitIso.Height = 20.0f;
+            btnExitIso.FontSize = 11.0f;
+            btnExitIso.Padding = new Thickness(5.0f, 0.0f, 5.0f, 0.0f);
+            this.MarkButtonLocalChrome(btnExitIso);
+            btnExitIso.Click += (object s, RoutedEventArgs e) => {
+                self.DispatchCommand("xaml_exit_template_scope", "");
+            };
+            this._xamlBreadcrumbPanel.AddChild(btnExitIso);
+            var isoSep = new TextBlock("▸");
+            isoSep.FontSize = 10.5f;
+            isoSep.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeForeground(isoSep, "Theme.BadgeXaml");
+            this._xamlBreadcrumbPanel.AddChild(isoSep);
+        }
         string[] ids = (idsCsv != null && idsCsv.Length > 0) ? idsCsv.Split("|") : new string[0];
         string[] lbls = (labelsCsv != null && labelsCsv.Length > 0) ? labelsCsv.Split("|") : new string[0];
         if (ids.Length == 0 || lbls.Length == 0) {
             var rootTb = new TextBlock("XAML");
-            rootTb.FontSize = 11.0f;
+            rootTb.FontSize = 11.5f;
             this.BindThemeForeground(rootTb, "Theme.AccentHover");
             this._xamlBreadcrumbPanel.AddChild(rootTb);
             return;
         }
-        for (int i = 0; i < ids.Length && i < lbls.Length; i += 1) {
-            if (i > 0) {
-                var sep = new TextBlock(">");
+        int total = ids.Length < lbls.Length ? ids.Length : lbls.Length;
+        int maxShown = this._xamlIsolationActive ? 3 : 4;
+        int startIdx = total > maxShown ? (total - maxShown) : 0;
+        if (startIdx > 0) {
+            int rootId0 = ParseUtil.ParseInt(ids[0], -1);
+            var rootBtn = new Button();
+            rootBtn.SetContent(lbls[0] != null && lbls[0].Length > 10 ? (lbls[0].Substring(0, 9) + "…") : lbls[0]);
+            rootBtn.Height = 20.0f;
+            rootBtn.FontSize = 11.0f;
+            rootBtn.Padding = new Thickness(2.0f, 0.0f, 2.0f, 0.0f);
+            rootBtn.BorderThickness = new Thickness(0.0f);
+            this.BindThemeBackground(rootBtn, "Theme.Transparent");
+            this.BindThemeBorder(rootBtn, "Theme.Transparent");
+            this.BindThemeForeground(rootBtn, "Theme.TextMuted");
+            this.MarkButtonLocalChrome(rootBtn);
+            rootBtn.Click += (object s, RoutedEventArgs e) => {
+                if (rootId0 >= 0) {
+                    self.DispatchCommand("xaml_select_element", self.EncodePayloadPair("entityId", EditorMath.IntToStr(rootId0)));
+                }
+            };
+            this._xamlBreadcrumbPanel.AddChild(rootBtn);
+            var ell = new TextBlock("▸ … ▸");
+            ell.FontSize = 10.0f;
+            ell.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeForeground(ell, "Theme.TextMuted");
+            this._xamlBreadcrumbPanel.AddChild(ell);
+        }
+        for (int i = startIdx; i < total; i += 1) {
+            if (i > startIdx) {
+                var sep = new TextBlock("▸");
                 sep.FontSize = 10.0f;
                 sep.VerticalAlignment = VerticalAlignment.Center;
                 this.BindThemeForeground(sep, "Theme.TextMuted");
                 this._xamlBreadcrumbPanel.AddChild(sep);
             }
             int capId = ParseUtil.ParseInt(ids[i], -1);
-            bool isLast = (i == ids.Length - 1);
+            bool isLast = (i == total - 1);
+            string rawLbl = lbls[i] == null ? "" : lbls[i];
+            string shortLbl = rawLbl.Length > 15 ? (rawLbl.Substring(0, 14) + "…") : rawLbl;
             var b = new Button();
-            b.SetContent(lbls[i]);
-            b.Height = 20.0f;
-            b.FontSize = 10.5f;
-            b.Padding = new Thickness(5.0f, 0.0f, 5.0f, 0.0f);
-            b.CornerRadius = new CornerRadius(3.0f);
-            b.BorderThickness = new Thickness(1.0f);
-            this.BindThemeBackground(b, isLast ? "Theme.AccentSubtle" : "Theme.BgInput");
-            this.BindThemeBorder(b, isLast ? "Theme.BorderStrong" : "Theme.BorderSubtle");
+            b.SetContent(shortLbl);
+            if (rawLbl.Length > 15) { b.SetToolTip(rawLbl); }
+            b.Height = 21.0f;
+            b.FontSize = 11.5f;
+            if (isLast) { b.FontWeight = "SemiBold"; }
+            b.Padding = new Thickness(3.0f, 0.0f, 3.0f, 0.0f);
+            b.CornerRadius = new CornerRadius(2.5f);
+            b.BorderThickness = new Thickness(0.0f);
+            this.BindThemeBackground(b, isLast ? "Theme.AccentSubtle" : "Theme.Transparent");
+            this.BindThemeBorder(b, "Theme.Transparent");
             this.BindThemeForeground(b, isLast ? "Theme.AccentHover" : "Theme.TextSecondary");
             this.MarkButtonLocalChrome(b);
             b.Click += (object s, RoutedEventArgs e) => {
@@ -2538,6 +4021,139 @@ public partial class StudioShell {
         }
     }
 
+    public bool IsDomElemParentStackOrWrap(int elemId) {
+        if (elemId < 0 || this._xamlDomNodeIds == null ||
+            this._xamlDomNodeParents == null || this._xamlDomNodeTags == null) {
+            return false;
+        }
+        int parentId = -1;
+        for (int i = 0; i < this._xamlDomNodeIds.Length && i < this._xamlDomNodeParents.Length; i += 1) {
+            if (this._xamlDomNodeIds[i] == elemId) {
+                parentId = this._xamlDomNodeParents[i];
+                break;
+            }
+        }
+        if (parentId < 0) { return false; }
+        for (int j = 0; j < this._xamlDomNodeIds.Length && j < this._xamlDomNodeTags.Length; j += 1) {
+            if (this._xamlDomNodeIds[j] == parentId) {
+                string pt = this._xamlDomNodeTags[j];
+                return pt == "StackPanel" || pt == "WrapPanel";
+            }
+        }
+        return false;
+    }
+
+    public bool IsXamlElemInMultiSelection(int elemId) {
+        if (elemId < 0 || this._xamlMultiSelIds == null) { return false; }
+        for (int i = 0; i < this._xamlMultiSelIds.Length; i += 1) {
+            if (this._xamlMultiSelIds[i] == elemId) { return true; }
+        }
+        return false;
+    }
+
+    public bool IsArtboardStageBackdropElemIndex(int idx) {
+        if (idx < 0 || this._xamlElIds == null || idx >= this._xamlElIds.Length) { return true; }
+        int eid = this._xamlElIds[idx];
+        if (eid < 0) { return true; }
+        int depth = (this._xamlElDepths != null && idx < this._xamlElDepths.Length) ? this._xamlElDepths[idx] : 0;
+        if (depth <= 0) { return true; }
+        bool canMove = (this._xamlElCanFreeMove != null && idx < this._xamlElCanFreeMove.Length) ? this._xamlElCanFreeMove[idx] : false;
+        if (depth == 1 && !canMove && !this.IsDomElemParentStackOrWrap(eid)) {
+            string tag = this._xamlElTags[idx];
+            if (tag == "Grid" || tag == "Canvas" || tag == "StackPanel" ||
+                tag == "WrapPanel" || tag == "DockPanel" || tag == "UniformGrid") {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public bool IsSelectedParentFlowPanel() {
+        if (this._xamlAdornerElemId < 0 || this._xamlDomNodeIds == null ||
+            this._xamlDomNodeParents == null || this._xamlDomNodeTags == null) {
+            return false;
+        }
+        int parentId = -1;
+        for (int i = 0; i < this._xamlDomNodeIds.Length && i < this._xamlDomNodeParents.Length; i += 1) {
+            if (this._xamlDomNodeIds[i] == this._xamlAdornerElemId) {
+                parentId = this._xamlDomNodeParents[i];
+                break;
+            }
+        }
+        if (parentId < 0) { return false; }
+        for (int j = 0; j < this._xamlDomNodeIds.Length && j < this._xamlDomNodeTags.Length; j += 1) {
+            if (this._xamlDomNodeIds[j] == parentId) {
+                string pt = this._xamlDomNodeTags[j];
+                return pt == "StackPanel" || pt == "WrapPanel" || pt == "UniformGrid" || pt == "DockPanel";
+            }
+        }
+        return false;
+    }
+
+    public int HitTestXamlMarginAnchorPinLocal(float lx, float ly) {
+        if (!this._xamlAdornerVisible || !this._xamlHasMarginAnchors || this._xamlFlowSlotVisible || this.IsSelectedParentFlowPanel()) { return -1; }
+        float zm = this._xamlArtboardZoom > 0.2f ? this._xamlArtboardZoom : 1.0f;
+        float x = this._xamlAdornerX;
+        float y = this._xamlAdornerY;
+        float w = this._xamlAdornerW;
+        float h = this._xamlAdornerH;
+        float midX = x + w * 0.5f;
+        float midY = y + h * 0.5f;
+        float hitR = 6.5f / zm;
+        float minGap = 22.0f / zm;
+        float minTopGap = 52.0f / zm;
+        float refR = this._xamlAnchorRefX + this._xamlAnchorRefW;
+        float refB = this._xamlAnchorRefY + this._xamlAnchorRefH;
+        if ((x - this._xamlAnchorRefX) >= minGap && Math.Absf(lx - (this._xamlAnchorRefX + x) * 0.5f) <= hitR && Math.Absf(ly - midY) <= hitR) { return 0; }
+        if ((y - this._xamlAnchorRefY) >= minTopGap && Math.Absf(lx - midX) <= hitR && Math.Absf(ly - (this._xamlAnchorRefY + y) * 0.5f) <= hitR) { return 1; }
+        if ((refR - (x + w)) >= minGap && Math.Absf(lx - (x + w + refR) * 0.5f) <= hitR && Math.Absf(ly - midY) <= hitR) { return 2; }
+        if ((refB - (y + h)) >= minGap && Math.Absf(lx - midX) <= hitR && Math.Absf(ly - (y + h + refB) * 0.5f) <= hitR) { return 3; }
+        return -1;
+    }
+
+    public int HitTestArtboardResizeGripLocal(float lx, float ly) {
+        if (this._xamlIsResourceDict || this._xamlResolutionLabel != "Free Stage") { return 0; }
+        float zm = this._xamlArtboardZoom > 0.2f ? this._xamlArtboardZoom : 1.0f;
+        float sw = this.GetEffectiveXamlStageWidth();
+        float sh = this.GetEffectiveXamlStageHeight();
+        float tol = 8.0f / zm;
+        if (Math.Absf(lx - sw) <= tol && Math.Absf(ly - sh) <= tol * 1.3f) { return 3; }
+        if (Math.Absf(lx - sw) <= tol && Math.Absf(ly - sh * 0.5f) <= 22.0f / zm) { return 1; }
+        if (Math.Absf(ly - sh) <= tol && Math.Absf(lx - sw * 0.5f) <= 22.0f / zm) { return 2; }
+        return 0;
+    }
+
+    public void RebuildSelectedPathVerticesCache() {
+        this._xamlPathVertXs = new float[0];
+        this._xamlPathVertYs = new float[0];
+        if (this._xamlAdornerTag != "Path") { return; }
+        string dataStr = this.FindStagedXamlPropVal("Data", "");
+        if (dataStr == null || dataStr.Length == 0) { return; }
+        string norm = dataStr.Replace("M", " ").Replace("L", " ").Replace("Z", " ").Replace("m", " ").Replace("l", " ").Replace("z", " ");
+        string[] tokens = norm.Split(" ");
+        for (int i = 0; i < tokens.Length; i += 1) {
+            string tk = tokens[i] == null ? "" : tokens[i].Trim();
+            if (tk.Length == 0 || !tk.Contains(",")) { continue; }
+            string[] xy = tk.Split(",");
+            if (xy.Length >= 2) {
+                this._xamlPathVertXs.Push(ParseUtil.ParseFloat(xy[0], 0.0f));
+                this._xamlPathVertYs.Push(ParseUtil.ParseFloat(xy[1], 0.0f));
+            }
+        }
+    }
+
+    public string SerializeSelectedPathVerticesData() {
+        if (this._xamlPathVertXs == null || this._xamlPathVertXs.Length == 0) { return ""; }
+        string outD = "";
+        for (int i = 0; i < this._xamlPathVertXs.Length; i += 1) {
+            string cmd = (i == 0) ? "M" : " L";
+            outD = outD + cmd + EditorMath.IntToStr(EditorMath.RoundToInt(this._xamlPathVertXs[i])) + "," +
+                   EditorMath.IntToStr(EditorMath.RoundToInt(this._xamlPathVertYs[i]));
+        }
+        outD = outD + " Z";
+        return outD;
+    }
+
     public bool IsCreationToolActive() {
         return this._xamlActiveTool == "shape" ||
                this._xamlActiveTool == "pen" ||
@@ -2547,25 +4163,81 @@ public partial class StudioShell {
                this._xamlActiveTool == "media";
     }
 
+    private float UnrotateAdornerLocalX(float lx, float ly) {
+        float deg = this._xamlAdornerAngleDeg;
+        if (Math.Absf(deg) < 0.05f) { return lx; }
+        float pivX = this._xamlAdornerX + this._xamlAdornerW * this._xamlAdornerPivotX;
+        float pivY = this._xamlAdornerY + this._xamlAdornerH * this._xamlAdornerPivotY;
+        float rad = deg * 0.0174532925f;
+        float c = Math.Cosf(rad);
+        float s = Math.Sinf(rad);
+        float dx = lx - pivX;
+        float dy = ly - pivY;
+        return pivX + dx * c + dy * s;
+    }
+
+    private float UnrotateAdornerLocalY(float lx, float ly) {
+        float deg = this._xamlAdornerAngleDeg;
+        if (Math.Absf(deg) < 0.05f) { return ly; }
+        float pivX = this._xamlAdornerX + this._xamlAdornerW * this._xamlAdornerPivotX;
+        float pivY = this._xamlAdornerY + this._xamlAdornerH * this._xamlAdornerPivotY;
+        float rad = deg * 0.0174532925f;
+        float c = Math.Cosf(rad);
+        float s = Math.Sinf(rad);
+        float dx = lx - pivX;
+        float dy = ly - pivY;
+        return pivY - dx * s + dy * c;
+    }
+
+    private float RotateAdornerPointX(float px, float py, float pivX, float pivY, float c, float s) {
+        return pivX + (px - pivX) * c - (py - pivY) * s;
+    }
+
+    private float RotateAdornerPointY(float px, float py, float pivX, float pivY, float c, float s) {
+        return pivY + (px - pivX) * s + (py - pivY) * c;
+    }
+
+    public void PreviewLiveRotateOnArtboard(float angleDeg, float pivNx, float pivNy) {
+        if (this.XamlLiveCanvasHost == null || this.XamlLiveCanvasHost.Child == null) { return; }
+        UIElement rootEl = this.XamlLiveCanvasHost.Child;
+        UIElement target = null;
+        string selNm = this.GetSelectedXamlElementName();
+        if (selNm != null && selNm.Length > 0) {
+            target = rootEl.FindName(selNm);
+        }
+        if (target == null && this._xamlAdornerElemId == 0) {
+            target = rootEl;
+        }
+        if (target == null) { return; }
+        target.RenderTransformOrigin = new Point(pivNx, pivNy);
+        if (Math.Absf(angleDeg) < 0.05f) {
+            target.RenderTransform = null;
+        } else {
+            target.RenderTransform = new RotateTransform(angleDeg);
+        }
+    }
+
     public int HitTestXamlAdornerHandleLocal(float lx, float ly) {
-        if (!this._xamlAdornerVisible) { return -1; }
+        if (!this._xamlAdornerVisible || this._xamlAdornerW <= 0.5f || this._xamlAdornerH <= 0.5f) { return -1; }
+        float ux = this.UnrotateAdornerLocalX(lx, ly);
+        float uy = this.UnrotateAdornerLocalY(lx, ly);
         float x = this._xamlAdornerX;
         float y = this._xamlAdornerY;
-        float w = this._xamlAdornerW > 2.0f ? this._xamlAdornerW : 64.0f;
-        float h = this._xamlAdornerH > 2.0f ? this._xamlAdornerH : 28.0f;
+        float w = this._xamlAdornerW;
+        float h = this._xamlAdornerH;
         float mx = x + w * 0.5f;
         float my = y + h * 0.5f;
         float rx = x + w;
         float by = y + h;
-        float hitR = 6.5f / (this._xamlArtboardZoom > 0.2f ? this._xamlArtboardZoom : 1.0f);
-        if (Math.Absf(lx - x) <= hitR && Math.Absf(ly - y) <= hitR) { return 0; }
-        if (Math.Absf(lx - mx) <= hitR && Math.Absf(ly - y) <= hitR) { return 1; }
-        if (Math.Absf(lx - rx) <= hitR && Math.Absf(ly - y) <= hitR) { return 2; }
-        if (Math.Absf(lx - x) <= hitR && Math.Absf(ly - my) <= hitR) { return 3; }
-        if (Math.Absf(lx - rx) <= hitR && Math.Absf(ly - my) <= hitR) { return 4; }
-        if (Math.Absf(lx - x) <= hitR && Math.Absf(ly - by) <= hitR) { return 5; }
-        if (Math.Absf(lx - mx) <= hitR && Math.Absf(ly - by) <= hitR) { return 6; }
-        if (Math.Absf(lx - rx) <= hitR && Math.Absf(ly - by) <= hitR) { return 7; }
+        float hitR = 6.0f / (this._xamlArtboardZoom > 0.2f ? this._xamlArtboardZoom : 1.0f);
+        if (Math.Absf(ux - x) <= hitR && Math.Absf(uy - y) <= hitR) { return 0; }
+        if (Math.Absf(ux - mx) <= hitR && Math.Absf(uy - y) <= hitR) { return 1; }
+        if (Math.Absf(ux - rx) <= hitR && Math.Absf(uy - y) <= hitR) { return 2; }
+        if (Math.Absf(ux - x) <= hitR && Math.Absf(uy - my) <= hitR) { return 3; }
+        if (Math.Absf(ux - rx) <= hitR && Math.Absf(uy - my) <= hitR) { return 4; }
+        if (Math.Absf(ux - x) <= hitR && Math.Absf(uy - by) <= hitR) { return 5; }
+        if (Math.Absf(ux - mx) <= hitR && Math.Absf(uy - by) <= hitR) { return 6; }
+        if (Math.Absf(ux - rx) <= hitR && Math.Absf(uy - by) <= hitR) { return 7; }
         return -1;
     }
 
@@ -2574,31 +4246,67 @@ public partial class StudioShell {
         return (float)EditorMath.RoundToInt(v / step) * step;
     }
 
+    private bool IsXamlPivotGizmoInteractive() {
+        return this._xamlActiveTool == "transform" ||
+               Math.Absf(this._xamlAdornerPivotX - 0.5f) > 0.01f ||
+               Math.Absf(this._xamlAdornerPivotY - 0.5f) > 0.01f;
+    }
+
     public bool HitTestXamlPivotHandleLocal(float lx, float ly) {
-        if (!this._xamlAdornerVisible) { return false; }
-        float w = this._xamlAdornerW > 2.0f ? this._xamlAdornerW : 64.0f;
-        float h = this._xamlAdornerH > 2.0f ? this._xamlAdornerH : 28.0f;
+        if (!this._xamlAdornerVisible || this._xamlAdornerW <= 0.5f || this._xamlAdornerH <= 0.5f) { return false; }
+        if (!this.IsXamlPivotGizmoInteractive()) { return false; }
+        float w = this._xamlAdornerW;
+        float h = this._xamlAdornerH;
         float px = this._xamlAdornerX + w * this._xamlAdornerPivotX;
         float py = this._xamlAdornerY + h * this._xamlAdornerPivotY;
         float hitR = 6.5f / (this._xamlArtboardZoom > 0.2f ? this._xamlArtboardZoom : 1.0f);
         return Math.Absf(lx - px) <= hitR && Math.Absf(ly - py) <= hitR;
     }
 
-    public bool HitTestXamlRotateHandleLocal(float lx, float ly) {
-        if (!this._xamlAdornerVisible) { return false; }
+    public int GetXamlRotateZoneKindLocal(float lx, float ly) {
+        if (!this._xamlAdornerVisible || this._xamlAdornerW <= 0.5f || this._xamlAdornerH <= 0.5f) { return 0; }
         float zm = this._xamlArtboardZoom > 0.2f ? this._xamlArtboardZoom : 1.0f;
+        float ux = this.UnrotateAdornerLocalX(lx, ly);
+        float uy = this.UnrotateAdornerLocalY(lx, ly);
         float x = this._xamlAdornerX;
         float y = this._xamlAdornerY;
-        float w = this._xamlAdornerW > 2.0f ? this._xamlAdornerW : 64.0f;
-        float h = this._xamlAdornerH > 2.0f ? this._xamlAdornerH : 28.0f;
-        float knobOff = 11.0f / zm;
-        float hitR = 7.0f / zm;
-        // Primary outer top-right rotation knob + all 4 outer corners
-        if (Math.Absf(lx - (x + w + knobOff)) <= hitR && Math.Absf(ly - (y - knobOff)) <= hitR) { return true; }
-        if (Math.Absf(lx - (x - knobOff)) <= hitR && Math.Absf(ly - (y - knobOff)) <= hitR) { return true; }
-        if (Math.Absf(lx - (x - knobOff)) <= hitR && Math.Absf(ly - (y + h + knobOff)) <= hitR) { return true; }
-        if (Math.Absf(lx - (x + w + knobOff)) <= hitR && Math.Absf(ly - (y + h + knobOff)) <= hitR) { return true; }
-        return false;
+        float w = this._xamlAdornerW;
+        float h = this._xamlAdornerH;
+        float mx = x + w * 0.5f;
+
+        // 1. Primary Top-Center Lollipop Rotation Knob
+        float rotCenterY = y - 20.0f / zm;
+        float knobR = 8.5f / zm;
+        float dxTop = ux - mx;
+        float dyTop = uy - rotCenterY;
+        if ((dxTop * dxTop + dyTop * dyTop) <= knobR * knobR) {
+            return 1;
+        }
+
+        // 2. Figma-style Outer-Corner Rotation Zones (strictly outside corner resize squares)
+        float minCorner = 6.2f / zm;
+        float maxCorner = 16.5f / zm;
+        if (ux <= x && uy <= y) {
+            float d2 = (x - ux) * (x - ux) + (y - uy) * (y - uy);
+            if (d2 >= minCorner * minCorner && d2 <= maxCorner * maxCorner) { return 2; }
+        }
+        if (ux >= x + w && uy <= y) {
+            float d2 = (ux - (x + w)) * (ux - (x + w)) + (y - uy) * (y - uy);
+            if (d2 >= minCorner * minCorner && d2 <= maxCorner * maxCorner) { return 3; }
+        }
+        if (ux <= x && uy >= y + h) {
+            float d2 = (x - ux) * (x - ux) + (uy - (y + h)) * (uy - (y + h));
+            if (d2 >= minCorner * minCorner && d2 <= maxCorner * maxCorner) { return 4; }
+        }
+        if (ux >= x + w && uy >= y + h) {
+            float d2 = (ux - (x + w)) * (ux - (x + w)) + (uy - (y + h)) * (uy - (y + h));
+            if (d2 >= minCorner * minCorner && d2 <= maxCorner * maxCorner) { return 5; }
+        }
+        return 0;
+    }
+
+    public bool HitTestXamlRotateHandleLocal(float lx, float ly) {
+        return this.GetXamlRotateZoneKindLocal(lx, ly) > 0;
     }
 
     public void SyncXamlInlineEditBoxBounds() {
@@ -2614,17 +4322,25 @@ public partial class StudioShell {
         this._xamlInlineEditBox.Height = sh;
     }
 
+    public bool IsTextEditableXamlTag(string tagName) {
+        if (tagName == null || tagName.Length == 0) { return false; }
+        return tagName == "TextBlock" || tagName == "TextBox" ||
+               tagName == "Button" || tagName == "CheckBox" ||
+               tagName == "RadioButton" || tagName == "Label" ||
+               tagName == "ToggleButton" || tagName == "Run" ||
+               tagName == "GroupBox" || tagName == "Expander" ||
+               tagName == "TabItem" || tagName == "MenuItem";
+    }
+
     public void BeginXamlInlineTextEdit(int elemId, string tagName) {
         if (elemId < 0 || this._xamlInlineOverlayCanvas == null || this._xamlInlineEditBox == null) { return; }
         string tag = tagName == null ? "" : tagName;
+        if (!this.IsTextEditableXamlTag(tag)) { return; }
         string propName = "Text";
-        if (tag == "Button" || tag == "Label" || tag == "CheckBox" || tag == "RadioButton" || tag == "ContentControl") {
+        if (tag == "Button" || tag == "Label" || tag == "CheckBox" || tag == "RadioButton" || tag == "ToggleButton") {
             propName = "Content";
         } else if (tag == "GroupBox" || tag == "Expander" || tag == "TabItem" || tag == "MenuItem") {
             propName = "Header";
-        } else if (tag != "TextBlock" && tag != "TextBox") {
-            string candContent = this.FindStagedXamlPropVal("Content", "");
-            if (candContent.Length > 0) { propName = "Content"; }
         }
         string curVal = this.FindStagedXamlPropVal(propName, "");
         this._xamlInlineEditElemId = elemId;
@@ -2673,7 +4389,9 @@ public partial class StudioShell {
 
     public void UpdateXamlFlowSlotFeedback(float pointerLX, float pointerLY) {
         this._xamlFlowSlotVisible = false;
-        bool isFlow = (this._xamlInspParentTag == "StackPanel" || this._xamlInspParentTag == "WrapPanel");
+        bool isFlow = this.IsDomElemParentStackOrWrap(this._xamlAdornerElemId) ||
+                      (this._xamlAdornerParentTag == "StackPanel" || this._xamlAdornerParentTag == "WrapPanel") ||
+                      (this._xamlInspParentTag == "StackPanel" || this._xamlInspParentTag == "WrapPanel");
         if (!isFlow || this._xamlElIds == null || this._xamlAdornerElemId < 0) { return; }
 
         // Locate enclosing StackPanel / WrapPanel in _xamlElIds pre-order array
@@ -2813,7 +4531,7 @@ public partial class StudioShell {
         var cm = new ContextMenu();
         this.PrepareCleanContextMenu(cm);
 
-        var miStar = new MenuItem("1* (Proportional Star)");
+        MenuItem miStar = this.MakeStudioMenuItem("align_stretch_h", "1* (Proportional Star)", "", false, false, "Theme.AccentHover");
         miStar.Click += (object s, RoutedEventArgs e) => {
             string enc = self.EncodePayloadPair("extra.gridId", EditorMath.IntToStr(capGrid)) +
                          self.EncodePayloadPair("extra.isColumn", capCol) +
@@ -2827,7 +4545,7 @@ public partial class StudioShell {
         };
         cm.AddItem(miStar);
 
-        var miAuto = new MenuItem("Auto (Size to Content)");
+        MenuItem miAuto = this.MakeStudioMenuItem("auto_size", "Auto (Size to Content)", "", false, false, "Theme.Info");
         miAuto.Click += (object s, RoutedEventArgs e) => {
             string enc = self.EncodePayloadPair("extra.gridId", EditorMath.IntToStr(capGrid)) +
                          self.EncodePayloadPair("extra.isColumn", capCol) +
@@ -2841,7 +4559,7 @@ public partial class StudioShell {
         };
         cm.AddItem(miAuto);
 
-        var miPx = new MenuItem("120px (Fixed Pixels)");
+        MenuItem miPx = this.MakeStudioMenuItem("ruler", "120px (Fixed Pixels)", "", false, false, "Theme.TextSecondary");
         miPx.Click += (object s, RoutedEventArgs e) => {
             string enc = self.EncodePayloadPair("extra.gridId", EditorMath.IntToStr(capGrid)) +
                          self.EncodePayloadPair("extra.isColumn", capCol) +
@@ -2855,7 +4573,8 @@ public partial class StudioShell {
         };
         cm.AddItem(miPx);
 
-        var miDel = new MenuItem("Delete Track (" + curSpec + ")");
+        cm.AddItem(this.MakeStudioMenuSeparator());
+        MenuItem miDel = this.MakeStudioMenuItem("trash", "Delete Track (" + curSpec + ")", "", false, false, "Theme.Danger");
         miDel.Click += (object s, RoutedEventArgs e) => {
             string encDel = self.EncodePayloadPair("extra.gridId", EditorMath.IntToStr(capGrid)) +
                             self.EncodePayloadPair("extra.isColumn", capCol) +
@@ -2867,6 +4586,165 @@ public partial class StudioShell {
         this._xamlGridTrackMenu = cm;
         cm.PlacementTarget = this.XamlAdornerCanvas;
         cm.IsOpen = true;
+    }
+
+    public void OpenXamlArtboardElementContextMenu(int elemId, float screenX, float screenY) {
+        if (this.XamlAdornerCanvas == null) { return; }
+        var self = this;
+        int capEid = elemId;
+        bool hasElem = (capEid >= 0);
+        if (this._xamlArtboardContextMenu != null) {
+            this._xamlArtboardContextMenu.IsOpen = false;
+            this._xamlArtboardContextMenu.DisposeSubtree();
+            this._xamlArtboardContextMenu = null;
+        }
+        var cm = new ContextMenu();
+        this.PrepareCleanContextMenu(cm);
+
+        var miDup = this.MakeStudioMenuItem("duplicate", this.LocText("MenuDupElement", "Duplicate"), "Ctrl+D", false, false, "Theme.TextSecondary");
+        miDup.IsEnabled = hasElem;
+        miDup.Click += (object s, RoutedEventArgs e) => {
+            if (capEid >= 0) {
+                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capEid)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capEid));
+                self.DispatchCommand("xaml_select_element", sEnc);
+                self.DispatchCommand("xaml_duplicate_selected", "");
+            }
+        };
+        cm.AddItem(miDup);
+
+        var miDel = this.MakeStudioMenuItem("trash", this.LocText("MenuDelElement", "Delete"), "Del", false, false, "Theme.Danger");
+        miDel.IsEnabled = hasElem;
+        miDel.Click += (object s, RoutedEventArgs e) => {
+            if (capEid >= 0) {
+                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capEid)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capEid));
+                self.DispatchCommand("xaml_select_element", sEnc);
+                self.DispatchCommand("xaml_delete_selected", "");
+            }
+        };
+        cm.AddItem(miDel);
+
+        cm.AddItem(this.MakeStudioMenuSeparator());
+
+        var miGroupGrid = this.MakeStudioMenuItem("layout_grid", this.LocText("MenuGroupGrid", "Group into Grid"), "Ctrl+G", false, false, "Theme.AccentHover");
+        miGroupGrid.IsEnabled = hasElem;
+        miGroupGrid.Click += (object s, RoutedEventArgs e) => {
+            if (capEid >= 0) {
+                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capEid)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capEid));
+                self.DispatchCommand("xaml_select_element", sEnc);
+                self.DispatchCommand("xaml_wrap_selected", self.EncodePayloadPair("textPayload", "Grid"));
+            }
+        };
+        cm.AddItem(miGroupGrid);
+
+        var miGroupStack = this.MakeStudioMenuItem("widget_stack", this.LocText("MenuGroupStackPanel", "Group into StackPanel"), "", false, false, "Theme.AccentHover");
+        miGroupStack.IsEnabled = hasElem;
+        miGroupStack.Click += (object s, RoutedEventArgs e) => {
+            if (capEid >= 0) {
+                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capEid)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capEid));
+                self.DispatchCommand("xaml_select_element", sEnc);
+                self.DispatchCommand("xaml_wrap_selected", self.EncodePayloadPair("textPayload", "StackPanel"));
+            }
+        };
+        cm.AddItem(miGroupStack);
+
+        var miMakeUc = this.MakeStudioMenuItem("prefab", "Make Into UserControl...", "", false, false, "Theme.Purple");
+        miMakeUc.IsEnabled = hasElem;
+        miMakeUc.Click += (object s, RoutedEventArgs e) => {
+            if (capEid >= 0) {
+                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capEid)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capEid));
+                self.DispatchCommand("xaml_make_user_control", sEnc);
+            }
+        };
+        cm.AddItem(miMakeUc);
+
+        var miEditDataTpl = this.MakeStudioMenuItem("template", "Edit ItemTemplate (DataTemplate)...", "", false, false, "Theme.Info");
+        miEditDataTpl.IsEnabled = hasElem;
+        miEditDataTpl.Click += (object s, RoutedEventArgs e) => {
+            if (capEid >= 0) {
+                string dEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capEid)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capEid));
+                self.DispatchCommand("xaml_edit_data_template_copy", dEnc);
+            }
+        };
+        cm.AddItem(miEditDataTpl);
+
+        cm.AddItem(this.MakeStudioMenuSeparator());
+
+        var miBringFwd = this.MakeStudioMenuItem("arrow_down", this.LocText("MenuBringForward", "Bring Forward"), "", false, false, "Theme.TextSecondary");
+        miBringFwd.IsEnabled = hasElem;
+        miBringFwd.Click += (object s, RoutedEventArgs e) => {
+            if (capEid >= 0) {
+                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capEid)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capEid));
+                self.DispatchCommand("xaml_select_element", sEnc);
+                self.DispatchCommand("xaml_reorder_selected", self.EncodePayloadPair("extra.delta", "1"));
+            }
+        };
+        cm.AddItem(miBringFwd);
+
+        var miSendBwd = this.MakeStudioMenuItem("arrow_up", this.LocText("MenuSendBackward", "Send Backward"), "", false, false, "Theme.TextSecondary");
+        miSendBwd.IsEnabled = hasElem;
+        miSendBwd.Click += (object s, RoutedEventArgs e) => {
+            if (capEid >= 0) {
+                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capEid)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capEid));
+                self.DispatchCommand("xaml_select_element", sEnc);
+                self.DispatchCommand("xaml_reorder_selected", self.EncodePayloadPair("extra.delta", "-1"));
+            }
+        };
+        cm.AddItem(miSendBwd);
+
+        cm.AddItem(this.MakeStudioMenuSeparator());
+
+        var miViewCode = this.MakeStudioMenuItem("goto_code", this.LocText("MenuViewCode", "View Code"), "Alt+2", false, false, "Theme.Info");
+        miViewCode.Click += (object s, RoutedEventArgs e) => {
+            if (capEid >= 0) {
+                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capEid)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capEid));
+                self.DispatchCommand("xaml_select_element", sEnc);
+            }
+            if (self._xamlSplitMode == 0) {
+                self.SetXamlSplitViewMode(1);
+            }
+            if (self.XamlCodeWorkbench != null) {
+                self.XamlCodeWorkbench.Focus();
+            }
+        };
+        cm.AddItem(miViewCode);
+
+        this._xamlArtboardContextMenu = cm;
+        cm.Open(this.XamlAdornerCanvas, screenX, screenY);
+    }
+
+    public void OnXamlAdornerMiddleDown(MouseButtonEventArgs e) {
+        if (e == null || this.XamlAdornerCanvas == null) { return; }
+        this.CloseXamlToolFlyout();
+        this.XamlAdornerCanvas.Focus();
+        Point pt = e.GetPosition(this.XamlAdornerCanvas);
+        this._xamlMmbPanActive = true;
+        this._xamlPanDragActive = true;
+        this._xamlPanStartMouseX = pt.X;
+        this._xamlPanStartMouseY = pt.Y;
+        this._xamlPanOrigX = this._xamlPanX;
+        this._xamlPanOrigY = this._xamlPanY;
+        this.XamlAdornerCanvas.CaptureMouse();
+        e.Handled = true;
+    }
+
+    public void OnXamlAdornerMiddleUp(MouseButtonEventArgs e) {
+        if (this._xamlMmbPanActive) {
+            this._xamlMmbPanActive = false;
+            this._xamlPanDragActive = false;
+            if (this.XamlAdornerCanvas != null && !this._xamlRmbCandidate) {
+                this.XamlAdornerCanvas.ReleaseMouseCapture();
+            }
+            if (e != null) { e.Handled = true; }
+        }
     }
 
     public void OnXamlAdornerRightDown(MouseButtonEventArgs e) {
@@ -2912,10 +4790,85 @@ public partial class StudioShell {
                 }
             }
         }
+
+        this.XamlAdornerCanvas.Focus();
+        this._xamlRmbCandidate = true;
+        this._xamlRmbDidPan = false;
+        this._xamlRmbStartX = pt.X;
+        this._xamlRmbStartY = pt.Y;
+        this._xamlPanOrigX = this._xamlPanX;
+        this._xamlPanOrigY = this._xamlPanY;
+        this.XamlAdornerCanvas.CaptureMouse();
+        e.Handled = true;
+    }
+
+    public void OnXamlAdornerRightUp(MouseButtonEventArgs e) {
+        if (!this._xamlRmbCandidate) { return; }
+        this._xamlRmbCandidate = false;
+        bool didPan = this._xamlRmbDidPan;
+        this._xamlRmbDidPan = false;
+        if (this.XamlAdornerCanvas != null && !this._xamlMmbPanActive && !this._xamlPanDragActive) {
+            this.XamlAdornerCanvas.ReleaseMouseCapture();
+        }
+        if (e == null || this.XamlAdornerCanvas == null) { return; }
+        Point pt = e.GetPosition(this.XamlAdornerCanvas);
+        float rdx = pt.X - this._xamlRmbStartX;
+        float rdy = pt.Y - this._xamlRmbStartY;
+        if (!didPan && (rdx * rdx + rdy * rdy) <= 16.0f) {
+            float lx = this.XamlScreenToArtboardX(pt.X);
+            float ly = this.XamlScreenToArtboardY(pt.Y);
+            int hitIdx = this.FindDeepestArtboardElemIndexAt(lx, ly);
+            int targetEid = this._xamlAdornerElemId;
+            if (hitIdx >= 0 && hitIdx < this._xamlElIds.Length) {
+                int hitEid = this._xamlElIds[hitIdx];
+                if (hitEid >= 0) {
+                    targetEid = hitEid;
+                    if (hitEid != this._xamlAdornerElemId) {
+                        string sEnc = this.EncodePayloadPair("entityId", EditorMath.IntToStr(hitEid)) +
+                                      this.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(hitEid));
+                        this.DispatchCommand("xaml_select_element", sEnc);
+                    }
+                }
+            }
+            this.OpenXamlArtboardElementContextMenu(targetEid, e.X, e.Y);
+        }
+        e.Handled = true;
+    }
+
+    public int FindDeepestArtboardElemIndexAt(float lx, float ly) {
+        if (this._xamlElIds == null) { return -1; }
+        int bestIdx = -1;
+        int bestDepth = -1;
+        int bestZ = -2147483647;
+        for (int i = 0; i < this._xamlElIds.Length; i += 1) {
+            int eid = this._xamlElIds[i];
+            if (eid < 0) { continue; }
+            if (this._xamlElHitTestable != null && i < this._xamlElHitTestable.Length && !this._xamlElHitTestable[i]) {
+                continue;
+            }
+            if (this.IsXamlElementLockedLocal(eid)) { continue; }
+            float ew = this._xamlElWs[i];
+            float eh = this._xamlElHs[i];
+            if (ew <= 0.5f || eh <= 0.5f) { continue; }
+            if (lx < this._xamlElXs[i] || lx > this._xamlElXs[i] + ew ||
+                ly < this._xamlElYs[i] || ly > this._xamlElYs[i] + eh) {
+                continue;
+            }
+            int d = (this._xamlElDepths != null && i < this._xamlElDepths.Length) ? this._xamlElDepths[i] : 0;
+            int z = (this._xamlElZOrders != null && i < this._xamlElZOrders.Length) ? this._xamlElZOrders[i] : 0;
+            if (bestIdx < 0 || d > bestDepth ||
+                (d == bestDepth && (z > bestZ || (z == bestZ && eid > this._xamlElIds[bestIdx])))) {
+                bestIdx = i;
+                bestDepth = d;
+                bestZ = z;
+            }
+        }
+        return bestIdx;
     }
 
     public void OnXamlAdornerLeftDown(MouseButtonEventArgs e) {
         if (e == null || this.XamlAdornerCanvas == null) { return; }
+        this.CloseXamlToolFlyout();
         if (this._xamlInlineEditActive) {
             this.CommitXamlInlineTextEdit();
         }
@@ -2924,8 +4877,8 @@ public partial class StudioShell {
         bool ctrl = KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl());
         float zm = this._xamlArtboardZoom > 0.1f ? this._xamlArtboardZoom : 1.0f;
 
-        // 0. Hand Pan Tool (H)
-        if (this._xamlActiveTool == "pan") {
+        // 0. Hand Pan Tool (H) or Spacebar+Drag
+        if (this._xamlActiveTool == "pan" || this._xamlSpaceHeld) {
             if (e.ClickCount >= 2) {
                 this._xamlPanX = 44.0f;
                 this._xamlPanY = 44.0f;
@@ -2946,7 +4899,54 @@ public partial class StudioShell {
         float lx = this.XamlScreenToArtboardX(pt.X);
         float ly = this.XamlScreenToArtboardY(pt.Y);
 
-        // 1. Blend Grid Rail Header (Outside UI at [gy-18..gy] & [gx-18..gx]): Divider Drag, Mode Cycle, or Split
+        // 0.5 ElementName Eyedropper Mode (triggered from Binding Builder 2.0)
+        if (this._xamlActiveTool == "pick_element_name") {
+            int pickIdx = this.FindDeepestArtboardElemIndexAt(lx, ly);
+            if (pickIdx >= 0 && pickIdx < this._xamlElIds.Length) {
+                int pickedId = this._xamlElIds[pickIdx];
+                string pickedName = this.FindDomNodeXNameById(pickedId);
+                if (pickedName.Length == 0) {
+                    pickedName = this._xamlElTags[pickIdx] + EditorMath.IntToStr(pickedId);
+                    string renEnc = this.EncodePayloadPair("entityId", EditorMath.IntToStr(pickedId)) +
+                                    this.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(pickedId)) +
+                                    this.EncodePayloadPair("textPayload", pickedName);
+                    this.DispatchCommand("xaml_rename_element", renEnc);
+                }
+                this.ApplyPickedElementNameToBindingBuilder(pickedName);
+            }
+            this.SelectXamlModalTool("select");
+            e.Handled = true;
+            return;
+        }
+
+        // 0.8 Draggable Artboard Right / Bottom / Corner Responsive Resize Grips
+        int artGrip = this.HitTestArtboardResizeGripLocal(lx, ly);
+        if (artGrip > 0 && !ctrl) {
+            this._xamlArtboardResizeActive = true;
+            this._xamlArtboardResizeEdge = artGrip;
+            this._xamlArtboardResizeStartX = lx;
+            this._xamlArtboardResizeStartY = ly;
+            this._xamlArtboardResizeOrigW = this._xamlDesignW;
+            this._xamlArtboardResizeOrigH = this._xamlDesignH;
+            this.XamlAdornerCanvas.CaptureMouse();
+            e.Handled = true;
+            return;
+        }
+
+        // 0.9 On-Canvas 4-Edge Margin Anchor Pin Stubs (Click to toggle Left/Top/Right/Bottom chain)
+        if (!ctrl && this._xamlAdornerElemId >= 0 && !this._xamlAdornerLocked) {
+            int pinEdge = this.HitTestXamlMarginAnchorPinLocal(lx, ly);
+            if (pinEdge >= 0) {
+                string encPin = this.EncodePayloadPair("entityId", EditorMath.IntToStr(this._xamlAdornerElemId)) +
+                                this.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(this._xamlAdornerElemId)) +
+                                this.EncodePayloadPair("extra.edgeIndex", EditorMath.IntToStr(pinEdge));
+                this.DispatchCommand("xaml_toggle_anchor_chain", encPin);
+                e.Handled = true;
+                return;
+            }
+        }
+
+        // 1. Blend Grid Rail Header (Outside UI at [gy-22..gy] & [gx-22..gx]): Divider Drag, Mode Cycle, or Split
         if (this._xamlShowGridRailsOn && this._xamlActiveGridId >= 0 && this._xamlTrackIsCol.Length > 0) {
             float gx = 0.0f;
             float gy = 0.0f;
@@ -2962,7 +4962,7 @@ public partial class StudioShell {
                 }
             }
             float divTol = 6.0f / zm;
-            if (ly >= gy - 19.0f && ly <= gy && lx >= gx && lx <= gx + gw + divTol) {
+            if (ly >= gy - 23.0f && ly <= gy && lx >= gx && lx <= gx + gw + divTol) {
                 float relColX = lx - gx;
                 // 1a. Hit-test column splitter dividers first
                 for (int ti = 0; ti < this._xamlTrackIsCol.Length; ti += 1) {
@@ -3001,7 +5001,7 @@ public partial class StudioShell {
                 e.Handled = true;
                 return;
             }
-            if (lx >= gx - 19.0f && lx <= gx && ly >= gy && ly <= gy + gh + divTol) {
+            if (lx >= gx - 23.0f && lx <= gx && ly >= gy && ly <= gy + gh + divTol) {
                 float relRowY = ly - gy;
                 // 1a. Hit-test row splitter dividers first
                 for (int ti = 0; ti < this._xamlTrackIsCol.Length; ti += 1) {
@@ -3044,6 +5044,8 @@ public partial class StudioShell {
 
         // 2. Draw-to-Insert Rubberband Mode
         if (this.IsCreationToolActive()) {
+            this._xamlRubberbandDismissGuard = this._xamlSuppressArtboardClickInsert;
+            this._xamlSuppressArtboardClickInsert = false;
             this._xamlRubberbandActive = true;
             this._xamlDragStartLX = this.SnapXamlCoord(lx);
             this._xamlDragStartLY = this.SnapXamlCoord(ly);
@@ -3080,52 +5082,266 @@ public partial class StudioShell {
             return;
         }
 
-        // 4. Gizmos, Double-Click Inline Text Edit, Resize Handle or Drag Move
-        if (this._xamlAdornerVisible && !ctrl && this._xamlActiveTool == "select") {
-            float aw = this._xamlAdornerW > 2.0f ? this._xamlAdornerW : 64.0f;
-            float ah = this._xamlAdornerH > 2.0f ? this._xamlAdornerH : 28.0f;
-            bool insideBody = lx >= this._xamlAdornerX && lx <= this._xamlAdornerX + aw &&
-                              ly >= this._xamlAdornerY && ly <= this._xamlAdornerY + ah;
-
-            // 4a. Double-click selected element -> inline TextBox edit (Text / Content)
-            if (e.ClickCount >= 2 && insideBody && this._xamlAdornerElemId >= 0) {
-                this.BeginXamlInlineTextEdit(this._xamlAdornerElemId, this._xamlAdornerTag);
-                e.Handled = true;
-                return;
+        // 3.8 Direct Selection (A) on <Path>: Hit-test & drag individual Path.Data vertices
+        if (this._xamlActiveTool == "direct" && this._xamlAdornerVisible && this._xamlAdornerTag == "Path" &&
+            !this._xamlAdornerLocked && this._xamlPathVertXs != null && this._xamlPathVertXs.Length > 0) {
+            float vTol = 7.0f / zm;
+            for (int vi = 0; vi < this._xamlPathVertXs.Length; vi += 1) {
+                float vx = this._xamlAdornerX + this._xamlPathVertXs[vi];
+                float vy = this._xamlAdornerY + this._xamlPathVertYs[vi];
+                if (Math.Absf(lx - vx) <= vTol && Math.Absf(ly - vy) <= vTol) {
+                    this._xamlPathDragVertIdx = vi;
+                    this.XamlAdornerCanvas.CaptureMouse();
+                    e.Handled = true;
+                    return;
+                }
             }
+        }
 
-            // 4b. 8-point Resize Handles
-            int hIdx = this.HitTestXamlAdornerHandleLocal(lx, ly);
-
-            // 4c. Center Pivot Crosshair Drag (when not hitting a resize handle)
-            if (hIdx < 0 && this.HitTestXamlPivotHandleLocal(lx, ly)) {
+        // 3.9 RenderTransform Tool (E) or VSM/Storyboard Recording on Layout-Constrained Elements
+        bool useRenderTransformDrag =
+            (this._xamlActiveTool == "transform") ||
+            ((this._xamlVsmRecording || this._xamlSbScrubPreviewActive) && !this._xamlAdornerCanFreeMove);
+        if (this._xamlAdornerVisible && this._xamlAdornerW > 0.5f && this._xamlAdornerH > 0.5f &&
+            !ctrl && !this._xamlAdornerLocked && useRenderTransformDrag &&
+            (this._xamlActiveTool == "transform" || this._xamlActiveTool == "select")) {
+            int xfHandle = this.HitTestXamlAdornerHandleLocal(lx, ly);
+            bool inXfBody = lx >= this._xamlAdornerX && lx <= this._xamlAdornerX + this._xamlAdornerW &&
+                            ly >= this._xamlAdornerY && ly <= this._xamlAdornerY + this._xamlAdornerH;
+            if (this.HitTestXamlPivotHandleLocal(lx, ly)) {
                 this._xamlPivotDragActive = true;
                 this.XamlAdornerCanvas.CaptureMouse();
                 e.Handled = true;
                 return;
             }
-
-            // 4d. Outer-Corner Rotation Handle Drag
-            if (hIdx < 0 && this.HitTestXamlRotateHandleLocal(lx, ly)) {
-                float pivX = this._xamlAdornerX + aw * this._xamlAdornerPivotX;
-                float pivY = this._xamlAdornerY + ah * this._xamlAdornerPivotY;
+            if (this.HitTestXamlRotateHandleLocal(lx, ly)) {
+                if (e.ClickCount >= 2 && this._xamlAdornerElemId >= 0) {
+                    this._xamlAdornerAngleDeg = 0.0f;
+                    this.PreviewLiveRotateOnArtboard(0.0f, this._xamlAdornerPivotX, this._xamlAdornerPivotY);
+                    string encReset0 = this.EncodePayloadPair("entityId", EditorMath.IntToStr(this._xamlAdornerElemId)) +
+                                       this.EncodePayloadPair("floatVal", "0") +
+                                       this.EncodePayloadPair("extra.angleDeg", "0") +
+                                       this.EncodePayloadPair("extra.pivotX", this.FloatToStr(this._xamlAdornerPivotX)) +
+                                       this.EncodePayloadPair("extra.pivotY", this.FloatToStr(this._xamlAdornerPivotY)) +
+                                       this.BuildVsmRecordingExtraPayload();
+                    this.DispatchCommand("xaml_set_rotate_transform", encReset0);
+                    this.XamlAdornerCanvas.InvalidateDraw();
+                    e.Handled = true;
+                    return;
+                }
+                float pivX0 = this._xamlAdornerX + this._xamlAdornerW * this._xamlAdornerPivotX;
+                float pivY0 = this._xamlAdornerY + this._xamlAdornerH * this._xamlAdornerPivotY;
                 this._xamlRotateDragActive = true;
-                this._xamlRotateStartAngleDeg = this.ComputeXamlAngleDeg(lx - pivX, ly - pivY);
+                this._xamlRotateStartAngleDeg = this.ComputeXamlAngleDeg(lx - pivX0, ly - pivY0);
                 this._xamlRotateOrigDeg = this._xamlAdornerAngleDeg;
+                this.XamlAdornerCanvas.Cursor = CursorKind.Hand;
+                this.XamlAdornerCanvas.CaptureMouse();
+                e.Handled = true;
+                return;
+            }
+            if (xfHandle >= 0 || inXfBody) {
+                this._xamlXfDragActive = true;
+                this._xamlXfDragHandle = xfHandle;
+                this._xamlDragStartLX = lx;
+                this._xamlDragStartLY = ly;
+                this._xamlDragOrigX = this._xamlAdornerX;
+                this._xamlDragOrigY = this._xamlAdornerY;
+                this._xamlDragOrigW = this._xamlAdornerW;
+                this._xamlDragOrigH = this._xamlAdornerH;
+                this._xamlXfOrigTx = this._xamlXfTx;
+                this._xamlXfOrigTy = this._xamlXfTy;
+                this._xamlXfOrigSx = this._xamlXfSx;
+                this._xamlXfOrigSy = this._xamlXfSy;
+                this.XamlAdornerCanvas.CaptureMouse();
+                e.Handled = true;
+                return;
+            }
+        }
+
+        // 4. Gizmos, Double-Click Inline Text Edit, Resize Handle or Drag Move
+        if (this._xamlAdornerVisible && this._xamlAdornerW > 0.5f && this._xamlAdornerH > 0.5f && !ctrl && this._xamlActiveTool == "select") {
+            float aw = this._xamlAdornerW;
+            float ah = this._xamlAdornerH;
+            bool insideBody = lx >= this._xamlAdornerX && lx <= this._xamlAdornerX + aw &&
+                              ly >= this._xamlAdornerY && ly <= this._xamlAdornerY + ah;
+
+            // Locked elements cannot be moved, resized, rotated, pivot-dragged, or inline-edited
+            if (!this._xamlAdornerLocked) {
+                // 4a-0. Double-click <MotionView> -> in-place breadcrumb drill-down to .amob
+                if (e.ClickCount >= 2 && insideBody && this._xamlAdornerElemId >= 0 &&
+                    this._xamlAdornerTag == "MotionView") {
+                    string encDrill = this.EncodePayloadPair("entityId", EditorMath.IntToStr(this._xamlAdornerElemId)) +
+                                      this.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(this._xamlAdornerElemId));
+                    this.DispatchCommand("drill_down", encDrill);
+                    e.Handled = true;
+                    return;
+                }
+
+                // 4a. Double-click selected text-bearing element -> inline TextBox edit (Text / Content / Header)
+                if (e.ClickCount >= 2 && insideBody && this._xamlAdornerElemId >= 0 &&
+                    this.IsTextEditableXamlTag(this._xamlAdornerTag)) {
+                    this.BeginXamlInlineTextEdit(this._xamlAdornerElemId, this._xamlAdornerTag);
+                    e.Handled = true;
+                    return;
+                }
+
+                // 4b. 8-point Resize Handles
+                int hIdx = this.HitTestXamlAdornerHandleLocal(lx, ly);
+
+                // 4c. Center Pivot Crosshair Drag (when not hitting a resize handle)
+                if (hIdx < 0 && this.HitTestXamlPivotHandleLocal(lx, ly)) {
+                    this._xamlPivotDragActive = true;
+                    this.XamlAdornerCanvas.CaptureMouse();
+                    e.Handled = true;
+                    return;
+                }
+
+                // 4d. Top-Center Rotation Knob & Outer-Corner Rotation Zones (Double-click resets to 0°)
+                if (hIdx < 0 && this.HitTestXamlRotateHandleLocal(lx, ly)) {
+                    if (e.ClickCount >= 2 && this._xamlAdornerElemId >= 0) {
+                        this._xamlAdornerAngleDeg = 0.0f;
+                        this.PreviewLiveRotateOnArtboard(0.0f, this._xamlAdornerPivotX, this._xamlAdornerPivotY);
+                        string encReset = this.EncodePayloadPair("entityId", EditorMath.IntToStr(this._xamlAdornerElemId)) +
+                                          this.EncodePayloadPair("floatVal", "0") +
+                                          this.EncodePayloadPair("extra.angleDeg", "0") +
+                                          this.EncodePayloadPair("extra.pivotX", this.FloatToStr(this._xamlAdornerPivotX)) +
+                                          this.EncodePayloadPair("extra.pivotY", this.FloatToStr(this._xamlAdornerPivotY)) +
+                                          this.BuildVsmRecordingExtraPayload();
+                        this.DispatchCommand("xaml_set_rotate_transform", encReset);
+                        this.XamlAdornerCanvas.InvalidateDraw();
+                        e.Handled = true;
+                        return;
+                    }
+                    float pivX = this._xamlAdornerX + aw * this._xamlAdornerPivotX;
+                    float pivY = this._xamlAdornerY + ah * this._xamlAdornerPivotY;
+                    this._xamlRotateDragActive = true;
+                    this._xamlRotateStartAngleDeg = this.ComputeXamlAngleDeg(lx - pivX, ly - pivY);
+                    this._xamlRotateOrigDeg = this._xamlAdornerAngleDeg;
+                    this.XamlAdornerCanvas.Cursor = CursorKind.Hand;
+                    this.XamlAdornerCanvas.CaptureMouse();
+                    e.Handled = true;
+                    return;
+                }
+
+                if (hIdx >= 0) {
+                    this._xamlClickSentOnDown = false;
+                    this._xamlDragActive = true;
+                    this._xamlDragMoved = true;
+                    this._xamlDragStartScreenX = pt.X;
+                    this._xamlDragStartScreenY = pt.Y;
+                    this._xamlDragHandle = hIdx;
+                    this._xamlDragStartLX = lx;
+                    this._xamlDragStartLY = ly;
+                    this._xamlDragOrigX = this._xamlAdornerX;
+                    this._xamlDragOrigY = this._xamlAdornerY;
+                    this._xamlDragOrigW = aw;
+                    this._xamlDragOrigH = ah;
+                    this._xamlDragCurDx = 0.0f;
+                    this._xamlDragCurDy = 0.0f;
+                    this._xamlLiveHasGuideX = false;
+                    this._xamlLiveHasGuideY = false;
+                    this._xamlFlowSlotVisible = false;
+                    this.XamlAdornerCanvas.CaptureMouse();
+                    e.Handled = true;
+                    return;
+                }
+            }
+        }
+
+        // 5. Single-Stroke Hit-Select + Drag, Flow Sibling Reorder, or Marquee Box Selection
+        if (this._xamlActiveTool == "select" || this._xamlActiveTool == "direct") {
+            int deepIdx = this.FindDeepestArtboardElemIndexAt(lx, ly);
+            bool isBackdrop = this.IsArtboardStageBackdropElemIndex(deepIdx);
+            bool shiftHeld = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
+
+            if (isBackdrop) {
+                this._xamlMarqueeSelectActive = true;
+                this._xamlMarqueeMoved = false;
+                this._xamlMarqueeAdditive = ctrl || shiftHeld;
+                this._xamlDragStartScreenX = pt.X;
+                this._xamlDragStartScreenY = pt.Y;
+                this._xamlMarqueeStartLX = lx;
+                this._xamlMarqueeStartLY = ly;
+                this._xamlMarqueeCurLX = lx;
+                this._xamlMarqueeCurLY = ly;
                 this.XamlAdornerCanvas.CaptureMouse();
                 e.Handled = true;
                 return;
             }
 
-            if (hIdx >= 0 || insideBody) {
+            if (!ctrl && this._xamlActiveTool == "select") {
+                int hitElemId = this._xamlElIds[deepIdx];
+                bool alreadyInMulti = (this._xamlMultiSelIds != null && this._xamlMultiSelIds.Length > 1 &&
+                                       this.IsXamlElemInMultiSelection(hitElemId));
+                this._xamlClickSentOnDown = false;
+                if (hitElemId != this._xamlAdornerElemId && !alreadyInMulti) {
+                    string encDeep = this.EncodePayloadPair("entityId", EditorMath.IntToStr(hitElemId)) +
+                                     this.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(hitElemId)) +
+                                     this.EncodePayloadPair("extra.ctrlToggle", "0") +
+                                     this.EncodePayloadPair("extra.shiftRange", shiftHeld ? "1" : "0");
+                    this.DispatchCommand("xaml_select_element", encDeep);
+                    this._xamlAdornerElemId = hitElemId;
+                    this._xamlAdornerTag = this._xamlElTags[deepIdx];
+                    this._xamlAdornerX = this._xamlElXs[deepIdx];
+                    this._xamlAdornerY = this._xamlElYs[deepIdx];
+                    this._xamlAdornerW = this._xamlElWs[deepIdx];
+                    this._xamlAdornerH = this._xamlElHs[deepIdx];
+                    this._xamlAdornerVisible = true;
+                    this._xamlAdornerLocked = this.IsXamlElementLockedLocal(hitElemId);
+                    this._xamlAdornerCanFreeMove = (this._xamlElCanFreeMove != null && deepIdx < this._xamlElCanFreeMove.Length)
+                        ? this._xamlElCanFreeMove[deepIdx]
+                        : false;
+                    this._xamlClickSentOnDown = true;
+                }
+
+                if (this._xamlAdornerLocked) {
+                    this.XamlAdornerCanvas.InvalidateDraw();
+                    e.Handled = true;
+                    return;
+                }
+
+                if (!this._xamlAdornerCanFreeMove) {
+                    if (this.IsDomElemParentStackOrWrap(this._xamlAdornerElemId)) {
+                        this._xamlFlowDragActive = true;
+                        this._xamlDragMoved = false;
+                        this._xamlDragStartScreenX = pt.X;
+                        this._xamlDragStartScreenY = pt.Y;
+                        this._xamlDragStartLX = lx;
+                        this._xamlDragStartLY = ly;
+                        this._xamlDragOrigX = this._xamlAdornerX;
+                        this._xamlDragOrigY = this._xamlAdornerY;
+                        this._xamlDragOrigW = this._xamlAdornerW;
+                        this._xamlDragOrigH = this._xamlAdornerH;
+                        this._xamlFlowSlotVisible = false;
+                        this.XamlAdornerCanvas.CaptureMouse();
+                        this.XamlAdornerCanvas.InvalidateDraw();
+                        e.Handled = true;
+                        return;
+                    }
+                    this._xamlLayoutLockedCueActive = true;
+                    this._xamlLayoutLockedCueText = "";
+                    this._xamlDragMoved = false;
+                    this._xamlDragStartScreenX = pt.X;
+                    this._xamlDragStartScreenY = pt.Y;
+                    this._xamlDragStartLX = lx;
+                    this._xamlDragStartLY = ly;
+                    this.XamlAdornerCanvas.CaptureMouse();
+                    this.XamlAdornerCanvas.InvalidateDraw();
+                    e.Handled = true;
+                    return;
+                }
+
                 this._xamlDragActive = true;
-                this._xamlDragHandle = hIdx;
+                this._xamlDragMoved = false;
+                this._xamlDragStartScreenX = pt.X;
+                this._xamlDragStartScreenY = pt.Y;
+                this._xamlDragHandle = -1;
                 this._xamlDragStartLX = lx;
                 this._xamlDragStartLY = ly;
                 this._xamlDragOrigX = this._xamlAdornerX;
                 this._xamlDragOrigY = this._xamlAdornerY;
-                this._xamlDragOrigW = aw;
-                this._xamlDragOrigH = ah;
+                this._xamlDragOrigW = this._xamlAdornerW;
+                this._xamlDragOrigH = this._xamlAdornerH;
                 this._xamlDragCurDx = 0.0f;
                 this._xamlDragCurDy = 0.0f;
                 this._xamlLiveHasGuideX = false;
@@ -3160,8 +5376,63 @@ public partial class StudioShell {
             return;
         }
 
+        if (this._xamlRmbCandidate) {
+            float rdx = pt.X - this._xamlRmbStartX;
+            float rdy = pt.Y - this._xamlRmbStartY;
+            if (this._xamlRmbDidPan || (rdx * rdx + rdy * rdy) > 16.0f) {
+                this._xamlRmbDidPan = true;
+                this._xamlPanX = this._xamlPanOrigX + rdx;
+                this._xamlPanY = this._xamlPanOrigY + rdy;
+                this.ApplyXamlArtboardTransform();
+            }
+            return;
+        }
+
         float lx = this.XamlScreenToArtboardX(pt.X);
         float ly = this.XamlScreenToArtboardY(pt.Y);
+
+        if (this._xamlArtboardResizeActive) {
+            if (this._xamlArtboardResizeEdge == 1 || this._xamlArtboardResizeEdge == 3) {
+                this._xamlDesignW = Math.Clampf(this.SnapXamlCoord(this._xamlArtboardResizeOrigW + (lx - this._xamlArtboardResizeStartX)), 160.0f, 3840.0f);
+            }
+            if (this._xamlArtboardResizeEdge == 2 || this._xamlArtboardResizeEdge == 3) {
+                this._xamlDesignH = Math.Clampf(this.SnapXamlCoord(this._xamlArtboardResizeOrigH + (ly - this._xamlArtboardResizeStartY)), 120.0f, 2160.0f);
+            }
+            this.ApplyXamlStageConstraints();
+            this.XamlAdornerCanvas.InvalidateDraw();
+            return;
+        }
+
+        if (this._xamlPathDragVertIdx >= 0 && this._xamlPathVertXs != null &&
+            this._xamlPathDragVertIdx < this._xamlPathVertXs.Length) {
+            this._xamlPathVertXs[this._xamlPathDragVertIdx] = Math.Maxf(0.0f, this.SnapXamlCoord(lx - this._xamlAdornerX));
+            this._xamlPathVertYs[this._xamlPathDragVertIdx] = Math.Maxf(0.0f, this.SnapXamlCoord(ly - this._xamlAdornerY));
+            this.XamlAdornerCanvas.InvalidateDraw();
+            return;
+        }
+
+        if (this._xamlXfDragActive) {
+            float dxXf = lx - this._xamlDragStartLX;
+            float dyXf = ly - this._xamlDragStartLY;
+            if (this._xamlXfDragHandle < 0) {
+                this._xamlXfTx = (float)EditorMath.RoundToInt(this._xamlXfOrigTx + dxXf);
+                this._xamlXfTy = (float)EditorMath.RoundToInt(this._xamlXfOrigTy + dyXf);
+                this._xamlAdornerX = this._xamlDragOrigX + dxXf;
+                this._xamlAdornerY = this._xamlDragOrigY + dyXf;
+            } else {
+                float baseW = Math.Maxf(8.0f, this._xamlDragOrigW);
+                float baseH = Math.Maxf(8.0f, this._xamlDragOrigH);
+                float mulX = Math.Clampf((baseW + dxXf) / baseW, 0.1f, 8.0f);
+                float mulY = Math.Clampf((baseH + dyXf) / baseH, 0.1f, 8.0f);
+                if (KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift())) {
+                    mulY = mulX;
+                }
+                this._xamlXfSx = Math.Clampf(this._xamlXfOrigSx * mulX, 0.05f, 10.0f);
+                this._xamlXfSy = Math.Clampf(this._xamlXfOrigSy * mulY, 0.05f, 10.0f);
+            }
+            this.XamlAdornerCanvas.InvalidateDraw();
+            return;
+        }
 
         // Grid Rail Splitter Dragging
         if (this._xamlGridSplitDragging) {
@@ -3193,6 +5464,11 @@ public partial class StudioShell {
 
         // Center Pivot Crosshair Dragging
         if (this._xamlPivotDragActive) {
+            if (this._xamlAdornerLocked) {
+                this._xamlPivotDragActive = false;
+                this.XamlAdornerCanvas.ReleaseMouseCapture();
+                return;
+            }
             float aw = Math.Maxf(1.0f, this._xamlAdornerW > 2.0f ? this._xamlAdornerW : 64.0f);
             float ah = Math.Maxf(1.0f, this._xamlAdornerH > 2.0f ? this._xamlAdornerH : 28.0f);
             float nx = Math.Clampf((lx - this._xamlAdornerX) / aw, 0.0f, 1.0f);
@@ -3209,6 +5485,11 @@ public partial class StudioShell {
 
         // Outer-Corner 2D Rotation Dragging
         if (this._xamlRotateDragActive) {
+            if (this._xamlAdornerLocked) {
+                this._xamlRotateDragActive = false;
+                this.XamlAdornerCanvas.ReleaseMouseCapture();
+                return;
+            }
             float awR = this._xamlAdornerW > 2.0f ? this._xamlAdornerW : 64.0f;
             float ahR = this._xamlAdornerH > 2.0f ? this._xamlAdornerH : 28.0f;
             float pivX = this._xamlAdornerX + awR * this._xamlAdornerPivotX;
@@ -3224,6 +5505,7 @@ public partial class StudioShell {
                 nextDeg = (float)EditorMath.RoundToInt(nextDeg * 2.0f) * 0.5f;
             }
             this._xamlAdornerAngleDeg = nextDeg;
+            this.PreviewLiveRotateOnArtboard(nextDeg, this._xamlAdornerPivotX, this._xamlAdornerPivotY);
             this.XamlAdornerCanvas.InvalidateDraw();
             return;
         }
@@ -3235,27 +5517,114 @@ public partial class StudioShell {
             return;
         }
 
-        if (!this._xamlDragActive) {
+        if (this._xamlMarqueeSelectActive) {
+            if (!this._xamlMarqueeMoved &&
+                (Math.Absf(pt.X - this._xamlDragStartScreenX) >= 3.0f ||
+                 Math.Absf(pt.Y - this._xamlDragStartScreenY) >= 3.0f)) {
+                this._xamlMarqueeMoved = true;
+            }
+            if (this._xamlMarqueeMoved) {
+                this._xamlMarqueeCurLX = lx;
+                this._xamlMarqueeCurLY = ly;
+                this.XamlAdornerCanvas.InvalidateDraw();
+            }
+            return;
+        }
+
+        if (this._xamlFlowDragActive) {
+            if (!this._xamlDragMoved &&
+                (Math.Absf(pt.X - this._xamlDragStartScreenX) >= 3.0f ||
+                 Math.Absf(pt.Y - this._xamlDragStartScreenY) >= 3.0f)) {
+                this._xamlDragMoved = true;
+            }
+            if (this._xamlDragMoved) {
+                this._xamlDragCurDx = lx - this._xamlDragStartLX;
+                this._xamlDragCurDy = ly - this._xamlDragStartLY;
+                this.UpdateXamlFlowSlotFeedback(lx, ly);
+                this.XamlAdornerCanvas.InvalidateDraw();
+            }
+            return;
+        }
+
+        if (this._xamlLayoutLockedCueActive) {
+            if (!this._xamlDragMoved &&
+                (Math.Absf(pt.X - this._xamlDragStartScreenX) >= 3.0f ||
+                 Math.Absf(pt.Y - this._xamlDragStartScreenY) >= 3.0f)) {
+                this._xamlDragMoved = true;
+                string pLabel = (this._xamlAdornerParentTag != null && this._xamlAdornerParentTag.Length > 0)
+                    ? this._xamlAdornerParentTag
+                    : "Root";
+                this._xamlLayoutLockedCueText = "Layout-constrained (" + pLabel + ") · Use Canvas for free X/Y";
+                this.XamlAdornerCanvas.InvalidateDraw();
+            }
+            return;
+        }
+
+        if (!this._xamlDragActive || this._xamlAdornerLocked) {
+            if (this._xamlDragActive && this._xamlAdornerLocked) {
+                this._xamlDragActive = false;
+                this.XamlAdornerCanvas.ReleaseMouseCapture();
+            }
+            int nextRotZone = 0;
+            CursorKind nextCur = CursorKind.Arrow;
+            if (this._xamlActiveTool == "pan" || this._xamlSpaceHeld) {
+                nextCur = CursorKind.Hand;
+            } else if (this.IsCreationToolActive()) {
+                nextCur = CursorKind.Crosshair;
+            } else if (this._xamlAdornerVisible && !this._xamlAdornerLocked &&
+                       (this._xamlActiveTool == "select" || this._xamlActiveTool == "transform")) {
+                int hovHandle = this.HitTestXamlAdornerHandleLocal(lx, ly);
+                if (hovHandle >= 0) {
+                    if (hovHandle == 0 || hovHandle == 7) { nextCur = CursorKind.SizeNWSE; }
+                    else if (hovHandle == 2 || hovHandle == 5) { nextCur = CursorKind.SizeNESW; }
+                    else if (hovHandle == 1 || hovHandle == 6) { nextCur = CursorKind.SizeNS; }
+                    else { nextCur = CursorKind.SizeWE; }
+                } else {
+                    nextRotZone = this.GetXamlRotateZoneKindLocal(lx, ly);
+                    if (nextRotZone > 0 || this.HitTestXamlPivotHandleLocal(lx, ly)) {
+                        nextCur = CursorKind.Hand;
+                    }
+                }
+            }
+            if (this.XamlAdornerCanvas.Cursor != nextCur) {
+                this.XamlAdornerCanvas.Cursor = nextCur;
+            }
+            bool rotZoneChanged = (nextRotZone != this._xamlHoverRotateZone);
+            this._xamlHoverRotateZone = nextRotZone;
+
             int nextHoverId = -1;
             string nextHoverTag = "";
-            for (int hi = this._xamlElIds.Length - 1; hi >= 0; hi -= 1) {
-                int candId = this._xamlElIds[hi];
-                if (candId <= 0 || candId == this._xamlAdornerElemId) { continue; }
-                if (lx >= this._xamlElXs[hi] && lx <= this._xamlElXs[hi] + this._xamlElWs[hi] &&
-                    ly >= this._xamlElYs[hi] && ly <= this._xamlElYs[hi] + this._xamlElHs[hi]) {
-                    nextHoverId = candId;
-                    nextHoverTag = this._xamlElTags[hi];
-                    break;
-                }
+            int hoverIdx = this.FindDeepestArtboardElemIndexAt(lx, ly);
+            if (hoverIdx >= 0 && this._xamlElIds[hoverIdx] != this._xamlAdornerElemId) {
+                nextHoverId = this._xamlElIds[hoverIdx];
+                nextHoverTag = this._xamlElTags[hoverIdx];
             }
             bool hoverChanged = (nextHoverId != this._xamlHoveredElemId);
             this._xamlHoveredElemId = nextHoverId;
             this._xamlHoveredElemTag = nextHoverTag;
             bool inRailZone = this._xamlShowGridRailsOn && (lx <= 32.0f || ly <= 32.0f);
-            bool rulerTickMoved = this._xamlRulersOn && (Math.Absf(pt.X - prevMouseX) >= 2.0f || Math.Absf(pt.Y - prevMouseY) >= 2.0f);
-            if (hoverChanged || inRailZone || rulerTickMoved) {
+            bool rulerTickMoved = this._xamlRulersOn && (Math.Absf(pt.X - prevMouseX) >= 8.0f || Math.Absf(pt.Y - prevMouseY) >= 8.0f);
+            if (hoverChanged || rotZoneChanged || inRailZone || rulerTickMoved) {
                 this.XamlAdornerCanvas.InvalidateDraw();
             }
+            return;
+        }
+
+        if (!this._xamlDragMoved) {
+            if (Math.Absf(pt.X - this._xamlDragStartScreenX) < 3.0f &&
+                Math.Absf(pt.Y - this._xamlDragStartScreenY) < 3.0f) {
+                return;
+            }
+            this._xamlDragMoved = true;
+        }
+
+        // Defense-in-depth: never detach a layout-constrained element's selection box on body move
+        if (this._xamlDragHandle < 0 && !this._xamlAdornerCanFreeMove) {
+            this._xamlAdornerX = this._xamlDragOrigX;
+            this._xamlAdornerY = this._xamlDragOrigY;
+            this._xamlDragCurDx = 0.0f;
+            this._xamlDragCurDy = 0.0f;
+            this.XamlAdornerCanvas.InvalidateDraw();
             return;
         }
 
@@ -3266,20 +5635,6 @@ public partial class StudioShell {
 
         float stageW = this.GetEffectiveXamlStageWidth();
         float stageH = this.GetEffectiveXamlStageHeight();
-
-        // Flow-parent child drag: show cyan insertion bar instead of Margin offsetguides
-        bool isFlowParent = (this._xamlInspParentTag == "StackPanel" || this._xamlInspParentTag == "WrapPanel");
-        if (this._xamlDragHandle < 0 && isFlowParent) {
-            float flowCenterX = this._xamlDragOrigX + this._xamlDragOrigW * 0.5f + rawDx;
-            float flowCenterY = this._xamlDragOrigY + this._xamlDragOrigH * 0.5f + rawDy;
-            this.UpdateXamlFlowSlotFeedback(flowCenterX, flowCenterY);
-            this._xamlAdornerX = this._xamlDragOrigX + rawDx;
-            this._xamlAdornerY = this._xamlDragOrigY + rawDy;
-            this._xamlLiveHasGuideX = false;
-            this._xamlLiveHasGuideY = false;
-            this.XamlAdornerCanvas.InvalidateDraw();
-            return;
-        }
         this._xamlFlowSlotVisible = false;
 
         float cx = this._xamlDragOrigX;
@@ -3296,9 +5651,15 @@ public partial class StudioShell {
             bool aT = (hIdx == 0 || hIdx == 1 || hIdx == 2);
             bool aB = (hIdx == 5 || hIdx == 6 || hIdx == 7);
             if (aR) { nw = Math.Maxf(8.0f, this.SnapXamlCoord(this._xamlDragOrigW + rawDx)); }
-            else if (aL) { nw = Math.Maxf(8.0f, this.SnapXamlCoord(this._xamlDragOrigW - rawDx)); cx = this._xamlDragOrigX + (this._xamlDragOrigW - nw); }
+            else if (aL) {
+                nw = Math.Maxf(8.0f, this.SnapXamlCoord(this._xamlDragOrigW - rawDx));
+                if (this._xamlAdornerCanFreeMove) { cx = this._xamlDragOrigX + (this._xamlDragOrigW - nw); }
+            }
             if (aB) { nh = Math.Maxf(8.0f, this.SnapXamlCoord(this._xamlDragOrigH + rawDy)); }
-            else if (aT) { nh = Math.Maxf(8.0f, this.SnapXamlCoord(this._xamlDragOrigH - rawDy)); cy = this._xamlDragOrigY + (this._xamlDragOrigH - nh); }
+            else if (aT) {
+                nh = Math.Maxf(8.0f, this.SnapXamlCoord(this._xamlDragOrigH - rawDy));
+                if (this._xamlAdornerCanFreeMove) { cy = this._xamlDragOrigY + (this._xamlDragOrigH - nh); }
+            }
         }
 
         this._xamlLiveHasGuideX = false;
@@ -3390,6 +5751,52 @@ public partial class StudioShell {
             return;
         }
 
+        if (this._xamlArtboardResizeActive) {
+            this._xamlArtboardResizeActive = false;
+            if (this.XamlAdornerCanvas != null) { this.XamlAdornerCanvas.ReleaseMouseCapture(); }
+            string encArtSz = this.EncodePayloadPair("extra.designW", this.FloatToStr(this._xamlDesignW)) +
+                              this.EncodePayloadPair("extra.designH", this.FloatToStr(this._xamlDesignH)) +
+                              this.EncodePayloadPair("extra.editPhase", "2");
+            this.DispatchCommand("xaml_set_artboard_design_size", encArtSz);
+            if (this.XamlAdornerCanvas != null) { this.XamlAdornerCanvas.InvalidateDraw(); }
+            if (e != null) { e.Handled = true; }
+            return;
+        }
+
+        if (this._xamlPathDragVertIdx >= 0) {
+            this._xamlPathDragVertIdx = -1;
+            if (this.XamlAdornerCanvas != null) { this.XamlAdornerCanvas.ReleaseMouseCapture(); }
+            string nextData = this.SerializeSelectedPathVerticesData();
+            if (this._xamlAdornerElemId >= 0 && nextData.Length > 0) {
+                this.CommitXamlAttrEdit(this._xamlAdornerElemId, "Data", nextData);
+            }
+            if (this.XamlAdornerCanvas != null) { this.XamlAdornerCanvas.InvalidateDraw(); }
+            if (e != null) { e.Handled = true; }
+            return;
+        }
+
+        if (this._xamlXfDragActive) {
+            this._xamlXfDragActive = false;
+            if (this.XamlAdornerCanvas != null) { this.XamlAdornerCanvas.ReleaseMouseCapture(); }
+            if (this._xamlAdornerElemId >= 0) {
+                string encXf = this.EncodePayloadPair("entityId", EditorMath.IntToStr(this._xamlAdornerElemId)) +
+                               this.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(this._xamlAdornerElemId)) +
+                               this.EncodePayloadPair("extra.tx", this.FloatToStr(this._xamlXfTx)) +
+                               this.EncodePayloadPair("extra.ty", this.FloatToStr(this._xamlXfTy)) +
+                               this.EncodePayloadPair("extra.sx", this.FloatToStr(this._xamlXfSx)) +
+                               this.EncodePayloadPair("extra.sy", this.FloatToStr(this._xamlXfSy)) +
+                               this.EncodePayloadPair("extra.angleDeg", this.FloatToStr(this._xamlAdornerAngleDeg)) +
+                               this.EncodePayloadPair("extra.pivotX", this.FloatToStr(this._xamlAdornerPivotX)) +
+                               this.EncodePayloadPair("extra.pivotY", this.FloatToStr(this._xamlAdornerPivotY)) +
+                               this.EncodePayloadPair("extra.editPhase", "2") +
+                               this.BuildVsmRecordingExtraPayload();
+                this.DispatchCommand("xaml_set_transform_2d", encXf);
+            }
+            if (this.XamlAdornerCanvas != null) { this.XamlAdornerCanvas.InvalidateDraw(); }
+            if (e != null) { e.Handled = true; }
+            return;
+        }
+
         if (this._xamlGridSplitDragging) {
             this._xamlGridSplitDragging = false;
             if (this.XamlAdornerCanvas != null) { this.XamlAdornerCanvas.ReleaseMouseCapture(); }
@@ -3417,7 +5824,8 @@ public partial class StudioShell {
                                 this.EncodePayloadPair("floatVal", this.FloatToStr(this._xamlAdornerAngleDeg)) +
                                 this.EncodePayloadPair("extra.angleDeg", this.FloatToStr(this._xamlAdornerAngleDeg)) +
                                 this.EncodePayloadPair("extra.pivotX", this.FloatToStr(this._xamlAdornerPivotX)) +
-                                this.EncodePayloadPair("extra.pivotY", this.FloatToStr(this._xamlAdornerPivotY));
+                                this.EncodePayloadPair("extra.pivotY", this.FloatToStr(this._xamlAdornerPivotY)) +
+                                this.BuildVsmRecordingExtraPayload();
                 this.DispatchCommand("xaml_set_rotate_transform", encRot);
             }
             if (this.XamlAdornerCanvas != null) { this.XamlAdornerCanvas.InvalidateDraw(); }
@@ -3429,6 +5837,8 @@ public partial class StudioShell {
         float stageH = this.GetEffectiveXamlStageHeight();
 
         if (this._xamlRubberbandActive) {
+            bool dismissGuard = this._xamlRubberbandDismissGuard;
+            this._xamlRubberbandDismissGuard = false;
             this._xamlRubberbandActive = false;
             if (this.XamlAdornerCanvas != null) {
                 this.XamlAdornerCanvas.ReleaseMouseCapture();
@@ -3437,6 +5847,17 @@ public partial class StudioShell {
             float ry = Math.Minf(this._xamlDragStartLY, this._xamlDragStartLY + this._xamlDragCurDy);
             float rw = Math.Absf(this._xamlDragCurDx);
             float rh = Math.Absf(this._xamlDragCurDy);
+            if (dismissGuard && rw < 4.0f && rh < 4.0f) {
+                if (!this._xamlFlyoutSubToolChosen) {
+                    string prev = (this._xamlToolBeforeFlyout != null && this._xamlToolBeforeFlyout.Length > 0 && this._xamlToolBeforeFlyout != this._xamlActiveTool)
+                        ? this._xamlToolBeforeFlyout
+                        : "select";
+                    this.SelectXamlModalTool(prev);
+                }
+                if (this.XamlAdornerCanvas != null) { this.XamlAdornerCanvas.InvalidateDraw(); }
+                if (e != null) { e.Handled = true; }
+                return;
+            }
             string encIns = this.EncodePayloadPair("textPayload", this._xamlDrawControlKind) +
                             this.EncodePayloadPair("xamlClickX", this.FloatToStr(rx)) +
                             this.EncodePayloadPair("xamlClickY", this.FloatToStr(ry)) +
@@ -3454,6 +5875,92 @@ public partial class StudioShell {
             return;
         }
 
+        if (this._xamlMarqueeSelectActive) {
+            bool didMarquee = this._xamlMarqueeMoved;
+            bool addMarquee = this._xamlMarqueeAdditive;
+            this._xamlMarqueeSelectActive = false;
+            this._xamlMarqueeMoved = false;
+            this._xamlMarqueeAdditive = false;
+            if (this.XamlAdornerCanvas != null) {
+                this.XamlAdornerCanvas.ReleaseMouseCapture();
+            }
+            if (didMarquee) {
+                string encMarq = this.EncodePayloadPair("xamlClickX", this.FloatToStr(this._xamlMarqueeStartLX)) +
+                                 this.EncodePayloadPair("xamlClickY", this.FloatToStr(this._xamlMarqueeStartLY)) +
+                                 this.EncodePayloadPair("extra.x1", this.FloatToStr(this._xamlMarqueeCurLX)) +
+                                 this.EncodePayloadPair("extra.y1", this.FloatToStr(this._xamlMarqueeCurLY)) +
+                                 this.EncodePayloadPair("extra.additive", addMarquee ? "1" : "0");
+                this.DispatchCommand("xaml_marquee_select", encMarq);
+            } else {
+                bool ctrlClickM = (e != null && KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl()));
+                string encClickM = this.EncodePayloadPair("xamlClickX", this.FloatToStr(this._xamlMarqueeStartLX)) +
+                                   this.EncodePayloadPair("xamlClickY", this.FloatToStr(this._xamlMarqueeStartLY)) +
+                                   this.EncodePayloadPair("extra.ctrlToggle", ctrlClickM ? "1" : "0") +
+                                   this.EncodePayloadPair("extra.directLeaf", this._xamlActiveTool == "direct" ? "1" : "0");
+                this.DispatchCommand("xaml_canvas_click", encClickM);
+            }
+            if (this.XamlAdornerCanvas != null) {
+                this.XamlAdornerCanvas.InvalidateDraw();
+            }
+            if (e != null) { e.Handled = true; }
+            return;
+        }
+
+        if (this._xamlFlowDragActive) {
+            bool didFlowDrag = this._xamlDragMoved && this._xamlFlowSlotVisible;
+            float dropFlowX = this._xamlDragStartLX + this._xamlDragCurDx;
+            float dropFlowY = this._xamlDragStartLY + this._xamlDragCurDy;
+            this._xamlFlowDragActive = false;
+            this._xamlFlowSlotVisible = false;
+            if (this.XamlAdornerCanvas != null) {
+                this.XamlAdornerCanvas.ReleaseMouseCapture();
+            }
+            if (didFlowDrag && this._xamlAdornerElemId >= 0) {
+                string encFlow = this.EncodePayloadPair("entityId", EditorMath.IntToStr(this._xamlAdornerElemId)) +
+                                 this.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(this._xamlAdornerElemId)) +
+                                 this.EncodePayloadPair("xamlClickX", this.FloatToStr(dropFlowX)) +
+                                 this.EncodePayloadPair("xamlClickY", this.FloatToStr(dropFlowY));
+                this.DispatchCommand("xaml_reorder_flow_slot", encFlow);
+            } else if (!this._xamlDragMoved && !this._xamlClickSentOnDown) {
+                bool ctrlUpF = (e != null && KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl()));
+                string encClickF = this.EncodePayloadPair("xamlClickX", this.FloatToStr(this._xamlDragStartLX)) +
+                                   this.EncodePayloadPair("xamlClickY", this.FloatToStr(this._xamlDragStartLY)) +
+                                   this.EncodePayloadPair("extra.ctrlToggle", ctrlUpF ? "1" : "0") +
+                                   this.EncodePayloadPair("extra.directLeaf", this._xamlActiveTool == "direct" ? "1" : "0");
+                this.DispatchCommand("xaml_canvas_click", encClickF);
+            }
+            this._xamlDragMoved = false;
+            this._xamlClickSentOnDown = false;
+            if (this.XamlAdornerCanvas != null) {
+                this.XamlAdornerCanvas.InvalidateDraw();
+            }
+            if (e != null) { e.Handled = true; }
+            return;
+        }
+
+        if (this._xamlLayoutLockedCueActive) {
+            this._xamlLayoutLockedCueActive = false;
+            this._xamlLayoutLockedCueText = "";
+            if (this.XamlAdornerCanvas != null) {
+                this.XamlAdornerCanvas.ReleaseMouseCapture();
+            }
+            if (!this._xamlDragMoved && !this._xamlClickSentOnDown) {
+                bool ctrlUp0 = (e != null && KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl()));
+                string encClick0 = this.EncodePayloadPair("xamlClickX", this.FloatToStr(this._xamlDragStartLX)) +
+                                   this.EncodePayloadPair("xamlClickY", this.FloatToStr(this._xamlDragStartLY)) +
+                                   this.EncodePayloadPair("extra.ctrlToggle", ctrlUp0 ? "1" : "0") +
+                                   this.EncodePayloadPair("extra.directLeaf", this._xamlActiveTool == "direct" ? "1" : "0");
+                this.DispatchCommand("xaml_canvas_click", encClick0);
+            }
+            this._xamlDragMoved = false;
+            this._xamlClickSentOnDown = false;
+            if (this.XamlAdornerCanvas != null) {
+                this.XamlAdornerCanvas.InvalidateDraw();
+            }
+            if (e != null) { e.Handled = true; }
+            return;
+        }
+
         if (!this._xamlDragActive) { return; }
         this._xamlDragActive = false;
         this._xamlLiveHasGuideX = false;
@@ -3463,7 +5970,7 @@ public partial class StudioShell {
             this.XamlAdornerCanvas.ReleaseMouseCapture();
         }
         bool altMoveCell = (e != null && KeyModifiers.Has(e.Modifiers, KeyModifiers.Alt()));
-        if (Math.Absf(this._xamlDragCurDx) >= 1.0f || Math.Absf(this._xamlDragCurDy) >= 1.0f) {
+        if (this._xamlDragMoved && (Math.Absf(this._xamlDragCurDx) >= 1.0f || Math.Absf(this._xamlDragCurDy) >= 1.0f)) {
             float dropX = this._xamlDragOrigX + this._xamlDragCurDx;
             float dropY = this._xamlDragOrigY + this._xamlDragCurDy;
             string enc = this.EncodePayloadPair("xamlResizeDx", this.FloatToStr(this._xamlDragCurDx)) +
@@ -3476,13 +5983,71 @@ public partial class StudioShell {
                          this.EncodePayloadPair("extra.gridStep", this._xamlSnapGridOn ? "8" : "1") +
                          this.EncodePayloadPair("extra.canvasW", this.FloatToStr(stageW)) +
                          this.EncodePayloadPair("extra.canvasH", this.FloatToStr(stageH)) +
-                         this.EncodePayloadPair("extra.editPhase", "2");
+                         this.EncodePayloadPair("extra.editPhase", "2") +
+                         this.BuildVsmRecordingExtraPayload();
             this.DispatchCommand("xaml_resize_selected", enc);
+        } else {
+            this._xamlAdornerX = this._xamlDragOrigX;
+            this._xamlAdornerY = this._xamlDragOrigY;
+            this._xamlAdornerW = this._xamlDragOrigW;
+            this._xamlAdornerH = this._xamlDragOrigH;
+            if (!this._xamlDragMoved && this._xamlDragHandle < 0 && !this._xamlClickSentOnDown) {
+                bool ctrlUp = (e != null && KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl()));
+                string encClick = this.EncodePayloadPair("xamlClickX", this.FloatToStr(this._xamlDragStartLX)) +
+                                  this.EncodePayloadPair("xamlClickY", this.FloatToStr(this._xamlDragStartLY)) +
+                                  this.EncodePayloadPair("extra.ctrlToggle", ctrlUp ? "1" : "0") +
+                                  this.EncodePayloadPair("extra.directLeaf", this._xamlActiveTool == "direct" ? "1" : "0");
+                this.DispatchCommand("xaml_canvas_click", encClick);
+            }
         }
+        this._xamlDragMoved = false;
+        this._xamlClickSentOnDown = false;
         if (this.XamlAdornerCanvas != null) {
             this.XamlAdornerCanvas.InvalidateDraw();
         }
         if (e != null) { e.Handled = true; }
+    }
+
+    public bool IsXamlElementLockedLocal(int elemId) {
+        if (elemId < 0 || this._xamlLockedElemIds == null) { return false; }
+        for (int i = 0; i < this._xamlLockedElemIds.Length; i += 1) {
+            if (this._xamlLockedElemIds[i] == elemId) { return true; }
+        }
+        return false;
+    }
+
+    public void HostSetXamlLockedElements(string lockedIdsCsv) {
+        this._xamlLockedElemIds = new int[0];
+        if (lockedIdsCsv != null && lockedIdsCsv.Length > 0) {
+            string[] parts = lockedIdsCsv.Split(",");
+            for (int i = 0; i < parts.Length; i += 1) {
+                int lid = ParseUtil.ParseInt(parts[i], -1);
+                if (lid >= 0) {
+                    this._xamlLockedElemIds.Push(lid);
+                }
+            }
+        }
+        this._xamlAdornerLocked = this.IsXamlElementLockedLocal(this._xamlAdornerElemId);
+    }
+
+    public void HostSetXamlSelectionLocked(bool isLocked) {
+        this._xamlAdornerLocked = isLocked;
+        if (isLocked) {
+            if (this._xamlDragActive || this._xamlRotateDragActive || this._xamlPivotDragActive) {
+                this._xamlDragActive = false;
+                this._xamlRotateDragActive = false;
+                this._xamlPivotDragActive = false;
+                if (this.XamlAdornerCanvas != null) {
+                    this.XamlAdornerCanvas.ReleaseMouseCapture();
+                }
+            }
+            if (this._xamlInlineEditActive) {
+                this.CancelXamlInlineTextEdit();
+            }
+        }
+        if (this.XamlAdornerCanvas != null) {
+            this.XamlAdornerCanvas.InvalidateDraw();
+        }
     }
 
     public void HostSetXamlSelectionTransform(float angleDeg, float pivotNormX, float pivotNormY) {
@@ -3494,11 +6059,37 @@ public partial class StudioShell {
         }
     }
 
+    public void HostSetXamlSelectionTransformEx(
+        float tx, float ty, float sx, float sy, float kx, float ky,
+        float angleDeg, float pivotNormX, float pivotNormY) {
+        this._xamlXfTx = tx;
+        this._xamlXfTy = ty;
+        this._xamlXfSx = sx;
+        this._xamlXfSy = sy;
+        this._xamlXfKx = kx;
+        this._xamlXfKy = ky;
+        this.HostSetXamlSelectionTransform(angleDeg, pivotNormX, pivotNormY);
+    }
+
+    public void HostSetXamlSelectionMovePolicy(bool canFreeMove, string parentTag) {
+        this._xamlAdornerCanFreeMove = canFreeMove;
+        this._xamlAdornerParentTag = parentTag == null ? "" : parentTag;
+        if (!canFreeMove && this._xamlDragActive && this._xamlDragHandle < 0) {
+            this._xamlDragActive = false;
+            this._xamlAdornerX = this._xamlDragOrigX;
+            this._xamlAdornerY = this._xamlDragOrigY;
+            if (this.XamlAdornerCanvas != null) {
+                this.XamlAdornerCanvas.ReleaseMouseCapture();
+            }
+        }
+    }
+
     public void HostSetXamlSelectionAdorner(int elemId, string tagName, int line1Based, float x, float y, float w, float h, bool visible) {
         this.HostSetXamlSelectionAdornerEx(elemId, tagName, line1Based, line1Based, x, y, w, h, visible);
     }
 
     public void HostSetXamlSelectionAdornerEx(int elemId, string tagName, int startLine1, int endLine1, float x, float y, float w, float h, bool visible) {
+        bool effectiveVisible = visible && w > 0.5f && h > 0.5f;
         if (elemId != this._xamlAdornerElemId) {
             this._xamlAdornerAngleDeg = 0.0f;
             this._xamlAdornerPivotX = 0.5f;
@@ -3512,17 +6103,38 @@ public partial class StudioShell {
                 }
             }
         }
+        bool keepLiveDragRect = this._xamlDragActive && effectiveVisible && elemId == this._xamlAdornerElemId;
         this._xamlAdornerElemId = elemId;
         this._xamlAdornerTag = tagName == null ? "" : tagName;
-        this._xamlAdornerX = x;
-        this._xamlAdornerY = y;
-        this._xamlAdornerW = w;
-        this._xamlAdornerH = h;
-        this._xamlAdornerVisible = visible;
+        this.RebuildSelectedPathVerticesCache();
+        if (!keepLiveDragRect) {
+            this._xamlAdornerX = effectiveVisible ? x : 0.0f;
+            this._xamlAdornerY = effectiveVisible ? y : 0.0f;
+            this._xamlAdornerW = effectiveVisible ? w : 0.0f;
+            this._xamlAdornerH = effectiveVisible ? h : 0.0f;
+        }
+        this._xamlAdornerVisible = effectiveVisible;
+        if (!effectiveVisible) {
+            if (this._xamlDragActive || this._xamlRotateDragActive || this._xamlPivotDragActive || this._xamlLayoutLockedCueActive) {
+                this._xamlDragActive = false;
+                this._xamlRotateDragActive = false;
+                this._xamlPivotDragActive = false;
+                this._xamlLayoutLockedCueActive = false;
+                this._xamlLayoutLockedCueText = "";
+                if (this.XamlAdornerCanvas != null) {
+                    this.XamlAdornerCanvas.ReleaseMouseCapture();
+                }
+            }
+            if (this._xamlInlineEditActive) {
+                this.CancelXamlInlineTextEdit();
+            }
+        }
         if (this.XamlCodeWorkbench != null) {
-            if (visible && startLine1 >= 1) {
+            if (startLine1 >= 1) {
                 this._suppressXamlCaretEvents = true;
-                this.XamlCodeWorkbench.SetCaretPosition(startLine1 - 1, 0);
+                if (!this.XamlCodeWorkbench.IsFocused) {
+                    this.XamlCodeWorkbench.SetCaretPosition(startLine1 - 1, 0);
+                }
                 this.XamlCodeWorkbench.ActiveExecutionLine = startLine1;
                 this._suppressXamlCaretEvents = false;
             } else {
@@ -3538,8 +6150,21 @@ public partial class StudioShell {
         }
     }
 
+    public void SyncXamlArtboardRecordingFrame(bool recording, string stateLabel, string timeLabel) {
+        this._xamlArtboardRecActive = recording;
+        this._xamlArtboardRecStateLabel = stateLabel == null ? "" : stateLabel;
+        this._xamlArtboardRecTimeLabel = timeLabel == null ? "" : timeLabel;
+        if (this.XamlAdornerCanvas != null) {
+            this.XamlAdornerCanvas.InvalidateDraw();
+        }
+    }
+
     public void RenderXamlSelectionAdorner(DrawingContext dc) {
         if (dc == null) { return; }
+        if (this._xamlPendingRealFit && this.XamlAdornerCanvas != null && this.XamlAdornerCanvas.ActualWidth > 40.0f) {
+            this._xamlPendingRealFit = false;
+            this.FitXamlArtboardToView();
+        }
         float cw = this.XamlAdornerCanvas != null && this.XamlAdornerCanvas.ActualWidth > 20.0f ? this.XamlAdornerCanvas.ActualWidth : 420.0f;
         float ch = this.XamlAdornerCanvas != null && this.XamlAdornerCanvas.ActualHeight > 20.0f ? this.XamlAdornerCanvas.ActualHeight : 360.0f;
         float stageW = this.GetEffectiveXamlStageWidth();
@@ -3551,70 +6176,76 @@ public partial class StudioShell {
             dc.PushTransform(this._xamlPanX, this._xamlPanY, zm, zm, 0.0f);
         }
 
-        // 0. Pasteboard Dot/Sub-Grid Backdrop & Crisp Artboard Stage Frame + Drop-Shadow + Resolution Pill
+        // 0. Pasteboard Subtle Grid Backdrop & Crisp Artboard Stage Frame + Drop-Shadow
         if (this._xamlCheckerGridOn && !this._xaml3DBackdropOn) {
-            uint minorGrid = this.ThemeRgba("Theme.BorderSubtle", 34u);
-            uint majorGrid = this.ThemeRgba("Theme.BorderStrong", 62u);
-            float subStep = this._xamlSnapGridOn ? 16.0f : 32.0f;
+            uint minorGrid = ParseUtil.PackArgb(this._xamlSnapGridOn ? 14u : 7u, 255u, 255u, 255u);
+            uint majorGrid = ParseUtil.PackArgb(this._xamlSnapGridOn ? 24u : 13u, 255u, 255u, 255u);
+            float subStep = this._xamlSnapGridOn ? 16.0f : 40.0f;
             for (float gx = 0.0f; gx <= stageW; gx += subStep) {
-                bool isMaj = (EditorMath.RoundToInt(gx) % 128 == 0);
-                dc.DrawLine(gx, 0.0f, gx, stageH, isMaj ? majorGrid : minorGrid, isMaj ? 1.0f : 0.6f);
+                bool isMaj = (EditorMath.RoundToInt(gx) % 160 == 0);
+                dc.DrawLine(gx, 0.0f, gx, stageH, isMaj ? majorGrid : minorGrid, (isMaj ? 0.8f : 0.5f) / zm);
             }
             for (float gy = 0.0f; gy <= stageH; gy += subStep) {
-                bool isMajY = (EditorMath.RoundToInt(gy) % 128 == 0);
-                dc.DrawLine(0.0f, gy, stageW, gy, isMajY ? majorGrid : minorGrid, isMajY ? 1.0f : 0.6f);
+                bool isMajY = (EditorMath.RoundToInt(gy) % 160 == 0);
+                dc.DrawLine(0.0f, gy, stageW, gy, isMajY ? majorGrid : minorGrid, (isMajY ? 0.8f : 0.5f) / zm);
             }
         }
 
-        // Artboard Frame Drop-Shadow (outside stage bounds so live UI inside [0..stageW, 0..stageH] is never dimmed)
-        uint shadowOuter = ParseUtil.PackArgb(65u, 0u, 0u, 0u);
-        uint shadowInner = ParseUtil.PackArgb(120u, 0u, 0u, 0u);
+        // Artboard Frame Drop-Shadow + Live Responsive Edge Resize Grips
+        uint shadowOuter = ParseUtil.PackArgb(58u, 0u, 0u, 0u);
+        uint shadowInner = ParseUtil.PackArgb(108u, 0u, 0u, 0u);
         dc.FillRect(stageW, 4.0f, 8.0f, stageH + 4.0f, shadowOuter, -1);
         dc.FillRect(4.0f, stageH, stageW, 8.0f, shadowOuter, -1);
         dc.FillRect(stageW, 2.0f, 3.5f, stageH + 1.5f, shadowInner, -1);
         dc.FillRect(2.0f, stageH, stageW, 3.5f, shadowInner, -1);
-
-        uint stageFrameBorder = this._xamlIsolationActive
-            ? ParseUtil.PackArgb(230u, 6u, 182u, 212u)
-            : this.ThemeRgba("Theme.BorderStrong", 195u);
-        dc.StrokeRect(-0.5f, -0.5f, stageW + 1.0f, stageH + 1.0f, stageFrameBorder, 1.25f);
-
-        // Artboard Resolution Header Pill ("HudWorkbench · 800×450") at (0, -20) in artboard space
-        string docTitle = (this._xamlActiveDocTitle != null && this._xamlActiveDocTitle.Length > 0)
-            ? this._xamlActiveDocTitle
-            : "Artboard";
-        string stageHdr = docTitle + " · " +
-                          EditorMath.IntToStr(EditorMath.RoundToInt(stageW)) + "×" +
-                          EditorMath.IntToStr(EditorMath.RoundToInt(stageH));
-        if (this._xamlIsolationActive) {
-            stageHdr = "◈ " + stageHdr + " (Template)";
+        if (!this._xamlIsResourceDict && this._xamlResolutionLabel == "Free Stage") {
+            uint gripCol = this._xamlArtboardResizeActive
+                ? ParseUtil.PackArgb(245u, 56u, 189u, 248u)
+                : ParseUtil.PackArgb(170u, 118u, 124u, 137u);
+            float gwGrip = 3.2f / zm;
+            float glGrip = 22.0f / zm;
+            dc.FillRoundedRect(stageW + 2.0f / zm, stageH * 0.5f - glGrip * 0.5f, gwGrip, glGrip, 1.5f / zm, 1.5f / zm, gripCol, -1);
+            dc.FillRoundedRect(stageW * 0.5f - glGrip * 0.5f, stageH + 2.0f / zm, glGrip, gwGrip, 1.5f / zm, 1.5f / zm, gripCol, -1);
+            dc.FillRect(stageW - 2.0f / zm, stageH - 2.0f / zm, 5.5f / zm, 5.5f / zm, gripCol, -1);
         }
-        float stageHdrW = Math.Clampf((float)stageHdr.Length * 6.1f + 14.0f, 118.0f, 300.0f);
-        float stageHdrX = 0.0f;
-        if (this._xamlShowGridRailsOn && this._xamlActiveGridId >= 0 && this._xamlTrackIsCol.Length > 0) {
-            for (int gbi = 0; gbi < this._xamlElIds.Length; gbi += 1) {
-                if (this._xamlElIds[gbi] == this._xamlActiveGridId && this._xamlElYs[gbi] < 18.0f && stageW > stageHdrW + 80.0f) {
-                    stageHdrX = stageW - stageHdrW;
-                    break;
-                }
-            }
-        }
-        dc.FillRoundedRect(stageHdrX, -20.0f, stageHdrW, 16.0f, 3.5f, 3.5f, ParseUtil.PackArgb(220u, 15u, 23u, 42u), -1);
-        dc.StrokeRoundedRect(stageHdrX, -20.0f, stageHdrW, 16.0f, 3.5f, 3.5f, stageFrameBorder, 1.0f);
-        dc.DrawText(stageHdr, stageHdrX + 6.0f, -20.0f, stageHdrW - 10.0f, 16.0f, "", 9.0f, ParseUtil.PackArgb(235u, 148u, 163u, 184u), HorizontalAlignment.Left, VerticalAlignment.Center);
+
+        bool isRecFrame = this._xamlArtboardRecActive || this._xamlVsmRecording;
+        uint recBorderRed = ParseUtil.PackArgb(255u, 224u, 67u, 67u); // #FFE04343 Blend Recording Red
+        uint stageFrameBorder = isRecFrame
+            ? recBorderRed
+            : (this._xamlIsolationActive
+                ? ParseUtil.PackArgb(230u, 6u, 182u, 212u)
+                : ParseUtil.PackArgb(220u, 82u, 82u, 91u));
+        float stageBorderStroke = isRecFrame ? (2.0f / zm) : (1.0f / zm);
+        dc.StrokeRect(-0.5f / zm, -0.5f / zm, stageW + 1.0f / zm, stageH + 1.0f / zm, stageFrameBorder, stageBorderStroke);
 
         // 1. Safe-Area Overlay (TV Safe 90%)
         if (this._xamlResolutionLabel == "TV Safe 90%") {
             uint frameCol = this.ThemeRgba("Theme.Warning", 165u);
             float sx = stageW * 0.05f;
             float sy = stageH * 0.05f;
-            dc.StrokeRect(sx, sy, stageW * 0.90f, stageH * 0.90f, frameCol, 1.0f);
-            dc.DrawText("TV Safe 90%", sx + 6.0f, sy + 3.0f, 110.0f, 14.0f, "", 9.0f, frameCol, HorizontalAlignment.Left, VerticalAlignment.Center);
+            dc.StrokeRect(sx, sy, stageW * 0.90f, stageH * 0.90f, frameCol, 1.0f / zm);
+            dc.DrawText("TV Safe 90%", sx + 6.0f, sy + 3.0f, 110.0f, 16.0f, "", 10.5f, frameCol, HorizontalAlignment.Left, VerticalAlignment.Center);
         }
 
-        // 2. Subtle Unselected Element Wireframes + Hover Element Highlight
-        uint subtleWire = this.ThemeRgba("Theme.BorderStrong", 55u);
+        // 2. Progressive Element Outlines (Noesis/Figma High-SNR: Hover + Parent Reference + Optional Full Outlines)
+        uint subtleWire = this.ThemeRgba("Theme.BorderStrong", 42u);
+        uint parentRefWire = ParseUtil.PackArgb(105u, 117u, 190u, 255u);
         uint hoverCol = ParseUtil.PackArgb(215u, 34u, 211u, 238u);
+        bool hasHoverBox = false;
+        float hoverBoxX = 0.0f;
+        float hoverBoxY = 0.0f;
+        string hoverBoxTag = "";
+        int selParentDomId = -1;
+        if (this._xamlDomNodeIds != null && this._xamlDomNodeParents != null) {
+            for (int di = 0; di < this._xamlDomNodeIds.Length; di += 1) {
+                if (this._xamlDomNodeIds[di] == this._xamlAdornerElemId) {
+                    selParentDomId = this._xamlDomNodeParents[di];
+                    break;
+                }
+            }
+        }
+        bool showAllWires = this._xamlAlwaysShowOutlines || this._xamlDragActive || this._xamlRubberbandActive;
         for (int wi = 0; wi < this._xamlElIds.Length; wi += 1) {
             int eid = this._xamlElIds[wi];
             if (eid == this._xamlAdornerElemId) { continue; }
@@ -3625,18 +6256,19 @@ public partial class StudioShell {
             if (ew <= 1.0f || eh <= 1.0f) { continue; }
             if (eid == this._xamlHoveredElemId && !this._xamlDragActive) {
                 dc.FillRect(ex, ey, ew, eh, ParseUtil.PackArgb(20u, 34u, 211u, 238u), -1);
-                dc.StrokeRect(ex, ey, ew, eh, hoverCol, 1.1f);
-                string hTag = "<" + this._xamlElTags[wi] + ">";
-                float hPillW = Math.Clampf((float)hTag.Length * 6.2f + 10.0f, 44.0f, 150.0f);
-                float hPillY = ey >= 16.0f ? (ey - 15.0f) : (ey + 2.0f);
-                dc.FillRoundedRect(ex, hPillY, hPillW, 14.0f, 3.0f, 3.0f, ParseUtil.PackArgb(210u, 15u, 23u, 42u), -1);
-                dc.DrawText(hTag, ex + 4.0f, hPillY, hPillW - 6.0f, 14.0f, "", 9.0f, hoverCol, HorizontalAlignment.Left, VerticalAlignment.Center);
-            } else {
-                dc.StrokeRect(ex, ey, ew, eh, subtleWire, 0.75f);
+                dc.StrokeRect(ex, ey, ew, eh, hoverCol, 1.15f / zm);
+                hasHoverBox = true;
+                hoverBoxX = ex;
+                hoverBoxY = ey;
+                hoverBoxTag = "<" + this._xamlElTags[wi] + ">";
+            } else if (eid == selParentDomId && selParentDomId >= 0) {
+                dc.StrokeRect(ex, ey, ew, eh, parentRefWire, 0.85f / zm);
+            } else if (showAllWires) {
+                dc.StrokeRect(ex, ey, ew, eh, subtleWire, 0.7f / zm);
             }
         }
 
-        // 3. Blend Grid Row/Column Rail Adorners (Positioned OUTSIDE Grid at [gy-18..gy] & [gx-18..gx] + Splitter Handles)
+        // 3. Blend Grid Row/Column Rail Adorners (22px Spacious Rails + ★/*/px/Auto Mode Indicators + Splitters)
         if (this._xamlShowGridRailsOn && this._xamlActiveGridId >= 0 && this._xamlTrackIsCol.Length > 0) {
             float gx = 0.0f;
             float gy = 0.0f;
@@ -3651,40 +6283,44 @@ public partial class StudioShell {
                     break;
                 }
             }
-            float topRailY = gy - 18.0f;
-            float leftRailX = gx - 18.0f;
-            uint railBg = ParseUtil.PackArgb(220u, 15u, 28u, 46u);
-            uint railCyan = ParseUtil.PackArgb(235u, 6u, 182u, 212u);
+            float topRailY = gy - 22.0f;
+            float leftRailX = gx - 22.0f;
+            uint railBg = ParseUtil.PackArgb(228u, 15u, 28u, 46u);
+            uint railCyan = ParseUtil.PackArgb(240u, 56u, 189u, 248u);
             uint splitCol = ParseUtil.PackArgb(245u, 251u, 191u, 36u);
-            uint cellLine = ParseUtil.PackArgb(95u, 56u, 189u, 248u);
-            dc.FillRect(gx, topRailY, gw, 17.0f, railBg, -1);
-            dc.FillRect(leftRailX, gy, 17.0f, gh, railBg, -1);
+            uint cellLine = ParseUtil.PackArgb(85u, 56u, 189u, 248u);
+            dc.FillRect(gx, topRailY, gw, 21.0f, railBg, -1);
+            dc.FillRect(leftRailX, gy, 21.0f, gh, railBg, -1);
 
             for (int ti = 0; ti < this._xamlTrackIsCol.Length; ti += 1) {
                 float st = this._xamlTrackStarts[ti];
                 float ln = this._xamlTrackLengths[ti];
                 string sp = this._xamlTrackSpecs[ti];
+                bool isStar = sp != null && sp.Contains("*");
+                bool isAutoSp = (sp == "Auto" || sp == "auto");
+                string colBadge = isStar ? ("★" + sp) : (isAutoSp ? "↔Auto" : sp);
+                string rowBadge = isStar ? sp : (isAutoSp ? "Auto" : sp);
                 if (this._xamlTrackIsCol[ti]) {
                     float xLine = gx + st;
                     if (this._xamlTrackIndices[ti] > 0) {
                         dc.DrawLine(xLine, topRailY, xLine, gy + gh, cellLine, 1.0f);
                     }
-                    // Column splitter divider grip at right edge of track
                     float divX = gx + st + ln;
-                    dc.FillRect(divX - 1.5f, topRailY + 2.0f, 3.0f, 13.0f, splitCol, -1);
-                    float pillX = gx + st + ln * 0.5f - 18.0f;
-                    dc.FillRoundedRect(pillX, topRailY + 2.0f, 36.0f, 13.0f, 3.0f, 3.0f, ParseUtil.PackArgb(215u, 30u, 38u, 54u), -1);
-                    dc.StrokeRoundedRect(pillX, topRailY + 2.0f, 36.0f, 13.0f, 3.0f, 3.0f, railCyan, 1.0f);
-                    dc.DrawText(sp, pillX, topRailY + 2.0f, 36.0f, 13.0f, "", 9.0f, railCyan, HorizontalAlignment.Center, VerticalAlignment.Center);
+                    dc.FillRect(divX - 1.5f, topRailY + 3.0f, 3.0f, 15.0f, splitCol, -1);
+                    float pillW = Math.Clampf((float)colBadge.Length * 5.6f + 10.0f, 36.0f, Math.Maxf(36.0f, ln - 6.0f));
+                    float pillX = gx + st + ln * 0.5f - pillW * 0.5f;
+                    dc.FillRoundedRect(pillX, topRailY + 3.0f, pillW, 15.0f, 3.0f, 3.0f, ParseUtil.PackArgb(220u, 26u, 36u, 52u), -1);
+                    dc.StrokeRoundedRect(pillX, topRailY + 3.0f, pillW, 15.0f, 3.0f, 3.0f, railCyan, 1.0f);
+                    dc.DrawText(colBadge, pillX, topRailY + 3.0f, pillW, 15.0f, "", 9.0f, railCyan, HorizontalAlignment.Center, VerticalAlignment.Center);
                 } else {
                     float yLine = gy + st;
                     if (this._xamlTrackIndices[ti] > 0) {
                         dc.DrawLine(leftRailX, yLine, gx + gw, yLine, cellLine, 1.0f);
                     }
-                    // Row splitter divider grip at bottom edge of track
                     float divY = gy + st + ln;
-                    dc.FillRect(leftRailX + 2.0f, divY - 1.5f, 13.0f, 3.0f, splitCol, -1);
-                    dc.DrawText(sp, leftRailX + 0.5f, gy + st + ln * 0.5f - 7.0f, 16.0f, 14.0f, "", 8.0f, railCyan, HorizontalAlignment.Center, VerticalAlignment.Center);
+                    dc.FillRect(leftRailX + 3.0f, divY - 1.5f, 15.0f, 3.0f, splitCol, -1);
+                    dc.FillRoundedRect(leftRailX + 1.5f, gy + st + ln * 0.5f - 7.5f, 18.5f, 15.0f, 2.5f, 2.5f, ParseUtil.PackArgb(210u, 26u, 36u, 52u), -1);
+                    dc.DrawText(rowBadge, leftRailX + 1.0f, gy + st + ln * 0.5f - 7.5f, 19.5f, 15.0f, "", 7.5f, railCyan, HorizontalAlignment.Center, VerticalAlignment.Center);
                 }
             }
             if (this._xamlGridSplitDragging) {
@@ -3757,17 +6393,34 @@ public partial class StudioShell {
             dc.DrawText(rbLbl, rx + 4.0f, ry + 2.0f, 190.0f, 14.0f, "", 10.0f, rbCol, HorizontalAlignment.Left, VerticalAlignment.Center);
         }
 
+        // 5.5 Marquee Box Selection Preview
+        if (this._xamlMarqueeSelectActive && this._xamlMarqueeMoved) {
+            float mx0 = Math.Minf(this._xamlMarqueeStartLX, this._xamlMarqueeCurLX);
+            float my0 = Math.Minf(this._xamlMarqueeStartLY, this._xamlMarqueeCurLY);
+            float mw0 = Math.Maxf(1.0f, Math.Absf(this._xamlMarqueeCurLX - this._xamlMarqueeStartLX));
+            float mh0 = Math.Maxf(1.0f, Math.Absf(this._xamlMarqueeCurLY - this._xamlMarqueeStartLY));
+            uint marqStroke = ParseUtil.PackArgb(235u, 56u, 189u, 248u);
+            uint marqFill = ParseUtil.PackArgb(38u, 56u, 189u, 248u);
+            dc.FillRect(mx0, my0, mw0, mh0, marqFill, -1);
+            dc.StrokeRect(mx0, my0, mw0, mh0, marqStroke, 1.25f / zm);
+        }
+
         // 6. Multi-Selection & Key-Object White Frame
         if (this._xamlMultiSelIds != null && this._xamlMultiSelIds.Length > 1) {
+            float multiMoveDx = (this._xamlDragActive && this._xamlDragHandle < 0) ? this._xamlDragCurDx : 0.0f;
+            float multiMoveDy = (this._xamlDragActive && this._xamlDragHandle < 0) ? this._xamlDragCurDy : 0.0f;
             for (int ms = 0; ms < this._xamlMultiSelIds.Length; ms += 1) {
                 int mid = this._xamlMultiSelIds[ms];
                 for (int bi = 0; bi < this._xamlElIds.Length; bi += 1) {
                     if (this._xamlElIds[bi] == mid) {
                         bool isKey = (mid == this._xamlKeyObjectId);
+                        bool itemCanMove = (this._xamlElCanFreeMove != null && bi < this._xamlElCanFreeMove.Length && this._xamlElCanFreeMove[bi]);
+                        float drawMx = this._xamlElXs[bi] + (itemCanMove ? multiMoveDx : 0.0f);
+                        float drawMy = this._xamlElYs[bi] + (itemCanMove ? multiMoveDy : 0.0f);
                         uint mCol = isKey ? ParseUtil.PackArgb(255u, 255u, 255u, 255u) : this.ThemeRgba("Theme.AccentHover", 220u);
-                        dc.StrokeRect(this._xamlElXs[bi], this._xamlElYs[bi], this._xamlElWs[bi], this._xamlElHs[bi], mCol, isKey ? 2.4f : 1.3f);
+                        dc.StrokeRect(drawMx, drawMy, this._xamlElWs[bi], this._xamlElHs[bi], mCol, isKey ? 2.4f : 1.3f);
                         if (isKey) {
-                            dc.DrawText("[Key]", this._xamlElXs[bi], Math.Maxf(0.0f, this._xamlElYs[bi] - 14.0f), 48.0f, 13.0f, "", 9.0f, ParseUtil.PackArgb(255u, 255u, 255u, 255u), HorizontalAlignment.Left, VerticalAlignment.Center);
+                            dc.DrawText("[Key]", drawMx, Math.Maxf(0.0f, drawMy - 14.0f), 48.0f, 13.0f, "", 9.0f, ParseUtil.PackArgb(255u, 255u, 255u, 255u), HorizontalAlignment.Left, VerticalAlignment.Center);
                         }
                         break;
                     }
@@ -3775,126 +6428,239 @@ public partial class StudioShell {
             }
         }
 
-        if (this._xamlAdornerVisible) {
+        bool hasValidAdorner = this._xamlAdornerVisible && this._xamlAdornerW > 0.5f && this._xamlAdornerH > 0.5f;
+        if (hasValidAdorner) {
             this.XamlAdornerDrawCount += 1;
-            uint skyRgba = this.ThemeRgba("Theme.AccentHover", 255u);
-            uint fillRgba = this.ThemeRgba("Theme.AccentHover", 22u);
+            uint adornerBlue = ParseUtil.PackArgb(255u, 55u, 148u, 255u);
+            uint skyRgba = this._xamlAdornerLocked
+                ? ParseUtil.PackArgb(245u, 210u, 153u, 34u)
+                : adornerBlue;
+            uint fillRgba = this._xamlAdornerLocked
+                ? ParseUtil.PackArgb(16u, 210u, 153u, 34u)
+                : ParseUtil.PackArgb(10u, 55u, 148u, 255u);
             uint whiteRgba = ParseUtil.PackArgb(255u, 255u, 255u, 255u);
-            uint badgeBg = ParseUtil.PackArgb(230u, 15u, 23u, 42u);
+            uint knobCore = ParseUtil.PackArgb(240u, 30u, 30u, 30u);
             float x = this._xamlAdornerX;
             float y = this._xamlAdornerY;
-            float w = this._xamlAdornerW > 2.0f ? this._xamlAdornerW : 64.0f;
-            float h = this._xamlAdornerH > 2.0f ? this._xamlAdornerH : 28.0f;
+            float w = this._xamlAdornerW;
+            float h = this._xamlAdornerH;
 
-            // 7. 4-Edge Margin Anchor Lines + Numeric Distance Pills to Parent / Cell
-            if (this._xamlHasMarginAnchors && !this._xamlFlowSlotVisible) {
-                uint lockCol = ParseUtil.PackArgb(205u, 56u, 189u, 248u);
+            // 7. 4-Edge Margin Anchor Lines + Interactive On-Canvas Anchor Pin Stubs!
+            bool showCanvasAnchors = this._xamlHasMarginAnchors && !this._xamlFlowSlotVisible && !this.IsSelectedParentFlowPanel();
+            if (showCanvasAnchors) {
+                uint lockCol = ParseUtil.PackArgb(205u, 55u, 148u, 255u);
+                uint unlockPinFill = ParseUtil.PackArgb(220u, 24u, 26u, 32u);
+                uint unlockPinBorder = ParseUtil.PackArgb(180u, 118u, 124u, 137u);
                 float midY = y + h * 0.5f;
                 float midX = x + w * 0.5f;
+                float lineW = 1.0f / zm;
+                float pinSz = 6.6f / zm;
+                float pinHalf = pinSz * 0.5f;
+                float minGap = 22.0f / zm;
+                float minTopGap = 52.0f / zm;
                 if (this._xamlAnchorLeft && x > this._xamlAnchorRefX + 4.0f) {
-                    dc.DrawLine(this._xamlAnchorRefX, midY, x, midY, lockCol, 1.0f);
-                    int dL = EditorMath.RoundToInt(x - this._xamlAnchorRefX);
-                    if (dL >= 8) {
-                        float mxL = (this._xamlAnchorRefX + x) * 0.5f - 14.0f;
-                        dc.FillRoundedRect(mxL, midY - 7.0f, 28.0f, 13.0f, 3.0f, 3.0f, badgeBg, -1);
-                        dc.DrawText(EditorMath.IntToStr(dL), mxL, midY - 7.0f, 28.0f, 13.0f, "", 8.5f, lockCol, HorizontalAlignment.Center, VerticalAlignment.Center);
-                    }
+                    dc.DrawLine(this._xamlAnchorRefX, midY, x, midY, lockCol, lineW);
                 }
                 if (this._xamlAnchorRight && (this._xamlAnchorRefX + this._xamlAnchorRefW) > (x + w + 4.0f)) {
                     float refR = this._xamlAnchorRefX + this._xamlAnchorRefW;
-                    dc.DrawLine(x + w, midY, refR, midY, lockCol, 1.0f);
-                    int dR = EditorMath.RoundToInt(refR - (x + w));
-                    if (dR >= 8) {
-                        float mxR = (x + w + refR) * 0.5f - 14.0f;
-                        dc.FillRoundedRect(mxR, midY - 7.0f, 28.0f, 13.0f, 3.0f, 3.0f, badgeBg, -1);
-                        dc.DrawText(EditorMath.IntToStr(dR), mxR, midY - 7.0f, 28.0f, 13.0f, "", 8.5f, lockCol, HorizontalAlignment.Center, VerticalAlignment.Center);
-                    }
+                    dc.DrawLine(x + w, midY, refR, midY, lockCol, lineW);
                 }
                 if (this._xamlAnchorTop && y > this._xamlAnchorRefY + 4.0f) {
-                    dc.DrawLine(midX, this._xamlAnchorRefY, midX, y, lockCol, 1.0f);
-                    int dT = EditorMath.RoundToInt(y - this._xamlAnchorRefY);
-                    if (dT >= 8) {
-                        float myT = (this._xamlAnchorRefY + y) * 0.5f - 6.5f;
-                        dc.FillRoundedRect(midX - 15.0f, myT, 30.0f, 13.0f, 3.0f, 3.0f, badgeBg, -1);
-                        dc.DrawText(EditorMath.IntToStr(dT), midX - 15.0f, myT, 30.0f, 13.0f, "", 8.5f, lockCol, HorizontalAlignment.Center, VerticalAlignment.Center);
-                    }
+                    dc.DrawLine(midX, this._xamlAnchorRefY, midX, y, lockCol, lineW);
                 }
                 if (this._xamlAnchorBottom && (this._xamlAnchorRefY + this._xamlAnchorRefH) > (y + h + 4.0f)) {
                     float refB = this._xamlAnchorRefY + this._xamlAnchorRefH;
-                    dc.DrawLine(midX, y + h, midX, refB, lockCol, 1.0f);
-                    int dB = EditorMath.RoundToInt(refB - (y + h));
-                    if (dB >= 8) {
-                        float myB = (y + h + refB) * 0.5f - 6.5f;
-                        dc.FillRoundedRect(midX - 15.0f, myB, 30.0f, 13.0f, 3.0f, 3.0f, badgeBg, -1);
-                        dc.DrawText(EditorMath.IntToStr(dB), midX - 15.0f, myB, 30.0f, 13.0f, "", 8.5f, lockCol, HorizontalAlignment.Center, VerticalAlignment.Center);
+                    dc.DrawLine(midX, y + h, midX, refB, lockCol, lineW);
+                }
+                if (!this._xamlAdornerLocked) {
+                    float refR2 = this._xamlAnchorRefX + this._xamlAnchorRefW;
+                    float refB2 = this._xamlAnchorRefY + this._xamlAnchorRefH;
+                    if ((x - this._xamlAnchorRefX) >= minGap) {
+                        float pLX = (this._xamlAnchorRefX + x) * 0.5f;
+                        dc.FillRoundedRect(pLX - pinHalf, midY - pinHalf, pinSz, pinSz, 1.5f / zm, 1.5f / zm, this._xamlAnchorLeft ? lockCol : unlockPinFill, -1);
+                        dc.StrokeRoundedRect(pLX - pinHalf, midY - pinHalf, pinSz, pinSz, 1.5f / zm, 1.5f / zm, this._xamlAnchorLeft ? whiteRgba : unlockPinBorder, lineW);
+                    }
+                    if ((y - this._xamlAnchorRefY) >= minTopGap) {
+                        float pTY = (this._xamlAnchorRefY + y) * 0.5f;
+                        dc.FillRoundedRect(midX - pinHalf, pTY - pinHalf, pinSz, pinSz, 1.5f / zm, 1.5f / zm, this._xamlAnchorTop ? lockCol : unlockPinFill, -1);
+                        dc.StrokeRoundedRect(midX - pinHalf, pTY - pinHalf, pinSz, pinSz, 1.5f / zm, 1.5f / zm, this._xamlAnchorTop ? whiteRgba : unlockPinBorder, lineW);
+                    }
+                    if ((refR2 - (x + w)) >= minGap) {
+                        float pRX = (x + w + refR2) * 0.5f;
+                        dc.FillRoundedRect(pRX - pinHalf, midY - pinHalf, pinSz, pinSz, 1.5f / zm, 1.5f / zm, this._xamlAnchorRight ? lockCol : unlockPinFill, -1);
+                        dc.StrokeRoundedRect(pRX - pinHalf, midY - pinHalf, pinSz, pinSz, 1.5f / zm, 1.5f / zm, this._xamlAnchorRight ? whiteRgba : unlockPinBorder, lineW);
+                    }
+                    if ((refB2 - (y + h)) >= minGap) {
+                        float pBY = (y + h + refB2) * 0.5f;
+                        dc.FillRoundedRect(midX - pinHalf, pBY - pinHalf, pinSz, pinSz, 1.5f / zm, 1.5f / zm, this._xamlAnchorBottom ? lockCol : unlockPinFill, -1);
+                        dc.StrokeRoundedRect(midX - pinHalf, pBY - pinHalf, pinSz, pinSz, 1.5f / zm, 1.5f / zm, this._xamlAnchorBottom ? whiteRgba : unlockPinBorder, lineW);
                     }
                 }
             }
 
-            dc.FillRect(x, y, w, h, fillRgba, -1);
-            dc.StrokeRect(x, y, w, h, skyRgba, 1.5f);
-
-            // Crisp White-Core Blue-Bordered 8 Resize Handles (Zero-alloc per frame)
-            float hs = 6.5f;
-            float hh = 3.25f;
-            float mx = x + w * 0.5f;
-            float my = y + h * 0.5f;
-            dc.FillRect(x - hh, y - hh, hs, hs, whiteRgba, -1); dc.StrokeRect(x - hh, y - hh, hs, hs, skyRgba, 1.3f);
-            dc.FillRect(mx - hh, y - hh, hs, hs, whiteRgba, -1); dc.StrokeRect(mx - hh, y - hh, hs, hs, skyRgba, 1.3f);
-            dc.FillRect(x + w - hh, y - hh, hs, hs, whiteRgba, -1); dc.StrokeRect(x + w - hh, y - hh, hs, hs, skyRgba, 1.3f);
-            dc.FillRect(x - hh, my - hh, hs, hs, whiteRgba, -1); dc.StrokeRect(x - hh, my - hh, hs, hs, skyRgba, 1.3f);
-            dc.FillRect(x + w - hh, my - hh, hs, hs, whiteRgba, -1); dc.StrokeRect(x + w - hh, my - hh, hs, hs, skyRgba, 1.3f);
-            dc.FillRect(x - hh, y + h - hh, hs, hs, whiteRgba, -1); dc.StrokeRect(x - hh, y + h - hh, hs, hs, skyRgba, 1.3f);
-            dc.FillRect(mx - hh, y + h - hh, hs, hs, whiteRgba, -1); dc.StrokeRect(mx - hh, y + h - hh, hs, hs, skyRgba, 1.3f);
-            dc.FillRect(x + w - hh, y + h - hh, hs, hs, whiteRgba, -1); dc.StrokeRect(x + w - hh, y + h - hh, hs, hs, skyRgba, 1.3f);
-
-            // 7.5 Outer-Corner 2D Rotation Handle + Draggable Center Pivot Crosshair
-            float knobOff = 11.0f / zm;
-            float rotKnobX = x + w + knobOff;
-            float rotKnobY = y - knobOff;
-            dc.DrawLine(x + w, y, rotKnobX, rotKnobY, cyanBaseRgba, 1.1f);
-            dc.FillEllipse(rotKnobX, rotKnobY, 4.2f / zm, 4.2f / zm, badgeBg, -1);
-            dc.StrokeEllipse(rotKnobX, rotKnobY, 4.2f / zm, 4.2f / zm, cyanBaseRgba, 1.4f);
-
-            float pivX = x + w * this._xamlAdornerPivotX;
-            float pivY = y + h * this._xamlAdornerPivotY;
-            float pivR = 4.5f / zm;
-            float pivArm = 7.0f / zm;
-            dc.FillEllipse(pivX, pivY, pivR, pivR, badgeBg, -1);
-            dc.StrokeEllipse(pivX, pivY, pivR, pivR, cyanBaseRgba, 1.3f);
-            dc.DrawLine(pivX - pivArm, pivY, pivX + pivArm, pivY, cyanBaseRgba, 1.0f);
-            dc.DrawLine(pivX, pivY - pivArm, pivX, pivY + pivArm, cyanBaseRgba, 1.0f);
-
-            // Selected Element Header Pill (<Tag>  W×H)
-            if (this._xamlAdornerTag.Length > 0) {
-                string dimStr = EditorMath.IntToStr(EditorMath.RoundToInt(w)) + "×" + EditorMath.IntToStr(EditorMath.RoundToInt(h));
-                string hdrTxt = "<" + this._xamlAdornerTag + ">  " + dimStr;
-                if (Math.Absf(this._xamlAdornerAngleDeg) >= 0.5f) {
-                    hdrTxt = hdrTxt + " · " + EditorMath.IntToStr(EditorMath.RoundToInt(this._xamlAdornerAngleDeg)) + "°";
-                }
-                float pillW = Math.Clampf((float)hdrTxt.Length * 6.0f + 12.0f, 76.0f, 250.0f);
-                float labelY = y >= 22.0f ? (y - 20.0f) : (y + h + 4.0f);
-                dc.FillRoundedRect(x, labelY, pillW, 16.0f, 3.5f, 3.5f, skyRgba, -1);
-                dc.DrawText(hdrTxt, x + 5.0f, labelY, pillW - 8.0f, 16.0f, "", 9.5f, whiteRgba, HorizontalAlignment.Left, VerticalAlignment.Center);
+            // 7.1 Game UI 9-Slice Margin Guides Overlay (when enabled or NineSlice attribute is present)
+            string nineRaw = this.FindStagedXamlPropVal("NineSlice", "");
+            if ((this._xamlShow9SliceGuides || nineRaw.Length > 0) &&
+                (this._xamlAdornerTag == "Image" || this._xamlAdornerTag == "Border") && w > 16.0f && h > 16.0f) {
+                string effSlice = nineRaw.Length > 0 ? nineRaw : "8,8,8,8";
+                float sL = Math.Clampf(ParseUtil.ParseFloat(this.ParseThicknessSide(effSlice, 0), 8.0f), 1.0f, w * 0.48f);
+                float sT = Math.Clampf(ParseUtil.ParseFloat(this.ParseThicknessSide(effSlice, 1), 8.0f), 1.0f, h * 0.48f);
+                float sR = Math.Clampf(ParseUtil.ParseFloat(this.ParseThicknessSide(effSlice, 2), 8.0f), 1.0f, w * 0.48f);
+                float sB = Math.Clampf(ParseUtil.ParseFloat(this.ParseThicknessSide(effSlice, 3), 8.0f), 1.0f, h * 0.48f);
+                uint sliceOrange = ParseUtil.PackArgb(225u, 245u, 158u, 11u);
+                float slW = 1.0f / zm;
+                dc.DrawLine(x + sL, y, x + sL, y + h, sliceOrange, slW);
+                dc.DrawLine(x + w - sR, y, x + w - sR, y + h, sliceOrange, slW);
+                dc.DrawLine(x, y + sT, x + w, y + sT, sliceOrange, slW);
+                dc.DrawLine(x, y + h - sB, x + w, y + h - sB, sliceOrange, slW);
             }
 
-            // Live Drag / Resize / Rotate / Pivot Floating Readout Badge
-            if (this._xamlDragActive || this._xamlRotateDragActive || this._xamlPivotDragActive) {
-                string hudTxt = "";
-                if (this._xamlRotateDragActive || this._xamlPivotDragActive) {
-                    hudTxt = "↻ " + EditorMath.IntToStr(EditorMath.RoundToInt(this._xamlAdornerAngleDeg)) +
-                             "°  ·  Origin (" + this.FloatToStr(this._xamlAdornerPivotX) + "," + this.FloatToStr(this._xamlAdornerPivotY) + ")";
-                } else {
-                    hudTxt = "X:" + EditorMath.IntToStr(EditorMath.RoundToInt(x)) +
-                             " Y:" + EditorMath.IntToStr(EditorMath.RoundToInt(y)) +
-                             "  ·  " + EditorMath.IntToStr(EditorMath.RoundToInt(w)) +
-                             "×" + EditorMath.IntToStr(EditorMath.RoundToInt(h));
+            // 7.2 Direct Selection (A) <Path> Editable Vertex Diamonds
+            if (this._xamlActiveTool == "direct" && this._xamlAdornerTag == "Path" &&
+                this._xamlPathVertXs != null && this._xamlPathVertXs.Length > 0) {
+                uint vertCyan = ParseUtil.PackArgb(250u, 34u, 211u, 238u);
+                float vr = 3.8f / zm;
+                for (int vi = 0; vi < this._xamlPathVertXs.Length; vi += 1) {
+                    float vx = x + this._xamlPathVertXs[vi];
+                    float vy = y + this._xamlPathVertYs[vi];
+                    dc.FillEllipse(vx, vy, vr, vr, vertCyan, -1);
+                    dc.StrokeEllipse(vx, vy, vr, vr, whiteRgba, 1.0f / zm);
                 }
-                float hudW = 196.0f;
-                float hudY = y + h + 6.0f;
-                dc.FillRoundedRect(x, hudY, hudW, 17.0f, 4.0f, 4.0f, badgeBg, -1);
-                dc.StrokeRoundedRect(x, hudY, hudW, 17.0f, 4.0f, 4.0f, skyRgba, 1.0f);
-                dc.DrawText(hudTxt, x + 6.0f, hudY, hudW - 10.0f, 17.0f, "", 9.0f, cyanBaseRgba, HorizontalAlignment.Left, VerticalAlignment.Center);
+            }
+
+            float frameStroke = 1.15f / zm;
+            float pivX = x + w * this._xamlAdornerPivotX;
+            float pivY = y + h * this._xamlAdornerPivotY;
+            float angDeg = this._xamlAdornerAngleDeg;
+            bool hasRot = Math.Absf(angDeg) >= 0.05f;
+            float rad = angDeg * 0.0174532925f;
+            float rotC = hasRot ? Math.Cosf(rad) : 1.0f;
+            float rotS = hasRot ? Math.Sinf(rad) : 0.0f;
+
+            if (!hasRot) {
+                dc.FillRect(x, y, w, h, fillRgba, -1);
+                dc.StrokeRect(x, y, w, h, skyRgba, frameStroke);
+            } else {
+                float tlX = this.RotateAdornerPointX(x, y, pivX, pivY, rotC, rotS);
+                float tlY = this.RotateAdornerPointY(x, y, pivX, pivY, rotC, rotS);
+                float trX = this.RotateAdornerPointX(x + w, y, pivX, pivY, rotC, rotS);
+                float trY = this.RotateAdornerPointY(x + w, y, pivX, pivY, rotC, rotS);
+                float brX = this.RotateAdornerPointX(x + w, y + h, pivX, pivY, rotC, rotS);
+                float brY = this.RotateAdornerPointY(x + w, y + h, pivX, pivY, rotC, rotS);
+                float blX = this.RotateAdornerPointX(x, y + h, pivX, pivY, rotC, rotS);
+                float blY = this.RotateAdornerPointY(x, y + h, pivX, pivY, rotC, rotS);
+                dc.DrawLine(tlX, tlY, trX, trY, skyRgba, frameStroke);
+                dc.DrawLine(trX, trY, brX, brY, skyRgba, frameStroke);
+                dc.DrawLine(brX, brY, blX, blY, skyRgba, frameStroke);
+                dc.DrawLine(blX, blY, tlX, tlY, skyRgba, frameStroke);
+            }
+
+            // Only show resize handles, top-center rotation lollipop, and active pivot when element is UNLOCKED
+            if (!this._xamlAdornerLocked) {
+                float hs = 5.8f / zm;
+                float hh = hs * 0.5f;
+                float hStroke = 1.0f / zm;
+                float mx = x + w * 0.5f;
+                float my = y + h * 0.5f;
+
+                float[] rawHXs = new float[8];
+                float[] rawHYs = new float[8];
+                rawHXs[0] = x;     rawHYs[0] = y;
+                rawHXs[1] = mx;    rawHYs[1] = y;
+                rawHXs[2] = x + w; rawHYs[2] = y;
+                rawHXs[3] = x;     rawHYs[3] = my;
+                rawHXs[4] = x + w; rawHYs[4] = my;
+                rawHXs[5] = x;     rawHYs[5] = y + h;
+                rawHXs[6] = mx;    rawHYs[6] = y + h;
+                rawHXs[7] = x + w; rawHYs[7] = y + h;
+
+                for (int hi = 0; hi < 8; hi += 1) {
+                    float hxP = hasRot ? this.RotateAdornerPointX(rawHXs[hi], rawHYs[hi], pivX, pivY, rotC, rotS) : rawHXs[hi];
+                    float hyP = hasRot ? this.RotateAdornerPointY(rawHXs[hi], rawHYs[hi], pivX, pivY, rotC, rotS) : rawHYs[hi];
+                    dc.FillRoundedRect(hxP - hh, hyP - hh, hs, hs, 1.0f / zm, 1.0f / zm, whiteRgba, -1);
+                    dc.StrokeRoundedRect(hxP - hh, hyP - hh, hs, hs, 1.0f / zm, 1.0f / zm, skyRgba, hStroke);
+                }
+
+                // 7.5 Redesigned Top-Center Lollipop Rotation Handle + Curved Rotation Arrow + Protractor HUD
+                bool rotEngaged = this._xamlRotateDragActive || (this._xamlHoverRotateZone > 0);
+                uint rotCyan = ParseUtil.PackArgb(255u, 56u, 189u, 248u);
+                uint rotAccent = rotEngaged ? rotCyan : adornerBlue;
+
+                float stemStartLocalY = y - hh;
+                float knobCenterLocalY = y - 20.0f / zm;
+                float knobR = 6.6f / zm;
+                float stemEndLocalY = knobCenterLocalY + knobR;
+
+                float stemSX = hasRot ? this.RotateAdornerPointX(mx, stemStartLocalY, pivX, pivY, rotC, rotS) : mx;
+                float stemSY = hasRot ? this.RotateAdornerPointY(mx, stemStartLocalY, pivX, pivY, rotC, rotS) : stemStartLocalY;
+                float stemEX = hasRot ? this.RotateAdornerPointX(mx, stemEndLocalY, pivX, pivY, rotC, rotS) : mx;
+                float stemEY = hasRot ? this.RotateAdornerPointY(mx, stemEndLocalY, pivX, pivY, rotC, rotS) : stemEndLocalY;
+                float rotKnobX = hasRot ? this.RotateAdornerPointX(mx, knobCenterLocalY, pivX, pivY, rotC, rotS) : mx;
+                float rotKnobY = hasRot ? this.RotateAdornerPointY(mx, knobCenterLocalY, pivX, pivY, rotC, rotS) : knobCenterLocalY;
+
+                dc.DrawLine(stemSX, stemSY, stemEX, stemEY, rotAccent, 1.25f / zm);
+                if (this._xamlRotateDragActive || this._xamlHoverRotateZone == 1) {
+                    dc.FillEllipse(rotKnobX, rotKnobY, 9.4f / zm, 9.4f / zm, ParseUtil.PackArgb(58u, 56u, 189u, 248u), -1);
+                }
+                uint knobBg = (this._xamlRotateDragActive || this._xamlHoverRotateZone == 1)
+                    ? ParseUtil.PackArgb(248u, 18u, 36u, 58u)
+                    : ParseUtil.PackArgb(242u, 24u, 27u, 34u);
+                dc.FillEllipse(rotKnobX, rotKnobY, knobR, knobR, knobBg, -1);
+                dc.StrokeEllipse(rotKnobX, rotKnobY, knobR, knobR, rotAccent, 1.3f / zm);
+
+                // Crisp 240° circular rotation arrow inside the top-center rotation badge
+                float arcR = 3.5f / zm;
+                uint arrowCol = (this._xamlRotateDragActive || this._xamlHoverRotateZone == 1) ? whiteRgba : rotCyan;
+                float prevAx = 0.0f;
+                float prevAy = 0.0f;
+                for (int ai = 0; ai <= 6; ai += 1) {
+                    float aDeg = angDeg - 135.0f + (float)ai * 40.0f;
+                    float aRad = aDeg * 0.0174532925f;
+                    float axP = rotKnobX + Math.Cosf(aRad) * arcR;
+                    float ayP = rotKnobY + Math.Sinf(aRad) * arcR;
+                    if (ai > 0) {
+                        dc.DrawLine(prevAx, prevAy, axP, ayP, arrowCol, 1.15f / zm);
+                    }
+                    prevAx = axP;
+                    prevAy = ayP;
+                }
+                // Arrowhead at end of arc (aDeg = angDeg + 105°)
+                float tipRad = (angDeg + 105.0f) * 0.0174532925f;
+                float tangRad = tipRad + 1.5707963f;
+                float tipX = rotKnobX + Math.Cosf(tipRad) * arcR;
+                float tipY = rotKnobY + Math.Sinf(tipRad) * arcR;
+                float wingLen = 2.3f / zm;
+                float w1Rad = tangRad + 2.55f;
+                float w2Rad = tangRad - 2.55f;
+                dc.DrawLine(tipX, tipY, tipX + Math.Cosf(w1Rad) * wingLen, tipY + Math.Sinf(w1Rad) * wingLen, arrowCol, 1.15f / zm);
+                dc.DrawLine(tipX, tipY, tipX + Math.Cosf(w2Rad) * wingLen, tipY + Math.Sinf(w2Rad) * wingLen, arrowCol, 1.15f / zm);
+
+                // Subtle outer-corner rotation cue when hovering an outer corner zone (2..5)
+                if (!this._xamlRotateDragActive && this._xamlHoverRotateZone >= 2 && this._xamlHoverRotateZone <= 5) {
+                    float ocLocalX = (this._xamlHoverRotateZone == 2 || this._xamlHoverRotateZone == 4) ? (x - 10.0f / zm) : (x + w + 10.0f / zm);
+                    float ocLocalY = (this._xamlHoverRotateZone == 2 || this._xamlHoverRotateZone == 3) ? (y - 10.0f / zm) : (y + h + 10.0f / zm);
+                    float ocX = hasRot ? this.RotateAdornerPointX(ocLocalX, ocLocalY, pivX, pivY, rotC, rotS) : ocLocalX;
+                    float ocY = hasRot ? this.RotateAdornerPointY(ocLocalX, ocLocalY, pivX, pivY, rotC, rotS) : ocLocalY;
+                    dc.FillEllipse(ocX, ocY, 5.2f / zm, 5.2f / zm, ParseUtil.PackArgb(220u, 18u, 36u, 58u), -1);
+                    dc.StrokeEllipse(ocX, ocY, 5.2f / zm, 5.2f / zm, rotCyan, 1.2f / zm);
+                }
+
+                // Protractor guide ring + angle ray while rotating, and clean conditional Pivot Target
+                bool showPivot = this._xamlRotateDragActive || this._xamlPivotDragActive || this.IsXamlPivotGizmoInteractive();
+                if (this._xamlRotateDragActive) {
+                    float proR = 16.0f / zm;
+                    dc.StrokeEllipse(pivX, pivY, proR, proR, ParseUtil.PackArgb(135u, 56u, 189u, 248u), 1.0f / zm);
+                    dc.DrawLine(pivX - proR * 1.35f, pivY, pivX + proR * 1.35f, pivY, ParseUtil.PackArgb(95u, 148u, 163u, 184u), 0.9f / zm);
+                    dc.DrawLine(pivX, pivY, rotKnobX, rotKnobY, ParseUtil.PackArgb(195u, 56u, 189u, 248u), 1.1f / zm);
+                }
+                if (showPivot) {
+                    float pivR = 3.8f / zm;
+                    float pivArm = 6.2f / zm;
+                    dc.FillEllipse(pivX, pivY, pivR, pivR, knobCore, -1);
+                    dc.StrokeEllipse(pivX, pivY, pivR, pivR, rotEngaged ? rotCyan : adornerBlue, 1.15f / zm);
+                    dc.DrawLine(pivX - pivArm, pivY, pivX + pivArm, pivY, rotEngaged ? rotCyan : adornerBlue, 0.9f / zm);
+                    dc.DrawLine(pivX, pivY - pivArm, pivX, pivY + pivArm, rotEngaged ? rotCyan : adornerBlue, 0.9f / zm);
+                }
             }
         }
 
@@ -3902,19 +6668,230 @@ public partial class StudioShell {
             dc.PopTransform();
         }
 
-        // 8. Screen-Space Top & Left Pixel Rulers + Live Cursor Crosshair Ticks
+        // 7.8 Crisp Screen-Space Pills (Zoom-invariant & never clipped by top/left pixel rulers)
+        float rulerMin = this._xamlRulersOn ? 16.0f : 4.0f;
+        uint badgeBgS = ParseUtil.PackArgb(236u, 30u, 30u, 32u);
+        uint whiteS = ParseUtil.PackArgb(255u, 255u, 255u, 255u);
+
+        // Precompute top-left Recording Pill rect so neither Stage Header Pill nor <Tag> W×H badge ever overlaps it
+        string recPillBody = "";
+        float recPillX = rulerMin + 6.0f;
+        float recPillY = rulerMin + 4.0f;
+        float recPillW = 0.0f;
+        float recPillH = 18.0f;
+        if (isRecFrame) {
+            string stLbl = (this._xamlArtboardRecStateLabel != null && this._xamlArtboardRecStateLabel.Length > 0)
+                ? this._xamlArtboardRecStateLabel
+                : (((this._xamlActiveVsmGroup != null && this._xamlActiveVsmGroup.Length > 0) ? this._xamlActiveVsmGroup : "CommonStates") +
+                   " / " +
+                   ((this._xamlActiveVsmState != null && this._xamlActiveVsmState.Length > 0) ? this._xamlActiveVsmState : "Normal"));
+            string tmLbl = (this._xamlArtboardRecTimeLabel != null && this._xamlArtboardRecTimeLabel.Length > 0)
+                ? this._xamlArtboardRecTimeLabel
+                : "";
+            recPillBody = "REC  " + stLbl + (tmLbl.Length > 0 ? (" @ " + tmLbl) : "");
+            float maxRecW = Math.Maxf(104.0f, cw - rulerMin - 16.0f);
+            recPillW = Math.Clampf((float)recPillBody.Length * 5.7f + 24.0f, 104.0f, maxRecW);
+        }
+
+        // Precompute selected element badge rect so stage pill & recording pill never collide/peek behind it
+        bool hasSelPill = false;
+        float selPillX = 0.0f;
+        float selPillY = 0.0f;
+        float selPillW = 0.0f;
+        string selHdrTxt = "";
+        if (hasValidAdorner && this._xamlAdornerTag.Length > 0) {
+            string dimStr0 = EditorMath.IntToStr(EditorMath.RoundToInt(this._xamlAdornerW)) + "×" + EditorMath.IntToStr(EditorMath.RoundToInt(this._xamlAdornerH));
+            selHdrTxt = (this._xamlAdornerLocked ? "LOCKED · " : "") + "<" + this._xamlAdornerTag + "> " + dimStr0;
+            if (Math.Absf(this._xamlAdornerAngleDeg) >= 0.5f) {
+                selHdrTxt = selHdrTxt + " · " + EditorMath.IntToStr(EditorMath.RoundToInt(this._xamlAdornerAngleDeg)) + "°";
+            }
+            float sx0p = this._xamlPanX + this._xamlAdornerX * zm;
+            float sy0p = this._xamlPanY + this._xamlAdornerY * zm;
+            float swSp = this._xamlAdornerW * zm;
+            float shSp = this._xamlAdornerH * zm;
+            selPillW = Math.Clampf((float)selHdrTxt.Length * 5.6f + 12.0f, 64.0f, 260.0f);
+            // Anchor <Tag> W×H cleanly centered below the selection box (clearing bottom anchor pin if present) so top-center rotation lollipop stays 100% unobstructed
+            bool hasBtmAnchorPin = this._xamlHasMarginAnchors && !this._xamlFlowSlotVisible && !this.IsSelectedParentFlowPanel() &&
+                                   !this._xamlAdornerLocked &&
+                                   (((this._xamlAnchorRefY + this._xamlAnchorRefH) - (this._xamlAdornerY + this._xamlAdornerH)) >= (22.0f / zm));
+            float btmPinPad = hasBtmAnchorPin ? 16.5f : 7.0f;
+            float belowClearY = sy0p + shSp + btmPinPad;
+            float topClearY = sy0p - 40.0f;
+            selPillY = (belowClearY + 17.0f <= ch - 4.0f) ? belowClearY : (topClearY >= rulerMin ? topClearY : belowClearY);
+            selPillX = Math.Clampf(sx0p + (swSp - selPillW) * 0.5f, rulerMin + 2.0f, Math.Maxf(rulerMin + 2.0f, cw - selPillW - 4.0f));
+            if (isRecFrame &&
+                selPillX < recPillX + recPillW + 6.0f &&
+                selPillX + selPillW > recPillX - 4.0f &&
+                selPillY < recPillY + recPillH + 4.0f &&
+                selPillY + 16.0f > recPillY - 4.0f) {
+                float belowElY = sy0p + shSp + 6.0f;
+                if (belowElY >= recPillY + recPillH + 4.0f && belowElY + 16.0f <= ch - 4.0f) {
+                    selPillY = belowElY;
+                } else {
+                    selPillY = recPillY + recPillH + 4.0f;
+                }
+            }
+            hasSelPill = true;
+        }
+
+        // Stage Header Pill: anchor cleanly to TOP-RIGHT of the stage (never collides with top-left REC pill or element badge!)
+        {
+            string docTitle = (this._xamlActiveDocTitle != null && this._xamlActiveDocTitle.Length > 0)
+                ? this._xamlActiveDocTitle
+                : "Artboard";
+            string stageHdr = docTitle + " · " +
+                              EditorMath.IntToStr(EditorMath.RoundToInt(stageW)) + "×" +
+                              EditorMath.IntToStr(EditorMath.RoundToInt(stageH));
+            if (this._xamlIsolationActive) {
+                stageHdr = "◈ " + stageHdr + " (Template)";
+            }
+            float stageHdrW = Math.Clampf((float)stageHdr.Length * 5.6f + 14.0f, 96.0f, 260.0f);
+            float stageScrX = this._xamlPanX + stageW * zm - stageHdrW;
+            float stageScrY = this._xamlPanY - 19.0f;
+            float clampedHdrX = Math.Clampf(stageScrX, rulerMin + 2.0f, Math.Maxf(rulerMin + 2.0f, cw - stageHdrW - 4.0f));
+            float clampedHdrY = Math.Clampf(stageScrY, rulerMin + 2.0f, Math.Maxf(rulerMin + 2.0f, ch - 20.0f));
+            bool overlapsRecPill = isRecFrame &&
+                clampedHdrX < recPillX + recPillW + 6.0f &&
+                clampedHdrX + stageHdrW > recPillX - 4.0f &&
+                clampedHdrY < recPillY + recPillH + 4.0f &&
+                clampedHdrY + 16.0f > recPillY - 4.0f;
+            if (overlapsRecPill && (recPillX + recPillW + 8.0f + stageHdrW <= cw - 4.0f)) {
+                clampedHdrX = recPillX + recPillW + 8.0f;
+                overlapsRecPill = false;
+            }
+            bool overlapsSelPill = hasSelPill &&
+                clampedHdrX < selPillX + selPillW + 4.0f &&
+                clampedHdrX + stageHdrW > selPillX - 4.0f &&
+                Math.Absf(clampedHdrY - selPillY) < 18.0f;
+            if (!overlapsSelPill && !overlapsRecPill) {
+                dc.FillRoundedRect(clampedHdrX, clampedHdrY, stageHdrW, 15.0f, 2.5f, 2.5f, badgeBgS, -1);
+                dc.StrokeRoundedRect(clampedHdrX, clampedHdrY, stageHdrW, 15.0f, 2.5f, 2.5f, ParseUtil.PackArgb(180u, 62u, 62u, 68u), 1.0f);
+                dc.DrawText(stageHdr, clampedHdrX + 6.0f, clampedHdrY, stageHdrW - 10.0f, 15.0f, "", 9.0f, ParseUtil.PackArgb(220u, 160u, 160u, 168u), HorizontalAlignment.Left, VerticalAlignment.Center);
+            }
+        }
+
+        if (hasHoverBox && hoverBoxTag.Length > 0) {
+            float hxS = this._xamlPanX + hoverBoxX * zm;
+            float hyS = this._xamlPanY + hoverBoxY * zm;
+            float hPillW = Math.Clampf((float)hoverBoxTag.Length * 5.8f + 12.0f, 44.0f, 160.0f);
+            float hPillY = (hyS - 18.0f) >= rulerMin ? (hyS - 18.0f) : (hyS + 3.0f);
+            float hPillX = Math.Clampf(hxS, rulerMin + 2.0f, Math.Maxf(rulerMin + 2.0f, cw - hPillW - 4.0f));
+            dc.FillRoundedRect(hPillX, hPillY, hPillW, 15.0f, 2.5f, 2.5f, badgeBgS, -1);
+            dc.DrawText(hoverBoxTag, hPillX + 5.0f, hPillY, hPillW - 8.0f, 15.0f, "", 9.0f, hoverCol, HorizontalAlignment.Left, VerticalAlignment.Center);
+        }
+
+        if (hasValidAdorner) {
+            float ax = this._xamlAdornerX;
+            float ay = this._xamlAdornerY;
+            float aw = this._xamlAdornerW;
+            float ah = this._xamlAdornerH;
+            float sx0 = this._xamlPanX + ax * zm;
+            float sy0 = this._xamlPanY + ay * zm;
+            float swS = aw * zm;
+            float shS = ah * zm;
+            uint pillAccent = this._xamlAdornerLocked
+                ? ParseUtil.PackArgb(245u, 210u, 153u, 34u)
+                : ParseUtil.PackArgb(255u, 0u, 122u, 204u);
+
+            // Screen-space Margin Distance Pills
+            if (this._xamlHasMarginAnchors && !this._xamlFlowSlotVisible && !this.IsSelectedParentFlowPanel()) {
+                uint lockColS = ParseUtil.PackArgb(225u, 55u, 148u, 255u);
+                float midYS = sy0 + shS * 0.5f;
+                float midXS = sx0 + swS * 0.5f;
+                if (this._xamlAnchorLeft && ax > this._xamlAnchorRefX + 4.0f) {
+                    int dL = EditorMath.RoundToInt(ax - this._xamlAnchorRefX);
+                    if (dL >= 12 && (ax - this._xamlAnchorRefX) * zm >= 22.0f) {
+                        float mxL = this._xamlPanX + (this._xamlAnchorRefX + ax) * 0.5f * zm - 15.0f;
+                        dc.FillRoundedRect(mxL, midYS - 7.0f, 30.0f, 14.0f, 2.5f, 2.5f, badgeBgS, -1);
+                        dc.DrawText(EditorMath.IntToStr(dL), mxL, midYS - 7.0f, 30.0f, 14.0f, "", 8.5f, lockColS, HorizontalAlignment.Center, VerticalAlignment.Center);
+                    }
+                }
+                if (this._xamlAnchorRight && (this._xamlAnchorRefX + this._xamlAnchorRefW) > (ax + aw + 4.0f)) {
+                    float refR = this._xamlAnchorRefX + this._xamlAnchorRefW;
+                    int dR = EditorMath.RoundToInt(refR - (ax + aw));
+                    if (dR >= 12 && (refR - (ax + aw)) * zm >= 22.0f) {
+                        float mxR = this._xamlPanX + (ax + aw + refR) * 0.5f * zm - 15.0f;
+                        dc.FillRoundedRect(mxR, midYS - 7.0f, 30.0f, 14.0f, 2.5f, 2.5f, badgeBgS, -1);
+                        dc.DrawText(EditorMath.IntToStr(dR), mxR, midYS - 7.0f, 30.0f, 14.0f, "", 8.5f, lockColS, HorizontalAlignment.Center, VerticalAlignment.Center);
+                    }
+                }
+                if (this._xamlAnchorTop && ay > this._xamlAnchorRefY + 4.0f) {
+                    int dT = EditorMath.RoundToInt(ay - this._xamlAnchorRefY);
+                    if (dT >= 16 && (ay - this._xamlAnchorRefY) * zm >= 20.0f) {
+                        float myT = this._xamlPanY + (this._xamlAnchorRefY + ay) * 0.5f * zm - 7.0f;
+                        bool hitsTopPill = hasSelPill &&
+                            (midXS + 15.0f > selPillX - 2.0f) && (midXS - 15.0f < selPillX + selPillW + 2.0f) &&
+                            (myT + 14.0f > selPillY - 2.0f) && (myT < selPillY + 17.0f);
+                        if (!hitsTopPill) {
+                            dc.FillRoundedRect(midXS - 15.0f, myT, 30.0f, 14.0f, 2.5f, 2.5f, badgeBgS, -1);
+                            dc.DrawText(EditorMath.IntToStr(dT), midXS - 15.0f, myT, 30.0f, 14.0f, "", 8.5f, lockColS, HorizontalAlignment.Center, VerticalAlignment.Center);
+                        }
+                    }
+                }
+                if (this._xamlAnchorBottom && (this._xamlAnchorRefY + this._xamlAnchorRefH) > (ay + ah + 4.0f)) {
+                    float refB = this._xamlAnchorRefY + this._xamlAnchorRefH;
+                    int dB = EditorMath.RoundToInt(refB - (ay + ah));
+                    if (dB >= 16 && (refB - (ay + ah)) * zm >= 20.0f) {
+                        float myB = this._xamlPanY + (ay + ah + refB) * 0.5f * zm - 7.0f;
+                        dc.FillRoundedRect(midXS - 15.0f, myB, 30.0f, 14.0f, 2.5f, 2.5f, badgeBgS, -1);
+                        dc.DrawText(EditorMath.IntToStr(dB), midXS - 15.0f, myB, 30.0f, 14.0f, "", 8.5f, lockColS, HorizontalAlignment.Center, VerticalAlignment.Center);
+                    }
+                }
+            }
+
+            // Screen-space Selected Element Header Pill (<Tag> W×H  or  LOCKED · <Tag> W×H)
+            if (hasSelPill) {
+                dc.FillRoundedRect(selPillX, selPillY, selPillW, 15.0f, 2.5f, 2.5f, pillAccent, -1);
+                dc.DrawText(selHdrTxt, selPillX + 6.0f, selPillY, selPillW - 10.0f, 15.0f, "", 9.0f, whiteS, HorizontalAlignment.Left, VerticalAlignment.Center);
+            }
+
+            // Layout-Constrained Move Cue Badge (appears only when user attempts to drag a non-Canvas element)
+            if (this._xamlLayoutLockedCueActive && this._xamlLayoutLockedCueText != null && this._xamlLayoutLockedCueText.Length > 0) {
+                float cueW = Math.Clampf((float)this._xamlLayoutLockedCueText.Length * 5.6f + 16.0f, 150.0f, 320.0f);
+                float cueX = Math.Clampf(sx0, rulerMin + 2.0f, Math.Maxf(rulerMin + 2.0f, cw - cueW - 4.0f));
+                float cueY = Math.Clampf(sy0 + shS + 6.0f, rulerMin + 2.0f, Math.Maxf(rulerMin + 2.0f, ch - 22.0f));
+                uint warnBorder = ParseUtil.PackArgb(220u, 210u, 153u, 34u);
+                dc.FillRoundedRect(cueX, cueY, cueW, 17.0f, 3.0f, 3.0f, badgeBgS, -1);
+                dc.StrokeRoundedRect(cueX, cueY, cueW, 17.0f, 3.0f, 3.0f, warnBorder, 1.0f);
+                dc.DrawText(this._xamlLayoutLockedCueText, cueX + 6.0f, cueY, cueW - 10.0f, 17.0f, "", 9.0f, warnBorder, HorizontalAlignment.Left, VerticalAlignment.Center);
+            }
+
+            // Live Drag / Resize / Rotate / Pivot Floating Readout Badge (screen-space crisp)
+            if (this._xamlDragActive || this._xamlRotateDragActive || this._xamlPivotDragActive) {
+                string hudTxt = "";
+                if (this._xamlRotateDragActive || this._xamlPivotDragActive) {
+                    hudTxt = "↻ " + EditorMath.IntToStr(EditorMath.RoundToInt(this._xamlAdornerAngleDeg)) +
+                             "°  ·  Origin (" + this.FloatToStr(this._xamlAdornerPivotX) + "," + this.FloatToStr(this._xamlAdornerPivotY) + ")";
+                } else {
+                    hudTxt = "X:" + EditorMath.IntToStr(EditorMath.RoundToInt(ax)) +
+                             " Y:" + EditorMath.IntToStr(EditorMath.RoundToInt(ay)) +
+                             "  ·  " + EditorMath.IntToStr(EditorMath.RoundToInt(aw)) +
+                             "×" + EditorMath.IntToStr(EditorMath.RoundToInt(ah));
+                }
+                float hudW = 204.0f;
+                float hudX = Math.Clampf(sx0, rulerMin + 2.0f, Math.Maxf(rulerMin + 2.0f, cw - hudW - 4.0f));
+                float hudY = Math.Clampf(sy0 + shS + 8.0f, rulerMin + 2.0f, Math.Maxf(rulerMin + 2.0f, ch - 22.0f));
+                dc.FillRoundedRect(hudX, hudY, hudW, 18.0f, 3.0f, 3.0f, badgeBgS, -1);
+                dc.StrokeRoundedRect(hudX, hudY, hudW, 18.0f, 3.0f, 3.0f, pillAccent, 1.0f);
+                dc.DrawText(hudTxt, hudX + 6.0f, hudY, hudW - 10.0f, 18.0f, "", 9.5f, ParseUtil.PackArgb(240u, 117u, 190u, 255u), HorizontalAlignment.Left, VerticalAlignment.Center);
+            }
+        }
+
+        // 8. Screen-Space Top & Left Pixel Rulers + Adaptive Ticks + Live Cursor Crosshair Ticks
         if (this._xamlRulersOn) {
-            uint rulerBg = this.ThemeRgba("Theme.BgHeader", 225u);
-            uint rulerBorder = this.ThemeRgba("Theme.Border", 200u);
-            uint tickCol = this.ThemeRgba("Theme.TextMuted", 160u);
-            uint curTickCol = ParseUtil.PackArgb(235u, 34u, 211u, 238u);
+            uint rulerBg = ParseUtil.PackArgb(232u, 34u, 34u, 36u);
+            uint rulerBorder = ParseUtil.PackArgb(208u, 51u, 51u, 55u);
+            uint tickCol = ParseUtil.PackArgb(176u, 133u, 133u, 138u);
+            uint curTickCol = ParseUtil.PackArgb(235u, 55u, 148u, 255u);
             float rThick = 14.0f;
             dc.FillRect(0.0f, 0.0f, cw, rThick, rulerBg, -1);
             dc.FillRect(0.0f, rThick, rThick, ch - rThick, rulerBg, -1);
             dc.DrawLine(0.0f, rThick, cw, rThick, rulerBorder, 1.0f);
             dc.DrawLine(rThick, 0.0f, rThick, ch, rulerBorder, 1.0f);
+            dc.FillRect(0.0f, 0.0f, rThick, rThick, ParseUtil.PackArgb(245u, 37u, 37u, 38u), -1);
+            dc.DrawText("px", 0.0f, 0.0f, rThick, rThick, "", 7.0f, tickCol, HorizontalAlignment.Center, VerticalAlignment.Center);
 
-            float worldStep = zm < 0.65f ? 200.0f : 100.0f;
+            float worldStep = zm >= 1.8f ? 50.0f : (zm < 0.65f ? 200.0f : 100.0f);
             for (float wx = 0.0f; wx <= 2400.0f; wx += worldStep) {
                 float sx = this._xamlPanX + wx * zm;
                 if (sx >= rThick && sx <= cw - 4.0f) {
@@ -3928,8 +6905,9 @@ public partial class StudioShell {
             }
             for (float wy = 0.0f; wy <= 1600.0f; wy += worldStep) {
                 float sy = this._xamlPanY + wy * zm;
-                if (sy >= rThick && sy <= ch - 4.0f) {
+                if (sy >= rThick + 2.0f && sy <= ch - 4.0f) {
                     dc.DrawLine(rThick - 5.0f, sy, rThick, sy, tickCol, 1.0f);
+                    dc.DrawText(EditorMath.IntToStr(EditorMath.RoundToInt(wy)), 0.0f, sy + 1.0f, rThick - 1.0f, 11.0f, "", 6.5f, tickCol, HorizontalAlignment.Center, VerticalAlignment.Top);
                 }
                 float midSy = this._xamlPanY + (wy + worldStep * 0.5f) * zm;
                 if (midSy >= rThick && midSy <= ch - 2.0f) {
@@ -3944,12 +6922,18 @@ public partial class StudioShell {
             }
         }
 
-        // 9. Screen-Space VSM Red Recording Frame Indicator
-        if (this._xamlVsmRecording) {
-            uint recRed = this.ThemeRgba("Theme.Danger", 240u);
-            dc.StrokeRect(1.5f, 1.5f, cw - 3.0f, ch - 3.0f, recRed, 2.5f);
-            dc.FillRoundedRect(cw - 148.0f, 18.0f, 140.0f, 18.0f, 4.0f, 4.0f, recRed, -1);
-            dc.DrawText("● REC: " + this._xamlActiveVsmState, cw - 142.0f, 19.0f, 132.0f, 16.0f, "", 9.5f, ParseUtil.PackArgb(255u, 255u, 255u, 255u), HorizontalAlignment.Left, VerticalAlignment.Center);
+        // 9. Screen-Space Blend Red Recording Frame (2px #FFE04343, zero layout shift) + Top-Left REC Pill
+        if (isRecFrame) {
+            uint recFrameRed = ParseUtil.PackArgb(255u, 224u, 67u, 67u);
+            uint recPillFill = ParseUtil.PackArgb(244u, 224u, 67u, 67u);
+            uint recPillBorder = ParseUtil.PackArgb(255u, 248u, 113u, 113u);
+            dc.StrokeRect(1.0f, 1.0f, cw - 2.0f, ch - 2.0f, recFrameRed, 2.0f);
+            if (recPillW > 0.0f) {
+                dc.FillRoundedRect(recPillX, recPillY, recPillW, recPillH, 3.5f, 3.5f, recPillFill, -1);
+                dc.StrokeRoundedRect(recPillX, recPillY, recPillW, recPillH, 3.5f, 3.5f, recPillBorder, 1.0f);
+                dc.FillEllipse(recPillX + 9.0f, recPillY + recPillH * 0.5f, 3.0f, 3.0f, whiteS, -1);
+                dc.DrawText(recPillBody, recPillX + 16.0f, recPillY, recPillW - 20.0f, recPillH, "", 9.5f, whiteS, HorizontalAlignment.Left, VerticalAlignment.Center);
+            }
         }
     }
 

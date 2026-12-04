@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "T2-F10-01",
+  "title": "Popping breadcrumb at root Scene level is a safe no-op without crash",
+  "tier": 2,
+  "milestone": "M3",
+  "feature": "F10",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "pop_at_root_scene_safely",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "inject_key", "key": "escape" },
+        { "action": "execute_command", "command": "breadcrumb_pop" },
+        { "action": "query_breadcrumbs" },
+        { "action": "query_document_tabs" }
+      ],
+      "expected_exit_codes": [0, 1],
+      "assertions": [
+        { "type": "state_equals", "json_path": "state.document_tabs.active_editor_mode", "expected": "Scene" },
+        { "type": "layout_bounds", "target": "LayoutRoot", "found": true, "visible": true }
+      ]
+    },
+    {
+      "name": "verify_breadcrumb_depth_bounded",
+      "type": "python_check",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nd = s['state']['breadcrumbs']['depth']\nassert d <= 1, f'Expected root breadcrumb depth <= 1, got {d}'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

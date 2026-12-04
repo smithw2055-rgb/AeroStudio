@@ -112,12 +112,12 @@ void StudioWorkbenchSession::ConfigurePluginHostCallbacks() {
 
     // Scene / Schema Document
     cb.getSceneName = [this]() -> std::string {
-        return activeScenePath_.empty() ? schemaDoc_.GetDocumentName() : activeScenePath_.stem().string();
+        return activeScenePath_.empty() ? schemaDoc_.GetDocumentName() : ToUtf8GenericStr(activeScenePath_.stem());
     };
     cb.getScenePath = [this]() -> std::string {
         if (activeScenePath_.empty() || assetDb_.ProjectRoot().empty()) return {};
         std::error_code ec;
-        return std::filesystem::relative(activeScenePath_, assetDb_.ProjectRoot(), ec).generic_string();
+        return ToUtf8GenericStr(std::filesystem::relative(activeScenePath_, assetDb_.ProjectRoot(), ec));
     };
     cb.getAllEntityIds = [this]() -> std::vector<std::uint64_t> {
         std::vector<bridge::SchemaTreeNode> tree;
@@ -370,7 +370,7 @@ void StudioWorkbenchSession::ConfigurePluginHostCallbacks() {
     // EditorApp
     cb.getProjectName = [this]() -> std::string {
         if (!projectSettings_.projectName.empty()) return projectSettings_.projectName;
-        if (!assetDb_.ProjectRoot().empty()) return assetDb_.ProjectRoot().filename().string();
+        if (!assetDb_.ProjectRoot().empty()) return ToUtf8GenericStr(assetDb_.ProjectRoot().filename());
         return "AeroStudioProject";
     };
     cb.getProjectRoot = [this]() -> std::filesystem::path {
@@ -490,7 +490,7 @@ std::vector<realscript::compiler::SourceFile> StudioWorkbenchSession::GatherPlug
         if (SourceMentionsPluginAttribute(code) || SourceMentionsEditorModule(code) ||
             rsRec.relativePath.find("plugin") != std::string::npos) {
             pluginSources.push_back(realscript::compiler::SourceFile{
-                rsRec.absolutePath.generic_string(),
+            ToUtf8GenericStr(rsRec.absolutePath),
                 std::move(code)});
         }
     }

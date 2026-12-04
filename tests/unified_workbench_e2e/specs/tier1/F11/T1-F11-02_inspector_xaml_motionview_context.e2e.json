@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "id": "T1-F11-02",
+  "title": "Selecting XAML MotionView #BoostOrb populates Inspector MotionView context",
+  "tier": 1,
+  "milestone": "M3",
+  "feature": "F11",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "inspect_xaml_motionview_element",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 39, "codeCol": 18 } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "member": "_xamlHasMarginAnchors", "save_as": "has_anchors" },
+        { "action": "read_member", "member": "_xamlLastInspectedTag", "save_as": "insp_tag" },
+        { "action": "query_ui_layout" },
+        { "action": "capture_bmp", "out_path": "insp_motionview.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.insp_tag", "expected": "MotionView" },
+        { "type": "layout_bounds", "target": "inspector", "found": true, "visible": true, "min_width": 180, "within_window": true },
+        {
+          "type": "bmp_visual_check",
+          "path": "insp_motionview.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

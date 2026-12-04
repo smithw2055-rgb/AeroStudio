@@ -3,15 +3,26 @@
 #include "aero_studio/core/AutoSaveService.hpp"
 #include "aero_studio/core/EditorTransactionBus.hpp"
 #include "aero_studio/core/ProjectValidator.hpp"
+#include "aero_studio/lang/EngineScriptSdkManifest.hpp"
 #include "aero_studio/project/ProjectManager.hpp"
+#include "realscript/game/GameScriptCompiler.h"
 
+#include <atomic>
 #include <cassert>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 #define CHECK_TRUE(cond)                                                                      \
     do {                                                                                      \
@@ -23,8 +34,30 @@
 
 namespace {
 
+std::uint64_t CurrentProcessIdForTests() {
+#ifdef _WIN32
+    return static_cast<std::uint64_t>(GetCurrentProcessId());
+#else
+    return static_cast<std::uint64_t>(getpid());
+#endif
+}
+
+struct TempRootCleanup {
+    std::filesystem::path root;
+    ~TempRootCleanup() {
+        if (!root.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(root, ec);
+        }
+    }
+};
+
 std::filesystem::path MakeTempWorkspace(const char* name) {
-    auto p = std::filesystem::temp_directory_path() / "aerostudio_decoupled_tests" / name;
+    static TempRootCleanup cleanup{
+        std::filesystem::temp_directory_path() /
+        ("aerostudio_foundation_" + std::to_string(CurrentProcessIdForTests()))};
+    static std::atomic<std::uint64_t> seq{0};
+    auto p = cleanup.root / (std::to_string(++seq) + "_" + name);
     std::error_code ec;
     std::filesystem::remove_all(p, ec);
     std::filesystem::create_directories(p, ec);
@@ -148,6 +181,109 @@ int TestSchemaRegistryAndSchemaDocumentModel() {
     CHECK_TRUE(doc.SaveShardedDirectory(shardDir));
     SchemaDocumentModel fromShards(bus, reg);
     CHECK_TRUE(fromShards.LoadShardedDirectory(shardDir));
+    CHECK_TRUE(fromShards.GetPropertyValue(n1, "UIViewModel", "Mode") == "Modal");
+
+    // M4.4 Text-OFPA Collaboration: per-entity dirty tracking, .aent.lock, teammate shard discovery & 3-Way Merge
+    {
+        CHECK_TRUE(!fromShards.IsNodeModifiedSinceBaseline(n1));
+        CHECK_TRUE(fromShards.SetPropertyDirectWithoutUndo(n1, "UIViewModel", "TitleText", "EditedByLocalDev"));
+        CHECK_TRUE(fromShards.IsNodeModifiedSinceBaseline(n1));
+        const auto baselineDiffs = fromShards.ComputeDiffAgainstBaseline();
+        CHECK_TRUE(baselineDiffs.size() == 1u);
+        CHECK_TRUE(SchemaDocumentModel::FormatDiffSummaryText(baselineDiffs).find("UIViewModel.TitleText") != std::string::npos);
+
+        // Persist shard lock sidecar and auto-discover teammate-added .aent shard
+        fromShards.SetShardLockOwner(n1, "Alice", shardDir);
+        CHECK_TRUE(fromShards.SaveShardedDirectory(shardDir));
+        WriteText(
+            shardDir / "entities/00000099.aent",
+            "@aero-scene version=2 name=\"TeammateShard\"\n\n"
+            "[entity id=99]\n"
+            "name=\"TeammateTower\"\n"
+            "parent=0\n"
+            "active=true\n"
+            "locked=false\n"
+            "card.add=\"Animator3D\"\n"
+            "prop.Animator3D.ClipName=\"Idle\"\n");
+
+        SchemaDocumentModel reloadedOfpa(bus, reg);
+        CHECK_TRUE(reloadedOfpa.LoadShardedDirectory(shardDir));
+        CHECK_TRUE(reloadedOfpa.NodeExists(99u));
+        CHECK_TRUE(reloadedOfpa.GetPropertyValue(99u, "Animator3D", "ClipName") == "Idle");
+        CHECK_TRUE(reloadedOfpa.GetShardLockOwner(n1) == "Alice");
+
+        // Property-level 3-Way Merge: non-conflicting edits on same & different entities merge cleanly!
+        EditorTransactionBus mBus;
+        SchemaDocumentModel ours(mBus, reg);
+        SchemaDocumentModel theirs(mBus, reg);
+        SchemaDocumentModel merged(mBus, reg);
+        CHECK_TRUE(ours.ParseFromText(reloadedOfpa.SerializeToText()));
+        CHECK_TRUE(theirs.ParseFromText(reloadedOfpa.SerializeToText()));
+
+        CHECK_TRUE(ours.SetPropertyDirectWithoutUndo(n1, "UIViewModel", "ModalDim", "0.85"));
+        CHECK_TRUE(theirs.SetPropertyDirectWithoutUndo(n1, "UIViewModel", "TitleText", "MergedTitle"));
+        const std::uint64_t theirNewId = theirs.CreateNode("TheirSpawnPoint", 0u);
+        std::vector<SceneMergeConflict> conflicts;
+        CHECK_TRUE(SchemaDocumentModel::ThreeWayMerge(reloadedOfpa, ours, theirs, merged, conflicts));
+        CHECK_TRUE(conflicts.empty());
+        CHECK_TRUE(merged.GetPropertyValue(n1, "UIViewModel", "ModalDim") == "0.85");
+        CHECK_TRUE(merged.GetPropertyValue(n1, "UIViewModel", "TitleText") == "MergedTitle");
+        CHECK_TRUE(merged.NodeExists(theirNewId));
+
+        // Conflicting edits to the exact same property produce a structured SceneMergeConflict
+        CHECK_TRUE(theirs.SetPropertyDirectWithoutUndo(n1, "UIViewModel", "ModalDim", "0.25"));
+        CHECK_TRUE(!SchemaDocumentModel::ThreeWayMerge(reloadedOfpa, ours, theirs, merged, conflicts));
+        CHECK_TRUE(conflicts.size() == 1u && conflicts[0].propertyPath == "UIViewModel.ModalDim");
+    }
+
+    // Incremental Undo/Redo verification (CreateNode, ReparentNode, RemoveComponentCard, DeleteNode)
+    {
+        EditorTransactionBus incBus;
+        SchemaDocumentModel incDoc(incBus, reg);
+        const std::size_t baseCount = incDoc.NodeCount();
+        const std::uint64_t rId = incDoc.CreateNode("RootEnt", 0u);
+        const std::uint64_t cId = incDoc.CreateNode("ChildEnt", 0u);
+        CHECK_TRUE(incDoc.NodeCount() == baseCount + 2u);
+        CHECK_TRUE(incDoc.ReparentNode(cId, rId));
+        CHECK_TRUE(incDoc.AddComponentCard(cId, "UIViewModel"));
+        incBus.BreakCoalesceChain();
+        CHECK_TRUE(incDoc.ApplyPropertyMutation(cId, "UIViewModel", "ModalDim", "0.90"));
+        CHECK_TRUE(incDoc.GetPropertyValue(cId, "UIViewModel", "ModalDim") == "0.90");
+        CHECK_TRUE(incBus.Undo());
+        CHECK_TRUE(incDoc.GetPropertyValue(cId, "UIViewModel", "ModalDim") == "0.65");
+        CHECK_TRUE(incBus.Redo());
+        CHECK_TRUE(incDoc.GetPropertyValue(cId, "UIViewModel", "ModalDim") == "0.90");
+
+        CHECK_TRUE(incDoc.DeleteNode(rId));
+        CHECK_TRUE(incDoc.NodeCount() == baseCount);
+        CHECK_TRUE(incBus.Undo());
+        CHECK_TRUE(incDoc.NodeCount() == baseCount + 2u);
+        CHECK_TRUE(incDoc.GetPropertyValue(cId, "UIViewModel", "ModalDim") == "0.90");
+    }
+
+    // .ascene v2 lossless preservation of blob.Tilemap2D.Cells, unique_name, script.begin, and prefab overrides
+    {
+        const std::string v2Sample =
+            "ascene version=2 name=\"V2Preserve\" guid=11111111-1111-4000-8000-000000000001\n\n"
+            "[entity id=5 name=\"MapNode\" parent=0 active=true locked=false]\n"
+            "unique_name=\"LevelMap\"\n"
+            "prefab.guid=22222222-2222-4000-8000-000000000002\n"
+            "prefab.path=\"prefabs/TileChunk.ascene\"\n"
+            "prefab.override.1/Transform/Position.X=4.0\n"
+            "card.add=\"Tilemap2D\"\n"
+            "prop.Tilemap2D.Width=16\n"
+            "blob.Tilemap2D.Cells=\"rle64:AAAAAQAAAAc=\"\n"
+            "script.begin=\"Platformer::Player2D\",true\n"
+            "script.prop.MoveSpeed=6.5\n"
+            "script.end\n";
+        SchemaDocumentModel v2Doc(bus, reg);
+        CHECK_TRUE(v2Doc.ParseFromText(v2Sample));
+        const std::string reemitted = v2Doc.SerializeToText();
+        CHECK_TRUE(reemitted.find("unique_name=\"LevelMap\"") != std::string::npos);
+        CHECK_TRUE(reemitted.find("blob.Tilemap2D.Cells=\"rle64:AAAAAQAAAAc=\"") != std::string::npos);
+        CHECK_TRUE(reemitted.find("script.begin=\"Platformer::Player2D\"") != std::string::npos);
+        CHECK_TRUE(reemitted.find("prefab.override.1/Transform/Position.X=4.0") != std::string::npos);
+    }
     CHECK_TRUE(fromShards.NodeCount() == expectedNodes);
     return 0;
 }
@@ -223,12 +359,257 @@ int TestAssetDatabaseAutoSaveAndValidator() {
     return 0;
 }
 
+int TestProjectCapabilitiesAndStartupDefaults() {
+    using namespace aero_studio;
+
+    // 1. Default ProjectSettings leaves startupXamlPath & startupScenePath empty
+    {
+        ProjectSettings defaults{};
+        CHECK_TRUE(defaults.startupXamlPath.empty());
+        CHECK_TRUE(defaults.startupScenePath.empty());
+    }
+
+    // 2. 2D .aeroproj omitting startupXamlPath validates with 0 errors (TEST_READY #6)
+    {
+        const auto ws2d = MakeTempWorkspace("caps_2d_defaults");
+        ProjectSettings s2d{};
+        const std::string json2d =
+            R"({"format":"aeroproj-v1","projectName":"Plat2D","defaultRenderMode":"2D","startupScenePath":"scenes/Level1.ascene"})";
+        std::string err;
+        CHECK_TRUE(s2d.ParseFromJson(json2d, &err));
+        CHECK_TRUE(s2d.startupXamlPath.empty());
+        CHECK_TRUE(s2d.HasCapability("scene2d"));
+        CHECK_TRUE(!s2d.HasCapability("scene3d"));
+        CHECK_TRUE(s2d.CapabilitiesSummary() == "scene2d,ui,motion,script");
+
+        AssetDatabase db2d;
+        CHECK_TRUE(db2d.OpenProjectRoot(ws2d));
+        CHECK_TRUE(db2d.CreateNewAsset(AssetKind::Scene, "scenes/Level1.ascene", "2d"));
+        db2d.ScanWorkspace();
+        ProjectValidator val;
+        const auto rep = val.Validate(db2d, s2d);
+        CHECK_TRUE(rep.errorCount == 0u);
+    }
+
+    // 3. UI .aeroproj omitting startupScenePath validates with 0 errors and infers UI+Motion+Script
+    {
+        const auto wsUi = MakeTempWorkspace("caps_ui_defaults");
+        ProjectSettings sUi{};
+        const std::string jsonUi =
+            R"({"format":"aeroproj-v2","projectName":"UiOnly","defaultRenderMode":"UI","startupXamlPath":"ui/Hud.xaml"})";
+        CHECK_TRUE(sUi.ParseFromJson(jsonUi));
+        CHECK_TRUE(sUi.startupScenePath.empty());
+        CHECK_TRUE(sUi.CapabilitiesSummary() == "ui,motion,script");
+
+        AssetDatabase dbUi;
+        CHECK_TRUE(dbUi.OpenProjectRoot(wsUi));
+        CHECK_TRUE(dbUi.CreateNewAsset(AssetKind::Xaml, "ui/Hud.xaml", "usercontrol"));
+        dbUi.ScanWorkspace();
+        ProjectValidator val;
+        const auto rep = val.Validate(dbUi, sUi);
+        CHECK_TRUE(rep.errorCount == 0u);
+    }
+
+    // 4. Explicit capabilities round-trip, unknown token ignoring, and empty fallback inference
+    {
+        ProjectSettings sRound{};
+        sRound.projectName = "CapRound";
+        sRound.defaultRenderMode = "2D";
+        sRound.capabilities = {"scene2d", "ui", "script"};
+        const std::string dumped = sRound.SerializeToJson();
+        ProjectSettings sLoaded{};
+        CHECK_TRUE(sLoaded.ParseFromJson(dumped));
+        CHECK_TRUE(sLoaded.CapabilitiesSummary() == "scene2d,ui,script");
+
+        ProjectSettings sUnknown{};
+        CHECK_TRUE(sUnknown.ParseFromJson(R"({"defaultRenderMode":"UI","capabilities":["ui","vr_experimental"]})"));
+        CHECK_TRUE(sUnknown.EffectiveCapabilities() == std::vector<std::string>({"ui"}));
+        CHECK_TRUE(sUnknown.CapabilitiesSummary() == "ui");
+        CHECK_TRUE(sUnknown.HasCapability("ui") && !sUnknown.HasCapability("scene3d"));
+
+        ProjectSettings sEmpty{};
+        CHECK_TRUE(sEmpty.ParseFromJson(R"({"defaultRenderMode":"3D","capabilities":[]})"));
+        CHECK_TRUE(sEmpty.CapabilitiesSummary() == "scene3d,scene2d,ui,motion,script");
+    }
+
+    // 5. UTF-8 BOM .aeroproj file loading (M4 R2 Challenger Finding 3)
+    {
+        const auto wsBom = MakeTempWorkspace("caps_utf8_bom");
+        const std::filesystem::path bomProj = wsBom / "project.aeroproj";
+        {
+            std::ofstream out(bomProj, std::ios::binary);
+            const unsigned char bom[3] = {0xEFu, 0xBBu, 0xBFu};
+            out.write(reinterpret_cast<const char*>(bom), 3);
+            out << R"({"format":"aeroproj-v2","projectName":"BomProject","defaultRenderMode":"UI","capabilities":["ui","motion","script"],"startupXamlPath":"ui/Main.xaml"})";
+        }
+        ProjectSettings sBom{};
+        std::string bomErr;
+        CHECK_TRUE(sBom.LoadFromFile(bomProj, &bomErr));
+        CHECK_TRUE(sBom.projectName == "BomProject");
+        CHECK_TRUE(sBom.CapabilitiesSummary() == "ui,motion,script");
+    }
+
+    return 0;
+}
+
+int TestStudio3DSchemaParityAndAction3DTemplate() {
+    using namespace aero_studio;
+    using namespace aero_studio::bridge;
+
+    EditorTransactionBus bus;
+    ComponentSchemaRegistry reg;
+
+    auto hasField = [&](std::string_view typeId, std::string_view fieldPath) -> bool {
+        const auto* schema = reg.FindSchema(typeId);
+        if (!schema) return false;
+        for (const auto& f : schema->fields) {
+            if (f.path == fieldPath) return true;
+        }
+        return false;
+    };
+
+    // 1. Verify Wave 1/2 3D Schema fields & ParticleEmitter3D registration
+    CHECK_TRUE(hasField("SequencerPlayer", "PlayOnStart"));
+    CHECK_TRUE(hasField("RigidBody3D", "LinearDamping"));
+    CHECK_TRUE(hasField("RigidBody3D", "Restitution"));
+    CHECK_TRUE(hasField("RigidBody3D", "Friction"));
+    CHECK_TRUE(hasField("Collider3D", "Shape"));
+    CHECK_TRUE(hasField("Collider3D", "LayerMask"));
+    CHECK_TRUE(hasField("WorldEnvironment", "SkyTop"));
+    CHECK_TRUE(hasField("WorldEnvironment", "SkyHorizon"));
+    CHECK_TRUE(hasField("WorldEnvironment", "GroundColor"));
+    CHECK_TRUE(hasField("WorldEnvironment", "FogDensity"));
+    CHECK_TRUE(hasField("WorldEnvironment", "FogColor"));
+    CHECK_TRUE(hasField("PointLight3D", "CastShadows"));
+    CHECK_TRUE(hasField("AudioSource", "Spatial3D"));
+    CHECK_TRUE(hasField("AudioSource", "MaxDistance"));
+    CHECK_TRUE(hasField("UiDocumentMount", "DepthOcclude"));
+    CHECK_TRUE(hasField("NavAgent3D", "AutoRepath"));
+    CHECK_TRUE(hasField("CameraComponent", "FollowTargetId"));
+    CHECK_TRUE(hasField("CameraComponent", "ArmLength"));
+    CHECK_TRUE(hasField("CameraComponent", "SocketOffset"));
+    CHECK_TRUE(hasField("CameraComponent", "SpringCollision"));
+    CHECK_TRUE(hasField("CameraComponent", "PositionSmoothing"));
+
+    for (const char* pf : {
+             "StartColor", "EndColor", "EmissionRate", "Lifetime", "Speed",
+             "SpreadDeg", "StartSize", "EndSize", "GravityY", "WorldSpace", "Emitting"}) {
+        CHECK_TRUE(hasField("ParticleEmitter3D", pf));
+    }
+
+    // 2. Verify .ascene v2 round-trip for ParticleEmitter3D, SpringArm Camera, Collider3D Shape & legacy SequencerPlayer.Playing
+    {
+        SchemaDocumentModel doc(bus, reg);
+        const std::uint64_t heroId = doc.CreateNode("VanguardHero", 0u);
+        const std::uint64_t camId = doc.CreateNode("SpringCam3D", 0u);
+        CHECK_TRUE(doc.AddComponentCard(heroId, "Collider3D"));
+        CHECK_TRUE(doc.ApplyPropertyMutation(heroId, "Collider3D", "Shape", "Capsule"));
+        CHECK_TRUE(doc.ApplyPropertyMutation(heroId, "Collider3D", "LayerMask", "3"));
+        CHECK_TRUE(doc.AddComponentCard(heroId, "ParticleEmitter3D"));
+        CHECK_TRUE(doc.ApplyPropertyMutation(heroId, "ParticleEmitter3D", "EmissionRate", "48.0"));
+        CHECK_TRUE(doc.ApplyPropertyMutation(heroId, "ParticleEmitter3D", "SpreadDeg", "25.0"));
+        CHECK_TRUE(doc.AddComponentCard(camId, "CameraComponent"));
+        CHECK_TRUE(doc.ApplyPropertyMutation(camId, "CameraComponent", "FollowTargetId", std::to_string(heroId)));
+        CHECK_TRUE(doc.ApplyPropertyMutation(camId, "CameraComponent", "ArmLength", "6.25"));
+
+        const std::string text = doc.SerializeToText();
+        SchemaDocumentModel reloaded(bus, reg);
+        CHECK_TRUE(reloaded.ParseFromText(text));
+        CHECK_TRUE(reloaded.GetPropertyValue(heroId, "Collider3D", "Shape") == "Capsule");
+        CHECK_TRUE(reloaded.GetPropertyValue(heroId, "ParticleEmitter3D", "EmissionRate") == "48.0");
+        CHECK_TRUE(reloaded.GetPropertyValue(camId, "CameraComponent", "ArmLength") == "6.25");
+
+        const char* legacySeqScene =
+            "@aero-scene version=2 name=\"LegacySeq\"\n\n"
+            "[entity id=7]\n"
+            "name=\"Director\"\n"
+            "card.order=\"Transform,SequencerPlayer\"\n"
+            "prop.SequencerPlayer.ClipPath=\"animations/Intro.aseq\"\n"
+            "prop.SequencerPlayer.Playing=true\n";
+        SchemaDocumentModel seqDoc(bus, reg);
+        CHECK_TRUE(seqDoc.ParseFromText(legacySeqScene));
+        CHECK_TRUE(seqDoc.GetPropertyValue(7u, "SequencerPlayer", "PlayOnStart") == "true");
+    }
+
+    // 3. Verify ProjectSettings physicsBackend3D + mouseButtons JSON round-trip
+    {
+        ProjectSettings ps3d{};
+        ps3d.projectName = "Sentinel3D";
+        ps3d.defaultRenderMode = "3D";
+        ps3d.physicsBackend3D = "Jolt";
+        InputActionBinding shoot{};
+        shoot.actionName = "Shoot";
+        shoot.keys = {"J"};
+        shoot.mouseButtons = {"Left"};
+        ps3d.inputActions.push_back(shoot);
+
+        const std::string dumped = ps3d.SerializeToJson();
+        ProjectSettings loaded3d{};
+        std::string parseErr;
+        CHECK_TRUE(loaded3d.ParseFromJson(dumped, &parseErr));
+        CHECK_TRUE(loaded3d.physicsBackend3D == "Jolt");
+        CHECK_TRUE(loaded3d.inputActions.size() == 1u);
+        CHECK_TRUE(!loaded3d.inputActions[0].mouseButtons.empty());
+        CHECK_TRUE(loaded3d.inputActions[0].mouseButtons[0] == "Left");
+    }
+
+    // 4. Verify TemplateKind::Action3D starter template completeness & 0-error script compilation
+    {
+        const auto wsTpl = MakeTempWorkspace("action3d_starter_template");
+        ProjectHubService hub(wsTpl / "hub_data");
+        const auto projDir = wsTpl / "StarterAction3D";
+        std::filesystem::path aeroProjPath;
+        std::string createErr;
+        CHECK_TRUE(hub.CreateProjectFromTemplate(projDir, "StarterAction3D", TemplateKind::Action3D, &aeroProjPath, &createErr));
+        CHECK_TRUE(std::filesystem::is_regular_file(aeroProjPath));
+
+        ProjectSettings tplSettings{};
+        CHECK_TRUE(tplSettings.LoadFromFile(aeroProjPath, &createErr));
+        CHECK_TRUE(tplSettings.defaultRenderMode == "3D");
+        CHECK_TRUE(tplSettings.startupScenePath == "scenes/Main.ascene");
+        CHECK_TRUE(!tplSettings.inputActions.empty());
+
+        AssetDatabase tplDb;
+        CHECK_TRUE(tplDb.OpenProjectRoot(projDir, &createErr));
+        (void)tplDb.ScanWorkspace();
+
+        SchemaDocumentModel tplScene(bus, reg);
+        const auto mainScenePath = projDir / tplSettings.startupScenePath;
+        CHECK_TRUE(std::filesystem::is_regular_file(mainScenePath));
+        CHECK_TRUE(tplScene.LoadFromFile(mainScenePath, &createErr));
+        CHECK_TRUE(tplScene.NodeCount() >= 5u);
+
+        ProjectValidator validator;
+        const auto valReport = validator.Validate(tplDb, tplSettings, &tplScene, mainScenePath, nullptr);
+        CHECK_TRUE(valReport.errorCount == 0u);
+
+        const auto ctrlScriptPath = projDir / "scripts/PlayerController3D.rs";
+        CHECK_TRUE(std::filesystem::is_regular_file(ctrlScriptPath));
+        std::ifstream ifs(ctrlScriptPath, std::ios::binary);
+        std::ostringstream ss;
+        ss << ifs.rdbuf();
+
+        realscript::game::GameApi api;
+        RegisterEngineScriptSdkStubs(api);
+        realscript::game::GameScriptCompiler compiler(api);
+        std::vector<realscript::compiler::SourceFile> sources{
+            {"scripts/PlayerController3D.rs", ss.str()}};
+        PrependBehaviorSdkIfMissing(sources);
+        const auto compileRes = compiler.compile(sources);
+        CHECK_TRUE(compileRes.succeeded());
+    }
+
+    return 0;
+}
+
 } // namespace
 
 int main() {
     if (int rc = TestTransactionBusAndSelectionSet(); rc != 0) return rc;
     if (int rc = TestSchemaRegistryAndSchemaDocumentModel(); rc != 0) return rc;
     if (int rc = TestAssetDatabaseAutoSaveAndValidator(); rc != 0) return rc;
+    if (int rc = TestProjectCapabilitiesAndStartupDefaults(); rc != 0) return rc;
+    if (int rc = TestStudio3DSchemaParityAndAction3DTemplate(); rc != 0) return rc;
     std::cout << "[PASS] foundation_and_schema_dom_tests passed all checks.\n";
     return 0;
 }

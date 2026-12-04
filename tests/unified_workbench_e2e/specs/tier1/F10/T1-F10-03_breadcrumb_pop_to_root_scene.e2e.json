@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "T1-F10-03",
+  "title": "breadcrumb_pop_to index 0 jumps directly from depth 3 back to root MainWorld.ascene",
+  "tier": 1,
+  "milestone": "M3",
+  "feature": "F10",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "drill_depth_3_and_pop_to_root",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "select_entity", "entity_id": 6 },
+        { "action": "execute_command", "command": "drill_down", "asset_path": "ui/HudWorkbench.xaml", "entity_id": 6 },
+        { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 39, "codeCol": 18 } },
+        { "action": "execute_command", "command": "drill_down", "asset_path": "animations/BoostOrb.amob" },
+        { "action": "execute_command", "command": "breadcrumb_pop_to", "payload": { "extras": { "index": 0 } } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_breadcrumbs" },
+        { "action": "query_document_tabs" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.breadcrumbs.depth", "expected": 1 },
+        { "type": "state_equals", "json_path": "state.breadcrumbs.segments", "expected": ["MainWorld.ascene"] },
+        { "type": "state_equals", "json_path": "state.document_tabs.active_editor_mode", "expected": "Scene" }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

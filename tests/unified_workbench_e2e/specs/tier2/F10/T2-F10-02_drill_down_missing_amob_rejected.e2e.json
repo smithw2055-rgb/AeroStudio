@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "id": "T2-F10-02",
+  "title": "Drilling down into missing MotionView .amob target fails cleanly without pushing broken breadcrumb",
+  "tier": 2,
+  "milestone": "M3",
+  "feature": "F10",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "ui/BrokenMotionRef.xaml": "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" Width=\"640\" Height=\"480\"><Grid><MotionView x:Name=\"BadOrb\" Source=\"animations/DoesNotExist.amob\"/></Grid></Window>\n"
+    }
+  },
+  "steps": [
+    {
+      "name": "reject_missing_drill_down_target",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/BrokenMotionRef.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "drill_down", "asset_path": "animations/DoesNotExist.amob" }
+      ],
+      "expected_exit_code": 1,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": false },
+        { "type": "state_equals", "json_path": "actions[2].ok", "expected": false },
+        { "type": "state_equals", "json_path": "state.document_tabs.active_editor_mode", "expected": "Xaml" },
+        { "type": "layout_bounds", "target": "LayoutRoot", "found": true, "visible": true }
+      ]
+    },
+    {
+      "name": "verify_no_broken_breadcrumb_and_error_logged",
+      "type": "python_check",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\ndepth = s['state']['breadcrumbs']['depth']\nerrs = s['state']['diagnostics']['console']['error_count']\nassert depth <= 1, f'Expected depth <= 1, got {depth}'\nassert errs >= 1, f'Expected console error_count >= 1, got {errs}'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

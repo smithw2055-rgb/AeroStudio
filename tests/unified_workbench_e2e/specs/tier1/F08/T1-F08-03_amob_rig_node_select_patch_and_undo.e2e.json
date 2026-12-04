@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "T1-F08-03",
+  "title": ".amob rig node selection, rotation patch, and undo stay in Motion stage",
+  "tier": 1,
+  "milestone": "M2",
+  "feature": "F08",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "select_patch_and_undo_bone_node",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "animations/BoostOrb.amob" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "motion_select_node", "payload": { "extras": { "nodeIndex": 1 } } },
+        { "action": "execute_command", "command": "motion_patch_node", "payload": { "extras": { "nodeIndex": 1, "rotationDeg": 42.5 } } },
+        { "action": "query_motion_state", "save_as": "after_patch" },
+        { "action": "query_document_tabs" },
+        { "action": "capture_bmp", "out_path": "rig_edit.bmp", "width": 1440, "height": 860 },
+        { "action": "execute_command", "command": "undo" },
+        { "action": "query_motion_state", "save_as": "after_undo" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.document_tabs.active_editor_mode", "expected": "Motion" },
+        { "type": "state_equals", "json_path": "state.motion_state.nodes[1].name", "expected": "Bone_OuterRing" },
+        {
+          "type": "bmp_visual_check",
+          "path": "rig_edit.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

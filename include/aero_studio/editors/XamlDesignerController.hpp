@@ -46,6 +46,7 @@ struct DesignerElementBounds {
     float width = 0.0f;
     float height = 0.0f;
     int depth = 0;
+    int zOrder = 0;
     aero::VisualNodeId visualNodeId{};
 };
 
@@ -96,6 +97,18 @@ struct XamlArtboardDesignSize {
     float height = 450.0f;
     bool hasExplicitSize = false;
     bool isResourceDictionary = false;
+};
+
+struct XamlElementTransform2D {
+    float translateX = 0.0f;
+    float translateY = 0.0f;
+    float scaleX = 1.0f;
+    float scaleY = 1.0f;
+    float skewX = 0.0f;
+    float skewY = 0.0f;
+    float angleDeg = 0.0f;
+    float pivotX = 0.5f;
+    float pivotY = 0.5f;
 };
 
 struct XamlFlowInsertSlot {
@@ -149,15 +162,27 @@ public:
     void SelectElement(std::int32_t elementId) noexcept;
     void ToggleSelectElement(std::int32_t elementId) noexcept;
     void PromoteKeyObject(std::int32_t elementId) noexcept;
+    std::size_t SelectElementsInRect(
+        float x0,
+        float y0,
+        float x1,
+        float y1,
+        bool additive = false);
     [[nodiscard]] std::int32_t SelectedElementId() const noexcept { return selectedElementId_; }
     [[nodiscard]] const std::vector<std::int32_t>& SelectedElementIds() const noexcept { return selectedElementIds_; }
     [[nodiscard]] std::int32_t KeyObjectElementId() const noexcept { return keyObjectElementId_; }
     [[nodiscard]] bool IsElementSelected(std::int32_t elementId) const noexcept;
 
     // Live Visual Canvas Layout Synchronization
+    [[nodiscard]] static bool IsNonVisualXamlTag(std::string_view tag) noexcept;
+    [[nodiscard]] bool IsElementEffectivelyVisible(std::int32_t elementId) const noexcept;
+    [[nodiscard]] bool IsElementHitTestableInDom(std::int32_t elementId) const noexcept;
+    [[nodiscard]] bool CanFreelyMoveElement(std::int32_t elementId) const noexcept;
+    [[nodiscard]] std::string GetParentContainerTag(std::int32_t elementId) const;
     std::size_t SyncVisualBoundsFromAppHost(
         const aero::AeroAppHost& host,
-        aero::VisualNodeId previewRootNode = {});
+        aero::VisualNodeId previewRootNode = {},
+        aero::VisualNodeId originNode = {});
 
     // Deterministic attribute-driven fallback layout when no live host visual tree is mounted
     std::size_t ComputeFallbackVisualBounds(float canvasWidth = 800.0f, float canvasHeight = 600.0f);
@@ -182,6 +207,11 @@ public:
     [[nodiscard]] XamlArtboardDesignSize ResolveArtboardDesignSize(
         float fallbackW = 800.0f,
         float fallbackH = 450.0f) const noexcept;
+    bool SetArtboardDesignSize(
+        float width,
+        float height,
+        std::string mergeKey = {});
+    static void EnsureDesignTimeNamespacesInDom(aero::XamlDomDocument& dom);
 
     // Template Scope Isolation
     bool EnterIsolationScope(std::int32_t elemId) noexcept;
@@ -265,6 +295,10 @@ public:
         std::string_view rawSpec,
         float canvasW = 800.0f,
         float canvasH = 600.0f);
+    bool AppendGridTrack(
+        std::int32_t gridElementId,
+        bool isColumn,
+        std::string_view rawSpec = "1*");
     bool DeleteGridTrack(
         std::int32_t gridElementId,
         bool isColumn,
@@ -277,7 +311,7 @@ public:
         float canvasH = 600.0f,
         std::string mergeKey = {});
 
-    // 2D Rotate & Pivot (RenderTransformOrigin)
+    // 2D Rotate, Full RenderTransform & Pivot (RenderTransformOrigin)
     bool SetElementRotationAndPivot(
         std::int32_t elemId,
         float angleDeg,
@@ -289,6 +323,13 @@ public:
         float& outAngleDeg,
         float& outPivotNormX,
         float& outPivotNormY) const noexcept;
+    bool GetElementTransform2D(
+        std::int32_t elemId,
+        XamlElementTransform2D& outTransform) const noexcept;
+    bool SetElementTransform2D(
+        std::int32_t elemId,
+        const XamlElementTransform2D& transform,
+        std::string mergeKey = {});
 
     // Eyedropper Brush Sampling
     [[nodiscard]] std::optional<std::string> PickElementBrushAtPoint(
@@ -353,12 +394,15 @@ public:
     bool DuplicateSelectedElement();
     bool ReorderSelectedElement(int siblingDelta);
 
-    // Snap Grid & Design-Time Element Lock
+    // Snap Grid & Design-Time Element Hidden / Lock (d:IsHidden / d:IsLocked)
     void SetSnapGridStep(float stepPx) noexcept { snapGridStep_ = stepPx >= 0.0f ? stepPx : 0.0f; }
     [[nodiscard]] float SnapGridStep() const noexcept { return snapGridStep_; }
+    [[nodiscard]] bool IsElementDesignHidden(std::int32_t elementId) const noexcept;
+    bool ToggleElementDesignHidden(std::int32_t elementId);
     [[nodiscard]] bool IsElementLocked(std::int32_t elementId) const noexcept;
     void SetElementLocked(std::int32_t elementId, bool locked);
     bool ToggleElementLocked(std::int32_t elementId);
+    bool ToggleElementDesignLocked(std::int32_t elementId);
 
     // 8x8 Property Peg Value Provenance
     [[nodiscard]] XamlValueSourceKind ClassifyPropertySource(

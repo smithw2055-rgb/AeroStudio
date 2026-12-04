@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "T1-F11-01",
+  "title": "Selecting 3D HudMount entity with UiDocumentMount opens Inspector UI context with accent pills",
+  "tier": 1,
+  "milestone": "M3",
+  "feature": "F11",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "inspect_worldspace_ui_mount_entity",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "select_entity", "entity_id": 6 },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "member": "_rightContextModeUi", "save_as": "right_mode" },
+        { "action": "query_ui_layout" },
+        { "action": "capture_bmp", "out_path": "insp_worldui.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.selected_entity_id", "expected": 6 },
+        { "type": "layout_bounds", "target": "inspector", "found": true, "visible": true, "min_width": 180, "within_window": true },
+        {
+          "type": "bmp_visual_check",
+          "path": "insp_worldui.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "region": { "nx": 0.78, "ny": 0.10, "nw": 0.22, "nh": 0.80}, "min_non_black_ratio": 0.15, "min_unique_colors": 3 },
+            {
+              "kind": "bmp_region_color_presence",
+              "region": { "nx": 0.78, "ny": 0.10, "nw": 0.22, "nh": 0.80 },
+              "target_rgb": [56, 189, 248],
+              "tolerance": 75,
+              "min_ratio": 0.0005
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

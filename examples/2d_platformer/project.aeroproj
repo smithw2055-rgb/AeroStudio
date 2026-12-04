@@ -2,6 +2,7 @@
   "format": "aeroproj-v1",
   "projectName": "Platformer2D",
   "engineVersion": "0.1.0",
+  "capabilities": ["scene2d", "ui", "motion", "script"],
   "startupScenePath": "scenes/Level1.ascene",
   "useTextOfpaShards": false,
   "defaultRenderMode": "2D",

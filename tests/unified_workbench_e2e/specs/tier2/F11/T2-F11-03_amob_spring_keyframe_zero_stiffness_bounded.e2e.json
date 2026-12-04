@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "id": "T2-F11-03",
+  "title": "Spring keyframe patched with stiffness=0.0 keeps .amob node transforms finite",
+  "tier": 2,
+  "milestone": "M3",
+  "feature": "F11",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "patch_spring_zero_stiffness",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "animations/BoostOrb.amob" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        {
+          "action": "execute_command",
+          "command": "motion_patch_keyframe",
+          "payload": { "extras": { "keyframeGlobalIndex": 0, "interpKind": 4, "stiffness": 0.0, "damping": 10.0 } }
+        },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_motion_state" },
+        { "action": "capture_bmp", "out_path": "spring_extreme.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.motion_state.loaded", "expected": true },
+        {
+          "type": "bmp_visual_check",
+          "path": "spring_extreme.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "verify_finite_spring_transforms",
+      "type": "python_check",
+      "code": "import json, math, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nnodes = s['state']['motion_state']['nodes']\nassert len(nodes) > 0\nfor n in nodes:\n    assert math.isfinite(n['x']) and math.isfinite(n['y']), f'Non-finite spring node transform: {n}'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

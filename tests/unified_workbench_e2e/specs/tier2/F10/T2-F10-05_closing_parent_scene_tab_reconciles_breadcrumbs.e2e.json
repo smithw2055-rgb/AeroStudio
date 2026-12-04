@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "id": "T2-F10-05",
+  "title": "Closing parent MainWorld.ascene tab while drilled into XAML reconciles breadcrumb stack cleanly",
+  "tier": 2,
+  "milestone": "M3",
+  "feature": "F10",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "close_parent_scene_tab_while_drilled_in",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "select_entity", "entity_id": 6 },
+        { "action": "execute_command", "command": "drill_down", "asset_path": "ui/HudWorkbench.xaml", "entity_id": 6 },
+        { "action": "execute_command", "command": "close_document_tab", "asset_path": "scenes/MainWorld.ascene", "payload": { "extras": { "force": true } } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_breadcrumbs" },
+        { "action": "query_document_tabs" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "layout_bounds", "target": "LayoutRoot", "found": true, "visible": true }
+      ]
+    },
+    {
+      "name": "verify_reconciled_breadcrumbs",
+      "type": "python_check",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nbc = s['state']['breadcrumbs']\nassert bc['depth'] <= 1, f'Expected reconciled breadcrumb depth <= 1, got {bc}'\nassert 'MainWorld.ascene' not in bc['segments'], f'Dangling parent segment remained: {bc}'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

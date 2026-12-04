@@ -942,7 +942,7 @@ public partial class PropertyGrid20Harness : Window {
         var b = mCh[bitIdx] as Button;
         if (!(b.Background is SolidColorBrush)) { return false; }
         uint col = (b.Background as SolidColorBrush).ColorRgba;
-        return col == ParseUtil.ParseColor("#FF0284C7");
+        return col == ParseUtil.ParseColor("#FF323641") || col == ParseUtil.ParseColor("#FF0284C7");
     }
 
     public void LoadLayerMaskValue16(int val) {

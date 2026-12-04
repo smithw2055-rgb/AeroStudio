@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "T1-F13-04",
+  "title": "Validator Locate selects offending entity and focuses inspector",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F13",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "scenes/MainWorld.ascene": "@aero-scene guid=c3000001-0001-4000-8000-000000000001 version=1 name=\"MainWorld\"\n\n[entity id=1]\nname=\"MainIsoCam\"\nunique_name=\"MainCam\"\nparent=0\nactive=true\npos=0.0000,6.5000,11.0000\nrot=-28.0000,0.0000,0.0000\nscale=1.0000,1.0000,1.0000\ncamera.projection=0\ncamera.fov=50.0000\ncamera.ortho_half_h=6.0000\ncamera.near=0.1000\ncamera.far=400.0000\ncamera.primary=true\n\n[entity id=5]\nname=\"SupplyBeacon\"\nunique_name=\"Beacon\"\nparent=0\nactive=true\npos=0.0000,1.2000,0.0000\nrot=0.0000,0.0000,0.0000\nscale=1.2000,1.2000,1.2000\nmesh3d.primitive=1\n\n[entity id=6]\nname=\"HudMount\"\nparent=0\nactive=true\npos=0.0000,0.0000,0.0000\nrot=0.0000,0.0000,0.0000\nscale=1.0000,1.0000,1.0000\ncard.add=\"UiDocumentMount\"\nprop.UiDocumentMount.XamlPath=\"broken_missing_dir/HudWorkbench.xaml\"\nprop.UiDocumentMount.WorldSpace=\"false\"\n"
+    }
+  },
+  "steps": [
+    {
+      "name": "validate_and_locate_broken_entity_reference",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "select_entity", "entity_id": 1 },
+        { "action": "execute_command", "command": "validate_project" },
+        { "action": "query_diagnostics", "save_as": "diag" },
+        { "action": "execute_command", "command": "validator_locate_first" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "layout" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.diag.validation.error_count", "expected": 1 },
+        { "type": "state_equals", "json_path": "variables.diag.validation.issues[0].id", "expected": "issue_1" },
+        { "type": "state_equals", "json_path": "state.selected_entity_id", "expected": 6 },
+        { "type": "layout_bounds", "target": "inspector", "found": true, "visible": true, "within_window": true }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

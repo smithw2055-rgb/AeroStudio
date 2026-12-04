@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "id": "T2-F01-01",
+  "title": "Opening 12+ document tabs simultaneously preserves Document Stage bounds and renders cleanly",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F01",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "ui/ExtraTab1.xaml": "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" Title=\"Extra1\"><Grid><TextBlock Text=\"E1\"/></Grid></Window>\n",
+      "ui/ExtraTab2.xaml": "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" Title=\"Extra2\"><Grid><TextBlock Text=\"E2\"/></Grid></Window>\n",
+      "ui/ExtraTab3.xaml": "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" Title=\"Extra3\"><Grid><TextBlock Text=\"E3\"/></Grid></Window>\n",
+      "scripts/ExtraScript1.rs": "module Game3D; public class ExtraScript1 { public int Val = 1; }\n",
+      "scripts/ExtraScript2.rs": "module Game3D; public class ExtraScript2 { public int Val = 2; }\n"
+    }
+  },
+  "steps": [
+    {
+      "name": "open_fourteen_document_tabs_and_check_layout",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "open_asset", "path": "animations/BoostOrb.amob" },
+        { "action": "open_asset", "path": "animations/IntroCutscene.aseq" },
+        { "action": "open_asset", "path": "graphs/EnemyAI.agraph" },
+        { "action": "open_asset", "path": "graphs/NeonShader.agraph" },
+        { "action": "open_asset", "path": "scripts/Beacon.rs" },
+        { "action": "open_asset", "path": "scripts/HudController.rs" },
+        { "action": "open_asset", "path": "scripts/HudWorkbench.rs" },
+        { "action": "open_asset", "path": "ui/ExtraTab1.xaml" },
+        { "action": "open_asset", "path": "ui/ExtraTab2.xaml" },
+        { "action": "open_asset", "path": "ui/ExtraTab3.xaml" },
+        { "action": "open_asset", "path": "scripts/ExtraScript1.rs" },
+        { "action": "open_asset", "path": "scripts/ExtraScript2.rs" },
+        { "action": "query_ui_layout", "save_as": "layout" },
+        { "action": "query_document_tabs", "save_as": "tabs" },
+        { "action": "capture_bmp", "out_path": "tabs_overflow.bmp", "width": 1440, "height": 860, "save_as": "bmp" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.tabs.active_editor_mode", "expected": "Script" },
+        { "type": "layout_bounds", "target": "document_stage", "found": true, "visible": true, "min_width": 500, "within_window": true, "no_overlap_with": ["hierarchy", "project", "inspector"] },
+        {
+          "type": "bmp_visual_check",
+          "path": "tabs_overflow.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

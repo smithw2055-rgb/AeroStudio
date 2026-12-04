@@ -185,10 +185,16 @@ void KeybindingRegistry::LoadPreset(KeybindingPreset preset) {
     // Global editor bindings shared across presets
     bind("edit.undo", "Undo", "global", 40, KeyChord::kModCtrl);                             // Ctrl+Z
     bind("edit.redo", "Redo", "global", 39, KeyChord::kModCtrl);                             // Ctrl+Y
-    bind("file.save_all", "Save All", "global", 33, KeyChord::kModCtrl);                     // Ctrl+S
+    bind("file.save", "Save", "global", 33, KeyChord::kModCtrl);                             // Ctrl+S
+    bind("file.save_all", "Save All", "global", 33, KeyChord::kModCtrl | KeyChord::kModShift); // Ctrl+Shift+S
+    bind("doc.close_tab", "Close Active Tab", "global", 37, KeyChord::kModCtrl);             // Ctrl+W
+    bind("doc.next_tab", "Next Document Tab", "global", 1, KeyChord::kModCtrl);              // Ctrl+Tab
+    bind("doc.prev_tab", "Previous Document Tab", "global", 1, KeyChord::kModCtrl | KeyChord::kModShift); // Ctrl+Shift+Tab
+    bind("edit.preferences", "Editor Preferences", "global", 33, KeyChord::kModCtrl | KeyChord::kModAlt); // Ctrl+Alt+S
     bind("pane.maximize", "Maximize Active Pane", "global", 3, KeyChord::kModShift);         // Shift+Space
     bind("outliner.rename", "Rename Selected Entity", "outliner", 52, 0);                    // F2
     bind("pie.toggle_play", "Play / Stop", "global", 55, 0);                                 // F5
+    bind("pie.eject_camera", "Eject / Possess Camera", "global", 58, 0);                     // F8
 
     // Camera bookmarks 1..9 (42..50 are D1..D9)
     for (int i = 1; i <= 9; ++i) {
@@ -221,9 +227,11 @@ void KeybindingRegistry::LoadPreset(KeybindingPreset preset) {
 
     // Preset-specific viewport & edit bindings
     if (preset == KeybindingPreset::UnityUe) {
+        bind("viewport.gizmo_select", "Select Tool", "viewport", 31, 0);       // Q
         bind("viewport.gizmo_translate", "Translate Tool", "viewport", 37, 0); // W
         bind("viewport.gizmo_rotate", "Rotate Tool", "viewport", 19, 0);       // E
         bind("viewport.gizmo_scale", "Scale Tool", "viewport", 32, 0);         // R
+        bind("viewport.gizmo_rect2d", "2D Rect Tool", "viewport", 34, 0);      // T
         bind("viewport.focus", "Focus Selected", "viewport", 20, 0);           // F
         bind("viewport.toggle_space", "Toggle Local/World", "viewport", 38, 0);// X
         bind("viewport.toggle_snap", "Toggle Snap", "viewport", 21, 0);        // G
@@ -234,6 +242,7 @@ void KeybindingRegistry::LoadPreset(KeybindingPreset preset) {
         bind("viewport.gizmo_translate", "Translate Tool", "viewport", 37, 0); // W
         bind("viewport.gizmo_rotate", "Rotate Tool", "viewport", 19, 0);       // E
         bind("viewport.gizmo_scale", "Scale Tool", "viewport", 32, 0);         // R
+        bind("viewport.gizmo_rect2d", "2D Rect Tool", "viewport", 34, 0);      // T
         bind("viewport.focus", "Focus Selected", "viewport", 20, 0);           // F
         bind("viewport.toggle_space", "Toggle Local/World", "viewport", 38, KeyChord::kModAlt); // Alt+X
         bind("viewport.toggle_snap", "Toggle Snap", "viewport", 21, 0);        // G
@@ -244,6 +253,7 @@ void KeybindingRegistry::LoadPreset(KeybindingPreset preset) {
         bind("viewport.gizmo_translate", "Move / Grab", "viewport", 21, 0);    // G
         bind("viewport.gizmo_rotate", "Rotate", "viewport", 32, 0);            // R
         bind("viewport.gizmo_scale", "Scale", "viewport", 33, 0);              // S
+        bind("viewport.gizmo_rect2d", "2D Rect Tool", "viewport", 34, 0);      // T
         bind("viewport.focus", "Focus Selected", "viewport", 20, 0);           // F
         bind("viewport.toggle_space", "Toggle Local/World", "viewport", 38, KeyChord::kModAlt); // Alt+X
         bind("viewport.toggle_snap", "Toggle Snap", "viewport", 21, KeyChord::kModAlt);         // Alt+G

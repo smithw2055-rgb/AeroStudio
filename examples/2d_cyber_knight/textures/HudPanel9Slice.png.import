@@ -1,0 +1,28 @@
+@aero-import version=1
+guid=c7b32000-0001-4000-8000-000000000003
+importer=texture2d
+filter=nearest
+wrap=clamp
+srgb=true
+ppu=32.0000
+nine_slice=12,12,12,12
+nineSliceBorders=12,12,12,12
+@aero-spritesheet version=1 tex_w=64 tex_h=64
+slice name="slice9_top_left" px=0,0,12,12 uv=0.000000,0.000000,0.187500,0.187500 rect=0,0,12,12
+@slice name="slice9_top_left" rect=0,0,12,12 px=0,0,12,12 uv=0.000000,0.000000,0.187500,0.187500
+slice name="slice9_top_center" px=12,0,40,12 uv=0.187500,0.000000,0.812500,0.187500 rect=12,0,40,12
+@slice name="slice9_top_center" rect=12,0,40,12 px=12,0,40,12 uv=0.187500,0.000000,0.812500,0.187500
+slice name="slice9_top_right" px=52,0,12,12 uv=0.812500,0.000000,1.000000,0.187500 rect=52,0,12,12
+@slice name="slice9_top_right" rect=52,0,12,12 px=52,0,12,12 uv=0.812500,0.000000,1.000000,0.187500
+slice name="slice9_middle_left" px=0,12,12,40 uv=0.000000,0.187500,0.187500,0.812500 rect=0,12,12,40
+@slice name="slice9_middle_left" rect=0,12,12,40 px=0,12,12,40 uv=0.000000,0.187500,0.187500,0.812500
+slice name="slice9_center" px=12,12,40,40 uv=0.187500,0.187500,0.812500,0.812500 rect=12,12,40,40
+@slice name="slice9_center" rect=12,12,40,40 px=12,12,40,40 uv=0.187500,0.187500,0.812500,0.812500
+slice name="slice9_middle_right" px=52,12,12,40 uv=0.812500,0.187500,1.000000,0.812500 rect=52,12,12,40
+@slice name="slice9_middle_right" rect=52,12,12,40 px=52,12,12,40 uv=0.812500,0.187500,1.000000,0.812500
+slice name="slice9_bottom_left" px=0,52,12,12 uv=0.000000,0.812500,0.187500,1.000000 rect=0,52,12,12
+@slice name="slice9_bottom_left" rect=0,52,12,12 px=0,52,12,12 uv=0.000000,0.812500,0.187500,1.000000
+slice name="slice9_bottom_center" px=12,52,40,12 uv=0.187500,0.812500,0.812500,1.000000 rect=12,52,40,12
+@slice name="slice9_bottom_center" rect=12,52,40,12 px=12,52,40,12 uv=0.187500,0.812500,0.812500,1.000000
+slice name="slice9_bottom_right" px=52,52,12,12 uv=0.812500,0.812500,1.000000,1.000000 rect=52,52,12,12
+@slice name="slice9_bottom_right" rect=52,52,12,12 px=52,52,12,12 uv=0.812500,0.812500,1.000000,1.000000

@@ -1,0 +1,139 @@
+{
+  "schema_version": 1,
+  "id": "S3D-05",
+  "title": "Role 5 QA & Build Engineer (3d_sentinel_outpost): Live 3D PIE with aero_runtime_host (MoveForward/MoveRight/Jump/Shoot/Slash, 3D displacement, HUD sync, Remote Outliner), SentinelOutpost.exe + game.aeropak + Native AOT, and standalone 45-frame run",
+  "tier": 4,
+  "milestone": "M5",
+  "feature": "S3D",
+  "timeout_sec": 300,
+  "workspace": {
+    "clone_from": "examples/3d_sentinel_outpost",
+    "overlay_dir": null,
+    "extra_files": {},
+    "watch_repo_paths": [
+      "examples/3d_sentinel_outpost"
+    ]
+  },
+  "steps": [
+    {
+      "name": "live_3d_pie_combat_remote_outliner_and_export_player_bundle",
+      "type": "driver_session",
+      "enable_runtime_host": true,
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "scenes/SentinelOutpost.ascene" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_runtime_host", "save_as": "rt_idle" },
+
+        { "action": "execute_command", "command": "play" },
+        { "action": "step_frames", "count": 2, "dt": 0.033 },
+        { "action": "query_runtime_host", "save_as": "rt_t0" },
+        { "action": "capture_bmp", "out_path": "s3d_05_pie_t0.bmp", "width": 1440, "height": 860 },
+
+        { "action": "execute_command", "command": "game_input_down", "payload": { "inputAction": "MoveForward" } },
+        { "action": "step_frames", "count": 10, "dt": 0.033 },
+        { "action": "execute_command", "command": "game_input_down", "payload": { "inputAction": "MoveRight" } },
+        { "action": "step_frames", "count": 6, "dt": 0.033 },
+        { "action": "execute_command", "command": "game_input_down", "payload": { "inputAction": "Jump" } },
+        { "action": "step_frames", "count": 4, "dt": 0.033 },
+        { "action": "execute_command", "command": "game_input_up", "payload": { "inputAction": "Jump" } },
+        { "action": "execute_command", "command": "game_input_down", "payload": { "inputAction": "Shoot" } },
+        { "action": "step_frames", "count": 4, "dt": 0.033 },
+        { "action": "execute_command", "command": "game_input_up", "payload": { "inputAction": "Shoot" } },
+        { "action": "execute_command", "command": "game_input_down", "payload": { "inputAction": "Slash" } },
+        { "action": "step_frames", "count": 5, "dt": 0.033 },
+        { "action": "execute_command", "command": "game_input_up", "payload": { "inputAction": "Slash" } },
+        { "action": "execute_command", "command": "game_input_up", "payload": { "inputAction": "MoveRight" } },
+        { "action": "execute_command", "command": "game_input_up", "payload": { "inputAction": "MoveForward" } },
+        { "action": "step_frames", "count": 3, "dt": 0.033 },
+
+        { "action": "execute_command", "command": "set_outliner_pie_mode", "text": "Local" },
+        { "action": "execute_command", "command": "set_outliner_pie_mode", "text": "Remote" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+
+        { "action": "query_runtime_host", "save_as": "rt_t1" },
+        { "action": "query_play_state", "save_as": "ps_live" },
+        { "action": "query_diagnostics", "save_as": "diag_pie" },
+        { "action": "capture_bmp", "out_path": "s3d_05_qa_pie_3d_combat.bmp", "width": 1440, "height": 860, "save_as": "bmp_pie" },
+        { "action": "execute_command", "command": "stop" },
+
+        { "action": "execute_command", "command": "open_build_publish_modal" },
+        {
+          "action": "execute_command",
+          "command": "execute_build_publish",
+          "payload": {
+            "extras": {
+              "mode": "player",
+              "preset": "release",
+              "outDir": "export_win64",
+              "exeName": "SentinelOutpost.exe",
+              "singleFile": false
+            }
+          }
+        },
+        { "action": "execute_command", "command": "export_aot" },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "query_authoring_state", "save_as": "auth_after_export" },
+        { "action": "query_diagnostics", "save_as": "diag_after_export" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": [
+        "[unified_e2e_driver] OK"
+      ],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.rt_idle.connected", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ps_live.run_mode", "expected": "LaunchExternalHost" },
+        { "type": "state_equals", "json_path": "variables.ps_live.is_running", "expected": true },
+        { "type": "state_equals", "json_path": "variables.diag_pie.console.error_count", "expected": 0 },
+        { "type": "state_equals", "json_path": "variables.auth_after_export.aot_report.succeeded", "expected": true },
+        { "type": "file_exists", "paths": ["export_win64/SentinelOutpost.exe", "export_win64/cooked_assets/game.aeropak"] },
+        { "type": "bytes_min_size", "path": "export_win64/cooked_assets/game.aeropak", "min_bytes": 1024 },
+        { "type": "bmp_diff", "path_a": "s3d_05_pie_t0.bmp", "path_b": "s3d_05_qa_pie_3d_combat.bmp", "min_changed_ratio": 0.002 },
+        {
+          "type": "bmp_visual_check",
+          "path": "s3d_05_qa_pie_3d_combat.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.30, "min_unique_colors": 16 }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "run_exported_sentinel_outpost_standalone_exe_45_frames",
+      "type": "exec",
+      "executable": "${WORKSPACE}/export_win64/SentinelOutpost.exe",
+      "args": ["--frames", "45"],
+      "cwd": "${WORKSPACE}/export_win64",
+      "expected_exit_code": 0,
+      "assert_stderr_not_contains": [
+        "FATAL",
+        "Assertion failed"
+      ]
+    },
+    {
+      "name": "verify_3d_pie_displacement_remote_tree_pak_glb_sidecars_and_standalone_telemetry",
+      "type": "python_check",
+      "code": "import json, math, pathlib, re, subprocess\nws = pathlib.Path(r'''${WORKSPACE}''')\nst = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nv = st['variables']\n\n# 1) Remote Outliner live tree & 3D player position displacement\nassert v['rt_t1']['live_tree_ok'] is True, f'Expected live_tree_ok=True: {v[\"rt_t1\"]}'\nassert int(v['rt_t1']['live_entity_count']) >= 15, f'Expected >=15 live 3D entities in Remote Outliner, got {v[\"rt_t1\"][\"live_entity_count\"]}'\n\nt0 = v['rt_t0']['live_by_name']\nt1 = v['rt_t1']['live_by_name']\nplayer_key = 'Player' if 'Player' in t0 else ('VanguardHero' if 'VanguardHero' in t0 else next(iter(t0.keys())))\nassert player_key in t0 and player_key in t1, f'Player entity missing in live 3D scene tree: {list(t0.keys())}'\nx0, y0, z0 = float(t0[player_key]['pos_x']), float(t0[player_key]['pos_y']), float(t0[player_key]['pos_z'])\nx1, y1, z1 = float(t1[player_key]['pos_x']), float(t1[player_key]['pos_y']), float(t1[player_key]['pos_z'])\ndist_xz = math.hypot(x1 - x0, z1 - z0)\ndist_3d = math.sqrt((x1 - x0)**2 + (y1 - y0)**2 + (z1 - z0)**2)\nassert dist_xz > 0.10 and dist_3d > 0.15, f'Expected live 3D player displacement under MoveForward+MoveRight+Jump (t0={(x0,y0,z0)}, t1={(x1,y1,z1)}, dist_xz={dist_xz:.3f})'\n\n# 2) Verify game.aeropak APAK magic + packed .glb meshes & .import sidecars\npak_bytes = (ws / 'export_win64' / 'cooked_assets' / 'game.aeropak').read_bytes()\nassert pak_bytes[:4] == b'APAK', f'Invalid game.aeropak magic: {pak_bytes[:4]!r}'\nfor entry in (\n    b'meshes/VanguardHero.glb',\n    b'meshes/SentinelBot.glb',\n    b'meshes/OutpostPillar.glb',\n    b'meshes/VanguardHero.glb.import',\n    b'textures/Vanguard_Albedo.png.import',\n):\n    assert entry in pak_bytes, f'Missing packed 3D mesh/sidecar in game.aeropak: {entry!r}'\n\n# 3) Execute SentinelOutpost.exe --frames 45 and assert exit code 0, entities > 0, pak_entries > 0\nproc = subprocess.run([str(ws / 'export_win64' / 'SentinelOutpost.exe'), '--frames', '45'], cwd=str(ws / 'export_win64'), capture_output=True, text=True, timeout=45)\nassert proc.returncode == 0, f'SentinelOutpost.exe failed ({proc.returncode}): {proc.stdout}\\n{proc.stderr}'\nout = proc.stdout + '\\n' + proc.stderr\nm_ent = re.search(r'entities=(\\d+)', out)\nm_pak = re.search(r'pak_entries=(\\d+)', out)\nassert m_ent and int(m_ent.group(1)) > 0, f'Expected entities > 0 in SentinelOutpost.exe output: {out}'\nassert m_pak and int(m_pak.group(1)) > 0, f'Expected pak_entries > 0 in SentinelOutpost.exe output: {out}'\nprint(f'S3D-05 3D PIE (dist_xz={dist_xz:.2f}m) + SentinelOutpost.exe (entities={m_ent.group(1)}, pak_entries={m_pak.group(1)}) passed!')\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": [
+        "examples/3d_sentinel_outpost",
+        "examples/2d_cyber_knight",
+        "src",
+        "include",
+        "ui"
+      ]
+    }
+  ]
+}

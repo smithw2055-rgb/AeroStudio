@@ -1,4 +1,5 @@
 #include "SessionInternal.hpp"
+#include "aero_studio/lang/EngineScriptSdkManifest.hpp"
 
 #include <cstdio>
 
@@ -63,21 +64,13 @@ void StudioWorkbenchSession::RefreshDebugProgramBinding() {
             uiPreviewRunner_->CompiledProgram().heap());
         return;
     }
-    const auto sources = GatherProjectScriptsAndGraphs();
+    auto sources = GatherProjectScriptsAndGraphs();
     if (sources.empty()) return;
     cachedDebugApi_ = std::make_unique<realscript::game::GameApi>(
         realscript::game::createIsolatedHeap(),
         std::make_shared<realscript::runtime::NativeHandleRegistry>());
-    cachedDebugApi_->function("Aero.Runtime", "Log", [](std::string) {});
-    cachedDebugApi_->function("Aero.Runtime", "LogWarning", [](std::string) {});
-    cachedDebugApi_->function("Aero.Runtime", "LogError", [](std::string) {});
-    cachedDebugApi_->function("Aero.Engine", "Log", [](std::string) {});
-    cachedDebugApi_->function("Aero.Engine", "LogWarning", [](std::string) {});
-    cachedDebugApi_->function("Aero.Engine", "LogError", [](std::string) {});
-    cachedDebugApi_->function("Aero.Engine", "GetDeltaTime", []() -> double { return 1.0 / 60.0; });
-    cachedDebugApi_->function("Aero.Engine", "IsActionPressed", [](std::string) -> bool { return false; });
-    cachedDebugApi_->function("Aero.Engine", "TranslateEntity", [](std::int64_t, double, double, double) -> bool { return true; });
-    cachedDebugApi_->function("Aero.Engine", "SetEntityPosition", [](std::int64_t, double, double, double) -> bool { return true; });
+    RegisterEngineScriptSdkStubs(*cachedDebugApi_);
+    PrependBehaviorSdkIfMissing(sources);
     realscript::game::GameScriptCompiler compiler(*cachedDebugApi_);
     const auto res = compiler.compile(sources);
     if (res.succeeded() && res.program.program()) {
@@ -87,9 +80,21 @@ void StudioWorkbenchSession::RefreshDebugProgramBinding() {
 }
 
 void StudioWorkbenchSession::AttachDebuggerToActiveRuntime() {
+    lastBpStopFrame_ = ~0ull;
     debugger_.SetBlockOnStop(false);
     debugger_.SetStopDecisionCallback(
         [this](const DebugStopSnapshot& snap, ScriptDebuggerSession& sess) -> realscript::debug::ResumeMode {
+            if (snap.reason == realscript::debug::StopReason::Breakpoint &&
+                ActiveRuntimeBridge().State() == bridge::RuntimeSessionState::Paused &&
+                lastBpStopFrame_ == frameCounter_ &&
+                !snap.callStack.empty() &&
+                snap.callStack.front().sourcePath == activeDebugSourcePath_ &&
+                snap.callStack.front().line1Based == activeDebugExecutionLine_) {
+                return realscript::debug::ResumeMode::Continue;
+            }
+            if (snap.reason == realscript::debug::StopReason::Breakpoint) {
+                lastBpStopFrame_ = frameCounter_;
+            }
             ++debuggerStopCount_;
             lastDebugCallStack_ = snap.callStack;
             lastDebugLocals_.clear();
@@ -121,7 +126,7 @@ void StudioWorkbenchSession::AttachDebuggerToActiveRuntime() {
 void StudioWorkbenchSession::SyncCodeBreakpointsToUi() {
     const aero::ObjectRef rootObj = appHost_.RootScriptObject();
     if (!rootObj.valid() || activeScriptPath_.empty()) return;
-    const auto bps = debugger_.BreakpointsForFile(activeScriptPath_.generic_string());
+    const auto bps = debugger_.BreakpointsForFile(ToUtf8GenericStr(activeScriptPath_));
     std::string csv;
     for (std::size_t i = 0; i < bps.size(); ++i) {
         if (i > 0) csv += ",";
@@ -152,8 +157,8 @@ void StudioWorkbenchSession::SyncDebuggerToUi() {
     int execLineForActiveFile = 0;
     if (activeDebugExecutionLine_ > 0u) {
         if (activeScriptPath_.empty() || activeDebugSourcePath_.empty() ||
-            activeScriptPath_.generic_string() == activeDebugSourcePath_ ||
-            activeDebugSourcePath_.find(activeScriptPath_.filename().string()) != std::string::npos) {
+            ToUtf8GenericStr(activeScriptPath_) == activeDebugSourcePath_ ||
+            activeDebugSourcePath_.find(ToUtf8GenericStr(activeScriptPath_.filename())) != std::string::npos) {
             execLineForActiveFile = static_cast<int>(activeDebugExecutionLine_);
         }
     }

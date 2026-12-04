@@ -32,14 +32,32 @@ public partial class StudioShell {
     public bool[] _xamlDomNodeLocked;
     public bool[] _xamlDomNodeNonVisual;
     public int[] _xamlDomNodeChildCounts;
+    public bool[] _xamlDomNodeDesignHidden;
+    public bool[] _xamlDomNodeHasBinding;
+    public bool[] _xamlDomNodeHasTemplate;
     public bool _xamlShowNonVisualNodes = false;
     public Dictionary<int, bool> _xamlDomCollapsed;
     public int _xamlCtxSelectedId = -1;
     public UIElement[] _xamlDomItemHeaders;
+    public TreeViewItem[] _xamlDomItemTvis;
+    public Path[] _xamlDomItemIcons;
+    public string[] _xamlDomItemIconNames;
+    public TextBlock[] _xamlDomItemTagTexts;
+    public TextBlock[] _xamlDomItemNameTexts;
+    public TextBlock[] _xamlDomItemSnipTexts;
+    public TextBlock[] _xamlDomItemCntTexts;
+    public StackPanel[] _xamlDomItemGutters;
+    public bool[] _xamlDomItemVisFlags;
+    public bool[] _xamlDomItemLockFlags;
+    public bool[] _xamlDomItemNonVisualFlags;
     public int[] _xamlDomItemIds;
     public int[] _xamlDomItemParentIds;
     public string[] _xamlDomItemTags;
     public int[] _xamlDomItemSiblingIndices;
+    public ContextMenu _xamlDomNodeMenu;
+    public int _xamlDomMenuElemId = -1;
+    public string _xamlDomMenuTag = "";
+    public string _xamlDomMenuName = "";
     public int _renamingXamlElemId = -1;
     public string _renamingXamlOriginal = "";
     public bool _renamingXamlCommitSent = false;
@@ -54,11 +72,21 @@ public partial class StudioShell {
     private StackPanel _scriptOutlinePanel;
     private StackPanel _scriptDiagPanel;
     private StackPanel _scriptRefsPanel;
+    public Border _scriptRefsCard;
+    public Button _btnScriptCtxDiagBadge;
+    public TextBox _scriptOutlineFilterBox;
+    public Button _btnScrOutlineKind;
+    public ContextMenu _scrOutlineKindMenu;
+    public string _scrOutlineFilter = "";
+    public string _scrOutlineKindFilter = "All";
     private Button _btnCtxScriptSave;
     private Button _btnCtxScriptFormat;
     private Button _btnCtxScriptComplete;
     private string[] _scrSymKinds;
     private string[] _scrSymNames;
+    private string[] _scrSymDetails;
+    private string[] _scrSymVis;
+    private int[] _scrSymDepths;
     private int[] _scrSymLines;
     private int[] _scrDiagLines;
     private int[] _scrDiagCols;
@@ -66,12 +94,19 @@ public partial class StudioShell {
     private int[] _scrRefEntIds;
     private string[] _scrRefEntNames;
     private string[] _scrRefTypeNames;
+    internal TextBlock _scriptCtxExportsTitle;
+    internal StackPanel _scriptExportsPanel;
 
     // 3. Visual Graph Overview Context Panel
     private StackPanel _graphCtxPanel;
     private TextBlock _graphCtxStatsText;
     private TextBlock _graphCtxNodesTitle;
     private StackPanel _graphCtxNodesPanel;
+    internal TextBlock _graphCtxSummaryTitle;
+    internal StackPanel _graphSummaryPanel;
+    internal string _graphCtxDomainUi = "FSM";
+    internal int _graphCtxNodeCountUi = 0;
+    internal int _graphCtxLinkCountUi = 0;
     private string[] _gCtxNodeIds;
     private string[] _gCtxNodeTitles;
     private string[] _gCtxNodeCats;
@@ -122,8 +157,21 @@ public partial class StudioShell {
         this._renamingXamlElemId = -1;
         this._renamingXamlOriginal = "";
         this._renamingXamlCommitSent = false;
+        this._xamlDomMenuElemId = -1;
+        this._xamlDomMenuTag = "";
+        this._xamlDomMenuName = "";
+        this._scrOutlineFilter = "";
+        this._scrOutlineKindFilter = "All";
+        this._graphCtxDomainUi = "FSM";
+        this._graphCtxNodeCountUi = 0;
+        this._graphCtxLinkCountUi = 0;
+        this._sceneAssetCtxPath = "";
+        this._sceneAssetCtxIsPrefab = false;
         this._scrSymKinds = new string[0];
         this._scrSymNames = new string[0];
+        this._scrSymDetails = new string[0];
+        this._scrSymVis = new string[0];
+        this._scrSymDepths = new int[0];
         this._scrSymLines = new int[0];
         this._scrDiagLines = new int[0];
         this._scrDiagCols = new int[0];
@@ -163,24 +211,29 @@ public partial class StudioShell {
         hdrRow.Spacing = 6.0f;
 
         this._btnCtxInspBack = this.MakeTinyButton(
-            this.LocText("BtnBackToEntity", "Entity"),
+            this.GetInspectorBackButtonLabel(),
             this.LocText("TipBackToEntity", "Switch Inspector Back to Selected Entity"),
-            "Theme.BgInput", "Theme.TextSecondary", "show_entity_inspector");
-        this.SetDualIconButtonContent(this._btnCtxInspBack, "exit_iso", "BtnBackToEntity", "Entity", "Theme.AccentHover", "Theme.TextSecondary", 11.0f);
+            "Theme.BgInput", "Theme.AccentHover", "show_entity_inspector");
 
-        this._ctxInspBadge = new TextBlock("[CTX]");
-        this._ctxInspBadge.FontSize = 10.5f;
-        this._ctxInspBadge.FontWeight = "Bold";
+        var badgePill = new Border();
+        badgePill.CornerRadius = new CornerRadius(3.0f);
+        badgePill.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
+        badgePill.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeBackground(badgePill, "Theme.AccentSubtle");
+        this._ctxInspBadge = new TextBlock("CTX");
+        this._ctxInspBadge.FontSize = 11.5f;
+        this._ctxInspBadge.FontWeight = "SemiBold";
         this.BindThemeForeground(this._ctxInspBadge, "Theme.AccentHover");
         this._ctxInspBadge.VerticalAlignment = VerticalAlignment.Center;
+        badgePill.Child = this._ctxInspBadge;
 
         this._ctxInspPathText = new TextBlock("");
-        this._ctxInspPathText.FontSize = 11.0f;
+        this._ctxInspPathText.FontSize = 12.0f;
         this.BindThemeForeground(this._ctxInspPathText, "Theme.TextPrimary");
         this._ctxInspPathText.VerticalAlignment = VerticalAlignment.Center;
 
         hdrRow.AddChild(this._btnCtxInspBack);
-        hdrRow.AddChild(this._ctxInspBadge);
+        hdrRow.AddChild(badgePill);
         hdrRow.AddChild(this._ctxInspPathText);
         this._ctxInspHeader.Child = hdrRow;
         this._ctxInspBody.AddChild(this._ctxInspHeader);
@@ -203,20 +256,20 @@ public partial class StudioShell {
 
     private TextBlock MakeCtxSectionTitle(string txt) {
         var tb = new TextBlock(txt);
-        tb.FontSize = 11.0f;
-        tb.FontWeight = "Bold";
-        tb.Margin = new Thickness(0.0f, 4.0f, 0.0f, 1.0f);
-        this.BindThemeForeground(tb, "Theme.AccentHover");
+        tb.FontSize = 12.0f;
+        tb.FontWeight = "SemiBold";
+        tb.Margin = new Thickness(1.0f, 5.0f, 0.0f, 2.0f);
+        this.BindThemeForeground(tb, "Theme.TextPrimary");
         return tb;
     }
 
     private Border MakeCtxCardBorder() {
         var b = new Border();
-        this.BindThemeBackground(b, "Theme.BgPanel");
-        this.BindThemeBorder(b, "Theme.Border");
+        this.BindThemeBackground(b, "Theme.BgHeader");
+        this.BindThemeBorder(b, "Theme.BorderSubtle");
         b.BorderThickness = new Thickness(1.0f);
-        b.CornerRadius = new CornerRadius(4.0f);
-        b.Padding = new Thickness(5.0f);
+        b.CornerRadius = new CornerRadius(3.0f);
+        b.Padding = new Thickness(6.0f);
         return b;
     }
 
@@ -228,8 +281,8 @@ public partial class StudioShell {
         this._xamlCtxPanel.Visibility = Visibility.Collapsed;
 
         this._xamlCtxSelInfo = new TextBlock("(No element selected)");
-        this._xamlCtxSelInfo.FontSize = 10.0f;
-        this._xamlCtxSelInfo.FontFamily = "JetBrains Mono, Cascadia Code, Consolas";
+        this._xamlCtxSelInfo.FontSize = 11.5f;
+        this._xamlCtxSelInfo.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
         this._xamlCtxSelInfo.Visibility = Visibility.Collapsed;
         this.BindThemeForeground(this._xamlCtxSelInfo, "Theme.AccentHover");
         this._xamlCtxPanel.AddChild(this._xamlCtxSelInfo);
@@ -239,21 +292,27 @@ public partial class StudioShell {
         filterGrid.ColumnSpacing = 3.0f;
 
         this._xamlInspFilterBox = new TextBox();
-        this._xamlInspFilterBox.MinWidth = 0.0f;
-        this._xamlInspFilterBox.MinHeight = 0.0f;
-        this._xamlInspFilterBox.Height = 23.0f;
-        this._xamlInspFilterBox.FontSize = 10.5f;
-        this._xamlInspFilterBox.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
-        this._xamlInspFilterBox.PlaceholderText = "Filter properties (Margin, Brush, Text...)";
+        this.StyleStudioTextBox(this._xamlInspFilterBox);
+        this._xamlInspFilterBox.Height = 24.0f;
+        this._xamlInspFilterBox.FontSize = 12.0f;
+        this._xamlInspFilterBox.Padding = new Thickness(6.0f, 2.0f, 6.0f, 2.0f);
+        this._xamlInspFilterBox.PlaceholderText = this.LocText("InspFilterPropsHint", "Filter properties (Margin, Brush, Text...)");
+        this._xamlInspFilterBox.KeyDown += (object s, KeyEventArgs ke) => {
+            if (ke.Key == KeyCode.Escape && self._xamlInspFilterBox.Text != null && self._xamlInspFilterBox.Text.Length > 0) {
+                self._xamlInspFilterBox.Text = "";
+                ke.Handled = true;
+            }
+        };
         UIElement.SetGridColumn(this._xamlInspFilterBox, 0);
         this._xamlInspFilterBox.TextChanged += (object s, TextChangedEventArgs e) => {
             self._xamlInspFilterQuery = self._xamlInspFilterBox.Text == null ? "" : self._xamlInspFilterBox.Text;
             self.RebuildBlendXamlInspector(self._xamlLastInspectedTag, self._xamlCtxSelectedId, self._xamlLastInspectedLine1);
         };
 
-        var btnClearFilter = this.MakeTinyButton("×", "Clear Property Filter", "Theme.BgInput", "Theme.TextMuted", "");
-        btnClearFilter.Width = 22.0f;
-        btnClearFilter.Height = 23.0f;
+        var btnClearFilter = this.MakeIconButton("close", "Clear Property Filter", "Theme.BgInput", "Theme.TextMuted", "");
+        btnClearFilter.Width = 24.0f;
+        btnClearFilter.Height = 24.0f;
+        this.SetPureIconButtonContent(btnClearFilter, "close", "Theme.TextMuted", 10.5f);
         this.MarkButtonLocalChrome(btnClearFilter);
         UIElement.SetGridColumn(btnClearFilter, 1);
         btnClearFilter.Click += (object s, RoutedEventArgs e) => {
@@ -274,59 +333,181 @@ public partial class StudioShell {
 
     private void BuildScriptContextPanel() {
         var self = this;
+        this._scrOutlineFilter = "";
+        this._scrOutlineKindFilter = "All";
         this._scriptCtxPanel = new StackPanel();
         this._scriptCtxPanel.Orientation = Orientation.Vertical;
         this._scriptCtxPanel.Spacing = 5.0f;
         this._scriptCtxPanel.Visibility = Visibility.Collapsed;
 
-        this._scriptCtxStatsText = new TextBlock("0 lines | 0 chars");
-        this._scriptCtxStatsText.FontSize = 10.5f;
-        this.BindThemeForeground(this._scriptCtxStatsText, "Theme.TextSecondary");
-        this._scriptCtxPanel.AddChild(this._scriptCtxStatsText);
+        // Compact stats + clickable Problems pill (jumps to bottom Problems tab)
+        var metaRow = new Grid();
+        metaRow.SetColumnDefinitions("*,Auto");
+        metaRow.ColumnSpacing = 6.0f;
 
-        var actRow = new WrapPanel();
-        actRow.Orientation = Orientation.Horizontal;
-        actRow.Spacing = 4.0f;
-        this._btnCtxScriptSave = this.MakeTinyButton("Save", "Save Script (Ctrl+S)", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.SetDualIconButtonContent(this._btnCtxScriptSave, "save", "BtnSave", "Save & HotReload", "Theme.Success", "Theme.TextSecondary", 11.0f);
+        this._scriptCtxStatsText = new TextBlock("0 lines · 0 B");
+        this._scriptCtxStatsText.FontSize = 11.5f;
+        this._scriptCtxStatsText.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(this._scriptCtxStatsText, "Theme.TextMuted");
+        UIElement.SetGridColumn(this._scriptCtxStatsText, 0);
+
+        this._btnScriptCtxDiagBadge = this.MakeTinyButton("0", "Open Problems & Diagnostics Panel (Bottom)", "Theme.BgSurface", "Theme.Success", "");
+        this._btnScriptCtxDiagBadge.Height = 22.0f;
+        this.SetIconChipContent(this._btnScriptCtxDiagBadge, "check", "0", "Theme.Success", "Theme.Success", 11.5f);
+        this.MarkButtonLocalChrome(this._btnScriptCtxDiagBadge);
+        this._btnScriptCtxDiagBadge.Click += (object s, RoutedEventArgs e) => { self.OpenBottomProblemsPane(); };
+        UIElement.SetGridColumn(this._btnScriptCtxDiagBadge, 1);
+
+        metaRow.AddChild(this._scriptCtxStatsText);
+        metaRow.AddChild(this._btnScriptCtxDiagBadge);
+        this._scriptCtxPanel.AddChild(metaRow);
+
+        var scriptActRow = new WrapPanel();
+        scriptActRow.Orientation = Orientation.Horizontal;
+        scriptActRow.Spacing = 4.0f;
+        this._btnCtxScriptSave = this.MakeTinyButton(this.LocText("BtnSave", "Save"), "Save Script & Trigger Live Hot-Reload (Ctrl+S)", "Theme.BgInput", "Theme.Success", "");
+        this.SetDualIconButtonContent(this._btnCtxScriptSave, "save", "BtnSave", "Save", "Theme.Success", "Theme.TextSecondary", 11.0f);
+        this.MarkButtonLocalChrome(this._btnCtxScriptSave);
         this._btnCtxScriptSave.Click += (object s, RoutedEventArgs e) => { self.RequestSaveScript(); };
-        this._btnCtxScriptFormat = this.MakeTinyButton("Format", "Format Script", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.SetDualIconButtonContent(this._btnCtxScriptFormat, "format", "BtnFormat", "Format", "Theme.TextSecondary", "Theme.TextSecondary", 11.0f);
-        this._btnCtxScriptFormat.Click += (object s, RoutedEventArgs e) => { self.RequestCodeFormat(); };
-        this._btnCtxScriptComplete = this.MakeTinyButton("Complete", "Trigger IntelliSense", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.SetDualIconButtonContent(this._btnCtxScriptComplete, "complete", "BtnComplete", "Complete", "Theme.AccentHover", "Theme.TextSecondary", 11.0f);
-        this._btnCtxScriptComplete.Click += (object s, RoutedEventArgs e) => { self.RequestCodeComplete(); };
-        actRow.AddChild(this._btnCtxScriptSave);
-        actRow.AddChild(this._btnCtxScriptFormat);
-        actRow.AddChild(this._btnCtxScriptComplete);
-        this._scriptCtxPanel.AddChild(actRow);
 
-        this._scriptCtxOutlineTitle = this.MakeCtxSectionTitle(this.LocText("CtxScriptOutlineTitle", "Symbols & Outline"));
-        this._scriptCtxPanel.AddChild(this._scriptCtxOutlineTitle);
+        this._btnCtxScriptFormat = this.MakeTinyButton(this.LocText("BtnFormat", "Format"), "Format Current Script via RealScript Language Server", "Theme.BgInput", "Theme.TextSecondary", "");
+        this.SetDualIconButtonContent(this._btnCtxScriptFormat, "format", "BtnFormat", "Format", "Theme.TextSecondary", "Theme.TextSecondary", 11.0f);
+        this.MarkButtonLocalChrome(this._btnCtxScriptFormat);
+        this._btnCtxScriptFormat.Click += (object s, RoutedEventArgs e) => { self.RequestCodeFormat(); };
+
+        this._btnCtxScriptComplete = this.MakeTinyButton(this.LocText("BtnComplete", "IntelliSense"), "Trigger RealScript IntelliSense (Ctrl+Space)", "Theme.BgInput", "Theme.AccentHover", "");
+        this.SetDualIconButtonContent(this._btnCtxScriptComplete, "complete", "BtnComplete", "IntelliSense", "Theme.AccentHover", "Theme.TextSecondary", 11.0f);
+        this.MarkButtonLocalChrome(this._btnCtxScriptComplete);
+        this._btnCtxScriptComplete.Click += (object s, RoutedEventArgs e) => { self.RequestCodeComplete(); };
+
+        scriptActRow.AddChild(this._btnCtxScriptSave);
+        scriptActRow.AddChild(this._btnCtxScriptFormat);
+        scriptActRow.AddChild(this._btnCtxScriptComplete);
+        this._scriptCtxPanel.AddChild(scriptActRow);
+
+        // Keep legacy outline widgets initialized off-screen; left Hierarchy owns the symbol tree
+        var hiddenOutlineHost = new StackPanel();
+        hiddenOutlineHost.Visibility = Visibility.Collapsed;
+
+        var outlineHdrRow = new Grid();
+        outlineHdrRow.SetColumnDefinitions("*,Auto");
+        outlineHdrRow.ColumnSpacing = 4.0f;
+
+        this._scriptCtxOutlineTitle = this.MakeCtxSectionTitle(this.LocText("CtxScriptOutlineTitle", "Code Outline"));
+        this._scriptCtxOutlineTitle.Margin = new Thickness(0.0f);
+        this._scriptCtxOutlineTitle.VerticalAlignment = VerticalAlignment.Center;
+        UIElement.SetGridColumn(this._scriptCtxOutlineTitle, 0);
+
+        this._btnScrOutlineKind = this.MakeDropdownButton("All", "Filter Outline by Symbol Kind", "Theme.BgInput", "Theme.TextSecondary");
+        this._btnScrOutlineKind.Height = 22.0f;
+        this._btnScrOutlineKind.FontSize = 11.5f;
+        this.SetDropdownButtonLabel(this._btnScrOutlineKind, "All", "Theme.TextSecondary");
+        this.MarkButtonLocalChrome(this._btnScrOutlineKind);
+        this._btnScrOutlineKind.Click += (object s, RoutedEventArgs e) => {
+            if (self._scrOutlineKindMenu != null && self._scrOutlineKindMenu.IsOpen &&
+                self.IsSameElement(self._scrOutlineKindMenu.PlacementTarget, self._btnScrOutlineKind)) {
+                self._scrOutlineKindMenu.IsOpen = false;
+                return;
+            }
+            if (self._scrOutlineKindMenu == null) {
+                var cm = new ContextMenu();
+                self.PrepareCleanContextMenu(cm);
+                string[] kinds = new string[4];
+                kinds[0] = "All"; kinds[1] = "Types"; kinds[2] = "Methods"; kinds[3] = "Fields";
+                string[] kIcons = new string[4];
+                kIcons[0] = "layers"; kIcons[1] = "sym_class"; kIcons[2] = "sym_fn"; kIcons[3] = "sym_field";
+                for (int ki = 0; ki < 4; ki += 1) {
+                    string capK = kinds[ki];
+                    MenuItem mi = self.MakeStudioMenuItem(kIcons[ki], capK, "", false, false, "Theme.TextSecondary");
+                    mi.Click += (object s2, RoutedEventArgs e2) => {
+                        self._scrOutlineKindFilter = capK;
+                        if (self._btnScrOutlineKind != null) { self.SetDropdownButtonLabel(self._btnScrOutlineKind, capK, "Theme.TextSecondary"); }
+                        self.RebuildScriptOutlineUi();
+                    };
+                    cm.AddItem(mi);
+                }
+                self._scrOutlineKindMenu = cm;
+            }
+            self._scrOutlineKindMenu.PlacementTarget = self._btnScrOutlineKind;
+            self._scrOutlineKindMenu.IsOpen = true;
+        };
+        UIElement.SetGridColumn(this._btnScrOutlineKind, 1);
+
+        outlineHdrRow.AddChild(this._scriptCtxOutlineTitle);
+        outlineHdrRow.AddChild(this._btnScrOutlineKind);
+        hiddenOutlineHost.AddChild(outlineHdrRow);
+
+        this._scriptOutlineFilterBox = new TextBox();
+        this.StyleStudioTextBox(this._scriptOutlineFilterBox);
+        this._scriptOutlineFilterBox.PlaceholderText = "Filter symbols...";
+        this._scriptOutlineFilterBox.Height = 24.0f;
+        this._scriptOutlineFilterBox.FontSize = 12.0f;
+        this._scriptOutlineFilterBox.TextChanged += (object s, TextChangedEventArgs e) => {
+            self._scrOutlineFilter = self._scriptOutlineFilterBox.Text == null ? "" : self._scriptOutlineFilterBox.Text.Trim().ToLower();
+            self.RebuildScriptOutlineUi();
+        };
+        hiddenOutlineHost.AddChild(this._scriptOutlineFilterBox);
+
         var outlineCard = this.MakeCtxCardBorder();
+        outlineCard.Padding = new Thickness(4.0f, 4.0f, 4.0f, 4.0f);
         this._scriptOutlinePanel = new StackPanel();
         this._scriptOutlinePanel.Orientation = Orientation.Vertical;
-        this._scriptOutlinePanel.Spacing = 2.0f;
+        this._scriptOutlinePanel.Spacing = 1.0f;
         outlineCard.Child = this._scriptOutlinePanel;
-        this._scriptCtxPanel.AddChild(outlineCard);
+        hiddenOutlineHost.AddChild(outlineCard);
+        this._scriptCtxPanel.AddChild(hiddenOutlineHost);
 
-        this._scriptCtxDiagsTitle = this.MakeCtxSectionTitle(this.LocText("CtxScriptDiagsTitle", "Diagnostics"));
-        this._scriptCtxPanel.AddChild(this._scriptCtxDiagsTitle);
-        var diagCard = this.MakeCtxCardBorder();
-        this._scriptDiagPanel = new StackPanel();
-        this._scriptDiagPanel.Orientation = Orientation.Vertical;
-        this._scriptDiagPanel.Spacing = 2.0f;
-        diagCard.Child = this._scriptDiagPanel;
-        this._scriptCtxPanel.AddChild(diagCard);
+        // 1. [Export] Properties Preview Card
+        this._scriptCtxExportsTitle = this.MakeCtxSectionTitle(this.LocText("CtxScriptExportsTitle", "[Export] Properties"));
+        this._scriptCtxPanel.AddChild(this._scriptCtxExportsTitle);
+        var exportsCard = this.MakeCtxCardBorder();
+        exportsCard.Padding = new Thickness(6.0f, 5.0f, 6.0f, 5.0f);
+        this._scriptExportsPanel = new StackPanel();
+        this._scriptExportsPanel.Orientation = Orientation.Vertical;
+        this._scriptExportsPanel.Spacing = 2.0f;
+        var initExpTb = new TextBlock(this.LocText("CtxNoExportProps", "No public / [Export] properties declared"));
+        initExpTb.FontSize = 11.5f;
+        this.BindThemeForeground(initExpTb, "Theme.TextMuted");
+        this._scriptExportsPanel.AddChild(initExpTb);
+        exportsCard.Child = this._scriptExportsPanel;
+        this._scriptCtxPanel.AddChild(exportsCard);
 
+        // 2. Attached Entities Card (click-to-select in active scene)
         this._scriptCtxRefsTitle = this.MakeCtxSectionTitle(this.LocText("CtxScriptRefsTitle", "Attached Entities"));
         this._scriptCtxPanel.AddChild(this._scriptCtxRefsTitle);
-        var refsCard = this.MakeCtxCardBorder();
+        this._scriptRefsCard = this.MakeCtxCardBorder();
+        this._scriptRefsCard.Padding = new Thickness(6.0f, 5.0f, 6.0f, 5.0f);
         this._scriptRefsPanel = new StackPanel();
         this._scriptRefsPanel.Orientation = Orientation.Vertical;
         this._scriptRefsPanel.Spacing = 2.0f;
-        refsCard.Child = this._scriptRefsPanel;
-        this._scriptCtxPanel.AddChild(refsCard);
+        var initRefTb = new TextBlock(this.LocText("CtxNoEntityRefs", "Not attached to any entity in active scene"));
+        initRefTb.FontSize = 11.5f;
+        this.BindThemeForeground(initRefTb, "Theme.TextMuted");
+        this._scriptRefsPanel.AddChild(initRefTb);
+        this._scriptRefsCard.Child = this._scriptRefsPanel;
+        this._scriptCtxPanel.AddChild(this._scriptRefsCard);
+
+        // 3. Diagnostics Summary Card
+        this._scriptCtxDiagsTitle = this.MakeCtxSectionTitle(this.LocText("CtxScriptDiagsTitle", "Diagnostics Summary"));
+        this._scriptCtxPanel.AddChild(this._scriptCtxDiagsTitle);
+        var diagsCard = this.MakeCtxCardBorder();
+        diagsCard.Padding = new Thickness(6.0f, 5.0f, 6.0f, 5.0f);
+        this._scriptDiagPanel = new StackPanel();
+        this._scriptDiagPanel.Orientation = Orientation.Vertical;
+        this._scriptDiagPanel.Spacing = 2.0f;
+        var initDiagRow = new StackPanel();
+        initDiagRow.Orientation = Orientation.Horizontal;
+        initDiagRow.Spacing = 5.0f;
+        initDiagRow.VerticalAlignment = VerticalAlignment.Center;
+        initDiagRow.AddChild(this.MakeVectorIcon("check", 12.0f, "Theme.Success"));
+        var initDiagTb = new TextBlock(this.LocText("CtxNoScriptErrors", "No compiler diagnostics").Replace("✓ ", "").Replace("✓", ""));
+        initDiagTb.FontSize = 11.5f;
+        initDiagTb.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(initDiagTb, "Theme.Success");
+        initDiagRow.AddChild(initDiagTb);
+        this._scriptDiagPanel.AddChild(initDiagRow);
+        diagsCard.Child = this._scriptDiagPanel;
+        this._scriptCtxPanel.AddChild(diagsCard);
     }
 
     private void BuildGraphContextPanel() {
@@ -337,27 +518,40 @@ public partial class StudioShell {
         this._graphCtxPanel.Visibility = Visibility.Collapsed;
 
         this._graphCtxStatsText = new TextBlock("Domain: FSM | 0 nodes | 0 links");
-        this._graphCtxStatsText.FontSize = 10.5f;
+        this._graphCtxStatsText.FontSize = 11.5f;
         this.BindThemeForeground(this._graphCtxStatsText, "Theme.TextSecondary");
         this._graphCtxPanel.AddChild(this._graphCtxStatsText);
 
         var actRow = new WrapPanel();
         actRow.Orientation = Orientation.Horizontal;
         actRow.Spacing = 4.0f;
-        actRow.AddChild(this.MakeTinyButton("+Node", "Add Node to Graph", "Theme.BgInput", "Theme.AccentHover", "graph_add_node"));
-        actRow.AddChild(this.MakeTinyButton("Connect", "Connect Selected Nodes", "Theme.BgInput", "Theme.TextSecondary", "graph_connect"));
-        actRow.AddChild(this.MakeTinyButton("Save & Compile", "Save & Compile Graph", "Theme.BgInput", "Theme.Success", "graph_save_compile"));
+        actRow.AddChild(this.MakeTinyButton(this.LocText("BtnAddNode", "+Node"), "Add Node to Graph", "Theme.BgInput", "Theme.AccentHover", "graph_add_node"));
+        actRow.AddChild(this.MakeTinyButton(this.LocText("BtnConnect", "Connect"), "Connect Selected Nodes", "Theme.BgInput", "Theme.TextSecondary", "graph_connect"));
+        actRow.AddChild(this.MakeTinyButton(this.LocText("BtnSaveCompile", "Save & Compile"), "Save & Compile Graph", "Theme.BgInput", "Theme.Success", "graph_save_compile"));
         this._graphCtxPanel.AddChild(actRow);
 
+        // Keep legacy node list off-screen; left Hierarchy owns the full node tree
+        var hiddenNodesHost = new StackPanel();
+        hiddenNodesHost.Visibility = Visibility.Collapsed;
         this._graphCtxNodesTitle = this.MakeCtxSectionTitle(this.LocText("CtxGraphNodesTitle", "Graph Nodes"));
-        this._graphCtxPanel.AddChild(this._graphCtxNodesTitle);
-
+        hiddenNodesHost.AddChild(this._graphCtxNodesTitle);
         var nodesCard = this.MakeCtxCardBorder();
         this._graphCtxNodesPanel = new StackPanel();
         this._graphCtxNodesPanel.Orientation = Orientation.Vertical;
         this._graphCtxNodesPanel.Spacing = 2.0f;
         nodesCard.Child = this._graphCtxNodesPanel;
-        this._graphCtxPanel.AddChild(nodesCard);
+        hiddenNodesHost.AddChild(nodesCard);
+        this._graphCtxPanel.AddChild(hiddenNodesHost);
+
+        this._graphCtxSummaryTitle = this.MakeCtxSectionTitle(this.LocText("CtxGraphSummaryTitle", "Graph Overview & Diagnostics"));
+        this._graphCtxPanel.AddChild(this._graphCtxSummaryTitle);
+        var summaryCard = this.MakeCtxCardBorder();
+        summaryCard.Padding = new Thickness(6.0f, 5.0f, 6.0f, 5.0f);
+        this._graphSummaryPanel = new StackPanel();
+        this._graphSummaryPanel.Orientation = Orientation.Vertical;
+        this._graphSummaryPanel.Spacing = 4.0f;
+        summaryCard.Child = this._graphSummaryPanel;
+        this._graphCtxPanel.AddChild(summaryCard);
     }
 
     private void BuildSequencerContextPanel() {
@@ -367,7 +561,7 @@ public partial class StudioShell {
         this._seqCtxPanel.Visibility = Visibility.Collapsed;
 
         this._seqCtxStatsText = new TextBlock("Clip: MainTimeline | 0 tracks");
-        this._seqCtxStatsText.FontSize = 10.5f;
+        this._seqCtxStatsText.FontSize = 11.5f;
         this.BindThemeForeground(this._seqCtxStatsText, "Theme.TextSecondary");
         this._seqCtxPanel.AddChild(this._seqCtxStatsText);
 
@@ -401,7 +595,7 @@ public partial class StudioShell {
         this._sceneAssetCtxPanel.Visibility = Visibility.Collapsed;
 
         this._sceneAssetCtxInfo = new TextBlock("Scene / Prefab Asset");
-        this._sceneAssetCtxInfo.FontSize = 11.0f;
+        this._sceneAssetCtxInfo.FontSize = 12.0f;
         this.BindThemeForeground(this._sceneAssetCtxInfo, "Theme.TextSecondary");
         this._sceneAssetCtxPanel.AddChild(this._sceneAssetCtxInfo);
 
@@ -469,7 +663,7 @@ public partial class StudioShell {
     // ---- XAML Context Host APIs ----
     public void HostSetXamlContextHeader(string relPath, int elemCount, int selectedId) {
         this._xamlCtxSelectedId = selectedId;
-        if (this._ctxInspBadge != null) { this._ctxInspBadge.Text = "[XAML]"; }
+        if (this._ctxInspBadge != null) { this._ctxInspBadge.Text = "XAML"; }
         if (this._ctxInspPathText != null) {
             string p = relPath == null ? "" : relPath;
             this._ctxInspPathText.Text = p + " (" + EditorMath.IntToStr(elemCount) + ")";
@@ -607,6 +801,18 @@ public partial class StudioShell {
         this._xamlDomNodeLocked = new bool[0];
         this._xamlDomNodeNonVisual = new bool[0];
         this._xamlDomNodeChildCounts = new int[0];
+        this._xamlDomNodeDesignHidden = new bool[0];
+        this._xamlDomNodeHasBinding = new bool[0];
+        this._xamlDomNodeHasTemplate = new bool[0];
+    }
+
+    public void HostSetLastXamlDomNodeBadges(bool isDesignHidden, bool hasBinding, bool hasTemplate) {
+        if (this._xamlDomNodeDesignHidden != null && this._xamlDomNodeDesignHidden.Length > 0) {
+            int last = this._xamlDomNodeDesignHidden.Length - 1;
+            this._xamlDomNodeDesignHidden[last] = isDesignHidden;
+            this._xamlDomNodeHasBinding[last] = hasBinding;
+            this._xamlDomNodeHasTemplate[last] = hasTemplate;
+        }
     }
 
     public void HostAddXamlDomNode(int elemId, int parentId, string tagName, string xName, string snippet, int line1, bool isSel) {
@@ -627,6 +833,19 @@ public partial class StudioShell {
         this._xamlDomNodeLocked.Push(isLocked);
         this._xamlDomNodeNonVisual.Push(isNonVisual);
         this._xamlDomNodeChildCounts.Push(visualChildCount);
+        this._xamlDomNodeDesignHidden.Push(false);
+        this._xamlDomNodeHasBinding.Push(false);
+        this._xamlDomNodeHasTemplate.Push(false);
+    }
+
+    public string FindDomNodeXNameById(int targetId) {
+        if (this._xamlDomNodeIds == null || this._xamlDomNodeNames == null) { return ""; }
+        for (int i = 0; i < this._xamlDomNodeIds.Length && i < this._xamlDomNodeNames.Length; i += 1) {
+            if (this._xamlDomNodeIds[i] == targetId) {
+                return this._xamlDomNodeNames[i] == null ? "" : this._xamlDomNodeNames[i];
+            }
+        }
+        return "";
     }
 
     public string GetSelectedXamlElementName() {
@@ -639,8 +858,367 @@ public partial class StudioShell {
         return "";
     }
 
+    public void OpenXamlDomNodeContextMenu(UIElement target, int elemId, string tag, string xName, float x, float y) {
+        this._xamlDomMenuElemId = elemId;
+        this._xamlDomMenuTag = tag == null ? "" : tag;
+        this._xamlDomMenuName = xName == null ? "" : xName;
+        if (this._xamlDomNodeMenu == null) {
+            var self = this;
+            var nodeMenu = new ContextMenu();
+            this.PrepareCleanContextMenu(nodeMenu);
+
+            var miAddChild = this.MakeStudioMenuItem("add", "Insert Child Control...", "Shift+A", false, false, "Theme.AccentHover");
+            miAddChild.Click += (object s, RoutedEventArgs e) => {
+                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(self._xamlDomMenuElemId));
+                self.DispatchCommand("xaml_select_element", sEnc);
+                self.OpenXamlQuickInsertPopup();
+            };
+            nodeMenu.AddItem(miAddChild);
+
+            var miRename = this.MakeStudioMenuItem("pen", "Rename x:Name", "F2", false, false, "Theme.TextSecondary");
+            miRename.Click += (object s, RoutedEventArgs e) => {
+                self.BeginXamlElementRename(self._xamlDomMenuElemId);
+            };
+            nodeMenu.AddItem(miRename);
+
+            var miEditTplSub = this.MakeStudioSubmenuItem("template", "Edit Template", "Theme.Info");
+            var miEditTplCopy = this.MakeStudioMenuItem("copy", "Edit ControlTemplate Copy...", "", false, false, "Theme.TextSecondary");
+            miEditTplCopy.Click += (object s, RoutedEventArgs e) => {
+                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(self._xamlDomMenuElemId));
+                self.DispatchCommand("xaml_select_element", sEnc);
+                string tEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                              self.EncodePayloadPair("textPayload", self._xamlDomMenuTag + "TemplateStyle");
+                self.DispatchCommand("xaml_edit_template_copy", tEnc);
+            };
+            miEditTplSub.AddItem(miEditTplCopy);
+
+            var miEditDataTpl = this.MakeStudioMenuItem("list_columns", "Edit ItemTemplate (DataTemplate)...", "", false, false, "Theme.AccentHover");
+            miEditDataTpl.Click += (object s, RoutedEventArgs e) => {
+                string dEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(self._xamlDomMenuElemId));
+                self.DispatchCommand("xaml_edit_data_template_copy", dEnc);
+            };
+            miEditTplSub.AddItem(miEditDataTpl);
+
+            var miPanelWrap = this.MakeStudioMenuItem("layout_wrap", "ItemsPanel -> WrapPanel", "", false, false, "Theme.TextSecondary");
+            miPanelWrap.Click += (object s, RoutedEventArgs e) => {
+                string pEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                              self.EncodePayloadPair("textPayload", "WrapPanel");
+                self.DispatchCommand("xaml_set_items_panel", pEnc);
+            };
+            miEditTplSub.AddItem(miPanelWrap);
+
+            var miPanelGrid = this.MakeStudioMenuItem("layout_grid", "ItemsPanel -> UniformGrid (4 Cols)", "", false, false, "Theme.TextSecondary");
+            miPanelGrid.Click += (object s, RoutedEventArgs e) => {
+                string pEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                              self.EncodePayloadPair("textPayload", "UniformGrid");
+                self.DispatchCommand("xaml_set_items_panel", pEnc);
+            };
+            miEditTplSub.AddItem(miPanelGrid);
+            nodeMenu.AddItem(miEditTplSub);
+
+            var miMakeUc = this.MakeStudioMenuItem("prefab", "Make Into UserControl...", "", false, false, "Theme.Purple");
+            miMakeUc.Click += (object s, RoutedEventArgs e) => {
+                string ucKey = (self._xamlDomMenuName.Length > 0 ? self._xamlDomMenuName : self._xamlDomMenuTag) + "Component";
+                string ucEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                               self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                               self.EncodePayloadPair("textPayload", ucKey);
+                self.DispatchCommand("xaml_make_user_control", ucEnc);
+            };
+            nodeMenu.AddItem(miMakeUc);
+
+            var miExtStyle = this.MakeStudioMenuItem("style_extract", "Extract Element to Style...", "", false, false, "Theme.Purple");
+            miExtStyle.Click += (object s, RoutedEventArgs e) => {
+                string sKey = (self._xamlDomMenuName.Length > 0 ? self._xamlDomMenuName : self._xamlDomMenuTag) + "Style";
+                string stEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                               self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                               self.EncodePayloadPair("textPayload", sKey);
+                self.DispatchCommand("xaml_extract_style", stEnc);
+            };
+            nodeMenu.AddItem(miExtStyle);
+
+            nodeMenu.AddItem(this.MakeStudioMenuSeparator());
+
+            var miDup = this.MakeStudioMenuItem("duplicate", "Duplicate Element", "Ctrl+D", false, false, "Theme.TextSecondary");
+            miDup.Click += (object s, RoutedEventArgs e) => {
+                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(self._xamlDomMenuElemId));
+                self.DispatchCommand("xaml_select_element", sEnc);
+                self.DispatchCommand("xaml_duplicate_selected", "");
+            };
+            nodeMenu.AddItem(miDup);
+
+            var miUp = this.MakeStudioMenuItem("arrow_up", "Move Up in Parent", "", false, false, "Theme.TextSecondary");
+            miUp.Click += (object s, RoutedEventArgs e) => {
+                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(self._xamlDomMenuElemId));
+                self.DispatchCommand("xaml_select_element", sEnc);
+                self.DispatchCommand("xaml_reorder_selected", self.EncodePayloadPair("extra.delta", "-1"));
+            };
+            nodeMenu.AddItem(miUp);
+
+            var miDown = this.MakeStudioMenuItem("arrow_down", "Move Down in Parent", "", false, false, "Theme.TextSecondary");
+            miDown.Click += (object s, RoutedEventArgs e) => {
+                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(self._xamlDomMenuElemId));
+                self.DispatchCommand("xaml_select_element", sEnc);
+                self.DispatchCommand("xaml_reorder_selected", self.EncodePayloadPair("extra.delta", "1"));
+            };
+            nodeMenu.AddItem(miDown);
+
+            var miWrapG = this.MakeStudioMenuItem("layout_grid", "Wrap in <Grid>", "Ctrl+G", false, false, "Theme.AccentHover");
+            miWrapG.Click += (object s, RoutedEventArgs e) => {
+                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(self._xamlDomMenuElemId));
+                self.DispatchCommand("xaml_select_element", sEnc);
+                self.DispatchCommand("xaml_wrap_selected", self.EncodePayloadPair("textPayload", "Grid"));
+            };
+            nodeMenu.AddItem(miWrapG);
+
+            var miWrapS = this.MakeStudioMenuItem("widget_stack", "Wrap in <StackPanel>", "", false, false, "Theme.AccentHover");
+            miWrapS.Click += (object s, RoutedEventArgs e) => {
+                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(self._xamlDomMenuElemId));
+                self.DispatchCommand("xaml_select_element", sEnc);
+                self.DispatchCommand("xaml_wrap_selected", self.EncodePayloadPair("textPayload", "StackPanel"));
+            };
+            nodeMenu.AddItem(miWrapS);
+
+            var miUnwrap = this.MakeStudioMenuItem("unwrap", "Unwrap Container", "Ctrl+Shift+G", false, false, "Theme.TextSecondary");
+            miUnwrap.Click += (object s, RoutedEventArgs e) => {
+                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(self._xamlDomMenuElemId));
+                self.DispatchCommand("xaml_select_element", sEnc);
+                self.DispatchCommand("xaml_unwrap_selected", "");
+            };
+            nodeMenu.AddItem(miUnwrap);
+
+            nodeMenu.AddItem(this.MakeStudioMenuSeparator());
+
+            var miDel = this.MakeStudioMenuItem("trash", "Delete Element", "Del", false, false, "Theme.Danger");
+            miDel.Click += (object s, RoutedEventArgs e) => {
+                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlDomMenuElemId)) +
+                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(self._xamlDomMenuElemId));
+                self.DispatchCommand("xaml_select_element", sEnc);
+                self.DispatchCommand("xaml_delete_selected", "");
+            };
+            nodeMenu.AddItem(miDel);
+
+            this._xamlDomNodeMenu = nodeMenu;
+        }
+        this._xamlDomNodeMenu.Open(this, x, y);
+    }
+
+    public void SyncSingleXamlDomTreeRowVisual(int i, bool wantSel) {
+        if (this._xamlDomItemTvis == null || i < 0 || i >= this._xamlDomItemTvis.Length) { return; }
+        TreeViewItem tvi = this._xamlDomItemTvis[i];
+        if (tvi != null) {
+            if (tvi.IsSelected != wantSel) {
+                tvi.IsSelected = wantSel;
+            }
+            UIElement[] tviCh = tvi.Children();
+            if (tviCh != null && tviCh.Length > 0 && (tviCh[0] is StackPanel)) {
+                UIElement[] rCh = (tviCh[0] as StackPanel).Children();
+                if (rCh != null && rCh.Length > 0 && (rCh[0] is Border)) {
+                    this.SyncPolishedTreeRowBackground(tvi, rCh[0] as Border);
+                }
+            }
+        }
+        bool isNonVis = (this._xamlDomItemNonVisualFlags != null && i < this._xamlDomItemNonVisualFlags.Length) ? this._xamlDomItemNonVisualFlags[i] : false;
+        bool isVis = (this._xamlDomItemVisFlags != null && i < this._xamlDomItemVisFlags.Length) ? this._xamlDomItemVisFlags[i] : true;
+        bool isLck = (this._xamlDomItemLockFlags != null && i < this._xamlDomItemLockFlags.Length) ? this._xamlDomItemLockFlags[i] : false;
+
+        if (this._xamlDomItemIcons != null && i < this._xamlDomItemIcons.Length && this._xamlDomItemIcons[i] != null) {
+            Path ic = this._xamlDomItemIcons[i];
+            string icNm = (this._xamlDomItemIconNames != null && i < this._xamlDomItemIconNames.Length) ? this._xamlDomItemIconNames[i] : "xaml";
+            string icTok = wantSel ? "Theme.TextOnAccent" : (isNonVis ? "Theme.TextMuted" : "Theme.TextSecondary");
+            if (this.IsStrokedIcon(icNm)) {
+                ic.Stroke = this.ThemeBrush(icTok);
+                ic.SetResourceReference("Stroke", icTok);
+            } else {
+                ic.Fill = this.ThemeBrush(icTok);
+                ic.SetResourceReference("Fill", icTok);
+            }
+        }
+        if (this._xamlDomItemTagTexts != null && i < this._xamlDomItemTagTexts.Length && this._xamlDomItemTagTexts[i] != null) {
+            TextBlock tb = this._xamlDomItemTagTexts[i];
+            tb.FontWeight = wantSel ? "Bold" : "Normal";
+            this.BindThemeForeground(tb, wantSel ? "Theme.TextOnAccent" : (isNonVis ? "Theme.TextMuted" : "Theme.TextPrimary"));
+        }
+        if (this._xamlDomItemNameTexts != null && i < this._xamlDomItemNameTexts.Length && this._xamlDomItemNameTexts[i] != null) {
+            this.BindThemeForeground(this._xamlDomItemNameTexts[i], wantSel ? "Theme.TextOnAccent" : "Theme.AccentHover");
+        }
+        if (this._xamlDomItemSnipTexts != null && i < this._xamlDomItemSnipTexts.Length && this._xamlDomItemSnipTexts[i] != null) {
+            this.BindThemeForeground(this._xamlDomItemSnipTexts[i], wantSel ? "Theme.TextOnAccent" : "Theme.TextMuted");
+        }
+        if (this._xamlDomItemCntTexts != null && i < this._xamlDomItemCntTexts.Length && this._xamlDomItemCntTexts[i] != null) {
+            this.BindThemeForeground(this._xamlDomItemCntTexts[i], wantSel ? "Theme.TextOnAccent" : "Theme.TextMuted");
+        }
+        if (this._xamlDomItemGutters != null && i < this._xamlDomItemGutters.Length && this._xamlDomItemGutters[i] != null) {
+            StackPanel gRow = this._xamlDomItemGutters[i];
+            bool pinG = (!isVis || isLck || wantSel);
+            gRow.Name = pinG ? "TreeGutterPinned" : "TreeGutterHover";
+            gRow.Opacity = pinG ? 1.0f : 0.0f;
+        }
+    }
+
+    public void ScrollXamlDomItemIntoView(int targetElemId) {
+        if (targetElemId < 0 || this.XamlDomTree == null || this._xamlDomItemIds == null || this._xamlDomItemTvis == null) { return; }
+        UIElement[] tCh = this.XamlDomTree.Children();
+        if (tCh == null || tCh.Length == 0) { return; }
+        ScrollViewer sv = tCh[0] as ScrollViewer;
+        if (sv == null) { return; }
+
+        var idxById = new Dictionary<int, int>();
+        for (int i = 0; i < this._xamlDomItemIds.Length; i += 1) {
+            idxById[this._xamlDomItemIds[i]] = i;
+        }
+        if (!idxById.ContainsKey(targetElemId)) { return; }
+
+        int visRowIdx = 0;
+        bool found = false;
+        for (int i = 0; i < this._xamlDomItemIds.Length; i += 1) {
+            bool ancExpanded = true;
+            int pid = (this._xamlDomItemParentIds != null && i < this._xamlDomItemParentIds.Length) ? this._xamlDomItemParentIds[i] : -1;
+            int guard = 0;
+            while (pid >= 0 && guard < 32 && idxById.ContainsKey(pid)) {
+                int pIdx = idxById[pid];
+                TreeViewItem pTvi = this._xamlDomItemTvis[pIdx];
+                if (pTvi != null && !pTvi.IsExpanded) {
+                    ancExpanded = false;
+                    break;
+                }
+                pid = (this._xamlDomItemParentIds != null && pIdx < this._xamlDomItemParentIds.Length) ? this._xamlDomItemParentIds[pIdx] : -1;
+                guard += 1;
+            }
+            if (!ancExpanded) { continue; }
+            if (this._xamlDomItemIds[i] == targetElemId) {
+                found = true;
+                break;
+            }
+            visRowIdx += 1;
+        }
+        if (!found) { return; }
+
+        float vpH = sv.ViewportHeight > 40.0f
+            ? sv.ViewportHeight
+            : (sv.ActualHeight > 40.0f ? sv.ActualHeight : (this.XamlDomTree.ActualHeight > 40.0f ? this.XamlDomTree.ActualHeight : 340.0f));
+        float rowStep = 25.0f;
+        float estTop = (float)visRowIdx * rowStep;
+        float estBottom = estTop + rowStep + 6.0f;
+        float curOff = sv.VerticalOffset;
+        if (estTop < curOff) {
+            sv.ScrollToVerticalOffset(Math.Maxf(0.0f, estTop - 6.0f));
+        } else if (estBottom > curOff + vpH) {
+            sv.ScrollToVerticalOffset(Math.Maxf(0.0f, estBottom - vpH + 12.0f));
+        }
+    }
+
+    public bool HostUpdateXamlDomSelection(string selectedIdsCsv, int primarySelId) {
+        if (this._xamlDomItemTvis == null || this._xamlDomItemIds == null || this._xamlDomItemTvis.Length == 0) {
+            return false;
+        }
+        var selSet = new Dictionary<int, bool>();
+        if (selectedIdsCsv != null && selectedIdsCsv.Length > 0) {
+            string[] parts = selectedIdsCsv.Split(",");
+            for (int pi = 0; pi < parts.Length; pi += 1) {
+                string s = parts[pi].Trim();
+                if (s.Length > 0) {
+                    int idVal = ParseUtil.ParseInt(s, -1);
+                    if (idVal >= 0) { selSet[idVal] = true; }
+                }
+            }
+        }
+        if (primarySelId >= 0) {
+            selSet[primarySelId] = true;
+        }
+        var itemIdxById = new Dictionary<int, int>();
+        for (int i = 0; i < this._xamlDomItemIds.Length; i += 1) {
+            itemIdxById[this._xamlDomItemIds[i]] = i;
+        }
+        // If a newly selected non-visual node isn't currently present in the visible tree, fall back to full rebuild
+        if (primarySelId >= 0 && !itemIdxById.ContainsKey(primarySelId)) {
+            return false;
+        }
+        // Expand any collapsed ancestors of primarySelId so the selected node is visible in Hierarchy
+        if (primarySelId >= 0 && itemIdxById.ContainsKey(primarySelId)) {
+            var ancChain = new int[0];
+            int curIdx = itemIdxById[primarySelId];
+            int pid = (this._xamlDomItemParentIds != null && curIdx < this._xamlDomItemParentIds.Length) ? this._xamlDomItemParentIds[curIdx] : -1;
+            int guard = 0;
+            while (pid >= 0 && guard < 32 && itemIdxById.ContainsKey(pid)) {
+                int pIdx = itemIdxById[pid];
+                ancChain.Push(pIdx);
+                pid = (this._xamlDomItemParentIds != null && pIdx < this._xamlDomItemParentIds.Length) ? this._xamlDomItemParentIds[pIdx] : -1;
+                guard += 1;
+            }
+            for (int ai = ancChain.Length - 1; ai >= 0; ai -= 1) {
+                int aIdx = ancChain[ai];
+                int aId = this._xamlDomItemIds[aIdx];
+                if (this._xamlDomCollapsed != null) {
+                    this._xamlDomCollapsed[aId] = false;
+                }
+                TreeViewItem aTvi = this._xamlDomItemTvis[aIdx];
+                if (aTvi != null && !aTvi.IsExpanded) {
+                    aTvi.IsExpanded = true;
+                    this.PolishStudioTreeItemRecursive(aTvi, 1.0f, 14.0f, 1.0f);
+                }
+            }
+        }
+        if (this._xamlDomNodeIds != null && this._xamlDomNodeSelected != null) {
+            int selCnt = 0;
+            string primaryLabel = "";
+            for (int ni = 0; ni < this._xamlDomNodeIds.Length && ni < this._xamlDomNodeSelected.Length; ni += 1) {
+                bool isSel = selSet.ContainsKey(this._xamlDomNodeIds[ni]);
+                this._xamlDomNodeSelected[ni] = isSel;
+                if (isSel) {
+                    selCnt += 1;
+                    if (primaryLabel.Length == 0) {
+                        primaryLabel = (this._xamlDomNodeNames[ni] != null && this._xamlDomNodeNames[ni].Length > 0)
+                            ? ("#" + this._xamlDomNodeNames[ni])
+                            : ("<" + this._xamlDomNodeTags[ni] + ">");
+                    }
+                }
+            }
+            this._xamlStatusSelCount = selCnt;
+            this._xamlStatusPrimarySel = selCnt > 0 ? primaryLabel : "";
+            this.RefreshStatusBarForActiveContext();
+        }
+        TreeViewItem primaryTvi = (primarySelId >= 0 && itemIdxById.ContainsKey(primarySelId))
+            ? this._xamlDomItemTvis[itemIdxById[primarySelId]]
+            : null;
+        if (this.XamlDomTree != null) {
+            this.XamlDomTree.SelectTreeItem(primaryTvi);
+        }
+        for (int i = 0; i < this._xamlDomItemIds.Length && i < this._xamlDomItemTvis.Length; i += 1) {
+            bool wantSel = selSet.ContainsKey(this._xamlDomItemIds[i]);
+            this.SyncSingleXamlDomTreeRowVisual(i, wantSel);
+        }
+        this._xamlCtxSelectedId = primarySelId;
+        if (primarySelId >= 0) {
+            this.ScrollXamlDomItemIntoView(primarySelId);
+        }
+        return true;
+    }
+
     public void HostCommitXamlDomTree() {
         this._xamlDomItemHeaders = new UIElement[0];
+        this._xamlDomItemTvis = new TreeViewItem[0];
+        this._xamlDomItemIcons = new Path[0];
+        this._xamlDomItemIconNames = new string[0];
+        this._xamlDomItemTagTexts = new TextBlock[0];
+        this._xamlDomItemNameTexts = new TextBlock[0];
+        this._xamlDomItemSnipTexts = new TextBlock[0];
+        this._xamlDomItemCntTexts = new TextBlock[0];
+        this._xamlDomItemGutters = new StackPanel[0];
+        this._xamlDomItemVisFlags = new bool[0];
+        this._xamlDomItemLockFlags = new bool[0];
+        this._xamlDomItemNonVisualFlags = new bool[0];
         this._xamlDomItemIds = new int[0];
         this._xamlDomItemParentIds = new int[0];
         this._xamlDomItemTags = new string[0];
@@ -753,81 +1331,64 @@ public partial class StudioShell {
             int childCnt = (this._xamlDomNodeChildCounts != null && i < this._xamlDomNodeChildCounts.Length) ? this._xamlDomNodeChildCounts[i] : 0;
 
             string iconKey = "xaml";
-            if (tag == "Grid") { iconKey = "layout_grid"; }
-            else if (tag == "StackPanel" || tag == "WrapPanel" || tag == "DockPanel") { iconKey = "widget_stack"; }
-            else if (tag == "Button") { iconKey = "widget_btn"; }
-            else if (tag == "TextBlock" || tag == "TextBox") { iconKey = "widget_text"; }
-            else if (tag == "Border" || tag == "Rectangle" || tag == "Ellipse") { iconKey = "shape_rect"; }
+            if (tag == "Grid" || tag == "UniformGrid") { iconKey = "layout_grid"; }
+            else if (tag == "StackPanel") { iconKey = "widget_stack"; }
+            else if (tag == "WrapPanel") { iconKey = "layout_wrap"; }
+            else if (tag == "DockPanel") { iconKey = "layout_dock"; }
+            else if (tag == "Canvas") { iconKey = "layout_canvas"; }
+            else if (tag == "ScrollViewer" || tag == "ScrollBar") { iconKey = "layout_scroll"; }
+            else if (tag == "Button" || tag == "RepeatButton" || tag == "ToggleButton") { iconKey = "widget_btn"; }
+            else if (tag == "TextBlock" || tag == "Label") { iconKey = "widget_text"; }
+            else if (tag == "TextBox" || tag == "PasswordBox") { iconKey = "widget_textbox"; }
+            else if (tag == "Slider") { iconKey = "widget_slider"; }
+            else if (tag == "ProgressBar") { iconKey = "sliders"; }
+            else if (tag == "CheckBox" || tag == "RadioButton") { iconKey = "widget_check"; }
+            else if (tag == "ComboBox" || tag == "ListBox" || tag == "ListView") { iconKey = "list_columns"; }
+            else if (tag == "Path" || tag == "Line" || tag == "Polygon" || tag == "Polyline") { iconKey = "pen_path"; }
+            else if (tag == "Border") { iconKey = "shape_border"; }
+            else if (tag == "Rectangle") { iconKey = "shape_rect"; }
+            else if (tag == "Ellipse") { iconKey = "shape_ellipse"; }
             else if (tag == "Image" || tag == "RenderTargetView") { iconKey = "media_img"; }
+            else if (tag == "MotionView") { iconKey = "motion_amob"; }
 
             var tvi = new TreeViewItem();
-            var hdr = new StackPanel();
-            hdr.Orientation = Orientation.Horizontal;
-            hdr.Spacing = 3.0f;
+            var hdr = new Grid();
+            hdr.SetColumnDefinitions("*,Auto");
             hdr.Height = 22.0f;
+            hdr.HorizontalAlignment = HorizontalAlignment.Stretch;
             if (!isVis) { hdr.Opacity = 0.55f; }
 
-            if (!isNonVis) {
-                var eyeBtn = new Button();
-                eyeBtn.Width = 17.0f;
-                eyeBtn.Height = 17.0f;
-                eyeBtn.Padding = new Thickness(0.0f);
-                eyeBtn.CornerRadius = new CornerRadius(3.0f);
-                eyeBtn.BorderThickness = new Thickness(0.0f);
-                eyeBtn.VerticalAlignment = VerticalAlignment.Center;
-                this.BindThemeBackground(eyeBtn, "Theme.Transparent");
-                this.MarkButtonLocalChrome(eyeBtn);
-                this.SetPureIconButtonContent(eyeBtn, isVis ? "eye" : "eye_off",
-                    !isVis ? "Theme.Warning" : (sel ? "Theme.TextOnAccent" : "Theme.TextMuted"), 10.5f);
-                eyeBtn.SetToolTip(isVis ? "Hide Element (Visibility=Collapsed)" : "Show Element (Visibility=Visible)");
-                eyeBtn.Click += (object s, RoutedEventArgs e) => {
-                    string encVis = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
-                                    self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId));
-                    self.DispatchCommand("xaml_toggle_element_visibility", encVis);
-                    e.Handled = true;
-                };
-                hdr.AddChild(eyeBtn);
+            var leftRow = new StackPanel();
+            leftRow.Orientation = Orientation.Horizontal;
+            leftRow.Spacing = 4.0f;
+            leftRow.VerticalAlignment = VerticalAlignment.Center;
+            UIElement.SetGridColumn(leftRow, 0);
 
-                var lockBtn = new Button();
-                lockBtn.Width = 17.0f;
-                lockBtn.Height = 17.0f;
-                lockBtn.Padding = new Thickness(0.0f);
-                lockBtn.CornerRadius = new CornerRadius(3.0f);
-                lockBtn.BorderThickness = new Thickness(0.0f);
-                lockBtn.VerticalAlignment = VerticalAlignment.Center;
-                this.BindThemeBackground(lockBtn, "Theme.Transparent");
-                this.MarkButtonLocalChrome(lockBtn);
-                this.SetPureIconButtonContent(lockBtn, isLck ? "lock" : "unlock",
-                    isLck ? "Theme.Warning" : (sel ? "Theme.TextOnAccent" : "Theme.TextMuted"), 10.0f);
-                lockBtn.SetToolTip(isLck ? "Unlock Artboard Move/Resize" : "Lock Artboard Move/Resize");
-                lockBtn.Click += (object s, RoutedEventArgs e) => {
-                    string encLck = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
-                                    self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId));
-                    self.DispatchCommand("xaml_toggle_element_locked", encLck);
-                    e.Handled = true;
-                };
-                hdr.AddChild(lockBtn);
-            }
-
-            hdr.AddChild(this.MakeVectorIcon(iconKey, 11.5f, sel ? "Theme.TextOnAccent" : (isNonVis ? "Theme.TextMuted" : "Theme.AccentHover")));
+            string iconTint = sel ? "Theme.TextOnAccent" : (isNonVis ? "Theme.TextMuted" : "Theme.TextSecondary");
+            Path rowIc = this.MakeVectorIcon(iconKey, 12.0f, iconTint);
+            leftRow.AddChild(rowIc);
 
             var tagTb = new TextBlock("<" + tag + ">");
-            tagTb.FontSize = 11.0f;
+            tagTb.FontSize = 12.0f;
             tagTb.FontWeight = sel ? "Bold" : "Normal";
             this.BindThemeForeground(tagTb, sel ? "Theme.TextOnAccent" : (isNonVis ? "Theme.TextMuted" : "Theme.TextPrimary"));
             tagTb.VerticalAlignment = VerticalAlignment.Center;
-            hdr.AddChild(tagTb);
+            leftRow.AddChild(tagTb);
+
+            TextBlock rowNmTb = null;
+            TextBlock rowSnipTb = null;
+            TextBlock rowCntTb = null;
+            StackPanel rowGutter = null;
 
             if (this._renamingXamlElemId == eid) {
                 var renBox = new TextBox();
-                renBox.MinWidth = 0.0f;
-                renBox.MinHeight = 0.0f;
+                this.StyleStudioTextBox(renBox);
                 renBox.Text = capName;
                 renBox.PlaceholderText = "x:Name...";
-                renBox.Width = 112.0f;
-                renBox.Height = 19.0f;
-                renBox.FontSize = 10.5f;
-                renBox.FontFamily = "JetBrains Mono, Cascadia Code, Consolas";
+                renBox.Width = 116.0f;
+                renBox.Height = 22.0f;
+                renBox.FontSize = 12.0f;
+                renBox.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
                 renBox.Padding = new Thickness(4.0f, 1.0f, 4.0f, 1.0f);
                 renBox.KeyDown += (object s, KeyEventArgs ke) => {
                     if (ke.Key == KeyCode.Enter) {
@@ -844,146 +1405,161 @@ public partial class StudioShell {
                     }
                 };
                 this._xamlDomRenameBox = renBox;
-                hdr.AddChild(renBox);
+                leftRow.AddChild(renBox);
             } else {
                 if (xnm.Length > 0) {
                     var nmTb = new TextBlock("#" + xnm);
-                    nmTb.FontSize = 10.5f;
+                    nmTb.FontSize = 11.5f;
                     nmTb.FontWeight = "SemiBold";
-                    nmTb.FontFamily = "JetBrains Mono, Cascadia Code, Consolas";
+                    nmTb.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
                     this.BindThemeForeground(nmTb, sel ? "Theme.TextOnAccent" : "Theme.AccentHover");
                     nmTb.VerticalAlignment = VerticalAlignment.Center;
-                    hdr.AddChild(nmTb);
+                    rowNmTb = nmTb;
+                    leftRow.AddChild(nmTb);
                 }
 
                 if (snip.Length > 0) {
-                    string shortSnip = snip.Length > 16 ? (snip.Substring(0, 14) + "…") : snip;
+                    string shortSnip = snip.Length > 10 ? (snip.Substring(0, 9) + "...") : snip;
                     var snTb = new TextBlock("\"" + shortSnip + "\"");
-                    snTb.FontSize = 10.0f;
+                    snTb.FontSize = 11.5f;
                     this.BindThemeForeground(snTb, sel ? "Theme.TextOnAccent" : "Theme.TextMuted");
                     snTb.VerticalAlignment = VerticalAlignment.Center;
-                    hdr.AddChild(snTb);
+                    rowSnipTb = snTb;
+                    leftRow.AddChild(snTb);
                 }
             }
 
             if (childCnt > 0) {
                 var cntTb = new TextBlock("(" + EditorMath.IntToStr(childCnt) + ")");
-                cntTb.FontSize = 9.5f;
+                cntTb.FontSize = 11.5f;
                 this.BindThemeForeground(cntTb, sel ? "Theme.TextOnAccent" : "Theme.TextMuted");
                 cntTb.VerticalAlignment = VerticalAlignment.Center;
-                hdr.AddChild(cntTb);
+                rowCntTb = cntTb;
+                leftRow.AddChild(cntTb);
+            }
+            if (tag == "MotionView") {
+                var amobPill = new Border();
+                amobPill.CornerRadius = new CornerRadius(3.0f);
+                amobPill.BorderThickness = new Thickness(1.0f);
+                amobPill.Padding = new Thickness(4.0f, 0.5f, 4.0f, 0.5f);
+                this.BindThemeBackground(amobPill, "Theme.BgSurface");
+                this.BindThemeBorder(amobPill, "Theme.Purple");
+                var amobTb = new TextBlock("amob");
+                amobTb.FontSize = 11.0f;
+                amobTb.FontWeight = "SemiBold";
+                this.BindThemeForeground(amobTb, "Theme.Purple");
+                amobPill.Child = amobTb;
+                leftRow.AddChild(amobPill);
+            }
+            bool hasBindBadge = (this._xamlDomNodeHasBinding != null && i < this._xamlDomNodeHasBinding.Length) && this._xamlDomNodeHasBinding[i];
+            bool hasTplBadge = (this._xamlDomNodeHasTemplate != null && i < this._xamlDomNodeHasTemplate.Length) && this._xamlDomNodeHasTemplate[i];
+            if (hasBindBadge) {
+                var bDot = new Border();
+                bDot.Width = 6.0f; bDot.Height = 6.0f; bDot.CornerRadius = new CornerRadius(3.0f);
+                bDot.VerticalAlignment = VerticalAlignment.Center;
+                this.BindThemeBackground(bDot, "Theme.Warning");
+                bDot.SetToolTip("Has MVVM {Binding}");
+                leftRow.AddChild(bDot);
+            }
+            if (hasTplBadge) {
+                var tBadge = new Border();
+                tBadge.CornerRadius = new CornerRadius(2.5f);
+                tBadge.Padding = new Thickness(3.0f, 0.0f, 3.0f, 0.0f);
+                tBadge.VerticalAlignment = VerticalAlignment.Center;
+                this.BindThemeBackground(tBadge, "Theme.BgInput");
+                var tTb = new TextBlock("T▸");
+                tTb.FontSize = 9.5f;
+                tTb.FontWeight = "Bold";
+                this.BindThemeForeground(tTb, "Theme.BadgeXaml");
+                tBadge.Child = tTb;
+                tBadge.SetToolTip("Click to Isolate & Edit Template");
+                tBadge.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
+                    string tCmd = (capTag == "ItemsControl" || capTag == "ListBox" || capTag == "ListView")
+                        ? "xaml_edit_data_template_copy"
+                        : "xaml_enter_template_scope";
+                    string tEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
+                                  self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId));
+                    self.DispatchCommand(tCmd, tEnc);
+                    if (e != null) { e.Handled = true; }
+                };
+                leftRow.AddChild(tBadge);
+            }
+            hdr.AddChild(leftRow);
+
+            if (!isNonVis) {
+                var gutterRow = new StackPanel();
+                gutterRow.Orientation = Orientation.Horizontal;
+                gutterRow.Spacing = 2.0f;
+                gutterRow.VerticalAlignment = VerticalAlignment.Center;
+                gutterRow.Margin = new Thickness(4.0f, 0.0f, 2.0f, 0.0f);
+                bool pinGutter = (!isVis || isLck || sel);
+                gutterRow.Name = pinGutter ? "TreeGutterPinned" : "TreeGutterHover";
+                gutterRow.Opacity = pinGutter ? 1.0f : 0.0f;
+                UIElement.SetGridColumn(gutterRow, 1);
+
+                var eyeBtn = new Border();
+                eyeBtn.Width = 18.0f;
+                eyeBtn.Height = 18.0f;
+                eyeBtn.CornerRadius = new CornerRadius(3.0f);
+                eyeBtn.VerticalAlignment = VerticalAlignment.Center;
+                this.BindThemeBackground(eyeBtn, "Theme.Transparent");
+                eyeBtn.SetToolTip("Click: Toggle Design-Time Hidden (d:IsHidden) · Alt+Click: Toggle Runtime Visibility");
+                Path eyeIc = this.MakeVectorIcon(isVis ? "eye" : "eye_off", 11.0f,
+                    !isVis ? "Theme.Warning" : (sel ? "Theme.TextOnAccent" : "Theme.TextMuted"));
+                eyeIc.HorizontalAlignment = HorizontalAlignment.Center;
+                eyeIc.VerticalAlignment = VerticalAlignment.Center;
+                eyeBtn.Child = eyeIc;
+                eyeBtn.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
+                    bool altHeld = (e != null && KeyModifiers.Has(e.Modifiers, KeyModifiers.Alt()));
+                    string encVis = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
+                                    self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId)) +
+                                    self.EncodePayloadPair("extra.runtimeVisibility", altHeld ? "1" : "0");
+                    self.DispatchCommand("xaml_toggle_element_visibility", encVis);
+                    if (e != null) { e.Handled = true; }
+                };
+                gutterRow.AddChild(eyeBtn);
+
+                var lockBtn = new Border();
+                lockBtn.Width = 18.0f;
+                lockBtn.Height = 18.0f;
+                lockBtn.CornerRadius = new CornerRadius(3.0f);
+                lockBtn.VerticalAlignment = VerticalAlignment.Center;
+                this.BindThemeBackground(lockBtn, "Theme.Transparent");
+                Path lockIc = this.MakeVectorIcon(isLck ? "lock" : "unlock", 11.0f,
+                    isLck ? "Theme.Warning" : (sel ? "Theme.TextOnAccent" : "Theme.TextMuted"));
+                lockIc.HorizontalAlignment = HorizontalAlignment.Center;
+                lockIc.VerticalAlignment = VerticalAlignment.Center;
+                lockBtn.Child = lockIc;
+                lockBtn.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
+                    string encLck = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
+                                    self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId));
+                    self.DispatchCommand("xaml_toggle_element_locked", encLck);
+                    if (e != null) { e.Handled = true; }
+                };
+                gutterRow.AddChild(lockBtn);
+                rowGutter = gutterRow;
+                hdr.AddChild(gutterRow);
             }
 
-            hdr.SetToolTip("<" + tag + ">" + (xnm.Length > 0 ? (" x:Name=\"" + xnm + "\"") : "") + "  (Ln " + EditorMath.IntToStr(line1) + ") — Drag to Reparent/Reorder, F2 to Rename");
-
-            var nodeMenu = new ContextMenu();
-            this.PrepareCleanContextMenu(nodeMenu);
-
-            var miAddChild = new MenuItem("Insert Child Control... (Ctrl+Space)");
-            miAddChild.Click += (object s, RoutedEventArgs e) => {
-                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
-                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId));
-                self.DispatchCommand("xaml_select_element", sEnc);
-                self.OpenXamlQuickInsertPopup();
+            hdr.MouseRightButtonUp += (object s, MouseButtonEventArgs e) => {
+                if (e != null && !e.Handled) {
+                    self.OpenXamlDomNodeContextMenu(hdr, capId, capTag, capName, e.X, e.Y);
+                    e.Handled = true;
+                }
             };
-            nodeMenu.AddItem(miAddChild);
-
-            var miRename = new MenuItem("Rename x:Name (F2)");
-            miRename.Click += (object s, RoutedEventArgs e) => {
-                self.BeginXamlElementRename(capId);
-            };
-            nodeMenu.AddItem(miRename);
-
-            var miEditTpl = new MenuItem("Edit Template → Edit a Copy...");
-            miEditTpl.Click += (object s, RoutedEventArgs e) => {
-                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
-                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId));
-                self.DispatchCommand("xaml_select_element", sEnc);
-                string tEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
-                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId)) +
-                              self.EncodePayloadPair("textPayload", capTag + "TemplateStyle");
-                self.DispatchCommand("xaml_edit_template_copy", tEnc);
-            };
-            nodeMenu.AddItem(miEditTpl);
-
-            var miExtStyle = new MenuItem("Extract Element to Style...");
-            miExtStyle.Click += (object s, RoutedEventArgs e) => {
-                string sKey = (capName.Length > 0 ? capName : capTag) + "Style";
-                string stEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
-                               self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId)) +
-                               self.EncodePayloadPair("textPayload", sKey);
-                self.DispatchCommand("xaml_extract_style", stEnc);
-            };
-            nodeMenu.AddItem(miExtStyle);
-
-            nodeMenu.AddItem(new Separator());
-
-            var miDup = new MenuItem("Duplicate Element (Ctrl+D)");
-            miDup.Click += (object s, RoutedEventArgs e) => {
-                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
-                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId));
-                self.DispatchCommand("xaml_select_element", sEnc);
-                self.DispatchCommand("xaml_duplicate_selected", "");
-            };
-            nodeMenu.AddItem(miDup);
-
-            var miUp = new MenuItem("Move Up in Parent (▲)");
-            miUp.Click += (object s, RoutedEventArgs e) => {
-                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
-                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId));
-                self.DispatchCommand("xaml_select_element", sEnc);
-                self.DispatchCommand("xaml_reorder_selected", self.EncodePayloadPair("extra.delta", "-1"));
-            };
-            nodeMenu.AddItem(miUp);
-
-            var miDown = new MenuItem("Move Down in Parent (▼)");
-            miDown.Click += (object s, RoutedEventArgs e) => {
-                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
-                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId));
-                self.DispatchCommand("xaml_select_element", sEnc);
-                self.DispatchCommand("xaml_reorder_selected", self.EncodePayloadPair("extra.delta", "1"));
-            };
-            nodeMenu.AddItem(miDown);
-
-            var miWrapG = new MenuItem("Wrap in <Grid> (Ctrl+G)");
-            miWrapG.Click += (object s, RoutedEventArgs e) => {
-                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
-                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId));
-                self.DispatchCommand("xaml_select_element", sEnc);
-                self.DispatchCommand("xaml_wrap_selected", self.EncodePayloadPair("textPayload", "Grid"));
-            };
-            nodeMenu.AddItem(miWrapG);
-
-            var miWrapS = new MenuItem("Wrap in <StackPanel>");
-            miWrapS.Click += (object s, RoutedEventArgs e) => {
-                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
-                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId));
-                self.DispatchCommand("xaml_select_element", sEnc);
-                self.DispatchCommand("xaml_wrap_selected", self.EncodePayloadPair("textPayload", "StackPanel"));
-            };
-            nodeMenu.AddItem(miWrapS);
-
-            var miUnwrap = new MenuItem("Unwrap Container (Ctrl+Shift+G)");
-            miUnwrap.Click += (object s, RoutedEventArgs e) => {
-                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
-                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId));
-                self.DispatchCommand("xaml_select_element", sEnc);
-                self.DispatchCommand("xaml_unwrap_selected", "");
-            };
-            nodeMenu.AddItem(miUnwrap);
-
-            var miDel = new MenuItem("Delete Element (Del)");
-            miDel.Click += (object s, RoutedEventArgs e) => {
-                string sEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
-                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId));
-                self.DispatchCommand("xaml_select_element", sEnc);
-                self.DispatchCommand("xaml_delete_selected", "");
-            };
-            nodeMenu.AddItem(miDel);
-
-            hdr.ContextMenu = nodeMenu;
 
             this._xamlDomItemHeaders.Push(hdr);
+            this._xamlDomItemTvis.Push(tvi);
+            this._xamlDomItemIcons.Push(rowIc);
+            this._xamlDomItemIconNames.Push(iconKey);
+            this._xamlDomItemTagTexts.Push(tagTb);
+            this._xamlDomItemNameTexts.Push(rowNmTb);
+            this._xamlDomItemSnipTexts.Push(rowSnipTb);
+            this._xamlDomItemCntTexts.Push(rowCntTb);
+            this._xamlDomItemGutters.Push(rowGutter);
+            this._xamlDomItemVisFlags.Push(isVis);
+            this._xamlDomItemLockFlags.Push(isLck);
+            this._xamlDomItemNonVisualFlags.Push(isNonVis);
             this._xamlDomItemIds.Push(eid);
             this._xamlDomItemParentIds.Push(capParentId);
             this._xamlDomItemTags.Push(capTag);
@@ -993,7 +1569,6 @@ public partial class StudioShell {
             bool collapsed = (this._xamlDomCollapsed != null && this._xamlDomCollapsed.ContainsKey(eid) && this._xamlDomCollapsed[eid]);
             tvi.IsExpanded = (qFilter.Length > 0) ? true : !collapsed;
             tvi.IsSelected = sel;
-            if (sel) { this.BindThemeBackground(tvi, "Theme.BgSelected"); }
             tvi.Expanded += (object s, RoutedEventArgs e) => {
                 if (self._xamlDomCollapsed != null) { self._xamlDomCollapsed[capId] = false; }
             };
@@ -1005,6 +1580,13 @@ public partial class StudioShell {
                     return;
                 }
                 self._lastInteractedPaneId = "xaml_objects";
+                if (e.ClickCount >= 2 && capTag == "MotionView") {
+                    string dEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
+                                  self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId));
+                    self.DispatchCommand("drill_down", dEnc);
+                    e.Handled = true;
+                    return;
+                }
                 bool ctrl = KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl());
                 bool shift = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
                 if (capParentId >= 0) {
@@ -1024,6 +1606,8 @@ public partial class StudioShell {
             };
             map[eid] = tvi;
         }
+        // Attach all child items while detached, then attach roots ONCE to XamlDomTree
+        var rootIds = new int[0];
         for (int i = 0; i < totalNodes; i += 1) {
             int eid = this._xamlDomNodeIds[i];
             int pid = this._xamlDomNodeParents[i];
@@ -1031,7 +1615,26 @@ public partial class StudioShell {
             if (pid >= 0 && map.ContainsKey(pid)) {
                 map[pid].AddItem(map[eid]);
             } else {
-                this.XamlDomTree.AddItem(map[eid]);
+                rootIds.Push(eid);
+            }
+        }
+        for (int ri = 0; ri < rootIds.Length; ri += 1) {
+            TreeViewItem rootTvi = map[rootIds[ri]];
+            this.PolishStudioTreeItemRecursive(rootTvi, 1.0f, 14.0f, 1.0f);
+            this.XamlDomTree.AddItem(rootTvi);
+        }
+        this.PolishStudioTreeViewChrome(this.XamlDomTree, 1.0f);
+        this.PolishTreeHoverGutter(this.XamlDomTree);
+        if (this._xamlCtxSelectedId >= 0 && map.ContainsKey(this._xamlCtxSelectedId)) {
+            this.XamlDomTree.SelectTreeItem(map[this._xamlCtxSelectedId]);
+            this.ScrollXamlDomItemIntoView(this._xamlCtxSelectedId);
+        } else {
+            for (int si = 0; si < this._xamlDomItemIds.Length; si += 1) {
+                if (this._xamlDomItemTvis[si] != null && this._xamlDomItemTvis[si].IsSelected) {
+                    this.XamlDomTree.SelectTreeItem(this._xamlDomItemTvis[si]);
+                    this.ScrollXamlDomItemIntoView(this._xamlDomItemIds[si]);
+                    break;
+                }
             }
         }
     }
@@ -1041,9 +1644,6 @@ public partial class StudioShell {
         this._xamlPropVals = new string[0];
         this._xamlPropExplicit = new bool[0];
         this._xamlPropSourceKinds = new int[0];
-        if (this._xamlPropsPanel != null) {
-            this.ClearPanelChildrenSafely(this._xamlPropsPanel);
-        }
     }
 
     public void HostAddXamlElementProp(string attrName, string attrVal, bool isExisting) {
@@ -1064,61 +1664,260 @@ public partial class StudioShell {
 
     // ---- Script Context Host APIs ----
     public void HostSetScriptContextHeader(string relPath, string langTag, int lineCount, int charCount, int diagCount) {
-        string lt = (langTag == "cs") ? "[.CS]" : "[.RS]";
+        string lt = (langTag == "cs") ? "CS" : "RS";
         if (this._ctxInspBadge != null) { this._ctxInspBadge.Text = lt; }
         if (this._ctxInspPathText != null) { this._ctxInspPathText.Text = relPath == null ? "" : relPath; }
         if (this._scriptCtxStatsText != null) {
-            this._scriptCtxStatsText.Text = EditorMath.IntToStr(lineCount) + " lines | " +
-                                            EditorMath.IntToStr(charCount) + " chars | " +
-                                            EditorMath.IntToStr(diagCount) + " diagnostics";
+            this._scriptCtxStatsText.Text = EditorMath.IntToStr(lineCount) + " lines · " +
+                                            EditorMath.IntToStr(charCount) + " B";
         }
+        this.UpdateProblemsTabBadgeVisual();
     }
 
     public void HostClearScriptOutline() {
         this._scrSymKinds = new string[0];
         this._scrSymNames = new string[0];
+        this._scrSymDetails = new string[0];
+        this._scrSymVis = new string[0];
+        this._scrSymDepths = new int[0];
         this._scrSymLines = new int[0];
         if (this._scriptOutlinePanel != null) { this.ClearPanelChildrenSafely(this._scriptOutlinePanel); }
     }
 
     public void HostAddScriptSymbol(string kind, string symName, int line1) {
+        this.HostAddScriptSymbolEx(kind, symName, "", "", 0, line1);
+    }
+
+    public void HostAddScriptSymbolEx(string kind, string symName, string detail, string vis, int depth, int line1) {
+        if (this._scrSymKinds == null) { this.HostClearScriptOutline(); }
         this._scrSymKinds.Push(kind == null ? "sym" : kind);
         this._scrSymNames.Push(symName == null ? "" : symName);
+        this._scrSymDetails.Push(detail == null ? "" : detail);
+        this._scrSymVis.Push(vis == null ? "" : vis);
+        this._scrSymDepths.Push(depth >= 0 ? depth : 0);
         this._scrSymLines.Push(line1);
     }
 
     public void HostCommitScriptOutline() {
+        this.RebuildScriptOutlineUi();
+        this.RebuildScriptExportsUi();
+        this.RebuildHierarchyScriptList();
+    }
+
+    internal void RebuildScriptExportsUi() {
+        if (this._scriptExportsPanel == null) { return; }
+        this.ClearPanelChildrenSafely(this._scriptExportsPanel);
+        var self = this;
+        int total = this._scrSymNames != null ? this._scrSymNames.Length : 0;
+        int shown = 0;
+        for (int i = 0; i < total; i += 1) {
+            string kind = (this._scrSymKinds != null && i < this._scrSymKinds.Length && this._scrSymKinds[i] != null) ? this._scrSymKinds[i] : "";
+            if (kind != "field" && kind != "prop") { continue; }
+            string vis = (this._scrSymVis != null && i < this._scrSymVis.Length && this._scrSymVis[i] != null) ? this._scrSymVis[i] : "";
+            if (vis == "private") { continue; }
+            string nm = this._scrSymNames[i] == null ? "" : this._scrSymNames[i];
+            string det = (this._scrSymDetails != null && i < this._scrSymDetails.Length && this._scrSymDetails[i] != null) ? this._scrSymDetails[i] : "";
+            int capLn = this._scrSymLines[i];
+            shown += 1;
+
+            var rowBorder = new Border();
+            rowBorder.CornerRadius = new CornerRadius(3.0f);
+            rowBorder.Padding = new Thickness(6.0f, 3.0f, 6.0f, 3.0f);
+            rowBorder.Background = Brushes.Transparent();
+            Border capRow = rowBorder;
+            rowBorder.AddStateInvalidatedHook(() => {
+                capRow.Background = capRow.IsMouseOver ? self.ThemeBrush("Theme.BgHover") : Brushes.Transparent();
+            });
+            rowBorder.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
+                self.DispatchCommand("code_goto_line", self.EncodePayloadPair("codeLine", EditorMath.IntToStr(capLn)));
+                if (e != null) { e.Handled = true; }
+            };
+
+            var rg = new Grid();
+            rg.SetColumnDefinitions("Auto,*,Auto");
+            rg.ColumnSpacing = 5.0f;
+
+            var pill = new Border();
+            pill.CornerRadius = new CornerRadius(2.5f);
+            pill.Padding = new Thickness(5.0f, 1.0f, 5.0f, 1.0f);
+            pill.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeBackground(pill, "Theme.BadgeScript");
+            var pillTb = new TextBlock("Export");
+            pillTb.FontSize = 11.5f;
+            pillTb.FontWeight = "SemiBold";
+            this.BindThemeForeground(pillTb, "Theme.AccentHover");
+            pill.Child = pillTb;
+            UIElement.SetGridColumn(pill, 0);
+
+            var nameFlow = new StackPanel();
+            nameFlow.Orientation = Orientation.Horizontal;
+            nameFlow.Spacing = 5.0f;
+            nameFlow.VerticalAlignment = VerticalAlignment.Center;
+            UIElement.SetGridColumn(nameFlow, 1);
+
+            var nmTb = new TextBlock(nm);
+            nmTb.FontSize = 12.0f;
+            this.BindThemeForeground(nmTb, "Theme.TextPrimary");
+            nameFlow.AddChild(nmTb);
+
+            if (det != null && det.Length > 0) {
+                var detTb = new TextBlock(det);
+                detTb.FontSize = 11.5f;
+                detTb.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
+                detTb.VerticalAlignment = VerticalAlignment.Center;
+                this.BindThemeForeground(detTb, "Theme.TextMuted");
+                nameFlow.AddChild(detTb);
+            }
+
+            var lnTb = new TextBlock(":" + EditorMath.IntToStr(capLn));
+            lnTb.FontSize = 11.5f;
+            lnTb.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
+            lnTb.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeForeground(lnTb, "Theme.TextMuted");
+            UIElement.SetGridColumn(lnTb, 2);
+
+            rg.AddChild(pill);
+            rg.AddChild(nameFlow);
+            rg.AddChild(lnTb);
+            rowBorder.Child = rg;
+            this._scriptExportsPanel.AddChild(rowBorder);
+        }
+
+        if (shown == 0) {
+            var emptyTb = new TextBlock(this.LocText("CtxNoExportProps", "No public / [Export] properties declared"));
+            emptyTb.FontSize = 11.5f;
+            this.BindThemeForeground(emptyTb, "Theme.TextMuted");
+            this._scriptExportsPanel.AddChild(emptyTb);
+        }
+    }
+
+    public void RebuildScriptOutlineUi() {
         if (this._scriptOutlinePanel == null) { return; }
         this.ClearPanelChildrenSafely(this._scriptOutlinePanel);
         var self = this;
-        if (this._scrSymNames.Length == 0) {
+        int total = this._scrSymNames != null ? this._scrSymNames.Length : 0;
+        if (total == 0) {
             var emptyTb = new TextBlock(this.LocText("CtxNoSymbols", "No symbols detected"));
-            emptyTb.FontSize = 10.5f;
+            emptyTb.FontSize = 11.5f;
+            emptyTb.Margin = new Thickness(4.0f, 4.0f, 4.0f, 4.0f);
             this.BindThemeForeground(emptyTb, "Theme.TextMuted");
             this._scriptOutlinePanel.AddChild(emptyTb);
             return;
         }
-        for (int i = 0; i < this._scrSymNames.Length; i += 1) {
+        string fq = this._scrOutlineFilter == null ? "" : this._scrOutlineFilter;
+        string kf = this._scrOutlineKindFilter == null ? "All" : this._scrOutlineKindFilter;
+        int shown = 0;
+
+        for (int i = 0; i < total; i += 1) {
             string kind = this._scrSymKinds[i];
             string nm = this._scrSymNames[i];
+            string det = (this._scrSymDetails != null && i < this._scrSymDetails.Length) ? this._scrSymDetails[i] : "";
+            string vis = (this._scrSymVis != null && i < this._scrSymVis.Length) ? this._scrSymVis[i] : "";
+            int depth = (this._scrSymDepths != null && i < this._scrSymDepths.Length) ? this._scrSymDepths[i] : 0;
             int ln = this._scrSymLines[i];
+
+            if (kf == "Types" && kind != "class" && kind != "struct" && kind != "iface" && kind != "enum" && kind != "mod" && kind != "ns") { continue; }
+            if (kf == "Methods" && kind != "fn" && kind != "ctor") { continue; }
+            if (kf == "Fields" && kind != "field" && kind != "prop" && kind != "event") { continue; }
+            if (fq.Length > 0 && !nm.ToLower().Contains(fq) && !det.ToLower().Contains(fq)) { continue; }
+
+            shown += 1;
             int capLn = ln;
-            var btn = new Button();
-            btn.SetContent("[" + kind + "] " + nm + "  (L" + EditorMath.IntToStr(ln) + ")");
-            btn.Height = 22.0f;
-            btn.FontSize = 10.5f;
-            btn.HorizontalContentAlignment = HorizontalAlignment.Left;
-            btn.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
-            btn.CornerRadius = new CornerRadius(3.0f);
-            btn.BorderThickness = new Thickness(1.0f);
-            this.BindThemeBorder(btn, "Theme.BorderSubtle");
-            this.BindThemeBackground(btn, "Theme.BgInput");
-            this.BindThemeForeground(btn, kind == "class" ? "Theme.AccentHover" : "Theme.TextSecondary");
-            this.MarkButtonLocalChrome(btn);
-            btn.Click += (object s, RoutedEventArgs e) => {
+            bool isType = (kind == "class" || kind == "struct" || kind == "iface" || kind == "enum");
+            bool isMod = (kind == "mod" || kind == "ns");
+            bool isPriv = (vis == "private");
+
+            string symIcon = "sym_field";
+            string badgeFg = "Theme.TextSecondary";
+            string badgeBg = "Theme.BgInput";
+            if (isMod) { symIcon = "script_rs"; badgeFg = "Theme.Info"; }
+            else if (kind == "class") { symIcon = "sym_class"; badgeFg = "Theme.AccentHover"; badgeBg = "Theme.AccentSubtle"; }
+            else if (kind == "struct") { symIcon = "sym_struct"; badgeFg = "Theme.Success"; }
+            else if (kind == "iface") { symIcon = "sym_class"; badgeFg = "Theme.Purple"; }
+            else if (kind == "enum") { symIcon = "sym_enum"; badgeFg = "Theme.Warning"; }
+            else if (kind == "ctor" || kind == "fn") { symIcon = "sym_fn"; badgeFg = kind == "ctor" ? "Theme.Warning" : "Theme.AccentHover"; }
+            else if (kind == "prop") { symIcon = "sym_prop"; badgeFg = "Theme.Success"; }
+            else if (kind == "event") { symIcon = "bolt"; badgeFg = "Theme.Warning"; }
+            else if (kind == "field") { symIcon = "sym_field"; badgeFg = "Theme.Info"; }
+
+            var rowBorder = new Border();
+            rowBorder.CornerRadius = new CornerRadius(3.0f);
+            rowBorder.Background = Brushes.Transparent();
+            float leftPad = 4.0f + (float)depth * 14.0f;
+            rowBorder.Padding = new Thickness(leftPad, 3.0f, 6.0f, 3.0f);
+            if (depth > 0) {
+                rowBorder.BorderThickness = new Thickness(1.0f, 0.0f, 0.0f, 0.0f);
+                rowBorder.Margin = new Thickness(9.0f, 0.0f, 0.0f, 0.0f);
+                rowBorder.Padding = new Thickness(8.0f, 3.0f, 6.0f, 3.0f);
+                this.BindThemeBorder(rowBorder, "Theme.BorderSubtle");
+            }
+            Border capRow = rowBorder;
+            rowBorder.AddStateInvalidatedHook(() => {
+                capRow.Background = capRow.IsMouseOver ? self.ThemeBrush("Theme.BgHover") : Brushes.Transparent();
+            });
+            rowBorder.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
                 self.DispatchCommand("code_goto_line", self.EncodePayloadPair("codeLine", EditorMath.IntToStr(capLn)));
+                if (e != null) { e.Handled = true; }
             };
-            this._scriptOutlinePanel.AddChild(btn);
+
+            var rowGrid = new Grid();
+            rowGrid.SetColumnDefinitions("18,*,Auto");
+            rowGrid.ColumnSpacing = 5.0f;
+
+            var badge = new Border();
+            badge.Width = 16.0f;
+            badge.Height = 16.0f;
+            badge.CornerRadius = new CornerRadius(3.0f);
+            badge.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeBackground(badge, badgeBg);
+            Path symIc = this.MakeVectorIcon(symIcon, 11.5f, badgeFg);
+            symIc.HorizontalAlignment = HorizontalAlignment.Center;
+            symIc.VerticalAlignment = VerticalAlignment.Center;
+            badge.Child = symIc;
+            UIElement.SetGridColumn(badge, 0);
+
+            var mainFlow = new StackPanel();
+            mainFlow.Orientation = Orientation.Horizontal;
+            mainFlow.Spacing = 4.0f;
+            mainFlow.VerticalAlignment = VerticalAlignment.Center;
+            UIElement.SetGridColumn(mainFlow, 1);
+
+            var nameTb = new TextBlock(nm);
+            nameTb.FontSize = 12.0f;
+            nameTb.FontWeight = isType ? "Bold" : "Normal";
+            nameTb.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeForeground(nameTb, isType ? "Theme.TextPrimary" : (isPriv ? "Theme.TextSecondary" : "Theme.TextPrimary"));
+            mainFlow.AddChild(nameTb);
+
+            if (det != null && det.Length > 0) {
+                var detTb = new TextBlock(det);
+                detTb.FontSize = 11.5f;
+                detTb.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
+                detTb.VerticalAlignment = VerticalAlignment.Center;
+                this.BindThemeForeground(detTb, "Theme.TextMuted");
+                mainFlow.AddChild(detTb);
+            }
+
+            var lnTb = new TextBlock(":" + EditorMath.IntToStr(ln));
+            lnTb.FontSize = 11.5f;
+            lnTb.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
+            lnTb.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeForeground(lnTb, "Theme.TextMuted");
+            UIElement.SetGridColumn(lnTb, 2);
+
+            rowGrid.AddChild(badge);
+            rowGrid.AddChild(mainFlow);
+            rowGrid.AddChild(lnTb);
+            rowBorder.Child = rowGrid;
+            this._scriptOutlinePanel.AddChild(rowBorder);
+        }
+
+        if (shown == 0) {
+            var noMatchTb = new TextBlock("No symbols match filter.");
+            noMatchTb.FontSize = 11.5f;
+            noMatchTb.Margin = new Thickness(4.0f);
+            this.BindThemeForeground(noMatchTb, "Theme.TextMuted");
+            this._scriptOutlinePanel.AddChild(noMatchTb);
         }
     }
 
@@ -1136,40 +1935,62 @@ public partial class StudioShell {
     }
 
     public void HostCommitScriptDiagnostics() {
+        this.RebuildBottomProblemsRows();
+        this.RebuildScriptDiagnosticsSummaryUi();
+    }
+
+    internal void RebuildScriptDiagnosticsSummaryUi() {
         if (this._scriptDiagPanel == null) { return; }
         this.ClearPanelChildrenSafely(this._scriptDiagPanel);
         var self = this;
-        if (this._scrDiagMsgs.Length == 0) {
-            var okTb = new TextBlock(this.LocText("CtxNoDiagnostics", "No errors or warnings"));
-            okTb.FontSize = 10.5f;
+        int count = this._scrDiagLines != null ? this._scrDiagLines.Length : 0;
+        if (count == 0) {
+            var okRow = new StackPanel();
+            okRow.Orientation = Orientation.Horizontal;
+            okRow.Spacing = 5.0f;
+            okRow.VerticalAlignment = VerticalAlignment.Center;
+            okRow.AddChild(this.MakeVectorIcon("check", 12.0f, "Theme.Success"));
+            var okTb = new TextBlock(this.LocText("CtxNoScriptErrors", "No compiler diagnostics").Replace("✓ ", "").Replace("✓", ""));
+            okTb.FontSize = 11.5f;
+            okTb.VerticalAlignment = VerticalAlignment.Center;
             this.BindThemeForeground(okTb, "Theme.Success");
-            this._scriptDiagPanel.AddChild(okTb);
+            okRow.AddChild(okTb);
+            this._scriptDiagPanel.AddChild(okRow);
             return;
         }
-        for (int i = 0; i < this._scrDiagMsgs.Length; i += 1) {
-            int ln = this._scrDiagLines[i];
-            int col = this._scrDiagCols[i];
-            string msg = this._scrDiagMsgs[i];
-            int capLn = ln;
-            int capCol = col;
+
+        int maxShown = count > 8 ? 8 : count;
+        for (int i = 0; i < maxShown; i += 1) {
+            int capLn = this._scrDiagLines[i];
+            int col = (this._scrDiagCols != null && i < this._scrDiagCols.Length) ? this._scrDiagCols[i] : 1;
+            string msg = (this._scrDiagMsgs != null && i < this._scrDiagMsgs.Length) ? this._scrDiagMsgs[i] : "";
+
             var btn = new Button();
-            btn.SetContent("L" + EditorMath.IntToStr(ln) + ":" + EditorMath.IntToStr(col) + " " + msg);
-            btn.Height = 22.0f;
-            btn.FontSize = 10.5f;
+            btn.SetContent("Ln " + EditorMath.IntToStr(capLn) + ":" + EditorMath.IntToStr(col) + " · " + msg);
+            btn.Height = 24.0f;
+            btn.FontSize = 11.5f;
             btn.HorizontalContentAlignment = HorizontalAlignment.Left;
             btn.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
             btn.CornerRadius = new CornerRadius(3.0f);
             btn.BorderThickness = new Thickness(1.0f);
-            this.BindThemeBorder(btn, "Theme.Danger");
+            this.BindThemeBorder(btn, "Theme.BorderSubtle");
             this.BindThemeBackground(btn, "Theme.BgInput");
             this.BindThemeForeground(btn, "Theme.Danger");
             this.MarkButtonLocalChrome(btn);
             btn.Click += (object s, RoutedEventArgs e) => {
-                string enc = self.EncodePayloadPair("codeLine", EditorMath.IntToStr(capLn)) +
-                             self.EncodePayloadPair("codeCol", EditorMath.IntToStr(capCol));
-                self.DispatchCommand("code_goto_line", enc);
+                self.DispatchCommand("code_goto_line", self.EncodePayloadPair("codeLine", EditorMath.IntToStr(capLn)));
             };
             this._scriptDiagPanel.AddChild(btn);
+        }
+
+        if (count > maxShown) {
+            var moreBtn = this.MakeTinyButton(
+                "+" + EditorMath.IntToStr(count - maxShown) + " more in Diagnostics...",
+                "Open Diagnostics Panel",
+                "Theme.BgSurface", "Theme.Warning", "");
+            this.MarkButtonLocalChrome(moreBtn);
+            moreBtn.Click += (object s, RoutedEventArgs e) => { self.OpenBottomProblemsPane(); };
+            this._scriptDiagPanel.AddChild(moreBtn);
         }
     }
 
@@ -1190,11 +2011,14 @@ public partial class StudioShell {
         if (this._scriptRefsPanel == null) { return; }
         this.ClearPanelChildrenSafely(this._scriptRefsPanel);
         var self = this;
-        if (this._scrRefEntIds.Length == 0) {
-            var noneTb = new TextBlock(this.LocText("CtxNoEntityRefs", "Not attached to any entity in active scene"));
-            noneTb.FontSize = 10.5f;
-            this.BindThemeForeground(noneTb, "Theme.TextMuted");
-            this._scriptRefsPanel.AddChild(noneTb);
+        if (this._scriptCtxRefsTitle != null) { this._scriptCtxRefsTitle.Visibility = Visibility.Visible; }
+        if (this._scriptRefsCard != null) { this._scriptRefsCard.Visibility = Visibility.Visible; }
+        bool hasRefs = this._scrRefEntIds.Length > 0;
+        if (!hasRefs) {
+            var emptyRefTb = new TextBlock(this.LocText("CtxNoEntityRefs", "Not attached to any entity in active scene"));
+            emptyRefTb.FontSize = 11.5f;
+            this.BindThemeForeground(emptyRefTb, "Theme.TextMuted");
+            this._scriptRefsPanel.AddChild(emptyRefTb);
             return;
         }
         for (int i = 0; i < this._scrRefEntIds.Length; i += 1) {
@@ -1204,8 +2028,8 @@ public partial class StudioShell {
             string st = this._scrRefTypeNames[i];
             var btn = new Button();
             btn.SetContent("#" + EditorMath.IntToStr(eid) + " " + enm + " (" + st + ")");
-            btn.Height = 22.0f;
-            btn.FontSize = 10.5f;
+            btn.Height = 24.0f;
+            btn.FontSize = 12.0f;
             btn.HorizontalContentAlignment = HorizontalAlignment.Left;
             btn.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
             btn.CornerRadius = new CornerRadius(3.0f);
@@ -1216,7 +2040,7 @@ public partial class StudioShell {
             this.MarkButtonLocalChrome(btn);
             btn.Click += (object s, RoutedEventArgs e) => {
                 self.DispatchCommand("select_entity", self.EncodePayloadPair("entityId", EditorMath.IntToStr(capEid)));
-                if (self.MainDock != null) { self.MainDock.ActivatePane("viewport"); }
+                self.HostActivateDockPane("viewport");
             };
             this._scriptRefsPanel.AddChild(btn);
         }
@@ -1224,13 +2048,17 @@ public partial class StudioShell {
 
     // ---- Graph Context Host APIs ----
     public void HostSetGraphContextHeader(string relPath, string domainLabel, int nodeCount, int linkCount) {
-        if (this._ctxInspBadge != null) { this._ctxInspBadge.Text = "[" + (domainLabel == null ? "GRAPH" : domainLabel) + "]"; }
+        this._graphCtxDomainUi = (domainLabel == null || domainLabel.Length == 0) ? "FSM" : domainLabel;
+        this._graphCtxNodeCountUi = nodeCount;
+        this._graphCtxLinkCountUi = linkCount;
+        if (this._ctxInspBadge != null) { this._ctxInspBadge.Text = this._graphCtxDomainUi; }
         if (this._ctxInspPathText != null) { this._ctxInspPathText.Text = relPath == null ? "" : relPath; }
         if (this._graphCtxStatsText != null) {
-            this._graphCtxStatsText.Text = "Domain: " + (domainLabel == null ? "FSM" : domainLabel) +
+            this._graphCtxStatsText.Text = "Domain: " + this._graphCtxDomainUi +
                                            " | " + EditorMath.IntToStr(nodeCount) + " nodes | " +
                                            EditorMath.IntToStr(linkCount) + " links";
         }
+        this.RebuildGraphSummaryUi();
     }
 
     public void HostClearGraphContextNodes() {
@@ -1249,6 +2077,8 @@ public partial class StudioShell {
     }
 
     public void HostCommitGraphContextNodes() {
+        this.RebuildHierarchyGraphList();
+        this.RebuildGraphSummaryUi();
         if (this._graphCtxNodesPanel == null) { return; }
         this.ClearPanelChildrenSafely(this._graphCtxNodesPanel);
         var self = this;
@@ -1259,9 +2089,9 @@ public partial class StudioShell {
             bool init = this._gCtxNodeInitials[i];
             string capId = nid;
             var btn = new Button();
-            btn.SetContent((init ? "* " : "") + title + " [" + cat + "]");
-            btn.Height = 22.0f;
-            btn.FontSize = 10.5f;
+            btn.SetContent((init ? "* " : "") + title + " (" + cat + ")");
+            btn.Height = 24.0f;
+            btn.FontSize = 12.0f;
             btn.HorizontalContentAlignment = HorizontalAlignment.Left;
             btn.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
             btn.CornerRadius = new CornerRadius(3.0f);
@@ -1279,9 +2109,105 @@ public partial class StudioShell {
         }
     }
 
+    internal void RebuildGraphSummaryUi() {
+        if (this._graphSummaryPanel == null) { return; }
+        this.ClearPanelChildrenSafely(this._graphSummaryPanel);
+        var self = this;
+
+        int total = this._gCtxNodeIds != null ? this._gCtxNodeIds.Length : 0;
+        string entryId = "";
+        string entryTitle = "";
+        int stateCount = 0;
+        int logicCount = 0;
+        for (int i = 0; i < total; i += 1) {
+            if (this._gCtxNodeInitials != null && i < this._gCtxNodeInitials.Length && this._gCtxNodeInitials[i] && entryId.Length == 0) {
+                entryId = this._gCtxNodeIds[i] == null ? "" : this._gCtxNodeIds[i];
+                entryTitle = (this._gCtxNodeTitles != null && i < this._gCtxNodeTitles.Length && this._gCtxNodeTitles[i] != null)
+                    ? this._gCtxNodeTitles[i]
+                    : entryId;
+            }
+            string cat = (this._gCtxNodeCats != null && i < this._gCtxNodeCats.Length && this._gCtxNodeCats[i] != null)
+                ? this._gCtxNodeCats[i].ToLower()
+                : "";
+            if (cat.Contains("state") || cat.Contains("entry") || cat.Contains("root") || cat.Contains("out")) {
+                stateCount += 1;
+            } else {
+                logicCount += 1;
+            }
+        }
+
+        string domUpper = this._graphCtxDomainUi != null ? this._graphCtxDomainUi.ToUpper() : "FSM";
+        string targetDesc = (domUpper.Contains("SHADER") || domUpper.Contains("MAT"))
+            ? "Target: GLSL / Shader Pipeline"
+            : "Target: Deterministic .g.rs Codegen";
+        var targetTb = new TextBlock(targetDesc);
+        targetTb.FontSize = 12.0f;
+        this.BindThemeForeground(targetTb, "Theme.TextSecondary");
+        this._graphSummaryPanel.AddChild(targetTb);
+
+        var countsTb = new TextBlock(
+            "Primary States/Outputs: " + EditorMath.IntToStr(stateCount) +
+            " · Action/Math Nodes: " + EditorMath.IntToStr(logicCount) +
+            " · Links: " + EditorMath.IntToStr(this._graphCtxLinkCountUi));
+        countsTb.FontSize = 11.5f;
+        this.BindThemeForeground(countsTb, "Theme.TextMuted");
+        this._graphSummaryPanel.AddChild(countsTb);
+
+        if (entryId.Length > 0) {
+            string capEntry = entryId;
+            var entryBtn = new Button();
+            this.SetIconChipContent(entryBtn, "play", "Entry Node: " + entryTitle + " (" + entryId + ")", "Theme.AccentHover", "Theme.AccentHover", 11.5f);
+            entryBtn.Height = 24.0f;
+            entryBtn.FontSize = 11.5f;
+            entryBtn.HorizontalContentAlignment = HorizontalAlignment.Left;
+            entryBtn.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
+            entryBtn.CornerRadius = new CornerRadius(3.0f);
+            entryBtn.BorderThickness = new Thickness(1.0f);
+            this.BindThemeBorder(entryBtn, "Theme.BorderFocus");
+            this.BindThemeBackground(entryBtn, "Theme.AccentSubtle");
+            this.BindThemeForeground(entryBtn, "Theme.AccentHover");
+            this.MarkButtonLocalChrome(entryBtn);
+            entryBtn.Click += (object s, RoutedEventArgs e) => {
+                string enc = self.EncodePayloadPair("graphNodeId", capEntry) +
+                             self.EncodePayloadPair("extra.selectedIds", capEntry);
+                self.DispatchCommand("graph_select_nodes", enc);
+            };
+            this._graphSummaryPanel.AddChild(entryBtn);
+
+            var readyRow = new StackPanel();
+            readyRow.Orientation = Orientation.Horizontal;
+            readyRow.Spacing = 5.0f;
+            readyRow.VerticalAlignment = VerticalAlignment.Center;
+            readyRow.AddChild(this.MakeVectorIcon("check", 12.0f, "Theme.Success"));
+            var readyTb = new TextBlock(this.LocText("CtxGraphReady", "Graph entry valid · Ready to compile").Replace("✓ ", "").Replace("✓", ""));
+            readyTb.FontSize = 11.5f;
+            readyTb.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeForeground(readyTb, "Theme.Success");
+            readyRow.AddChild(readyTb);
+            this._graphSummaryPanel.AddChild(readyRow);
+        } else if (total == 0) {
+            var emptyTb = new TextBlock(this.LocText("CtxGraphEmpty", "Empty graph · Click +Node to add an initial node"));
+            emptyTb.FontSize = 11.5f;
+            this.BindThemeForeground(emptyTb, "Theme.TextMuted");
+            this._graphSummaryPanel.AddChild(emptyTb);
+        } else {
+            var warnRow = new StackPanel();
+            warnRow.Orientation = Orientation.Horizontal;
+            warnRow.Spacing = 5.0f;
+            warnRow.VerticalAlignment = VerticalAlignment.Center;
+            warnRow.AddChild(this.MakeVectorIcon("warning", 12.0f, "Theme.Warning"));
+            var warnTb = new TextBlock(this.LocText("CtxGraphNoEntry", "No initial/output node marked in graph").Replace("⚠ ", "").Replace("⚠", ""));
+            warnTb.FontSize = 11.5f;
+            warnTb.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeForeground(warnTb, "Theme.Warning");
+            warnRow.AddChild(warnTb);
+            this._graphSummaryPanel.AddChild(warnRow);
+        }
+    }
+
     // ---- Sequencer Context Host APIs ----
     public void HostSetSequencerContextHeader(string relPath, float curTime, float duration, bool isPlaying, bool autoKey, int trackCount, int keyCount) {
-        if (this._ctxInspBadge != null) { this._ctxInspBadge.Text = "[SEQ]"; }
+        if (this._ctxInspBadge != null) { this._ctxInspBadge.Text = "SEQ"; }
         if (this._ctxInspPathText != null) { this._ctxInspPathText.Text = relPath == null ? "" : relPath; }
         if (this._seqCtxStatsText != null) {
             this._seqCtxStatsText.Text = this.FloatToStr(curTime) + "s / " + this.FloatToStr(duration) + "s | " +
@@ -1319,8 +2245,8 @@ public partial class StudioShell {
             bool act = this._seqCtxTrackActives[i];
             var btn = new Button();
             btn.SetContent(lbl + " (" + EditorMath.IntToStr(kc) + " keys)");
-            btn.Height = 22.0f;
-            btn.FontSize = 10.5f;
+            btn.Height = 24.0f;
+            btn.FontSize = 12.0f;
             btn.HorizontalContentAlignment = HorizontalAlignment.Left;
             btn.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
             btn.CornerRadius = new CornerRadius(3.0f);
@@ -1340,11 +2266,16 @@ public partial class StudioShell {
     public void HostSetSceneAssetContext(string relPath, bool isPrefab, bool isActiveScene) {
         this._sceneAssetCtxPath = relPath == null ? "" : relPath;
         this._sceneAssetCtxIsPrefab = isPrefab;
-        if (this._ctxInspBadge != null) { this._ctxInspBadge.Text = isPrefab ? "[PREFAB]" : "[SCENE]"; }
+        if (this._ctxInspBadge != null) { this._ctxInspBadge.Text = isPrefab ? "PREFAB" : "SCENE"; }
         if (this._ctxInspPathText != null) { this._ctxInspPathText.Text = this._sceneAssetCtxPath; }
         if (this._sceneAssetCtxInfo != null) {
             this._sceneAssetCtxInfo.Text = (isPrefab ? "Prefab Asset: " : "Scene Asset: ") + this._sceneAssetCtxPath +
                                            (isActiveScene ? " (Currently Active)" : "");
+        }
+        if (this._btnCtxOpenScene != null) {
+            this._btnCtxOpenScene.SetContent(isPrefab
+                ? this.BpLoc("BtnEditPrefabIsolate", "Edit Prefab (Isolate)", "独立编辑预制体")
+                : this.LocText("BtnOpenScene", "Open Scene"));
         }
         if (this._btnCtxSpawnPrefab != null) {
             this._btnCtxSpawnPrefab.Visibility = isPrefab ? Visibility.Visible : Visibility.Collapsed;
@@ -1356,19 +2287,49 @@ public partial class StudioShell {
 
     private void ApplyLocalizedContextInspectorUi() {
         if (this._btnCtxInspBack != null) {
-            this.SetDualIconButtonContent(this._btnCtxInspBack, "exit_iso", "BtnBackToEntity", "Entity", "Theme.AccentHover", "Theme.TextSecondary", 11.0f);
-            this._btnCtxInspBack.SetToolTip(this.LocText("TipBackToEntity", "Switch Inspector Back to Selected Entity"));
+            this._btnCtxInspBack.SetContent(this.GetInspectorBackButtonLabel());
+            string target = (this._inspectorBackTargetLabel != null && this._inspectorBackTargetLabel.Length > 0)
+                ? this._inspectorBackTargetLabel
+                : this.LocText("BtnBackToEntity", "Entity");
+            this._btnCtxInspBack.SetToolTip(this.LocText("TipBackToTarget", "Return Inspector to ") + target);
         }
         if (this._xamlCtxTreeTitle != null) { this._xamlCtxTreeTitle.Text = this.LocText("CtxXamlTreeTitle", "XAML Visual Tree"); }
         if (this._xamlCtxPropsTitle != null) { this._xamlCtxPropsTitle.Text = this.LocText("CtxXamlPropsTitle", "Element Properties"); }
         if (this._scriptCtxOutlineTitle != null) { this._scriptCtxOutlineTitle.Text = this.LocText("CtxScriptOutlineTitle", "Symbols & Outline"); }
-        if (this._scriptCtxDiagsTitle != null) { this._scriptCtxDiagsTitle.Text = this.LocText("CtxScriptDiagsTitle", "Diagnostics"); }
+        if (this._scriptCtxExportsTitle != null) { this._scriptCtxExportsTitle.Text = this.LocText("CtxScriptExportsTitle", "[Export] Properties"); }
+        if (this._scriptCtxDiagsTitle != null) { this._scriptCtxDiagsTitle.Text = this.LocText("CtxScriptDiagsTitle", "Diagnostics Summary"); }
         if (this._scriptCtxRefsTitle != null) { this._scriptCtxRefsTitle.Text = this.LocText("CtxScriptRefsTitle", "Attached Entities"); }
         if (this._graphCtxNodesTitle != null) { this._graphCtxNodesTitle.Text = this.LocText("CtxGraphNodesTitle", "Graph Nodes"); }
+        if (this._graphCtxSummaryTitle != null) { this._graphCtxSummaryTitle.Text = this.LocText("CtxGraphSummaryTitle", "Graph Overview & Diagnostics"); }
         if (this._seqCtxTracksTitle != null) { this._seqCtxTracksTitle.Text = this.LocText("CtxSeqTracksTitle", "Animation Tracks"); }
-        if (this._btnCtxOpenScene != null) { this._btnCtxOpenScene.SetContent(this.LocText("BtnOpenScene", "Open Scene")); }
+        if (this._btnCtxOpenScene != null) {
+            this._btnCtxOpenScene.SetContent(this._sceneAssetCtxIsPrefab
+                ? this.BpLoc("BtnEditPrefabIsolate", "Edit Prefab (Isolate)", "独立编辑预制体")
+                : this.LocText("BtnOpenScene", "Open Scene"));
+        }
         if (this._btnCtxSpawnPrefab != null) { this._btnCtxSpawnPrefab.SetContent(this.LocText("BtnSpawn", "+Spawn")); }
         if (this._btnCtxIsolatePrefab != null) { this._btnCtxIsolatePrefab.SetContent(this.LocText("BtnIsolate", "Isolate")); }
         if (this._btnCtxFindSceneRefs != null) { this._btnCtxFindSceneRefs.SetContent(this.LocText("BtnRefs", "Refs")); }
+        if (this._xamlInspFilterBox != null) {
+            this._xamlInspFilterBox.PlaceholderText = this.LocText("InspFilterPropsHint", "Filter properties (Margin, Brush, Text...)");
+        }
+        if (this._xamlObjectsSearchBox != null) {
+            this._xamlObjectsSearchBox.PlaceholderText = this.LocText("XamlFilterObjectsHint", "Filter Objects & Timeline (<Tag>, #Name, Text)...");
+        }
+        if (this._btnXamlExitScope != null) {
+            this.SetDualIconButtonContent(
+                this._btnXamlExitScope,
+                "exit_iso",
+                "BtnExitTemplateScope",
+                this.LocText("BtnExitTemplateScope", "Exit Template Scope").Replace("← ", "").Replace("←", ""),
+                "Theme.TextOnAccent",
+                "Theme.TextOnAccent",
+                11.5f);
+        }
+        if (this._xamlPropsPanel != null && this._rightContextModeUi == "Xaml") {
+            this.RebuildBlendXamlInspector(this._xamlLastInspectedTag, this._xamlCtxSelectedId, this._xamlLastInspectedLine1);
+        }
+        this.RebuildScriptDiagnosticsSummaryUi();
+        this.RebuildGraphSummaryUi();
     }
 }

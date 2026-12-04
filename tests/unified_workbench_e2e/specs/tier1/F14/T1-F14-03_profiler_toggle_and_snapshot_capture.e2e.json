@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "id": "T1-F14-03",
+  "title": "Toggling Profiler expands Profiler tab in Slot 5 and records frame snapshots",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F14",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "open_profiler_and_capture_snapshots",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "toggle_profiler_tab" },
+        { "action": "query_ui_layout", "save_as": "layout_prof_open" },
+        { "action": "execute_command", "command": "profiler_capture" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "profiler_capture" },
+        { "action": "execute_command", "command": "profiler_set_baseline_a" },
+        { "action": "execute_command", "command": "profiler_diff_a_to_current" },
+        { "action": "read_member", "member": "ProfilerStatsText.Text", "save_as": "prof_stats" },
+        { "action": "capture_bmp", "out_path": "profiler_active.bmp" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.layout_prof_open.slots.profiler.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.layout_prof_open.slots.profiler.in_dock_spec", "expected": true },
+        { "type": "state_contains", "json_path": "variables.prof_stats", "expected": "Snapshots: 2" },
+        { "type": "state_contains", "json_path": "variables.prof_stats", "expected": "Baseline A: #1" },
+        {
+          "type": "layout_bounds",
+          "target": "profiler",
+          "found": true,
+          "visible": true,
+          "min_width": 400,
+          "min_height": 80,
+          "within_window": true
+        },
+        {
+          "type": "bmp_visual_check",
+          "path": "profiler_active.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

@@ -36,6 +36,12 @@ struct XamlEventHandlerResult {
     std::string handlerName;
 };
 
+struct XamlCodeBehindMethod {
+    std::string methodName;
+    std::string signature;
+    int line1Based = 1;
+};
+
 class XamlDesignDataSynthesizer {
 public:
     XamlDesignDataSynthesizer() = default;
@@ -54,6 +60,17 @@ public:
         std::string_view fallbackVal = {},
         std::string_view stringFormat = {},
         std::string_view elementName = {});
+
+    [[nodiscard]] static std::string FormatBindingMarkupEx(
+        std::string_view path,
+        std::string_view mode = {},
+        std::string_view fallbackVal = {},
+        std::string_view stringFormat = {},
+        std::string_view elementName = {},
+        std::string_view relativeSource = {},
+        std::string_view converter = {},
+        std::string_view converterParam = {},
+        std::string_view updateSourceTrigger = {});
 
     // 2. Design-Time `d:*` Attributes & Sample Data JSON Synthesis / Resolution
     [[nodiscard]] static XamlDesignTimeMetrics ReadDesignMetrics(const aero::XamlDomDocument& dom);
@@ -75,12 +92,34 @@ public:
         std::filesystem::path* outSavedPath = nullptr,
         std::string* outError = nullptr);
 
+    enum class DesignDataPreset : std::uint8_t {
+        Default = 0,
+        Empty = 1,
+        Legendary = 2,
+        LocalizationLongText = 3,
+        Custom = 4,
+    };
+
+    [[nodiscard]] static std::string NormalizeDesignDataPresetName(std::string_view presetName);
+
     [[nodiscard]] static std::string GenerateDefaultSampleJson(
         const aero::XamlDomDocument& dom,
         const std::vector<XamlBindingCandidate>& vmCandidates = {});
 
+    [[nodiscard]] static std::string BuildPresetSampleJson(
+        const aero::XamlDomDocument& dom,
+        const std::vector<XamlBindingCandidate>& vmCandidates,
+        std::string_view presetName,
+        std::string_view baseSampleJson = {},
+        const std::filesystem::path& projectRoot = {},
+        bool* outInvalidDiskJson = nullptr);
+
     [[nodiscard]] static std::unordered_map<std::string, std::string> ParseSampleJsonValues(
         std::string_view sampleJsonText);
+
+    [[nodiscard]] static std::string MergeOverridesIntoSampleJson(
+        std::string_view baseSampleJson,
+        const std::unordered_map<std::string, std::string>& overrides);
 
     [[nodiscard]] static int CountSampleJsonFields(std::string_view sampleJsonText);
 
@@ -92,7 +131,10 @@ public:
         std::string_view sampleJsonText,
         bool enableSampleData);
 
-    // 3. RealScript Event Handler Code Generation & Line Lookup
+    // 3. RealScript Event Handler Code Generation, Discovery & Line Lookup
+    [[nodiscard]] static std::vector<XamlCodeBehindMethod> DiscoverCodeBehindMethods(
+        std::string_view rsCode);
+
     [[nodiscard]] static int FindEventHandlerLineInScript(
         std::string_view rsCode,
         std::string_view handlerName);

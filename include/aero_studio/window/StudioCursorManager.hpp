@@ -51,6 +51,7 @@ public:
 
     void ApplyCursor(StudioCursorShape shape) noexcept;
     [[nodiscard]] StudioCursorShape LastAppliedCursor() const noexcept { return lastApplied_; }
+    [[nodiscard]] void* AttachedWindowHandle() const noexcept { return attachedHwnd_; }
 
 private:
     enum class ControlKind : std::uint8_t {

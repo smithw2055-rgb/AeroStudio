@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "id": "T2-F07-03",
+  "title": "XAML artboard Ctrl+wheel zoom clamps cleanly at minimum and maximum bounds",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F07",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "stress_zoom_min_and_max",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "inject_key", "key": "1", "alt": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0, "ctrl": true },
+        { "action": "read_member", "member": "_xamlArtboardZoom", "save_as": "z_min" },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "read_member", "member": "_xamlArtboardZoom", "save_as": "z_max" },
+        { "action": "capture_bmp", "out_path": "zoom_max.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        {
+          "type": "bmp_visual_check",
+          "path": "zoom_max.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "verify_zoom_clamping_bounds",
+      "type": "python_check",
+      "code": "import json, math, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nv = s['variables']\nz_min, z_max = float(v['z_min']), float(v['z_max'])\nassert math.isfinite(z_min) and 0.08 <= z_min <= 0.25, f'Expected clamped min zoom in [0.08, 0.25], got {z_min}'\nassert math.isfinite(z_max) and 1.5 <= z_max <= 8.0, f'Expected clamped max zoom in [1.5, 8.0], got {z_max}'\nprint(f'Zoom clamp verified: min={z_min}, max={z_max}')\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "id": "T2-F03-01",
+  "title": "Undo and Redo on empty transaction stack return cleanly without corrupting scene state",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F03",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "undo_on_empty_stack_returns_false_safely",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "undo" }
+      ],
+      "expected_exit_code": 1,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": false },
+        { "type": "state_equals", "json_path": "actions[1].ok", "expected": false },
+        { "type": "state_equals", "json_path": "state.entity_count", "expected": 7 }
+      ]
+    },
+    {
+      "name": "redo_on_empty_stack_returns_false_safely",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "redo" }
+      ],
+      "expected_exit_code": 1,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": false },
+        { "type": "state_equals", "json_path": "actions[1].ok", "expected": false },
+        { "type": "state_equals", "json_path": "state.entity_count", "expected": 7 }
+      ]
+    },
+    {
+      "name": "rapid_ctrl_z_ctrl_y_shortcuts_on_empty_stack_stay_stable",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "inject_key", "key": "z", "ctrl": true },
+        { "action": "inject_key", "key": "z", "ctrl": true },
+        { "action": "inject_key", "key": "y", "ctrl": true },
+        { "action": "inject_key", "key": "y", "ctrl": true },
+        { "action": "query_ui_layout", "save_as": "layout" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.entity_count", "expected": 7 },
+        { "type": "ui_tree", "required_visible": ["hierarchy", "project", "document_stage", "inspector", "diagnostics"] }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

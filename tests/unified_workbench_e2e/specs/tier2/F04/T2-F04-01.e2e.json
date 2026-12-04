@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "id": "T2-F04-01",
+  "title": "Empty .ascene (0 entities) and empty Window XAML render Hierarchy cleanly without null dereference",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F04",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "scenes/Empty.ascene": "@aero-scene guid=e0000001-0001-4000-8000-000000000001 version=1 name=\"Empty\"\n",
+      "ui/Empty.xaml": "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" Title=\"Empty\"/>\n"
+    }
+  },
+  "steps": [
+    {
+      "name": "open_empty_scene_and_verify_zero_entities",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "scenes/Empty.ascene" },
+        { "action": "read_member", "member": "_hierarchyMode", "save_as": "scene_mode" },
+        { "action": "query_ui_layout", "save_as": "scene_lay" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.entity_count", "expected": 0 },
+        { "type": "state_equals", "json_path": "variables.scene_mode", "expected": "scene" },
+        { "type": "layout_bounds", "target": "hierarchy", "found": true, "visible": true, "within_window": true }
+      ]
+    },
+    {
+      "name": "open_empty_xaml_and_verify_hierarchy",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "ui/Empty.xaml" },
+        { "action": "read_member", "member": "_hierarchyMode", "save_as": "xaml_mode" },
+        { "action": "query_ui_layout", "save_as": "xaml_lay" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.xaml_mode", "expected": "xaml" },
+        { "type": "layout_bounds", "target": "hierarchy", "found": true, "visible": true, "within_window": true }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

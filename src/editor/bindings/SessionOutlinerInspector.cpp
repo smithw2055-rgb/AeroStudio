@@ -36,6 +36,20 @@ std::string ToLowerTag(std::string_view sv) {
 } // namespace
 
 void StudioWorkbenchSession::SelectEntity(std::uint64_t entityId) {
+    if ((entityId & kMotionOutlinerIdMask) != 0u && motionEditor_.IsLoaded()) {
+        const std::uint32_t nodeIdx = static_cast<std::uint32_t>(entityId & ~kMotionOutlinerIdMask);
+        if (motionEditor_.SelectNode(nodeIdx)) {
+            activeEditorMode_ = EditorContextMode::Motion;
+            inspectorShowingAsset_ = false;
+            inspectorShowingGraphNode_ = false;
+            inspectorShowingMotionState_ = false;
+            SyncOutlinerToUi();
+            SyncInspectorToUi();
+            (void)RenderMotionViewportAndPublishTexture();
+            SyncStatusBarToUi();
+        }
+        return;
+    }
     marqueeActive_ = false;
     selectedEntityId_ = entityId;
     selectedEntityIds_.clear();
@@ -80,11 +94,13 @@ void StudioWorkbenchSession::PruneLockedInspectorEntities() {
 
 std::vector<std::uint64_t> StudioWorkbenchSession::EffectiveInspectorEntityIds() const {
     const std::vector<std::uint64_t>& src = inspectorLocked_ ? lockedInspectorEntityIds_ : selectedEntityIds_;
+    const bool allowLivePieIds =
+        ActiveRuntimeBridge().IsRunning() && HasExternalRuntimeConnected() && outlinerRemotePieMode_;
     std::vector<std::uint64_t> out;
     out.reserve(src.size());
     for (const auto id : src) {
         if (id == 0u) continue;
-        if (schemaDoc_.NodeExists(id) &&
+        if ((schemaDoc_.NodeExists(id) || allowLivePieIds) &&
             std::find(out.begin(), out.end(), id) == out.end()) {
             out.push_back(id);
         }
@@ -107,6 +123,13 @@ bool StudioWorkbenchSession::HandleInspectorCardAction(std::string_view cardKey,
     if (cardKey.empty() || action.empty()) return false;
     const auto targetIds = EffectiveInspectorEntityIds();
     if (targetIds.empty()) return false;
+
+    if ((cardKey == "UiDocumentMount" && action == "EditXaml") ||
+        (cardKey == "MotionScene" && action == "EditMotion")) {
+        EditorCommandPayload pl{};
+        pl.entityId = targetIds.front();
+        return ExecuteCommand("drill_down", pl);
+    }
 
     if (action == "Copy") {
         if (cardKey == "Entity") return false;
@@ -198,6 +221,8 @@ bool StudioWorkbenchSession::HandleInspectorCardAction(std::string_view cardKey,
     }
     if (anyAction) {
         SyncInspectorToUi();
+        SyncSceneViewportOverlaysToUi();
+        RenderSceneViewportAndPublishTexture();
         SyncStatusBarToUi();
     }
     return anyAction;
@@ -467,8 +492,41 @@ void StudioWorkbenchSession::SyncOutlinerToUi() {
     const aero::ObjectRef rootObj = appHost_.RootScriptObject();
     if (!rootObj.valid()) return;
 
+    const bool inExternalPie =
+        ActiveRuntimeBridge().IsRunning() && HasExternalRuntimeConnected() && externalRuntimeBridge_ != nullptr;
+    (void)appHost_.InvokeScriptMethod(
+        rootObj, "HostSetOutlinerPieMode",
+        {aero::UnifiedValue{inExternalPie},
+         aero::UnifiedValue{outlinerRemotePieMode_}});
+
     std::vector<bridge::SchemaTreeNode> tree;
-    schemaDoc_.EnumerateTreeNodes(tree);
+    bool usedRemoteTree = false;
+    if (inExternalPie && outlinerRemotePieMode_) {
+        std::vector<bridge::LiveRuntimeEntityNode> liveNodes;
+        if (externalRuntimeBridge_->EnumerateLiveSceneTree(liveNodes) && !liveNodes.empty()) {
+            usedRemoteTree = true;
+            tree.reserve(liveNodes.size());
+            for (const auto& ln : liveNodes) {
+                bridge::SchemaTreeNode sn{};
+                sn.nodeId = ln.id;
+                sn.parentId = ln.parentId;
+                sn.name = ln.isRuntimeSpawned ? (ln.name + " [Runtime]") : ln.name;
+                sn.uniqueName = ln.uniqueName;
+                sn.active = ln.active;
+                sn.locked = ln.locked;
+                sn.isPrefabInstance = ln.isPrefab;
+                sn.attachedCardIds = ln.attachedCardIds;
+                if (ln.isRuntimeSpawned) {
+                    sn.attachedCardIds.push_back("runtime");
+                }
+                sn.primaryType = ln.isRuntimeSpawned ? "RuntimeEntity" : "Entity";
+                tree.push_back(std::move(sn));
+            }
+        }
+    }
+    if (!usedRemoteTree) {
+        schemaDoc_.EnumerateTreeNodes(tree);
+    }
 
     (void)appHost_.InvokeScriptMethod(rootObj, "HostClearOutliner");
     for (const auto& n : tree) {
@@ -478,14 +536,27 @@ void StudioWorkbenchSession::SyncOutlinerToUi() {
             if (!compTags.empty()) compTags.push_back(',');
             compTags.append(tag);
         };
+        bool hasNonTransformCard = false;
         for (const auto& cid : n.attachedCardIds) {
             const std::string low = ToLowerTag(cid);
             appendTag(low);
+            if (low != "transform" && low != "entity") {
+                hasNonTransformCard = true;
+            }
             if (low == "cameracomponent") appendTag("camera");
             else if (low == "meshrenderer3d") appendTag("mesh");
             else if (low == "spriterenderer2d") appendTag("sprite");
             else if (low == "tilemap2d") appendTag("tilemap");
+            else if (low == "uidocumentmount" || low == "uihost") { appendTag("xaml"); appendTag("ui_mount"); }
+            else if (low == "motionscene" || low == "motioncomponent") appendTag("amob");
+            else if (low == "directionallight3d" || low == "directionallight") { appendTag("light_dir"); appendTag("light"); }
+            else if (low == "pointlight3d" || low == "pointlight2d" || low == "pointlight") { appendTag("light_point"); appendTag("light"); }
+            else if (low == "spotlight3d" || low == "spotlight") { appendTag("light_spot"); appendTag("light"); }
             else if (low.find("light") != std::string::npos) appendTag("light");
+            else if (low == "worldenvironment") appendTag("world_env");
+            else if (low.find("particle") != std::string::npos) appendTag("particle");
+            else if (low.find("character") != std::string::npos || low == "animator3d") appendTag("character_3d");
+            else if (low.find("navagent") != std::string::npos || low.find("navmesh") != std::string::npos) appendTag("nav_agent");
             else if (low.find("collider") != std::string::npos) appendTag("collider");
             else if (low.find("rigidbody") != std::string::npos) appendTag("rigidbody");
             else if (low.find("audio") != std::string::npos) appendTag("audio");
@@ -495,7 +566,18 @@ void StudioWorkbenchSession::SyncOutlinerToUi() {
                 scriptNames += cid;
             }
         }
+        if (!hasNonTransformCard && !n.isPrefabInstance) {
+            appendTag("empty");
+        }
         if (n.isPrefabInstance) appendTag("prefab");
+        if (!usedRemoteTree) {
+            if (!schemaDoc_.GetShardLockOwner(n.nodeId).empty()) {
+                appendTag("shard_lock");
+            }
+            if (projectSettings_.useTextOfpaShards && schemaDoc_.IsNodeModifiedSinceBaseline(n.nodeId)) {
+                appendTag("ofpa_dirty");
+            }
+        }
 
         std::string kindTag = n.isPrefabInstance ? "Prefab" : n.primaryType;
         if (kindTag == "Node") kindTag = "Entity";
@@ -516,14 +598,110 @@ void StudioWorkbenchSession::SyncOutlinerToUi() {
              aero::UnifiedValue{aero::StringValue{std::string_view{kindTag}}}});
     }
     (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitOutliner");
+    if (openDocumentTabs_.empty() && activeScenePath_.empty()) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostSetHierarchyContext",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"empty"}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{"No Document"}}}});
+    } else if (activeEditorMode_ == EditorContextMode::Scene) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostSetHierarchyContext",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"scene"}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{schemaDoc_.GetDocumentName()}}}});
+    }
+}
+
+void StudioWorkbenchSession::SyncMotionHierarchyToUi() {
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+    if (!rootObj.valid() || !motionEditor_.IsLoaded()) return;
+
+    const auto nodes = motionEditor_.GetNodes();
+    const auto colliders = motionEditor_.GetColliders();
+    const std::uint32_t selNode = motionEditor_.SelectedNodeIndex();
+    float abW = 512.0f, abH = 512.0f;
+    (void)motionEditor_.GetArtboardSize(abW, abH);
+    const std::string docTitle = activeMotionPath_.empty()
+        ? std::string("Untitled.amob")
+        : ToUtf8GenericStr(activeMotionPath_.filename());
+
+    (void)appHost_.InvokeScriptMethod(
+        rootObj, "HostClearMotionHierarchy",
+        {aero::UnifiedValue{aero::StringValue{std::string_view{docTitle}}},
+         aero::UnifiedValue{aero::FloatValue{abW}},
+         aero::UnifiedValue{aero::FloatValue{abH}}});
+
+    for (const auto& nd : nodes) {
+        const std::int64_t parentIdx =
+            (nd.parentIndex != MOTION_EDITOR_INVALID_INDEX && nd.parentIndex < nodes.size() && nd.parentIndex != nd.index)
+                ? static_cast<std::int64_t>(nd.parentIndex)
+                : -1;
+        std::string kindTag = MotionAuthoringController::NodeKindDisplayName(nd.kind);
+        if (nd.index == 0u && nd.kind == 0u) {
+            kindTag = "Artboard";
+        } else if (kindTag == "Shape" || kindTag == "ImageMesh" || kindTag == "Text") {
+            kindTag = "Vector";
+        }
+        const bool hasIk = motionEditor_.IsIkConstrainedOrTarget(nd.index);
+        bool hasCol = false;
+        for (const auto& col : colliders) {
+            if (col.boneNodeIndex == nd.index) {
+                hasCol = true;
+                break;
+            }
+        }
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddMotionHierarchyNode",
+            {aero::UnifiedValue{static_cast<std::int64_t>(nd.index)},
+             aero::UnifiedValue{parentIdx},
+             aero::UnifiedValue{aero::StringValue{std::string_view{nd.name}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{kindTag}}},
+             aero::UnifiedValue{hasIk},
+             aero::UnifiedValue{hasCol},
+             aero::UnifiedValue{nd.hidden},
+             aero::UnifiedValue{nd.index == selNode}});
+    }
+    for (const auto& col : colliders) {
+        const std::int64_t colNodeId = -1000 - static_cast<std::int64_t>(col.index);
+        const std::int64_t parentIdx = (col.boneNodeIndex < nodes.size())
+            ? static_cast<std::int64_t>(col.boneNodeIndex)
+            : (nodes.empty() ? -1 : 0);
+        const std::string roleStr = MotionAuthoringController::ColliderRoleDisplayName(col.role);
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddMotionHierarchyNode",
+            {aero::UnifiedValue{colNodeId},
+             aero::UnifiedValue{parentIdx},
+             aero::UnifiedValue{aero::StringValue{std::string_view{col.name}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{roleStr}}},
+             aero::UnifiedValue{false},
+             aero::UnifiedValue{true},
+             aero::UnifiedValue{false},
+             aero::UnifiedValue{false}});
+    }
+
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitMotionHierarchy");
+    for (const auto& nd : nodes) {
+        if (motionLockedNodes_.count(nd.index) > 0u) {
+            (void)InvokeShellMethod(
+                appHost_, "HostSetMotionNodeLocked",
+                {aero::UnifiedValue{static_cast<std::int64_t>(nd.index)},
+                 aero::UnifiedValue{true}});
+        }
+    }
+    (void)appHost_.InvokeScriptMethod(
+        rootObj, "HostSetHierarchyContext",
+        {aero::UnifiedValue{aero::StringValue{std::string_view{"motion"}}},
+         aero::UnifiedValue{aero::StringValue{std::string_view{docTitle}}}});
 }
 
 void StudioWorkbenchSession::SyncGizmoToolbarToUi() {
     const aero::ObjectRef rootObj = appHost_.RootScriptObject();
     if (!rootObj.valid()) return;
+    const std::int64_t toolbarMode = rect2DGizmoMode_
+        ? 3LL
+        : static_cast<std::int64_t>(gizmoMode_);
     (void)appHost_.InvokeScriptMethod(
         rootObj, "HostSetGizmoToolbarState",
-        {aero::UnifiedValue{static_cast<std::int64_t>(gizmoMode_)},
+        {aero::UnifiedValue{toolbarMode},
          aero::UnifiedValue{gizmoSnapEnabled_}});
     (void)appHost_.InvokeScriptMethod(
         rootObj, "HostSetViewportToolOptions",
@@ -534,6 +712,204 @@ void StudioWorkbenchSession::SyncGizmoToolbarToUi() {
          aero::UnifiedValue{aero::FloatValue{snapScaleStep_}},
          aero::UnifiedValue{aero::FloatValue{flySpeed_}},
          aero::UnifiedValue{gizmoSelectToolOnly_}});
+}
+
+void StudioWorkbenchSession::SyncInspectorIdentityHeaderToUi() {
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+    if (!rootObj.valid() || inspectorShowingAsset_) return;
+
+    std::string kindBadge = "Entity";
+    std::string objectName;
+    bool showActiveToggle = false;
+    bool isActive = true;
+    std::string drillDownKind;
+    std::string drillDownPath;
+
+    if (!inspectorLocked_ && inspectorShowingGraphNode_ && !selectedGraphNodeId_.empty() &&
+        graphEditor_.HasNode(selectedGraphNodeId_)) {
+        kindBadge = "GraphNode";
+        objectName = selectedGraphNodeId_;
+        showActiveToggle = false;
+        isActive = true;
+    } else if (!inspectorLocked_ && activeEditorMode_ == EditorContextMode::Motion && motionEditor_.IsLoaded()) {
+        if (inspectorShowingMotionState_ && motionEditor_.SelectedStateIndex() != MOTION_EDITOR_INVALID_INDEX) {
+            const auto states = motionEditor_.GetLayerStates(motionEditor_.ActiveLayerIndex());
+            const std::uint32_t selSt = motionEditor_.SelectedStateIndex();
+            kindBadge = "MotionState";
+            objectName = selSt < states.size() ? states[selSt].name : std::string("State");
+            showActiveToggle = false;
+            isActive = true;
+        } else {
+            const auto nodes = motionEditor_.GetNodes();
+            const std::uint32_t selIdx = motionEditor_.SelectedNodeIndex();
+            if (selIdx < nodes.size()) {
+                const auto& nd = nodes[selIdx];
+                bool hasBoundCol = false;
+                for (const auto& col : motionEditor_.GetColliders()) {
+                    if (col.boneNodeIndex == selIdx) {
+                        hasBoundCol = true;
+                        break;
+                    }
+                }
+                if (nd.index == 0u && nd.kind == 0u) kindBadge = "Artboard";
+                else if (hasBoundCol && nd.kind == 3u) kindBadge = "Hitbox";
+                else kindBadge = "Bone";
+                objectName = nd.name;
+                showActiveToggle = true;
+                isActive = !nd.hidden;
+            } else {
+                kindBadge = "Motion";
+                objectName = activeMotionPath_.empty()
+                    ? std::string("MotionStage")
+                    : ToUtf8GenericStr(activeMotionPath_.stem());
+                showActiveToggle = false;
+                isActive = true;
+            }
+        }
+    } else if (!inspectorLocked_ && activeEditorMode_ == EditorContextMode::Xaml) {
+        const auto& xDom = xamlController_.Dom();
+        std::int32_t elId = xamlController_.KeyObjectElementId() >= 0
+            ? xamlController_.KeyObjectElementId()
+            : xamlController_.SelectedElementId();
+        if (elId < 0) {
+            elId = xDom.RootElementId();
+        }
+        if (const auto* el = xDom.GetElement(elId)) {
+            const std::string tag = el->localName.empty() ? el->rawName : el->localName;
+            kindBadge = tag.empty() ? std::string("XAML") : tag;
+            std::string xName;
+            std::string vis;
+            std::string srcAttr;
+            for (const auto& attr : el->attributes) {
+                if ((attr.rawName == "x:Name" || attr.localName == "Name") && !attr.value.empty()) {
+                    xName = attr.value;
+                } else if (attr.localName == "Visibility") {
+                    vis = attr.value;
+                } else if (attr.localName == "Source" || attr.localName == "XamlPath") {
+                    srcAttr = attr.value;
+                }
+            }
+            objectName = !xName.empty() ? xName : ("<" + kindBadge + ">");
+            showActiveToggle = true;
+            isActive = (vis != "Collapsed" && vis != "Hidden");
+            const std::string lowSrc = ToLowerTag(srcAttr);
+            if (!srcAttr.empty()) {
+                if (tag == "MotionView" || tag == "MotionScene" || tag == "MotionControl" ||
+                    (lowSrc.size() > 5u && lowSrc.substr(lowSrc.size() - 5u) == ".amob")) {
+                    drillDownKind = "motion";
+                    drillDownPath = srcAttr;
+                } else if (lowSrc.size() > 5u && lowSrc.substr(lowSrc.size() - 5u) == ".xaml") {
+                    drillDownKind = "xaml";
+                    drillDownPath = srcAttr;
+                }
+            }
+        } else {
+            kindBadge = "XAML";
+            objectName = activeXamlPath_.empty()
+                ? std::string("")
+                : ToUtf8GenericStr(activeXamlPath_.stem());
+        }
+    } else if (!inspectorLocked_ && activeEditorMode_ != EditorContextMode::Scene) {
+        if (activeEditorMode_ == EditorContextMode::Script) {
+            kindBadge = "Script";
+            objectName = activeScriptPath_.empty() ? std::string("") : ToUtf8GenericStr(activeScriptPath_.filename());
+        } else if (activeEditorMode_ == EditorContextMode::Graph) {
+            kindBadge = "Graph";
+            objectName = activeGraphPath_.empty() ? std::string("") : ToUtf8GenericStr(activeGraphPath_.filename());
+        } else if (activeEditorMode_ == EditorContextMode::Sequencer) {
+            kindBadge = "Sequencer";
+            objectName = sequencerEditor_.Clip().Name();
+        }
+    } else {
+        const std::vector<std::uint64_t> targetIds = EffectiveInspectorEntityIds();
+        if (!targetIds.empty()) {
+            const std::uint64_t primaryId = targetIds.front();
+            const auto* primaryNode = schemaDoc_.FindTreeNode(primaryId);
+            bridge::LiveRuntimeInspectData liveInspect{};
+            const bool hasLive = !primaryNode &&
+                ActiveRuntimeBridge().IsRunning() && HasExternalRuntimeConnected() &&
+                externalRuntimeBridge_ != nullptr && outlinerRemotePieMode_ &&
+                externalRuntimeBridge_->InspectLiveEntity(primaryId, liveInspect);
+
+            if (targetIds.size() > 1u) {
+                kindBadge = "Multi";
+                objectName = std::to_string(targetIds.size()) + " Selected";
+                showActiveToggle = true;
+                isActive = primaryNode ? primaryNode->active : (hasLive ? liveInspect.active : true);
+            } else if (primaryNode || hasLive) {
+                objectName = primaryNode ? primaryNode->name : liveInspect.name;
+                showActiveToggle = true;
+                isActive = primaryNode ? primaryNode->active : liveInspect.active;
+
+                if (primaryNode) {
+                    auto hasCard = [&](std::string_view cid) {
+                        return std::find(
+                                   primaryNode->attachedCardIds.begin(),
+                                   primaryNode->attachedCardIds.end(),
+                                   cid) != primaryNode->attachedCardIds.end();
+                    };
+                    const bool hasUiMount = hasCard("UiDocumentMount") || hasCard("UIHost") || hasCard("WorldUI");
+                    const bool hasMotion = hasCard("MotionScene") || hasCard("MotionComponent") ||
+                                           hasCard("MotionView") || hasCard("MotionActor");
+                    if (hasUiMount) {
+                        kindBadge = "WorldUI";
+                        std::string xp = schemaDoc_.GetPropertyValue(primaryId, "UiDocumentMount", "XamlPath");
+                        if (xp.empty()) xp = schemaDoc_.GetPropertyValue(primaryId, "UIHost", "XamlPath");
+                        if (xp.empty()) xp = schemaDoc_.GetPropertyValue(primaryId, "UiDocumentMount", "Source");
+                        if (!xp.empty()) {
+                            drillDownKind = "xaml";
+                            drillDownPath = xp;
+                        }
+                    }
+                    if (hasMotion) {
+                        if (!hasUiMount) {
+                            kindBadge = "MotionActor";
+                        }
+                        std::string mp = schemaDoc_.GetPropertyValue(primaryId, "MotionScene", "Source");
+                        if (mp.empty()) mp = schemaDoc_.GetPropertyValue(primaryId, "MotionScene", "AssetPath");
+                        if (mp.empty()) mp = schemaDoc_.GetPropertyValue(primaryId, "MotionComponent", "Source");
+                        if (drillDownPath.empty() && !mp.empty()) {
+                            drillDownKind = "motion";
+                            drillDownPath = mp;
+                        }
+                    }
+                    if (!hasUiMount && !hasMotion) {
+                        if (primaryNode->isPrefabInstance) {
+                            kindBadge = "Prefab";
+                        } else if (hasCard("CameraComponent")) {
+                            kindBadge = "Camera";
+                        } else if (hasCard("Tilemap2D")) {
+                            kindBadge = "Tilemap";
+                        } else if (hasCard("SpriteRenderer2D")) {
+                            kindBadge = "Sprite2D";
+                        } else if (hasCard("MeshRenderer3D")) {
+                            kindBadge = "Mesh3D";
+                        } else {
+                            kindBadge = "Entity";
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    const std::string key = kindBadge + "|" + objectName + "|" +
+                            (showActiveToggle ? "1" : "0") + "|" +
+                            (isActive ? "1" : "0") + "|" +
+                            drillDownKind + "|" + drillDownPath;
+    if (key == lastSyncedIdentityHeaderKey_) {
+        return;
+    }
+    lastSyncedIdentityHeaderKey_ = key;
+    (void)appHost_.InvokeScriptMethod(
+        rootObj,
+        "HostSetInspectorIdentityHeader",
+        {aero::UnifiedValue{aero::StringValue{std::string_view{kindBadge}}},
+         aero::UnifiedValue{aero::StringValue{std::string_view{objectName}}},
+         aero::UnifiedValue{showActiveToggle},
+         aero::UnifiedValue{isActive},
+         aero::UnifiedValue{aero::StringValue{std::string_view{drillDownKind}}},
+         aero::UnifiedValue{aero::StringValue{std::string_view{drillDownPath}}}});
 }
 
 void StudioWorkbenchSession::SyncInspectorToUi() {
@@ -681,11 +1057,26 @@ void StudioWorkbenchSession::SyncInspectorToUi() {
             }
         }
         (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitInspector");
+        lastSyncedIdentityHeaderKey_.clear();
+        SyncInspectorIdentityHeaderToUi();
         return;
+    }
+
+    if (!inspectorLocked_ && activeEditorMode_ == EditorContextMode::Motion && motionEditor_.IsLoaded()) {
+        if (inspectorShowingMotionState_ && motionEditor_.SelectedStateIndex() != MOTION_EDITOR_INVALID_INDEX) {
+            SyncMotionStateInspectorToUi();
+            return;
+        }
+        if (motionEditor_.SelectedNodeIndex() != MOTION_EDITOR_INVALID_INDEX) {
+            SyncMotionNodeInspectorToUi();
+            return;
+        }
     }
 
     if (!inspectorLocked_ && activeEditorMode_ != EditorContextMode::Scene) {
         SyncContextInspectorToUi();
+        lastSyncedIdentityHeaderKey_.clear();
+        SyncInspectorIdentityHeaderToUi();
         return;
     }
 
@@ -716,16 +1107,112 @@ void StudioWorkbenchSession::SyncInspectorToUi() {
         (void)appHost_.InvokeScriptMethod(rootObj, "HostClearBuiltInComponents");
         (void)appHost_.InvokeScriptMethod(rootObj, "HostClearAvailableScripts");
         (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitInspector");
+        lastSyncedIdentityHeaderKey_.clear();
+        SyncInspectorIdentityHeaderToUi();
         return;
     }
 
     RegisterScriptTypesIntoSchemaRegistry();
 
+    const bool inRemotePieInspect =
+        ActiveRuntimeBridge().IsRunning() && HasExternalRuntimeConnected() &&
+        externalRuntimeBridge_ != nullptr && outlinerRemotePieMode_;
+    bridge::LiveRuntimeInspectData liveInspect{};
+    const bool hasLiveInspect =
+        inRemotePieInspect && targetIds.size() == 1u &&
+        externalRuntimeBridge_->InspectLiveEntity(targetIds.front(), liveInspect);
+
     std::vector<bridge::PropertyCardSchema> cards;
     if (!schemaDoc_.GetMultiNodePropertySchema(targetIds, cards)) {
-        updateLockUi(inspectorLocked_ ? "Locked (Missing)" : "");
-        (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitInspector");
-        return;
+        if (!hasLiveInspect) {
+            updateLockUi(inspectorLocked_ ? "Locked (Missing)" : "");
+            (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitInspector");
+            return;
+        }
+        auto fmtFlt = [](float v) {
+            char b[48]{};
+            std::snprintf(b, sizeof(b), "%.4f", v);
+            return std::string(b);
+        };
+        auto makeField = [](std::string path, std::string label, bridge::FieldKind kind, std::string val) {
+            bridge::PropertyFieldSchema f{};
+            f.path = std::move(path);
+            f.label = std::move(label);
+            f.kind = kind;
+            f.currentValue = std::move(val);
+            return f;
+        };
+
+        bridge::PropertyCardSchema entCard{};
+        entCard.cardId = "Entity";
+        entCard.title = "Entity (Live PIE)";
+        entCard.removable = false;
+        entCard.fields.push_back(makeField("Name", "Name", bridge::FieldKind::String, liveInspect.name));
+        entCard.fields.push_back(makeField("Active", "Active", bridge::FieldKind::Bool, liveInspect.active ? "true" : "false"));
+        cards.push_back(std::move(entCard));
+
+        bridge::PropertyCardSchema trCard{};
+        trCard.cardId = "Transform";
+        trCard.title = "Transform (Live PIE)";
+        trCard.removable = false;
+        trCard.fields.push_back(makeField("Position.X", "Position X", bridge::FieldKind::Float, fmtFlt(liveInspect.position[0])));
+        trCard.fields.push_back(makeField("Position.Y", "Position Y", bridge::FieldKind::Float, fmtFlt(liveInspect.position[1])));
+        trCard.fields.push_back(makeField("Position.Z", "Position Z", bridge::FieldKind::Float, fmtFlt(liveInspect.position[2])));
+        trCard.fields.push_back(makeField("Rotation.X", "Rotation X", bridge::FieldKind::Float, fmtFlt(liveInspect.rotationDeg[0])));
+        trCard.fields.push_back(makeField("Rotation.Y", "Rotation Y", bridge::FieldKind::Float, fmtFlt(liveInspect.rotationDeg[1])));
+        trCard.fields.push_back(makeField("Rotation.Z", "Rotation Z", bridge::FieldKind::Float, fmtFlt(liveInspect.rotationDeg[2])));
+        trCard.fields.push_back(makeField("Scale.X", "Scale X", bridge::FieldKind::Float, fmtFlt(liveInspect.scale[0])));
+        trCard.fields.push_back(makeField("Scale.Y", "Scale Y", bridge::FieldKind::Float, fmtFlt(liveInspect.scale[1])));
+        trCard.fields.push_back(makeField("Scale.Z", "Scale Z", bridge::FieldKind::Float, fmtFlt(liveInspect.scale[2])));
+        cards.push_back(std::move(trCard));
+
+        std::map<std::string, bridge::PropertyCardSchema> scriptCards;
+        for (const auto& [scCard, fName, fVal] : liveInspect.scriptFields) {
+            auto& sc = scriptCards[scCard];
+            sc.cardId = scCard;
+            sc.title = scCard + " (Live)";
+            sc.removable = false;
+            sc.fields.push_back(makeField(fName, fName, bridge::FieldKind::String, fVal));
+        }
+        for (auto& [ _, sc ] : scriptCards) {
+            cards.push_back(std::move(sc));
+        }
+    } else if (hasLiveInspect) {
+        auto fmtFlt = [](float v) {
+            char b[48]{};
+            std::snprintf(b, sizeof(b), "%.4f", v);
+            return std::string(b);
+        };
+        auto fmtVec3 = [](const float v[3]) {
+            char b[96]{};
+            std::snprintf(b, sizeof(b), "%.4f,%.4f,%.4f", v[0], v[1], v[2]);
+            return std::string(b);
+        };
+        for (auto& card : cards) {
+            if (card.cardId == "Transform") {
+                for (auto& f : card.fields) {
+                    if (f.path == "Position") f.currentValue = fmtVec3(liveInspect.position);
+                    else if (f.path == "Rotation") f.currentValue = fmtVec3(liveInspect.rotationDeg);
+                    else if (f.path == "Scale") f.currentValue = fmtVec3(liveInspect.scale);
+                    else if (f.path == "Position.X") f.currentValue = fmtFlt(liveInspect.position[0]);
+                    else if (f.path == "Position.Y") f.currentValue = fmtFlt(liveInspect.position[1]);
+                    else if (f.path == "Position.Z") f.currentValue = fmtFlt(liveInspect.position[2]);
+                    else if (f.path == "Rotation.X") f.currentValue = fmtFlt(liveInspect.rotationDeg[0]);
+                    else if (f.path == "Rotation.Y") f.currentValue = fmtFlt(liveInspect.rotationDeg[1]);
+                    else if (f.path == "Rotation.Z") f.currentValue = fmtFlt(liveInspect.rotationDeg[2]);
+                    else if (f.path == "Scale.X") f.currentValue = fmtFlt(liveInspect.scale[0]);
+                    else if (f.path == "Scale.Y") f.currentValue = fmtFlt(liveInspect.scale[1]);
+                    else if (f.path == "Scale.Z") f.currentValue = fmtFlt(liveInspect.scale[2]);
+                }
+            }
+            for (const auto& [scCard, fName, fVal] : liveInspect.scriptFields) {
+                if (card.cardId == scCard) {
+                    for (auto& f : card.fields) {
+                        if (f.path == fName) f.currentValue = fVal;
+                    }
+                }
+            }
+        }
     }
 
     const bool isMulti = targetIds.size() > 1u;
@@ -803,10 +1290,46 @@ void StudioWorkbenchSession::SyncInspectorToUi() {
              aero::UnifiedValue{readOnly}});
     };
 
+    for (const auto& c : cards) {
+        if (c.cardId == "UiDocumentMount" || c.cardId == "MotionScene") {
+            SyncInspectorVmBindingsToUi();
+            break;
+        }
+    }
+
     for (const auto& card : cards) {
         std::map<std::string, std::string> cardValMap;
         for (const auto& f : card.fields) {
             cardValMap[f.path] = f.currentValue;
+        }
+
+        if (!isMulti && (card.cardId == "UiDocumentMount" || card.cardId == "MotionScene")) {
+            const std::string pillHostId = (card.cardId == "UiDocumentMount" ? "uihost_pills:" : "motionhost_pills:") + std::to_string(primaryId);
+            const std::string primaryVal = card.cardId == "UiDocumentMount"
+                ? (cardValMap.count("XamlPath") ? cardValMap["XamlPath"] : std::string{})
+                : (cardValMap.count("Source") ? cardValMap["Source"] : std::string{});
+            const std::string secVal = card.cardId == "UiDocumentMount"
+                ? (cardValMap.count("DataContext") ? cardValMap["DataContext"] : std::string{})
+                : (cardValMap.count("StateMachine") ? cardValMap["StateMachine"] : std::string{});
+            const std::string evVal = (card.cardId == "UiDocumentMount" && cardValMap.count("EventCallback"))
+                ? cardValMap["EventCallback"]
+                : std::string{};
+            const std::string_view catTitle = card.title.empty() ? std::string_view(card.cardId) : std::string_view(card.title);
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostAddInspectorCustomHost",
+                {aero::UnifiedValue{aero::StringValue{catTitle}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{pillHostId}}},
+                 aero::UnifiedValue{aero::StringValue{catTitle}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{pillHostId}}}});
+            pushMeta(card.cardId, false, "", card.removable, false);
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostSetEntityUiHostCard",
+                {aero::UnifiedValue{aero::StringValue{std::string_view{pillHostId}}},
+                 aero::UnifiedValue{static_cast<std::int64_t>(primaryId)},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{card.cardId}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{primaryVal}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{secVal}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{evVal}}}});
         }
 
         // Check Tier-2 [CustomEditor(target = "...")] plugin override
@@ -1045,7 +1568,446 @@ void StudioWorkbenchSession::SyncInspectorToUi() {
         }
     }
 
+    // Populate RealScript [Signal] declarations + persisted Signals card connections
+    if (!isMulti && primaryNode) {
+        std::map<std::string, std::string> connectedSignals;
+        for (const auto& nr : schemaDoc_.Nodes()) {
+            if (nr.meta.nodeId != primaryId) continue;
+            if (const auto sit = nr.cardProps.find("Signals"); sit != nr.cardProps.end()) {
+                connectedSignals = sit->second;
+            }
+            break;
+        }
+        std::set<std::string> emittedSignals;
+        for (const auto& cid : primaryNode->attachedCardIds) {
+            if (cid == "Signals") continue;
+            if (const auto sch = uiPreviewRunner_->GetScriptInspectorSchema(cid); sch.has_value()) {
+                for (const auto& sig : sch->signals) {
+                    const std::string fullSig = cid + "::" + sig.name;
+                    std::string summary;
+                    if (const auto cit = connectedSignals.find(fullSig); cit != connectedSignals.end() && !cit->second.empty()) {
+                        summary = "-> " + cit->second;
+                    } else if (const auto cit2 = connectedSignals.find(sig.name); cit2 != connectedSignals.end() && !cit2->second.empty()) {
+                        summary = "-> " + cit2->second;
+                    } else {
+                        summary = "(";
+                        for (std::size_t pi = 0u; pi < sig.parameters.size(); ++pi) {
+                            if (pi > 0u) summary += ", ";
+                            summary += sig.parameters[pi].typeName + " " + sig.parameters[pi].name;
+                        }
+                        summary += ")";
+                    }
+                    (void)appHost_.InvokeScriptMethod(
+                        rootObj, "HostAddInspectorSignal",
+                        {aero::UnifiedValue{aero::StringValue{std::string_view{cid}}},
+                         aero::UnifiedValue{aero::StringValue{std::string_view{sig.name}}},
+                         aero::UnifiedValue{aero::StringValue{std::string_view{summary}}}});
+                    emittedSignals.insert(fullSig);
+                    emittedSignals.insert(sig.name);
+                }
+            }
+        }
+        for (const auto& [sigKey, targetDesc] : connectedSignals) {
+            if (targetDesc.empty() || emittedSignals.count(sigKey) > 0u) continue;
+            std::string owner = "Entity";
+            std::string sigName = sigKey;
+            const auto dcol = sigKey.find("::");
+            if (dcol != std::string::npos) {
+                owner = sigKey.substr(0u, dcol);
+                sigName = sigKey.substr(dcol + 2u);
+            }
+            const std::string summary = "-> " + targetDesc;
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostAddInspectorSignal",
+                {aero::UnifiedValue{aero::StringValue{std::string_view{owner}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{sigName}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{summary}}}});
+        }
+    }
+
     (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitInspector");
+    lastSyncedIdentityHeaderKey_.clear();
+    SyncInspectorIdentityHeaderToUi();
+}
+
+void StudioWorkbenchSession::SyncMotionNodeInspectorToUi() {
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+    if (!rootObj.valid() || !motionEditor_.IsLoaded()) return;
+
+    const auto nodes = motionEditor_.GetNodes();
+    const std::uint32_t selIdx = motionEditor_.SelectedNodeIndex();
+    if (selIdx >= nodes.size()) {
+        SyncMotionContextInspectorToUi();
+        return;
+    }
+    const auto& nd = nodes[selIdx];
+
+    SyncInspectorVmBindingsToUi();
+
+    const auto colliders = motionEditor_.GetColliders();
+    bool hasBoundCollider = false;
+    for (const auto& col : colliders) {
+        if (col.boneNodeIndex == selIdx) {
+            hasBoundCollider = true;
+            break;
+        }
+    }
+    const std::string hdrKind = (hasBoundCollider && nd.kind == 3u) ? "<Hitbox>" : "<Bone>";
+
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostShowEntityInspector");
+    (void)appHost_.InvokeScriptMethod(
+        rootObj, "HostSetInspectorTargetHeader",
+        {aero::UnifiedValue{aero::StringValue{std::string_view{hdrKind}}},
+         aero::UnifiedValue{aero::StringValue{std::string_view{nd.name}}},
+         aero::UnifiedValue{false}});
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostBeginInspector");
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearInspectorExtras");
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearBuiltInComponents");
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearAvailableScripts");
+    (void)appHost_.InvokeScriptMethod(
+        rootObj, "HostSetPrefabActionBar",
+        {aero::UnifiedValue{false}, aero::UnifiedValue{aero::StringValue{std::string_view{""}}}, aero::UnifiedValue{static_cast<std::int64_t>(0)}});
+    (void)appHost_.InvokeScriptMethod(
+        rootObj, "HostSetInspectorLockState",
+        {aero::UnifiedValue{false}, aero::UnifiedValue{aero::StringValue{std::string_view{hdrKind}}}});
+
+    auto pushMeta = [&](std::string_view card, bool readOnly) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostSetLastInspectorItemMeta",
+            {aero::UnifiedValue{aero::StringValue{card}},
+             aero::UnifiedValue{false},
+             aero::UnifiedValue{aero::StringValue{std::string_view{""}}},
+             aero::UnifiedValue{false},
+             aero::UnifiedValue{readOnly}});
+    };
+    auto addStr = [&](std::string_view card, std::string_view path, std::string_view label, std::string_view val, bool ro = false) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddInspectorString",
+            {aero::UnifiedValue{aero::StringValue{card}},
+             aero::UnifiedValue{aero::StringValue{path}},
+             aero::UnifiedValue{aero::StringValue{label}},
+             aero::UnifiedValue{aero::StringValue{val}},
+             aero::UnifiedValue{false}});
+        pushMeta(card, ro);
+    };
+    auto addFlt = [&](std::string_view card, std::string_view path, std::string_view label, float val, float step) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddInspectorFloat",
+            {aero::UnifiedValue{aero::StringValue{card}},
+             aero::UnifiedValue{aero::StringValue{path}},
+             aero::UnifiedValue{aero::StringValue{label}},
+             aero::UnifiedValue{aero::FloatValue{val}},
+             aero::UnifiedValue{aero::FloatValue{step}},
+             aero::UnifiedValue{false}});
+        pushMeta(card, false);
+    };
+    auto addBool = [&](std::string_view card, std::string_view path, std::string_view label, bool val) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddInspectorBool",
+            {aero::UnifiedValue{aero::StringValue{card}},
+             aero::UnifiedValue{aero::StringValue{path}},
+             aero::UnifiedValue{aero::StringValue{label}},
+             aero::UnifiedValue{val},
+             aero::UnifiedValue{false}});
+        pushMeta(card, false);
+    };
+    auto addEnum = [&](std::string_view card, std::string_view path, std::string_view label, std::string_view opts, int cur, std::string_view curStr) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddInspectorEnum",
+            {aero::UnifiedValue{aero::StringValue{card}},
+             aero::UnifiedValue{aero::StringValue{path}},
+             aero::UnifiedValue{aero::StringValue{label}},
+             aero::UnifiedValue{aero::StringValue{opts}},
+             aero::UnifiedValue{static_cast<std::int64_t>(cur)},
+             aero::UnifiedValue{aero::StringValue{curStr}},
+             aero::UnifiedValue{false}});
+        pushMeta(card, false);
+    };
+
+    auto addVec2 = [&](std::string_view card, std::string_view path, std::string_view label, float vx, float vy, float step) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddInspectorVec2",
+            {aero::UnifiedValue{aero::StringValue{card}},
+             aero::UnifiedValue{aero::StringValue{path}},
+             aero::UnifiedValue{aero::StringValue{label}},
+             aero::UnifiedValue{aero::FloatValue{vx}},
+             aero::UnifiedValue{aero::FloatValue{vy}},
+             aero::UnifiedValue{aero::FloatValue{step}},
+             aero::UnifiedValue{false}});
+        pushMeta(card, false);
+    };
+
+    constexpr float kRadToDeg = 180.0f / 3.14159265f;
+    addVec2("Transform", "MotionNode/Position", "Position", nd.x, nd.y, 1.0f);
+    addFlt("Transform", "MotionNode/RotationDeg", "Rotation", nd.rotationRad * kRadToDeg, 1.0f);
+    addVec2("Transform", "MotionNode/Scale", "Scale", nd.scaleX, nd.scaleY, 0.05f);
+    addFlt("Transform", "MotionNode/Opacity", "Opacity", nd.opacity, 0.05f);
+    addBool("Transform", "MotionNode/Hidden", "Hidden", nd.hidden);
+
+    // Active Clip Track Spring Physics for selected node (or active track) + damped-wave curve preview
+    bool hasSpringPreview = false;
+    std::string springHostId;
+    float springK = 0.0f;
+    float springC = 0.0f;
+    float springM = 1.0f;
+    std::string springCsv;
+    const auto clipTracks = motionEditor_.GetClipTracks(motionEditor_.ActiveClipIndex());
+    if (!clipTracks.empty()) {
+        std::size_t trIdx = std::min<std::size_t>(motionEditor_.ActiveLocalTrackIndex(), clipTracks.size() - 1u);
+        for (std::size_t ti = 0u; ti < clipTracks.size(); ++ti) {
+            if (clipTracks[ti].targetNodeIndex == selIdx) {
+                trIdx = ti;
+                break;
+            }
+        }
+        const auto& spTr = clipTracks[trIdx];
+        const std::string spPrefix = "MotionSpring/Active/";
+        addStr("Spring Physics", spPrefix + "Track", "Track", spTr.targetNodeName + "." + spTr.propTargetName, true);
+        addFlt("Spring Physics", spPrefix + "Stiffness", "Stiffness", spTr.springStiffness, 5.0f);
+        addFlt("Spring Physics", spPrefix + "Damping", "Damping", spTr.springDamping, 0.5f);
+        addFlt("Spring Physics", spPrefix + "Mass", "Mass", spTr.springMass, 0.1f);
+
+        // Compute 28 damped-harmonic step-response samples for live curve preview
+        const float mass = std::max(0.05f, spTr.springMass);
+        const float k = std::max(1.0f, spTr.springStiffness);
+        const float c = std::max(0.0f, spTr.springDamping);
+        float y = 0.0f;
+        float v = 0.0f;
+        constexpr int kSamples = 28;
+        constexpr float dt = 1.0f / 30.0f;
+        std::string samplesCsv;
+        for (int si = 0; si < kSamples; ++si) {
+            if (si > 0) {
+                for (int sub = 0; sub < 2; ++sub) {
+                    const float acc = (k * (1.0f - y) - c * v) / mass;
+                    v += acc * (dt * 0.5f);
+                    y += v * (dt * 0.5f);
+                }
+            }
+            if (!samplesCsv.empty()) samplesCsv.push_back(',');
+            char fbuf[24]{};
+            std::snprintf(fbuf, sizeof(fbuf), "%.3f", static_cast<double>(y));
+            samplesCsv += fbuf;
+        }
+        const std::string spHostId = "spring_curve_preview";
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddInspectorCustomHost",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"Spring Physics"}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{spHostId}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{"Damped Wave"}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{spHostId}}}});
+        pushMeta("Spring Physics", true);
+        hasSpringPreview = true;
+        springHostId = spHostId;
+        springK = spTr.springStiffness;
+        springC = spTr.springDamping;
+        springM = spTr.springMass;
+        springCsv = std::move(samplesCsv);
+    }
+
+    struct DeferredMotionPill {
+        std::string hostId;
+        std::int64_t index = 0;
+        std::string name;
+        std::string bind;
+        std::string ev;
+    };
+    std::vector<DeferredMotionPill> deferredPills;
+
+    // State Machine Inputs + unified blue {Bind ...} / purple Events pills
+    const auto inputs = motionEditor_.GetInputs();
+    const std::string motionKeyBase = activeMotionPath_.empty()
+        ? std::string("motion")
+        : RelativeProjectPath(activeMotionPath_);
+    for (const auto& in : inputs) {
+        const std::string path = "MotionInput/" + std::to_string(in.index);
+        if (in.kind == 1u) {
+            addBool("State Machine Inputs", path, in.name, in.currentValue > 0.5f);
+        } else if (in.kind == 0u) {
+            addFlt("State Machine Inputs", path, in.name, in.currentValue, 0.1f);
+        }
+        const std::string bindKey = motionKeyBase + "#" + std::to_string(in.index);
+        const std::string evKey = motionKeyBase + "#MotionEvent";
+        const std::string curBind = motionInputBindings_.count(bindKey) ? motionInputBindings_[bindKey] : std::string{};
+        const std::string curEv = motionEventBindings_.count(evKey) ? motionEventBindings_[evKey] : std::string{};
+        const std::string pillHostId = "motion_input_pills:" + std::to_string(in.index);
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddInspectorCustomHost",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"State Machine Inputs"}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{pillHostId}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{"Binding"}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{pillHostId}}}});
+        pushMeta("State Machine Inputs", false);
+        deferredPills.push_back({pillHostId, static_cast<std::int64_t>(in.index), in.name, curBind, curEv});
+    }
+
+    // Colliders bound to this node
+    for (const auto& col : colliders) {
+        if (col.boneNodeIndex != selIdx) continue;
+        const std::string prefix = "MotionCollider/" + std::to_string(col.index) + "/";
+        const std::string roleStr = MotionAuthoringController::ColliderRoleDisplayName(col.role);
+        const std::string shapeStr = MotionAuthoringController::ColliderShapeDisplayName(col.shape);
+        addStr("Collider (2D)", prefix + "Name", "Collider", col.name, true);
+        addEnum("Collider (2D)", prefix + "Shape", "Shape", "AABB=0;OBB=1;Circle=2;Capsule=3", static_cast<int>(col.shape), shapeStr);
+        addEnum("Collider (2D)", prefix + "Role", "Role", "Hitbox=0;Hurtbox=1;Trigger=2", static_cast<int>(col.role), roleStr);
+        addFlt("Collider (2D)", prefix + "OffsetX", "Offset X", col.offsetX, 1.0f);
+        addFlt("Collider (2D)", prefix + "OffsetY", "Offset Y", col.offsetY, 1.0f);
+        addFlt("Collider (2D)", prefix + "HalfW", "Half W", col.halfW, 1.0f);
+        addFlt("Collider (2D)", prefix + "HalfH", "Half H", col.halfH, 1.0f);
+        addFlt("Collider (2D)", prefix + "RotationDeg", "Rotation", col.rotationRad * kRadToDeg, 1.0f);
+    }
+
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitInspector");
+
+    if (hasSpringPreview) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostSetInspectorSpringPreview",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{springHostId}}},
+             aero::UnifiedValue{aero::FloatValue{springK}},
+             aero::UnifiedValue{aero::FloatValue{springC}},
+             aero::UnifiedValue{aero::FloatValue{springM}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{springCsv}}}});
+    }
+    for (const auto& pill : deferredPills) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostSetMotionInputBindingCard",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{pill.hostId}}},
+             aero::UnifiedValue{pill.index},
+             aero::UnifiedValue{aero::StringValue{std::string_view{pill.name}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{pill.bind}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{pill.ev}}}});
+    }
+    lastSyncedIdentityHeaderKey_.clear();
+    SyncInspectorIdentityHeaderToUi();
+}
+
+void StudioWorkbenchSession::SyncMotionStateInspectorToUi() {
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+    if (!rootObj.valid() || !motionEditor_.IsLoaded()) return;
+
+    const std::uint32_t layerIdx = motionEditor_.ActiveLayerIndex();
+    const auto states = motionEditor_.GetLayerStates(layerIdx);
+    const std::uint32_t selSt = motionEditor_.SelectedStateIndex();
+    if (selSt >= states.size()) {
+        inspectorShowingMotionState_ = false;
+        SyncMotionNodeInspectorToUi();
+        return;
+    }
+    const auto& st = states[selSt];
+
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostShowEntityInspector");
+    (void)appHost_.InvokeScriptMethod(
+        rootObj, "HostSetInspectorTargetHeader",
+        {aero::UnifiedValue{aero::StringValue{std::string_view{"MotionState"}}},
+         aero::UnifiedValue{aero::StringValue{std::string_view{st.name}}},
+         aero::UnifiedValue{false}});
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostBeginInspector");
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearInspectorExtras");
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearBuiltInComponents");
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearAvailableScripts");
+    (void)appHost_.InvokeScriptMethod(
+        rootObj, "HostSetPrefabActionBar",
+        {aero::UnifiedValue{false}, aero::UnifiedValue{aero::StringValue{std::string_view{""}}}, aero::UnifiedValue{static_cast<std::int64_t>(0)}});
+    (void)appHost_.InvokeScriptMethod(
+        rootObj, "HostSetInspectorLockState",
+        {aero::UnifiedValue{false}, aero::UnifiedValue{aero::StringValue{std::string_view{"Motion State"}}}});
+
+    auto pushMeta = [&](std::string_view card, bool readOnly) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostSetLastInspectorItemMeta",
+            {aero::UnifiedValue{aero::StringValue{card}},
+             aero::UnifiedValue{false},
+             aero::UnifiedValue{aero::StringValue{std::string_view{""}}},
+             aero::UnifiedValue{false},
+             aero::UnifiedValue{readOnly}});
+    };
+    auto addStr = [&](std::string_view card, std::string_view path, std::string_view label, std::string_view val, bool ro = true) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddInspectorString",
+            {aero::UnifiedValue{aero::StringValue{card}},
+             aero::UnifiedValue{aero::StringValue{path}},
+             aero::UnifiedValue{aero::StringValue{label}},
+             aero::UnifiedValue{aero::StringValue{val}},
+             aero::UnifiedValue{false}});
+        pushMeta(card, ro);
+    };
+    auto addFlt = [&](std::string_view card, std::string_view path, std::string_view label, float val, float step) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddInspectorFloat",
+            {aero::UnifiedValue{aero::StringValue{card}},
+             aero::UnifiedValue{aero::StringValue{path}},
+             aero::UnifiedValue{aero::StringValue{label}},
+             aero::UnifiedValue{aero::FloatValue{val}},
+             aero::UnifiedValue{aero::FloatValue{step}},
+             aero::UnifiedValue{false}});
+        pushMeta(card, false);
+    };
+    auto addBool = [&](std::string_view card, std::string_view path, std::string_view label, bool val) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddInspectorBool",
+            {aero::UnifiedValue{aero::StringValue{card}},
+             aero::UnifiedValue{aero::StringValue{path}},
+             aero::UnifiedValue{aero::StringValue{label}},
+             aero::UnifiedValue{val},
+             aero::UnifiedValue{false}});
+        pushMeta(card, false);
+    };
+
+    addStr("MotionState", "MotionState/Name", "State", st.name, true);
+    addStr("MotionState", "MotionState/Kind", "Kind", st.kindLabel, true);
+    addBool("MotionState", "MotionState/IsEntry", "Is Entry", st.isEntry);
+
+    const auto transitions = motionEditor_.GetLayerTransitions(layerIdx);
+    const auto allInputs = motionEditor_.GetInputs();
+    std::string inputEnumOpts;
+    for (std::size_t ii = 0u; ii < allInputs.size(); ++ii) {
+        if (!inputEnumOpts.empty()) inputEnumOpts.push_back(';');
+        inputEnumOpts += allInputs[ii].name + "=" + std::to_string(allInputs[ii].index);
+    }
+    auto addEnum = [&](std::string_view card, std::string_view path, std::string_view label, std::string_view opts, int cur, std::string_view curStr) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddInspectorEnum",
+            {aero::UnifiedValue{aero::StringValue{card}},
+             aero::UnifiedValue{aero::StringValue{path}},
+             aero::UnifiedValue{aero::StringValue{label}},
+             aero::UnifiedValue{aero::StringValue{opts}},
+             aero::UnifiedValue{static_cast<std::int64_t>(cur)},
+             aero::UnifiedValue{aero::StringValue{curStr}},
+             aero::UnifiedValue{false}});
+        pushMeta(card, false);
+    };
+
+    for (const auto& tr : transitions) {
+        if (tr.fromStateIndex != selSt) continue;
+        const std::string card = "Transition -> " + tr.toStateName;
+        const std::string pfx = "MotionTransition/" + std::to_string(tr.globalIndex) + "/";
+        addStr(card, pfx + "Target", "To State", tr.toStateName, true);
+        addFlt(card, pfx + "Duration", "Blend Sec", tr.durationSec, 0.02f);
+        addBool(card, pfx + "HasExitTime", "Has Exit Time", tr.hasExitTime);
+        addFlt(card, pfx + "ExitTime", "Exit Time", tr.exitTimeNormalized, 0.05f);
+        addBool(card, pfx + "CanInterrupt", "Can Interrupt", tr.canInterrupt);
+
+        const auto conds = motionEditor_.GetTransitionConditions(tr.globalIndex);
+        for (const auto& c : conds) {
+            const std::string cpfx = "MotionCondition/" + std::to_string(c.globalIndex) + "/";
+            const std::string cLabel = "Cond#" + std::to_string(c.localIndex);
+            if (!inputEnumOpts.empty()) {
+                addEnum(card, cpfx + "Input", cLabel + " Input", inputEnumOpts, static_cast<int>(c.inputIndex), c.inputName);
+            }
+            addEnum(
+                card,
+                cpfx + "Op",
+                cLabel + " Op",
+                "===0;!==1;<==2;>==3;<=4;>=5;trigger=6",
+                static_cast<int>(c.op),
+                c.opLabel);
+            addFlt(card, cpfx + "Threshold", cLabel + " Threshold", c.threshold, 0.1f);
+        }
+    }
+
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitInspector");
+    lastSyncedIdentityHeaderKey_.clear();
+    SyncInspectorIdentityHeaderToUi();
 }
 
 } // namespace aero_studio

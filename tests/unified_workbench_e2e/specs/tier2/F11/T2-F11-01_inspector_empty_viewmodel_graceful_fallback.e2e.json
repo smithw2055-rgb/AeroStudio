@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "T2-F11-01",
+  "title": "XAML with no ViewModel .rs scripts handles binding discovery and sample data generation cleanly",
+  "tier": 2,
+  "milestone": "M3",
+  "feature": "F11",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/ui_motion_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "scripts/HudViewModel.rs": "module Empty;\n",
+      "scripts/Hud.rs": "module Empty;\n"
+    }
+  },
+  "steps": [
+    {
+      "name": "generate_sample_data_without_viewmodel_scripts",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/Hud.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "xaml_generate_sample_data" },
+        { "action": "query_diagnostics" },
+        { "action": "query_document_tabs" },
+        { "action": "capture_bmp", "out_path": "no_vm.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.document_tabs.active_editor_mode", "expected": "Xaml" },
+        { "type": "file_exists", "path": "sampledata/Hud.json" },
+        {
+          "type": "bmp_visual_check",
+          "path": "no_vm.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

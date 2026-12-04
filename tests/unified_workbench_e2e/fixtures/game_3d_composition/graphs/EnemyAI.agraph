@@ -1,0 +1,9 @@
+@aero-graph guid=c3000004-0001-4000-8000-000000000004 version=1 module="Game3D.AI" class="EnemyAI"
+
+state id="Patrol" title="Patrol Sector" pos=60.0,80.0 initial=true
+state id="Alert" title="Alert Target" pos=280.0,80.0 initial=false
+state id="Attack" title="Engage" pos=500.0,80.0 initial=false
+
+transition from="Patrol" to="Alert" trigger="SpotPlayer"
+transition from="Alert" to="Attack" trigger="InRange"
+transition from="Attack" to="Patrol" trigger="TargetLost"

@@ -3,6 +3,7 @@
 #include "aero/app/AeroAppHost.hpp"
 #include "aero_studio/bridge/ISchemaInspector.hpp"
 #include "aero_studio/bridge/IViewportSurfaceBridge.hpp"
+#include "aero_studio/bridge/SharedMemoryProtocol.hpp"
 #include "realscript/compiler/Compilation.h"
 #include "realscript/game/GameBindings.h"
 #include "realscript/game/GameScriptCompiler.h"
@@ -15,6 +16,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace aero_studio {
@@ -46,6 +48,29 @@ struct RuntimeReloadStats {
 struct RuntimeLogItem {
     int severity = 0; // 0=Info, 1=Warn, 2=Error
     std::string message;
+};
+
+struct LiveRuntimeEntityNode {
+    std::uint64_t id = 0u;
+    std::uint64_t parentId = 0u;
+    std::string name;
+    std::string uniqueName;
+    bool active = true;
+    bool locked = false;
+    bool isPrefab = false;
+    bool isRuntimeSpawned = false;
+    std::vector<std::string> attachedCardIds;
+};
+
+struct LiveRuntimeInspectData {
+    std::uint64_t entityId = 0u;
+    std::string name;
+    bool active = true;
+    bool isRuntimeSpawned = false;
+    float position[3]{0.0f, 0.0f, 0.0f};
+    float rotationDeg[3]{0.0f, 0.0f, 0.0f};
+    float scale[3]{1.0f, 1.0f, 1.0f};
+    std::vector<std::tuple<std::string, std::string, std::string>> scriptFields; // (card, name, inlineVal)
 };
 
 class IRuntimeSessionBridge {
@@ -93,6 +118,14 @@ public:
 // bindings, and Storyboards run live inside AeroStudio, and supports live HotReload + DAP debugging!
 class StandaloneUiPreviewRunner final : public IRuntimeSessionBridge, public IViewportSurfaceBridge {
 public:
+    struct SceneScriptAttachment {
+        std::uint64_t entityId = 0u;
+        std::string entityName;
+        bool active = true;
+        std::string scriptType;
+        std::vector<std::pair<std::string, std::string>> props;
+    };
+
     StandaloneUiPreviewRunner(
         std::filesystem::path studioRootDir,
         std::filesystem::path stdlibDllPath);
@@ -102,7 +135,11 @@ public:
         std::filesystem::path projectRoot,
         std::string entryXamlRelPath,
         std::string activeXamlText);
+    void SetSceneScriptAttachments(std::vector<SceneScriptAttachment> attachments);
+    void PrewarmActiveXaml();
     void SetPreviewResolution(std::uint32_t width, std::uint32_t height);
+    void SetPreviewResolutionEx(std::uint32_t logicalWidth, std::uint32_t logicalHeight, float dpiScale);
+    void SetPreferGpuBackend(bool preferGpu) noexcept { preferGpuD3D11_ = preferGpu; }
 
     // IRuntimeSessionBridge
     [[nodiscard]] RuntimeRunMode RunMode() const noexcept override { return RuntimeRunMode::StandaloneUiRunner; }
@@ -146,8 +183,27 @@ public:
     bool PollFrameOutput(ViewportFrameOutput& outFrame) override;
 
 private:
+    enum class LiveVmPropKind : std::uint8_t {
+        Float = 0,
+        Int = 1,
+        Bool = 2,
+        String = 3,
+    };
+    struct LiveVmPropDesc {
+        std::string name;
+        LiveVmPropKind kind = LiveVmPropKind::String;
+        std::string defaultLiteral;
+    };
+
+    bool BuildSandboxCompileInput(
+        aero::AeroV3CompileInput& outInput,
+        std::string& outEffectiveXaml,
+        std::string& outCacheKey) const;
     bool RebuildSandboxUi(std::string* outError = nullptr);
+    void RebuildSceneScriptRuntime();
+    bool SyncLiveVmToSandboxUi();
     void RenderSandboxFrame();
+    bool CaptureSandboxRgba();
 
     std::filesystem::path studioRootDir_;
     std::filesystem::path stdlibDllPath_;
@@ -156,21 +212,38 @@ private:
     std::string activeXamlText_;
 
     RuntimeSessionState state_ = RuntimeSessionState::Stopped;
+    std::uint32_t logicalWidth_ = 800u;
+    std::uint32_t logicalHeight_ = 450u;
+    float dpiScale_ = 1.0f;
     std::uint32_t width_ = 800u;
     std::uint32_t height_ = 450u;
     bool visible_ = true;
+    bool preferGpuD3D11_ = false;
     std::uint64_t frameRevision_ = 0u;
     std::uint64_t publishedRevision_ = 0u;
     std::uint64_t interactionCount_ = 0u;
+    std::uint32_t pendingFrameCaptures_ = 0u;
     std::vector<std::uint8_t> latestRgba_;
 
+    mutable bool hasLiveVmBridge_ = false;
+    mutable std::string preferredVmClassShortName_;
+    mutable std::vector<LiveVmPropDesc> discoveredVmProps_;
+    std::vector<std::pair<std::uint64_t, std::string>> trackedVmComponents_;
+    std::unordered_map<std::string, std::string> lastSyncedVmValues_;
+
     std::unique_ptr<aero::AeroAppHost> sandboxHost_;
+    std::string cachedProgramKey_;
+    std::shared_ptr<const aero::ProgramImage> cachedProgramImage_;
+    std::string cachedRootClassName_;
     std::shared_ptr<realscript::compiler::CompilerSession> compilerSession_;
     std::unique_ptr<realscript::game::GameApi> scriptApi_;
     std::unique_ptr<realscript::game::GameScriptCompiler> scriptCompiler_;
     realscript::game::GameProgram compiledProgram_;
     realscript::game::ScriptMetadataRegistry metadata_;
     std::unique_ptr<realscript::game::ScriptRuntime> scriptVm_;
+    std::unique_ptr<realscript::game::SceneScriptRuntime> sceneScriptRt_;
+    std::vector<SceneScriptAttachment> sceneScriptAttachments_;
+    bool sceneScriptsStarted_ = false;
     std::vector<realscript::compiler::SourceFile> latestScripts_;
     std::vector<std::string> discoveredScriptTypes_;
     std::vector<RuntimeLogItem> pendingLogs_;
@@ -200,10 +273,38 @@ public:
     [[nodiscard]] const std::string& RemoteEngineName() const noexcept { return remoteEngineName_; }
     [[nodiscard]] const std::string& RemoteRhiBackend() const noexcept { return remoteRhiBackend_; }
     [[nodiscard]] bool HasZeroCopyDxgiShare() const noexcept { return sharedD3dSrv_ != nullptr; }
+    [[nodiscard]] bool HasSharedMemoryRing() const noexcept { return shmChannel_.IsOpen(); }
+    [[nodiscard]] std::uint32_t CrashRecoveryCount() const noexcept { return crashRecoveryCount_; }
+    [[nodiscard]] std::uint32_t ChildProcessId() const noexcept { return childProcessId_; }
+    [[nodiscard]] std::uint64_t ProcessedSharedMemoryCommands() const noexcept;
+
+    // Daemon crash watchdog: detects terminated child host, respawns, and replays scene state
+    bool CheckAndRecoverDaemon(std::string_view fallbackSceneText = {});
 
     // Forward master-DOM scene mutations to Slave Engine World
     bool SyncLoadScene(std::string_view sceneRelOrText, bool isRawText = false);
     bool SyncPatchProperty(std::uint64_t entityId, std::string_view propPath, std::string_view value);
+    bool SyncPatchBinaryField(
+        std::uint64_t entityId,
+        std::uint32_t componentTypeHash,
+        std::uint16_t fieldOffset,
+        const void* bytes,
+        std::uint16_t byteSize);
+    bool SyncPaintTileChunk(
+        std::uint64_t entityId,
+        int layerIdx,
+        int chunkX,
+        int chunkY,
+        int chunkSize,
+        const int* cells,
+        std::size_t count);
+    bool EnumerateLiveSceneTree(std::vector<LiveRuntimeEntityNode>& outNodes);
+    bool InspectLiveEntity(std::uint64_t entityId, LiveRuntimeInspectData& outData);
+    bool SetCameraEjected(bool ejected);
+    [[nodiscard]] bool IsCameraEjected() const noexcept { return cameraEjected_; }
+    [[nodiscard]] std::string TakeKeptPlaySceneText();
+    bool BakeNavMesh3D(std::size_t& outWalkableCells);
+    bool SetNavMeshGizmos(bool enabled);
 
     // IRuntimeSessionBridge
     [[nodiscard]] RuntimeRunMode RunMode() const noexcept override { return runMode_; }
@@ -213,6 +314,7 @@ public:
     void StepSingleFrame(float dtSeconds = 1.0f / 60.0f) override;
     void Stop(bool keepChanges = false) override;
     void Tick(float dtSeconds) override;
+    void SendPointerEvent(const ViewportInputEvent& ev) override;
 
     RuntimeReloadStats HotReloadScripts(
         const std::vector<realscript::compiler::SourceFile>& scriptSources) override;
@@ -239,6 +341,7 @@ public:
     bool PollFrameOutput(ViewportFrameOutput& outFrame) override;
 
     [[nodiscard]] std::vector<std::uint64_t> PickEntitiesInRect(int x0, int y0, int x1, int y1) override;
+    void PreviewTransform(std::uint64_t nodeId, const StudioTransform3D& worldTrs) override;
     bool BeginAssetDrag(std::string_view assetGuid, std::string_view assetPath, std::string_view ext) override;
     bool UpdateAssetDrag(float normX, float normY, bool snapEnabled, float gridStep) override;
     std::uint64_t CommitAssetDrop() override;
@@ -266,6 +369,9 @@ private:
     std::uint32_t height_ = 360u;
     float lastNormX_ = 0.5f;
     float lastNormY_ = 0.5f;
+    float lastPieNormX_ = 0.5f;
+    float lastPieNormY_ = 0.5f;
+    bool hasLastPiePos_ = false;
     int heldButtons_ = 0;
 
     std::string remoteEngineName_;
@@ -273,6 +379,18 @@ private:
     std::string remoteAmbientStubs_;
     std::vector<RuntimeLogItem> pendingLogs_;
     std::vector<std::string> emptyTypes_;
+
+    aero_bridge::shm::ShmChannel shmChannel_;
+    std::filesystem::path launchedHostExe_;
+    std::filesystem::path launchedProjectRoot_;
+    std::string launchedExtraArgs_;
+    ComponentSchemaRegistry* launchedSchemaRegistry_ = nullptr;
+    std::string lastLoadedSceneArg_;
+    bool lastLoadedSceneWasRawText_ = false;
+    std::uint32_t crashRecoveryCount_ = 0u;
+    std::uint32_t childProcessId_ = 0u;
+    bool cameraEjected_ = false;
+    std::string keptPlaySceneText_;
 };
 
 } // namespace aero_studio::bridge

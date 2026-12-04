@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "id": "T2-F09-04",
+  "title": "Large 2,100-line .rs script opens and navigates to line 2050 within timeout",
+  "tier": 2,
+  "milestone": "M2",
+  "feature": "F09",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "generate_large_rs_script",
+      "type": "python_check",
+      "code": "import os, pathlib\nws = pathlib.Path(os.environ['AERO_WORKSPACE'])\nlines = ['// @aero-asset guid=c3000095-0001-4000-8000-000000000095', 'module Game3D;', 'public class LargeScript {']\nfor i in range(200):\n    lines.append(f'    public int Method_{i}(int x) {{')\n    for j in range(8):\n        lines.append(f'        int v{j} = x + {i + j};')\n    lines.append('        return v7;')\n    lines.append('    }')\nlines.append('}')\nassert len(lines) >= 2100, f'Expected >= 2100 lines, got {len(lines)}'\n(ws / 'scripts' / 'LargeScript.rs').write_text('\\n'.join(lines) + '\\n', encoding='utf-8')\n",
+      "expected_exit_code": 0
+    },
+    {
+      "name": "open_large_rs_and_goto_line_2050",
+      "type": "driver_session",
+      "timeout_sec": 45,
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "scripts/LargeScript.rs" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "code_goto_line", "payload": { "codeLine": 2050, "codeCol": 1 } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_document_tabs" },
+        { "action": "capture_bmp", "out_path": "large_rs.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.document_tabs.active_editor_mode", "expected": "Script" },
+        {
+          "type": "bmp_visual_check",
+          "path": "large_rs.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

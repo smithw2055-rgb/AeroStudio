@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "id": "UXP-01",
+  "title": "UI/UX Polish 1: 2D Zoom-to-Cursor anchor invariance, 2D RMB 1:1 pan without 3D orbit, 3D cursor-ray logarithmic dolly in side views, and RMB+Wheel fly-speed toast/reset",
+  "tier": 4,
+  "milestone": "M5",
+  "feature": "UXP",
+  "timeout_sec": 120,
+  "workspace": {
+    "clone_from": "examples/2d_cyber_knight",
+    "overlay_dir": null,
+    "extra_files": {},
+    "watch_repo_paths": [
+      "examples/2d_cyber_knight"
+    ]
+  },
+  "steps": [
+    {
+      "name": "verify_2d_zoom_to_cursor_and_rmb_pan",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "scenes/NeonRuins.ascene" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "lay_2d" },
+        { "action": "query_authoring_state", "save_as": "cam_2d_init" },
+        { "action": "capture_bmp", "out_path": "uxp01_2d_before_zoom.bmp", "width": 1440, "height": 860 },
+
+        {
+          "action": "execute_command",
+          "command": "viewport_wheel",
+          "payload": {
+            "wheelDelta": 3.0,
+            "pointerX": 0.25,
+            "pointerY": 0.30,
+            "extras": { "hasPointer": true }
+          }
+        },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_authoring_state", "save_as": "cam_2d_zoomed" },
+        { "action": "capture_bmp", "out_path": "uxp01_2d_after_zoom.bmp", "width": 1440, "height": 860 },
+
+        {
+          "action": "execute_command",
+          "command": "viewport_pointer_down",
+          "payload": { "button": 1, "pointerX": 0.50, "pointerY": 0.50, "extras": { "hasPointer": true } }
+        },
+        {
+          "action": "execute_command",
+          "command": "viewport_pointer_move",
+          "payload": { "pointerX": 0.65, "pointerY": 0.40, "extras": { "hasPointer": true } }
+        },
+        {
+          "action": "execute_command",
+          "command": "viewport_pointer_up",
+          "payload": { "button": 1, "pointerX": 0.65, "pointerY": 0.40, "extras": { "hasPointer": true } }
+        },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_authoring_state", "save_as": "cam_2d_panned" },
+        { "action": "read_member", "member": "ViewportContextMenu.IsOpen", "save_as": "ctx_open_after_drag" },
+        { "action": "capture_bmp", "out_path": "uxp01_2d_after_pan.bmp", "width": 1440, "height": 860 },
+
+        { "action": "execute_command", "command": "toggle_2d_3d" },
+        { "action": "execute_command", "command": "snap_camera_right" },
+        { "action": "query_authoring_state", "save_as": "cam_3d_side_init" },
+        {
+          "action": "execute_command",
+          "command": "viewport_wheel",
+          "payload": {
+            "wheelDelta": 4.0,
+            "pointerX": 0.50,
+            "pointerY": 0.50,
+            "extras": { "hasPointer": true }
+          }
+        },
+        { "action": "query_authoring_state", "save_as": "cam_3d_side_zoomed" },
+
+        {
+          "action": "execute_command",
+          "command": "viewport_pointer_down",
+          "payload": { "button": 1, "pointerX": 0.50, "pointerY": 0.50, "extras": { "hasPointer": true } }
+        },
+        {
+          "action": "execute_command",
+          "command": "viewport_wheel",
+          "payload": { "wheelDelta": 240.0, "pointerX": 0.50, "pointerY": 0.50, "extras": { "hasPointer": true } }
+        },
+        {
+          "action": "execute_command",
+          "command": "viewport_pointer_up",
+          "payload": { "button": 1, "pointerX": 0.50, "pointerY": 0.50, "extras": { "hasPointer": true } }
+        },
+        { "action": "query_authoring_state", "save_as": "cam_fly_adjusted" },
+        { "action": "execute_command", "command": "reset_fly_speed" },
+        { "action": "query_authoring_state", "save_as": "cam_fly_reset" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "bmp_diff", "path_a": "uxp01_2d_before_zoom.bmp", "path_b": "uxp01_2d_after_zoom.bmp", "min_changed_ratio": 0.005 },
+        { "type": "bmp_diff", "path_a": "uxp01_2d_after_zoom.bmp", "path_b": "uxp01_2d_after_pan.bmp", "min_changed_ratio": 0.005 }
+      ]
+    },
+    {
+      "name": "verify_zoom_anchor_and_3d_dolly_math",
+      "type": "python_check",
+      "code": "import json, pathlib\nst = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nv = st['variables']\n\n# 1) 2D Zoom-to-Cursor anchor check at (0.25, 0.30)\nc0 = v['cam_2d_init']['editor_camera']\nc1 = v['cam_2d_zoomed']['editor_camera']\nassert c0['ortho_2d'] and c1['ortho_2d']\nh0, h1 = c0['ortho_half_height'], c1['ortho_half_height']\nassert h1 < h0 * 0.80, f'Expected 2D orthoHalfHeight to shrink, got {h0} -> {h1}'\n# Check world point at (nx=0.25, ny=0.30): wy = target.y + (0.5 - 0.30)*2*halfH\nwy0 = c0['target'][1] + (0.5 - 0.30) * 2.0 * h0\nwy1 = c1['target'][1] + (0.5 - 0.30) * 2.0 * h1\nassert abs(wy0 - wy1) < 1e-3, f'2D Zoom-to-Cursor Y drifted: {wy0} vs {wy1}'\n\n# 2) 2D RMB drag panned X/Y without triggering 3D orbit or context menu\nc2 = v['cam_2d_panned']['editor_camera']\nassert c2['ortho_2d'] is True\nassert abs(c2['target'][0] - c1['target'][0]) > 0.2, f'Expected 2D X pan, got {c1[\"target\"]} -> {c2[\"target\"]}'\nassert v['ctx_open_after_drag'] is not True, 'ContextMenu must NOT open after RMB camera drag'\n\n# 3) 3D Side View (+X) wheel zoom dollies along X toward target, NOT sideways along Z\ns0 = v['cam_3d_side_init']['editor_camera']\ns1 = v['cam_3d_side_zoomed']['editor_camera']\ndx0 = s0['pos'][0] - s0['target'][0]\ndx1 = s1['pos'][0] - s1['target'][0]\ndz_drift = abs(s1['pos'][2] - s0['pos'][2])\nassert dx1 < dx0 * 0.70, f'Expected +X side view dolly to reduce X distance: {dx0} -> {dx1}'\nassert dz_drift < 0.05, f'3D side view wheel zoom drifted sideways in Z by {dz_drift}'\n\n# 4) Win32 raw 240 delta (+2 notches) scaled fly speed smoothly without clamping to 100, and reset restored 8.0\nfs_adj = v['cam_fly_adjusted']['editor_camera']['fly_speed']\nfs_rst = v['cam_fly_reset']['editor_camera']['fly_speed']\nassert 9.5 < fs_adj < 15.0, f'Expected smooth 2-notch flySpeed (~10.58), got {fs_adj}'\nassert abs(fs_rst - 8.0) < 1e-3, f'Expected reset_fly_speed -> 8.0, got {fs_rst}'\nprint('UXP-01 all camera & wheel assertions passed!')\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/2d_cyber_knight", "src", "include", "ui"] }
+  ]
+}

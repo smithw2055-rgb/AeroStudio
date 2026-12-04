@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "T2-F15-01",
+  "title": "Cycling all Design Data presets leaves .xaml and .amob source files byte-for-byte identical (SHA-256)",
+  "tier": 2,
+  "milestone": "M3",
+  "feature": "F15",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "record_initial_sha256_hashes",
+      "type": "python_check",
+      "code": "import hashlib, json, os\nws = os.environ['AERO_WORKSPACE']\nhashes = {}\nfor rel in ('ui/HudWorkbench.xaml', 'animations/BoostOrb.amob'):\n    with open(os.path.join(ws, rel), 'rb') as f:\n        hashes[rel] = hashlib.sha256(f.read()).hexdigest()\nwith open(os.path.join(ws, 'initial_hashes.json'), 'w', encoding='utf-8') as f:\n    json.dump(hashes, f)\n",
+      "expected_exit_code": 0
+    },
+    {
+      "name": "cycle_all_design_data_presets",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "Default", "extras": { "preset": "Default" } } },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "Empty", "extras": { "preset": "Empty" } } },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "Legendary", "extras": { "preset": "Legendary" } } },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "LocalizationLong", "extras": { "preset": "LocalizationLong" } } },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "Default", "extras": { "preset": "Default" } } },
+        { "action": "open_asset", "path": "animations/BoostOrb.amob" },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "Legendary", "extras": { "preset": "Legendary" } } },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "Default", "extras": { "preset": "Default" } } }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true }
+      ]
+    },
+    {
+      "name": "verify_sha256_hashes_unchanged",
+      "type": "python_check",
+      "code": "import hashlib, json, os, sys\nws = os.environ['AERO_WORKSPACE']\nwith open(os.path.join(ws, 'initial_hashes.json'), 'r', encoding='utf-8') as f:\n    before = json.load(f)\nfor rel, exp in before.items():\n    with open(os.path.join(ws, rel), 'rb') as f:\n        got = hashlib.sha256(f.read()).hexdigest()\n    if got != exp:\n        print(f'SHA mismatch on {rel}: {got} != {exp}', file=sys.stderr)\n        sys.exit(1)\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

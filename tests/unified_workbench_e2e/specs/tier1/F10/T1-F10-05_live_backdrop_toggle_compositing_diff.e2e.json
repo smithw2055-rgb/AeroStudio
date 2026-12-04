@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "id": "T1-F10-05",
+  "title": "Live Backdrop toggle changes composited stage pixels and updates live_backdrop_enabled state",
+  "tier": 1,
+  "milestone": "M3",
+  "feature": "F10",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "toggle_live_backdrop_and_compare_bmps",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "select_entity", "entity_id": 6 },
+        { "action": "execute_command", "command": "drill_down", "asset_path": "ui/HudWorkbench.xaml", "entity_id": 6 },
+        { "action": "execute_command", "command": "toggle_live_backdrop", "bool_val": true, "payload": { "extras": { "enabled": true } } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "lb_on.bmp", "width": 1440, "height": 860 },
+        { "action": "execute_command", "command": "toggle_live_backdrop", "bool_val": false, "payload": { "extras": { "enabled": false } } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_breadcrumbs" },
+        { "action": "capture_bmp", "out_path": "lb_off.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.breadcrumbs.live_backdrop_enabled", "expected": false },
+        {
+          "type": "bmp_diff",
+          "path_a": "lb_on.bmp",
+          "path_b": "lb_off.bmp",
+          "region": { "nx": 0.22, "ny": 0.14, "nw": 0.56, "nh": 0.50 },
+          "min_changed_ratio": 0.05
+        },
+        {
+          "type": "bmp_visual_check",
+          "path": "lb_on.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            {
+              "kind": "bmp_region_luma",
+              "region": { "nx": 0.22, "ny": 0.14, "nw": 0.12, "nh": 0.12 },
+              "min_luma": 0.05,
+              "max_luma": 0.35
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

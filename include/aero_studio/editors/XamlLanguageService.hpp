@@ -55,10 +55,11 @@ struct XamlDefinitionLocation {
 
 struct XamlReflectedProperty {
     std::string name;
-    std::string kindStr; // "Float", "Int", "Bool", "String", "Brush", "Thickness", "CornerRadius", "Enum", "Object"
+    std::string kindStr; // "Float", "Int", "Bool", "String", "Brush", "Thickness", "CornerRadius", "Point", "Enum", "Object"
     std::string typeName;
     std::string enumOptionsCsv;
     bool writable = true;
+    bool inspectorVisible = true;
     int defaultBindingMode = 0; // 0 = OneWay, 1 = TwoWay
 };
 
@@ -154,6 +155,11 @@ public:
     // 6. Inspector Schema Reflection (properties + enum CSVs + routed events)
     [[nodiscard]] XamlReflectedTypeSchema InspectTypeSchema(std::string_view tagName) const;
 
+    [[nodiscard]] static bool IsInspectorEditableProperty(
+        std::string_view propName,
+        std::string_view kindStr,
+        std::string_view typeName) noexcept;
+
     [[nodiscard]] std::string GetEnumOptionsCsv(
         std::string_view targetType,
         std::string_view propName) const;
@@ -161,10 +167,12 @@ public:
 private:
     void IngestEnumMembersFromSource(std::string_view content);
     void IngestClassNamesFromSource(std::string_view content);
+    void IngestReadOnlyPropsFromSource(std::string_view content);
     void SeedBuiltinEnumsAndTags();
 
     aero::XamlSemanticSchema schema_;
     std::unordered_map<std::string, std::vector<std::string>> enumMembersByType_;
+    std::unordered_map<std::string, std::unordered_set<std::string>> readOnlyPropsByType_;
     std::unordered_set<std::string> discoveredTypes_;
     std::vector<std::string> knownTagNames_;
     std::filesystem::path cachedStdlibDir_;

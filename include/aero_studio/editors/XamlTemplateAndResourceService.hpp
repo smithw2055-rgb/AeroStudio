@@ -99,6 +99,29 @@ public:
         std::int32_t* outTemplateElemId = nullptr,
         std::string* outError = nullptr);
 
+    // Synthesizes ItemTemplate (<DataTemplate>) for ItemsControl / ListBox / ComboBox into <Root.Resources>
+    static bool InjectDataTemplateCopy(
+        aero::XamlDomDocument& dom,
+        std::int32_t targetItemsControlId,
+        std::string_view templateKey = {},
+        std::int32_t* outTemplateElemId = nullptr,
+        std::string* outError = nullptr);
+
+    // Configures <Tag.ItemsPanel><ItemsPanelTemplate> (StackPanel / WrapPanel / UniformGrid)
+    static bool SetItemsPanelKind(
+        aero::XamlDomDocument& dom,
+        std::int32_t targetItemsControlId,
+        std::string_view panelKind,
+        std::string* outError = nullptr);
+
+    // Extracts selected element subtree into a standalone UserControl .xaml document ("Make Into UserControl...")
+    static bool ExtractElementToUserControl(
+        aero::XamlDomDocument& dom,
+        std::int32_t elemId,
+        std::string_view componentName,
+        std::string& outUserControlXaml,
+        std::string* outError = nullptr);
+
     // 2. PART_* Contract Validation & Auto-Fix
     [[nodiscard]] static std::string ResolveTemplateTargetType(
         const aero::XamlDomDocument& dom,
@@ -136,6 +159,16 @@ public:
         std::int32_t elemId,
         std::string_view styleKey,
         std::string* outError = nullptr);
+
+    static bool UpdateResourceValueInDom(
+        aero::XamlDomDocument& dom,
+        std::string_view resourceKey,
+        std::string_view newValue,
+        std::string* outError = nullptr);
+
+    [[nodiscard]] static int CountResourceUsagesInDom(
+        const aero::XamlDomDocument& dom,
+        std::string_view resourceKey);
 
     static bool SetGradientBrushOnElement(
         aero::XamlDomDocument& dom,

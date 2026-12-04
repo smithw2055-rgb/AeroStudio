@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "T3-PAIR-06",
+  "title": "F7xF15: XAML Split mode with Design Data Default -> Legendary updates preview non-destructively",
+  "tier": 3,
+  "milestone": "M3",
+  "feature": "PAIR",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "record_xaml_sha256_before",
+      "type": "python_check",
+      "code": "import hashlib, os, pathlib\np = pathlib.Path(os.environ['AERO_WORKSPACE']) / 'ui' / 'HudWorkbench.xaml'\nh = hashlib.sha256(p.read_bytes()).hexdigest()\n(pathlib.Path(r'''${TEMP_DIR}''') / 'xaml_sha.txt').write_text(h, encoding='utf-8')\n",
+      "expected_exit_code": 0
+    },
+    {
+      "name": "switch_to_split_mode_and_legendary_preset",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "Default", "extras": { "preset": "Default" } } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "s0_def.bmp", "width": 1440, "height": 860 },
+        { "action": "inject_key", "key": "2", "alt": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "member": "_xamlSplitMode", "save_as": "split_m" },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "Legendary", "extras": { "preset": "Legendary" } } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "s1_leg.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.split_m", "expected": 1 },
+        { "type": "text_contains", "path": "ui/HudWorkbench.xaml", "value": "Energy: 40 / 100" },
+        { "type": "text_not_contains", "path": "ui/HudWorkbench.xaml", "value": "OVERDRIVE" },
+        { "type": "bmp_diff", "path_a": "s0_def.bmp", "path_b": "s1_leg.bmp", "min_changed_ratio": 0.01 }
+      ]
+    },
+    {
+      "name": "verify_xaml_sha256_unchanged",
+      "type": "python_check",
+      "code": "import hashlib, os, pathlib\np = pathlib.Path(os.environ['AERO_WORKSPACE']) / 'ui' / 'HudWorkbench.xaml'\nh_after = hashlib.sha256(p.read_bytes()).hexdigest()\nh_before = (pathlib.Path(r'''${TEMP_DIR}''') / 'xaml_sha.txt').read_text(encoding='utf-8').strip()\nassert h_after == h_before, f'HudWorkbench.xaml mutated on disk: {h_before} != {h_after}'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

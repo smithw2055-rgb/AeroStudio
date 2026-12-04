@@ -14,6 +14,7 @@
 #include "aero_studio/core/KeybindingRegistry.hpp"
 #include "aero_studio/core/ProjectValidator.hpp"
 #include "aero_studio/debug/ScriptDebuggerSession.hpp"
+#include "aero_studio/editors/MotionAuthoringController.hpp"
 #include "aero_studio/editors/SequencerEditorController.hpp"
 #include "aero_studio/editors/SpriteSheetSlicer.hpp"
 #include "aero_studio/editors/TimelineClip.hpp"
@@ -82,7 +83,11 @@ struct WorkbenchConfig {
     bool enableStencilJit = false;
     std::string initialLanguage = "en";
     std::string initialTheme = "DarkSlate";
+    bool themeExplicitlySet = false;
     bool loadSystemFonts = true;
+    bool autoSpawnEngineDaemon = true;
+    bool forceAutoSpawnInHeadless = false;
+    bool allowRuntimeHostInHeadless = false;
     std::filesystem::path studioRootDir = AEROSTUDIO_ROOT_DIR;
     std::filesystem::path stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
     std::filesystem::path preferencesPathOverride;
@@ -107,6 +112,7 @@ struct CameraBookmark {
     StudioVec3 position{0.0f, 3.5f, 8.5f};
     StudioVec3 target{0.0f, 0.5f, 0.0f};
     float fovDegrees = 60.0f;
+    float orthoHalfHeight = 6.0f;
     bool orthographic2D = false;
 };
 
@@ -125,6 +131,37 @@ enum class EditorContextMode : std::uint8_t {
     Graph = 3,
     Sequencer = 4,
     AssetPreview = 5,
+    Motion = 6,
+};
+
+enum class DocumentAssetKind : std::uint8_t {
+    Scene = 0,
+    Xaml = 1,
+    Motion = 2,
+    Sequencer = 3,
+    Graph = 4,
+    Script = 5,
+    AssetPreview = 6,
+};
+
+struct OpenDocumentTab {
+    std::string relPath;
+    std::filesystem::path absPath;
+    DocumentAssetKind assetKind = DocumentAssetKind::Scene;
+    std::string displayName;
+    bool isDirty = false;
+    std::uint64_t hostTargetId = 0u;
+    std::string parentBackdropUri;
+};
+
+struct BreadcrumbEntry {
+    std::string relPath;
+    std::filesystem::path absPath;
+    DocumentAssetKind assetKind = DocumentAssetKind::Scene;
+    std::string displayName;
+    std::uint64_t hostEntityId = 0u;
+    std::int32_t hostXamlElemId = -1;
+    std::string backdropUri;
 };
 
 struct GltfInspectStats {
@@ -137,6 +174,9 @@ struct GltfInspectStats {
     float boundsMin[3] = {0.0f, 0.0f, 0.0f};
     float boundsMax[3] = {0.0f, 0.0f, 0.0f};
     std::vector<std::string> meshNames;
+    std::vector<std::string> animNames;
+    std::vector<std::string> jointNames;
+    float importScale = 1.0f;
 };
 
 class StudioWorkbenchSession {
@@ -155,6 +195,8 @@ public:
         const std::filesystem::path& hostExe,
         std::string_view extraArgs = {},
         std::string* outError = nullptr);
+    [[nodiscard]] static std::filesystem::path DiscoverOfficialRuntimeHostExe(
+        const std::filesystem::path& studioRootDir);
     bool AttachExternalRuntimePipe(
         std::string_view pipeName,
         std::string* outError = nullptr);
@@ -234,6 +276,8 @@ public:
     [[nodiscard]] bool ShowColliderGizmos() const noexcept { return drawColliderGizmos_; }
     [[nodiscard]] bool ShowCameraGizmos() const noexcept { return drawCameraGizmos_; }
     [[nodiscard]] bool ShowLightGizmos() const noexcept { return drawLightGizmos_; }
+    [[nodiscard]] bool ShowNavMeshGizmos() const noexcept { return navMeshGizmosEnabled_; }
+    [[nodiscard]] std::size_t BakedNavMeshCellCount() const noexcept { return bakedNavMeshCellCount_; }
     [[nodiscard]] bool ShowOrientationCube() const noexcept { return drawOrientationCube_; }
     [[nodiscard]] StudioOrientationFace LastSnappedOrientationFace() const noexcept { return lastSnappedOrientationFace_; }
     void SnapCameraToOrientationFace(StudioOrientationFace face);
@@ -330,6 +374,24 @@ public:
     [[nodiscard]] const VisualGraphEditorController& GraphEditor() const noexcept { return graphEditor_; }
     [[nodiscard]] SequencerEditorController& SequencerEditor() noexcept { return sequencerEditor_; }
     [[nodiscard]] const SequencerEditorController& SequencerEditor() const noexcept { return sequencerEditor_; }
+    static constexpr std::uint64_t kMotionOutlinerIdMask = 0x40000000ull;
+
+    [[nodiscard]] MotionAuthoringController& MotionEditor() noexcept { return motionEditor_; }
+    [[nodiscard]] const MotionAuthoringController& MotionEditor() const noexcept { return motionEditor_; }
+    bool ImportExternalMotionFile(
+        const std::filesystem::path& sourcePath,
+        std::string_view targetFolderRel = {},
+        bool openAfterImport = true,
+        std::filesystem::path* outImportedAmobPath = nullptr);
+    bool CreateNewMotionAsset(
+        std::string_view targetFolderRel = "Motion",
+        std::string_view assetName = {},
+        float width = 512.0f,
+        float height = 512.0f,
+        bool openAfterCreate = true,
+        std::filesystem::path* outCreatedAmobPath = nullptr);
+    bool MotionViewportNormToArtboard(float normX, float normY, float& outArtX, float& outArtY) const;
+    bool MotionViewportArtboardToNorm(float artX, float artY, float& outNormX, float& outNormY) const;
     [[nodiscard]] FrameProfilerAndRewind& Profiler() noexcept { return profiler_; }
     [[nodiscard]] TearOffWindowManager& TearOffManager() noexcept { return tearOff_; }
     [[nodiscard]] ProjectAotPackager& AotPackager() noexcept { return packager_; }
@@ -348,6 +410,9 @@ public:
     [[nodiscard]] double ActiveAudioDurationSec() const noexcept { return activeAudioDurationSec_; }
     [[nodiscard]] bool IsAudioPreviewPlaying() const noexcept { return audioPreviewPlaying_; }
     [[nodiscard]] const GltfInspectStats& ActiveGltfStats() const noexcept { return activeGltfStats_; }
+    [[nodiscard]] const std::string& ActiveGltfClipName() const noexcept { return activeGltfClipName_; }
+    [[nodiscard]] bool IsGltfPreviewPlaying() const noexcept { return activeGltfClipPlaying_; }
+    [[nodiscard]] float ActiveGltfImportScale() const noexcept { return activeGltfImportScale_; }
     [[nodiscard]] const std::string& LastCompiledGraphCode() const noexcept { return lastCompiledGraphCode_; }
     [[nodiscard]] bool LastCompiledGraphIsGlsl() const noexcept { return lastCompiledGraphIsGlsl_; }
     [[nodiscard]] std::uint64_t SelectedEntityId() const noexcept { return selectedEntityId_; }
@@ -360,8 +425,17 @@ public:
     void SetGizmoSnapEnabled(bool enabled);
     [[nodiscard]] bool IsSelectToolOnly() const noexcept { return gizmoSelectToolOnly_; }
     void SetSelectToolOnly(bool selectOnly);
+    [[nodiscard]] bool IsRect2DGizmoMode() const noexcept { return rect2DGizmoMode_; }
+    void SetRect2DGizmoMode(bool enabled);
+    [[nodiscard]] bool IsMotionOnionSkinEnabled() const noexcept { return motionOnionSkinEnabled_; }
+    [[nodiscard]] bool IsMotionNodeLocked(std::uint32_t nodeIdx) const noexcept { return motionLockedNodes_.count(nodeIdx) > 0u; }
     [[nodiscard]] float FlySpeed() const noexcept { return flySpeed_; }
     void SetFlySpeed(float speed) noexcept;
+    [[nodiscard]] StudioVec3 EditorCameraPos() const noexcept { return cameraPos_; }
+    [[nodiscard]] StudioVec3 EditorCameraTarget() const noexcept { return cameraTarget_; }
+    [[nodiscard]] float EditorCameraFovDeg() const noexcept { return cameraFovDeg_; }
+    [[nodiscard]] float EditorCameraOrthoHalfHeight() const noexcept { return cameraOrthoHalfHeight_; }
+    [[nodiscard]] bool IsEditorCameraOrtho2D() const noexcept { return cameraOrtho2D_; }
     [[nodiscard]] bool IsMarqueeActive() const noexcept { return marqueeActive_; }
     [[nodiscard]] float SnapTranslateStep() const noexcept { return snapTranslateStep_; }
     [[nodiscard]] float SnapRotateStepDeg() const noexcept { return snapRotateStepDeg_; }
@@ -399,18 +473,48 @@ public:
     [[nodiscard]] const std::filesystem::path& ActiveScriptPath() const noexcept { return activeScriptPath_; }
     [[nodiscard]] const std::filesystem::path& ActiveXamlPath() const noexcept { return activeXamlPath_; }
     [[nodiscard]] const std::filesystem::path& ActiveScenePath() const noexcept { return activeScenePath_; }
+    [[nodiscard]] const std::filesystem::path& ActiveMotionPath() const noexcept { return activeMotionPath_; }
     [[nodiscard]] const std::vector<std::filesystem::path>& OpenScriptTabs() const noexcept { return openScriptTabs_; }
     [[nodiscard]] const std::vector<std::filesystem::path>& OpenXamlTabs() const noexcept { return openXamlTabs_; }
+    [[nodiscard]] const std::vector<OpenDocumentTab>& OpenDocumentTabs() const noexcept { return openDocumentTabs_; }
+    [[nodiscard]] const std::string& ActiveDocumentRelPath() const noexcept { return activeDocumentRelPath_; }
+    [[nodiscard]] bool IsSplitGameViewEnabled() const noexcept { return splitGameViewEnabled_; }
+    [[nodiscard]] bool IsPieCameraEjected() const noexcept { return pieCameraEjected_; }
+    [[nodiscard]] bool IsOutlinerRemotePieMode() const noexcept { return outlinerRemotePieMode_; }
+    [[nodiscard]] const std::string& LastGizmoSnapReadout() const noexcept { return gizmoSnapReadoutText_; }
+    [[nodiscard]] std::size_t LastHardwareGizmoLineCount() const noexcept { return lastHardwareGizmoLineCount_; }
+    [[nodiscard]] bool IsTilemapDrawerOpen() const noexcept { return tilemapDrawerOpen_; }
     [[nodiscard]] bool IsXamlSampleDataEnabled() const noexcept { return xamlSampleDataEnabled_; }
+    [[nodiscard]] const std::string& ActiveDesignDataPreset() const noexcept { return activeDesignDataPreset_; }
+    [[nodiscard]] bool IsCompanionSplitActive() const noexcept { return companionSplitActive_; }
+    [[nodiscard]] bool IsXamlStoryboardRecEnabled() const noexcept { return xamlStoryboardRecEnabled_; }
+    [[nodiscard]] const std::filesystem::path& CompanionScriptPath() const noexcept { return companionScriptPath_; }
+    [[nodiscard]] const std::vector<BreadcrumbEntry>& BreadcrumbStack() const noexcept { return breadcrumbStack_; }
+    [[nodiscard]] const std::vector<std::uint8_t>& LastMotionTearOffRgba() const noexcept { return lastMotionTearOffRgba_; }
+    [[nodiscard]] const std::string& ActivePreviewXamlMarkupForTest() const {
+        lastPreviewMarkupCache_ = BuildActiveXamlPreviewMarkup();
+        return lastPreviewMarkupCache_;
+    }
     [[nodiscard]] const StudioGizmoDrawList& LastPluginGizmos() const noexcept { return lastPluginGizmos_; }
+    [[nodiscard]] const StudioGizmoDrawList& LastMotionGizmos() const noexcept { return lastMotionGizmos_; }
 
 private:
     bool SyncSceneViewportSizeToLayout();
+    bool SyncMotionViewportSizeToLayout();
     bool SyncGameViewportSizeToLayout();
+    bool SyncXamlPreviewViewportSizeToLayout();
+    bool SyncSequencerViewportSizeToLayout();
     void RenderSceneViewportAndPublishTexture();
+    void RenderMotionViewportIfNeeded(bool forceRender = false);
     void RenderGameViewportAndPublishTexture();
     void RenderSceneViewportIfNeeded(bool forceRender = false);
     void RenderGameViewportIfNeeded(bool forceRender = false);
+    void RenderXamlPreviewViewportIfNeeded(bool forceRender = false);
+    void RenderSequencerViewportIfNeeded(bool forceRender = false);
+    void SyncEditorCameraToExternalHost();
+    void SyncInspectorIdentityHeaderToUi();
+    void SyncBuildPublishStateToUi(bool runFreshValidation = false);
+    [[nodiscard]] std::string ResolveCurrentInspectorBackLabel() const;
     [[nodiscard]] bool IsVisualNodeTreeVisible(aero::VisualNodeId nid) const noexcept;
     [[nodiscard]] bool IsShellPaneVisible(std::string_view paneId) const noexcept;
     [[nodiscard]] bool HasContinuousDesktopActivity() const noexcept;
@@ -420,24 +524,80 @@ private:
     void DrainRuntimeDiagnosticsToConsole();
     void OpenScriptInTab(const std::filesystem::path& absPath, bool activatePane);
     void SyncScriptTabsToUi();
+    void SyncProjectLanguageContext();
     void OpenXamlInTab(const std::filesystem::path& absPath, bool activatePane);
     void SyncXamlTabsToUi();
+    static const char* DocumentKindTag(DocumentAssetKind kind) noexcept;
+    std::string RelativeProjectPath(const std::filesystem::path& absPath) const;
+    bool IsDocumentTabDirty(const OpenDocumentTab& tab) const;
+    void OpenOrFocusDocumentTab(
+        const std::filesystem::path& absPath,
+        DocumentAssetKind kind,
+        bool activateStage,
+        std::string_view displayNameOverride = {});
+    bool CloseDocumentTab(std::string_view relPath, bool force);
+    void SyncDocumentTabsToUi();
+    bool PushDrillDown(
+        const std::filesystem::path& targetAbsPath,
+        DocumentAssetKind targetKind,
+        std::uint64_t hostEntityId = 0u,
+        std::int32_t hostXamlElemId = -1);
+    bool PopDrillDown();
+    bool PopToBreadcrumb(std::size_t index);
+    void SyncBreadcrumbsToUi();
+    void CaptureHudBackdropForMotion();
+    bool CaptureEyedropperSnapshot();
+    [[nodiscard]] std::string SampleEyedropperPixelHex(float dipX, float dipY) const;
+    void SyncInspectorVmBindingsToUi();
+    void SyncDesignDataPresetToUi();
+    void SyncXamlDesignDataCardToUi();
+    void ApplyMotionDesignDataPreset(std::string_view presetName);
+    [[nodiscard]] std::filesystem::path ResolveCompanionScriptForActiveDocument(
+        std::string* outSuggestedRelPath = nullptr) const;
+    void SyncCompanionScriptSplitToUi(
+        bool needsCreateOrSelect = false,
+        std::string_view suggestedRel = {});
+    bool SaveCompanionScript(std::string_view code);
+    bool HandleViewportDoubleClick(float normX, float normY);
     [[nodiscard]] std::string BuildActiveXamlPreviewMarkup() const;
     [[nodiscard]] std::filesystem::path ResolvePairedXamlCodeBehindPath() const;
     void SyncSceneViewportOverlaysToUi();
+    void SyncHardwareGizmosToUi();
     void HandleViewportPointerDown(float normX, float normY, int button, int modifiers);
     void HandleViewportPointerMove(float normX, float normY, int modifiers);
     void HandleViewportPointerUp(float normX, float normY, int button);
-    void HandleViewportWheel(float wheelDelta);
+    void HandleViewportWheel(float wheelDelta, float normX = 0.5f, float normY = 0.5f);
+    void HandleMotionViewportPointerDown(float normX, float normY, int button, int modifiers);
+    void HandleMotionViewportPointerMove(float normX, float normY, int modifiers);
+    void HandleMotionViewportPointerUp(float normX, float normY, int button);
+    void HandleMotionViewportWheel(float wheelDelta, float normX = 0.5f, float normY = 0.5f);
     void HandleViewportKeyInput(std::uint16_t aeroKeyCode, std::uint8_t modifiers, bool isDown);
     void SetViewportFlyInputState(std::uint32_t mask, bool shiftHeld);
     void StepViewportCamera(float dtSeconds);
     void ClearViewportNavState();
     void CancelViewportMarquee();
+    bool CancelActiveGizmoDrag();
     void SyncKeybindingsToUi();
     void SyncMarqueeOverlayToUi(bool visible, float x0, float y0, float x1, float y1);
     void FocusCameraOnSelected();
     [[nodiscard]] bool FindNodeLocalPosition(std::uint64_t nodeId, StudioVec3& outPos) const;
+    [[nodiscard]] bool ViewportNormToWorld2D(float normX, float normY, float& outWorldX, float& outWorldY) const;
+    bool PaintTilemapCellsAtGrid(
+        std::uint64_t entityId,
+        int layerIdx,
+        int tx,
+        int ty,
+        int mode,
+        bool recordUndo = true);
+    bool PaintTilemapRectRegion(
+        std::uint64_t entityId,
+        int layerIdx,
+        int x0,
+        int y0,
+        int x1,
+        int y1,
+        int tileId,
+        bool recordUndo = true);
     void SyncGizmoToolbarToUi();
     void SyncOutlinerToUi();
     void SyncInspectorToUi();
@@ -447,7 +607,7 @@ private:
     void ShowEntityInspectorMode();
     void SyncAssetInspectorToUi();
     void SyncContextInspectorToUi();
-    void SyncXamlContextInspectorToUi();
+    void SyncXamlContextInspectorToUi(bool selectionOnly = false);
     void SyncScriptContextInspectorToUi();
     void SyncGraphOverviewInspectorToUi();
     void SyncSequencerContextInspectorToUi();
@@ -455,11 +615,32 @@ private:
     void RenderAssetPreviewAndPublishTexture();
     void SyncProfilerToUi();
     void SyncSequencerToUi();
+    void SyncSequencerPlaybackTickToUi();
+    void SyncMotionToUi();
+    void SyncMotionPlaybackTickToUi();
+    void SyncMotionStageToUi();
+    void SyncMotionHierarchyToUi();
+    void SyncMotionStateMachineToUi();
+    void SyncMotionTimelineToUi();
+    void SyncMotionContextInspectorToUi();
+    void SyncMotionNodeInspectorToUi();
+    void SyncMotionStateInspectorToUi();
+    void SyncXamlResourcesToUi();
+    bool SaveActiveMotion(std::string* outError = nullptr);
+    bool SaveActiveSequencer(std::string* outError = nullptr);
+    bool SaveActiveGraph(std::string* outError = nullptr);
+    void SnapshotCurrentDocumentBuffer();
+    bool RestoreDocumentFromTab(const OpenDocumentTab& tab, bool activateStage);
+    void AttachMotionPreviewWorld();
+    bool RenderMotionViewportAndPublishTexture();
+    bool OpenMotionAssetFile(const std::filesystem::path& absPath, bool activatePanes = true);
     void ApplyTimelineSampleToSchema(std::uint64_t entityId, std::string_view propPath, float value);
     void SyncVisualGraphToUi();
     void SyncTilemapPaletteToUi();
     void RenderShaderPreviewAndPublishTexture();
-    void RefreshXamlVisualBounds();
+    bool RefreshXamlVisualBounds();
+    void SyncXamlDesignerBoundsAndAdornerToUi();
+    void SyncXamlDesignerSelectionToUi();
     void SyncXamlDesignerToUi(bool pushSourceBuffer = false);
     [[nodiscard]] std::uint64_t PickViewportEntityAtNorm(float normX, float normY);
     [[nodiscard]] std::string ResolveScriptTypeForAssetPath(std::string_view relPath) const;
@@ -467,6 +648,7 @@ private:
     bool TryAutoKeyPropertyCommit(std::uint64_t entityId, std::string_view propPath, float floatVal);
     bool InsertXamlPaletteControl(std::string_view controlKind);
     void SyncStatusBarToUi();
+    void SyncWindowTitle();
     void SyncDebuggerToUi();
     void SyncCodeBreakpointsToUi();
     void SyncProjectHubToUi();
@@ -495,11 +677,15 @@ private:
     WorkbenchConfig config_;
     aero::AeroAppHost appHost_;
     aero::VisualNodeId sceneViewportNodeId_{};
+    aero::VisualNodeId motionViewportNodeId_{};
     aero::VisualNodeId gameViewportNodeId_{};
     aero::VisualNodeId gameViewportStageNodeId_{};
+    aero::VisualNodeId sequencerViewportNodeId_{};
     aero::VisualNodeId xamlCanvasHostNodeId_{};
+    aero::VisualNodeId xamlPreviewSurfaceNodeId_{};
     aero::VisualNodeId xamlBackdropImageNodeId_{};
     aero::VisualNodeId cameraPipImageNodeId_{};
+    bool xamlInlinePreviewActive_ = false;
     std::vector<std::pair<aero::VisualNodeId, std::string>> paneRootNodes_;
 
     EditorTransactionBus transactionBus_;
@@ -521,14 +707,57 @@ private:
     std::filesystem::path activeXamlPath_;
     std::filesystem::path activeGraphPath_;
     std::filesystem::path activeSequencerPath_;
+    std::filesystem::path activeMotionPath_;
     std::vector<std::filesystem::path> openScriptTabs_;
     std::unordered_map<std::string, std::string> scriptBuffersByPath_;
+    std::unordered_map<std::string, std::string> scriptSavedBuffersByPath_;
     std::vector<std::filesystem::path> openXamlTabs_;
     std::unordered_map<std::string, std::string> xamlBuffersByPath_;
     std::unordered_map<std::string, std::string> xamlSavedBuffersByPath_;
+    std::unordered_map<std::string, std::vector<std::uint8_t>> motionBuffersByPath_;
+    std::unordered_map<std::string, std::vector<std::uint8_t>> motionSavedBytesByPath_;
+    std::unordered_map<std::string, std::string> graphBuffersByPath_;
+    std::unordered_map<std::string, std::string> graphSavedBuffersByPath_;
+    std::unordered_map<std::string, std::string> seqBuffersByPath_;
+    std::unordered_map<std::string, std::string> seqSavedBuffersByPath_;
+    std::vector<OpenDocumentTab> openDocumentTabs_;
+    std::string activeDocumentRelPath_;
+    std::string lastVisualDocumentRelPath_;
+    std::vector<BreadcrumbEntry> breadcrumbStack_;
+    bool suppressingBreadcrumbReset_ = false;
+    bool xamlStoryboardRecEnabled_ = false;
+    bool xamlLiveBackdropEnabled_ = false;
+    std::string activeDesignDataPreset_ = "Default";
+    mutable std::string lastPreviewMarkupCache_;
+    std::unordered_map<std::string, float> motionSavedPreviewInputs_;
+    bool companionSplitActive_ = false;
+    std::filesystem::path companionScriptPath_;
+    std::unordered_map<std::string, std::string> motionInputBindings_;
+    std::unordered_map<std::string, std::string> motionEventBindings_;
+    bool splitGameViewEnabled_ = false;
+    bool tilemapDrawerOpen_ = false;
+    bool tilemapBrushEnabled_ = false;
+    int tilemapBrushMode_ = 0;
+    int tilemapActiveTileId_ = 1;
+    int tilemapStampCols_ = 1;
+    int tilemapStampRows_ = 1;
+    std::string tilemapStampCsv_ = "1";
+    int tilemapActiveLayer_ = 0;
+    bool tilemapLayerVisible_ = true;
+    std::unordered_map<int, bool> tilemapLayerVisibleByIdx_;
+    bool tilemapViewportPainting_ = false;
+    int tilemapPaintStartTx_ = 0;
+    int tilemapPaintStartTy_ = 0;
+    int tilemapPaintLastTx_ = -999999;
+    int tilemapPaintLastTy_ = -999999;
+    std::string tilemapPaintBeforeSceneText_;
+    std::vector<std::string> registeredTilesetUris_;
     bool xamlSampleDataEnabled_ = true;
+    std::unordered_map<std::string, std::string> xamlLiveSampleOverrides_;
     std::string activePreviewVsmGroup_;
     std::string activePreviewVsmState_;
+    std::vector<std::pair<std::string, std::string>> activePreviewVsmGroupStates_;
+    std::string activePreviewThemeDictPath_;
 
     LanguageWorkbenchBridge langBridge_;
     XamlLanguageService xamlLanguageService_;
@@ -538,6 +767,10 @@ private:
     XamlDesignerController xamlController_;
     VisualGraphEditorController graphEditor_;
     SequencerEditorController sequencerEditor_;
+    std::unique_ptr<aero::VisualWorld> motionPreviewWorld_;
+    aero::VisualNodeId motionPreviewRootId_{};
+    aero::VisualNodeId motionPreviewNodeId_{};
+    MotionAuthoringController motionEditor_;
     FrameProfilerAndRewind profiler_;
     TearOffWindowManager tearOff_;
     ProjectAotPackager packager_;
@@ -545,23 +778,44 @@ private:
     // Viewport state & lightweight camera proxy (used for UI overlays / forwarded to external host)
     std::uint32_t sceneViewportW_ = 800u;
     std::uint32_t sceneViewportH_ = 480u;
+    std::uint32_t motionViewportW_ = 800u;
+    std::uint32_t motionViewportH_ = 480u;
     std::uint32_t gameViewportW_ = 800u;
     std::uint32_t gameViewportH_ = 450u;
+    std::uint32_t xamlPreviewViewportW_ = 800u;
+    std::uint32_t xamlPreviewViewportH_ = 480u;
+    std::uint32_t sequencerViewportW_ = 800u;
+    std::uint32_t sequencerViewportH_ = 450u;
     std::uint64_t lastPublishedSceneRevision_ = 0u;
+    std::uint64_t lastSoftwareSceneHash_ = 0u;
+    std::uint64_t lastPublishedMotionRevision_ = 0u;
+    std::uint64_t lastPublishedMotionPatchRevision_ = 0u;
     std::uint64_t lastPublishedGameRevision_ = 0u;
+    std::uint64_t lastPublishedXamlPreviewRevision_ = 0u;
+    std::uint64_t lastPublishedSequencerRevision_ = 0u;
+    std::uint64_t lastSoftwareSequencerHash_ = 0u;
     std::vector<std::uint8_t> lastSceneTearOffRgba_;
+    std::uint32_t lastSceneTearOffW_ = 0u;
+    std::uint32_t lastSceneTearOffH_ = 0u;
+    std::vector<std::uint8_t> capturedHudBackdropRgba_;
+    std::uint32_t capturedHudBackdropW_ = 0u;
+    std::uint32_t capturedHudBackdropH_ = 0u;
+    std::vector<std::uint8_t> lastMotionTearOffRgba_;
     std::vector<std::uint8_t> lastGameTearOffRgba_;
+    bridge::ViewportFrameOutput lastExternalFrameCache_{};
     bridge::ViewportFrameMetadata latestViewportMeta_{};
 
     StudioVec3 cameraPos_{0.0f, 3.5f, 8.5f};
     StudioVec3 cameraTarget_{0.0f, 0.5f, 0.0f};
     float cameraFovDeg_ = 60.0f;
+    float cameraOrthoHalfHeight_ = 6.0f;
     bool cameraOrtho2D_ = false;
 
     StudioGizmoMode gizmoMode_ = StudioGizmoMode::Translate;
     StudioShadingMode shadingMode_ = StudioShadingMode::Lit;
     bool gizmoSnapEnabled_ = false;
     bool gizmoSelectToolOnly_ = false;
+    bool rect2DGizmoMode_ = false;
     GizmoPivotMode gizmoPivotMode_ = GizmoPivotMode::Pivot;
     float snapTranslateStep_ = 0.5f;
     float snapRotateStepDeg_ = 15.0f;
@@ -572,16 +826,28 @@ private:
     bool drawColliderGizmos_ = false;
     bool drawCameraGizmos_ = false;
     bool drawLightGizmos_ = false;
+    bool navMeshGizmosEnabled_ = false;
+    std::size_t bakedNavMeshCellCount_ = 0u;
+    std::vector<StudioVec3> bakedNavMeshCellCenters_;
+    float bakedNavMeshCellSize_ = 1.0f;
     bool drawOrientationCube_ = true;
     bool localGizmoSpace_ = false;
     StudioOrientationFace lastSnappedOrientationFace_ = StudioOrientationFace::None;
     StudioGizmoAxis activeGizmoAxis_ = StudioGizmoAxis::None;
     StudioGizmoAxis hoveredGizmoAxis_ = StudioGizmoAxis::None;
     bool isCameraDragging_ = false;
+    int cameraDragMode_ = 0; // 0=none, 1=look3D, 2=pan, 3=orbit3D, 4=dolly3D
     float lastPointerNormX_ = 0.5f;
     float lastPointerNormY_ = 0.5f;
     float flySpeed_ = 8.0f;
     bool rightMouseHeld_ = false;
+    float rmbDownNormX_ = 0.5f;
+    float rmbDownNormY_ = 0.5f;
+    bool rmbMovedBeyondDeadzone_ = false;
+    bool rmbUsedFlyOrWheel_ = false;
+    float lastPickNormX_ = -1.0f;
+    float lastPickNormY_ = -1.0f;
+    std::size_t overlapPickCycleIndex_ = 0u;
     bool flyShiftHeld_ = false;
     std::uint32_t flyInputMask_ = 0u;
     std::unordered_set<std::uint16_t> heldViewportKeys_;
@@ -591,6 +857,42 @@ private:
     int lmbDownModifiers_ = 0;
     bool lmbHeldInViewport_ = false;
     bool mmbViewportCaptured_ = false;
+    bool motionGizmoDragging_ = false;
+    bool motionIkDragging_ = false;
+    bool motionIkModeEnabled_ = false;
+    bool inspectorShowingMotionState_ = false;
+    enum class MotionStageMode : std::uint8_t { Design = 0, Animate = 1 };
+    MotionStageMode motionStageMode_ = MotionStageMode::Design;
+    float motionStageZoom_ = 1.0f;
+    float motionStagePanX_ = 0.0f;
+    float motionStagePanY_ = 0.0f;
+    bool motionStagePanning_ = false;
+    int motionPanButton_ = -1;
+    bool motionShowHitboxes_ = true;
+    bool motionOnionSkinEnabled_ = false;
+    bool motionLiveBackdrop_ = false;
+    std::string motionToolId_ = "select";
+    std::unordered_set<std::uint32_t> motionLockedNodes_;
+    bool seqStageCamLocked_ = false;
+    std::uint32_t motionIkDragTargetNodeIdx_ = MOTION_EDITOR_INVALID_INDEX;
+    std::uint32_t motionDragNodeIdx_ = MOTION_EDITOR_INVALID_INDEX;
+    std::vector<motion_editor_keyframe_t> motionDragStartKeys_;
+    std::vector<std::uint32_t> motionDragKeyGlobalIndices_;
+    float motionDragStartArtX_ = 0.0f;
+    float motionDragStartArtY_ = 0.0f;
+    float motionDragPivotArtX_ = 0.0f;
+    float motionDragPivotArtY_ = 0.0f;
+    float motionDragNodeStartX_ = 0.0f;
+    float motionDragNodeStartY_ = 0.0f;
+    float motionDragNodeStartRot_ = 0.0f;
+    float motionDragNodeStartScaleX_ = 1.0f;
+    float motionDragNodeStartScaleY_ = 1.0f;
+    float motionDragNodeStartOpacity_ = 1.0f;
+    bool motionDragNodeStartHidden_ = false;
+    float motionDragParentInv00_ = 1.0f;
+    float motionDragParentInv01_ = 0.0f;
+    float motionDragParentInv10_ = 0.0f;
+    float motionDragParentInv11_ = 1.0f;
     std::array<CameraBookmark, 9> cameraBookmarks_{};
 
     std::string activeLanguageCode_ = "en";
@@ -647,6 +949,9 @@ private:
     float lastDragNormY_ = 0.5f;
     std::vector<std::string> lastCodeCompletions_;
     std::string lastCodeHoverText_;
+    std::string lastXamlCodeHoverText_;
+    bool xamlVmBindingsCacheValid_ = false;
+    std::vector<XamlBindingCandidate> cachedXamlVmBindings_;
     std::uint32_t newAssetCounter_ = 1u;
     bool layoutDirty_ = false;
 
@@ -661,6 +966,8 @@ private:
     std::string lastWatchExpression_;
     std::string lastWatchResult_;
     std::uint64_t debuggerStopCount_ = 0u;
+    std::uint64_t lastObservedDebuggerStopCount_ = 0u;
+    std::uint64_t lastBpStopFrame_ = ~0ull;
     bool debuggerWatchError_ = false;
 
     // Project Hub, .aeroproj Settings & Git/OFPA Status
@@ -679,12 +986,14 @@ private:
     bool insidePluginTxScope_ = false;
     std::vector<std::unique_ptr<IEditorCommand>> activePluginTxCommands_;
     StudioGizmoDrawList lastPluginGizmos_;
+    StudioGizmoDrawList lastMotionGizmos_;
 
     // Safety Net & Play Preview Viewport
     AutoSaveService autoSave_{};
     ProjectValidator validator_{};
     ValidationReport lastValidationReport_{};
     std::uint64_t lastSyncedHistoryRevision_ = ~0ull;
+    std::uint64_t lastSyncedTabRevision_ = ~0ull;
     GameViewportPreset gameViewportPreset_ = GameViewportPreset::FreeAspect;
     bool gameMuteAudio_ = false;
     bool gameStatsHudEnabled_ = false;
@@ -698,6 +1007,10 @@ private:
     std::string inspectedAssetPath_;
     bool inspectorShowingAsset_ = false;
     EditorContextMode activeEditorMode_ = EditorContextMode::Xaml;
+    EditorContextMode prevNonAssetEditorMode_ = EditorContextMode::Scene;
+    bool prevInspectorGraphNode_ = false;
+    std::string prevInspectorBackLabel_ = "Entity";
+    std::string selectedProjectAssetPath_;
     std::string selectedSceneAssetPath_;
     TextureImportSettings activeTextureImport_{};
     std::uint32_t activeTextureW_ = 0u;
@@ -705,6 +1018,14 @@ private:
     std::string activeTextureFormat_ = "RGBA8";
     bool activeTextureLoaded_ = false;
     std::vector<std::uint8_t> activeTextureRgba_;
+    int activeTexSliceCols_ = 4;
+    int activeTexSliceRows_ = 4;
+    int activeTexSlicePad_ = 0;
+    int activeTexSliceMargin_ = 0;
+    int activeTexNineL_ = 8;
+    int activeTexNineR_ = 8;
+    int activeTexNineT_ = 8;
+    int activeTexNineB_ = 8;
     std::vector<float> activeAudioPeaks_;
     std::uint32_t activeAudioSampleRate_ = 0u;
     std::uint16_t activeAudioChannels_ = 0u;
@@ -712,22 +1033,64 @@ private:
     double activeAudioDurationSec_ = 0.0;
     bool activeAudioLoaded_ = false;
     bool audioPreviewPlaying_ = false;
+    float activeAudioScrubNorm_ = 0.0f;
+    int activeMaterialPreviewShape_ = 0;
     GltfInspectStats activeGltfStats_{};
+    bridge::GltfPreviewDocument activeGltfDoc_{};
     bool activeGltfLoaded_ = false;
+    std::string activeGltfClipName_;
+    bool activeGltfClipPlaying_ = false;
+    float activeGltfClipTimeSec_ = 0.0f;
+    float activeGltfOrbitYawDeg_ = 32.0f;
+    float activeGltfOrbitPitchDeg_ = 22.0f;
+    float activeGltfImportScale_ = 1.0f;
     std::vector<std::uint8_t> activeAssetPreviewRgba_;
     std::uint32_t activeAssetPreviewW_ = 0u;
     std::uint32_t activeAssetPreviewH_ = 0u;
 
     // UI deduplication state
     bool xamlStoryboardPlaying_ = false;
+    bool scriptDiagnosticsDirty_ = false;
+    std::string lastAppliedShellThemeId_;
+    std::string lastAppliedLayoutPreset_;
     std::string lastSyncedXamlStatusSummary_;
     std::string lastSyncedStatusText_;
+    std::string lastSyncedWindowTitle_;
     std::string lastSyncedStatusMode_;
     std::string lastSyncedVpBadge_;
     std::string lastSyncedPerfTelemetry_;
     std::uint64_t lastPerfTelemetryFrame_ = 0u;
     std::string lastSyncedGameBadge_;
     bool lastSyncedGameInPie_ = false;
+    bool pieCameraEjected_ = false;
+    bool outlinerRemotePieMode_ = true;
+    std::string prePlaySceneText_;
+    std::string gizmoSnapReadoutText_;
+    std::size_t lastHardwareGizmoLineCount_ = 0u;
+    struct Rect2DGizmoStartState {
+        StudioVec3 position{};
+        StudioVec2 size{1.0f, 1.0f};
+        std::string cardId;
+        std::string propName;
+        bool isHalfExtents = false;
+    };
+    std::map<std::uint64_t, StudioTransform3D> gizmoDragStartTransforms_;
+    std::map<std::uint64_t, Rect2DGizmoStartState> rect2DDragStartStates_;
+    StudioVec3 gizmoDragStartPivot_{};
+    StudioVec3 gizmoDragBasisX_{1.0f, 0.0f, 0.0f};
+    StudioVec3 gizmoDragBasisY_{0.0f, 1.0f, 0.0f};
+    StudioVec3 gizmoDragBasisZ_{0.0f, 0.0f, 1.0f};
+    StudioVec3 gizmoDragPlaneNormal_{0.0f, 0.0f, 1.0f};
+    float gizmoDragPivotScreenNx_ = 0.5f;
+    float gizmoDragPivotScreenNy_ = 0.5f;
+    float gizmoDragStartAngleRad_ = 0.0f;
+    float gizmoDragStartAxisParam_ = 0.0f;
+    StudioVec3 gizmoDragStartPlaneHit_{};
+    bool gizmoDragActive_ = false;
+    bool gizmoDragCloneCandidate_ = false;
+    bool gizmoDragCloned_ = false;
+    std::string gizmoDragPreCloneSceneText_;
+    std::vector<std::uint64_t> gizmoDragPreCloneSelectedIds_;
     std::string lastSyncedGameToolbarPreset_;
     bool lastSyncedGameMute_ = false;
     bool lastSyncedGameStatsOn_ = false;
@@ -736,6 +1099,16 @@ private:
     std::string lastSyncedGameHudXaml_;
     bool lastSyncedGameHudVisible_ = false;
     bool hasSyncedGameHudOnce_ = false;
+    std::vector<std::uint8_t> eyedropperRgba_;
+    std::uint32_t eyedropperW_ = 0u;
+    std::uint32_t eyedropperH_ = 0u;
+    float eyedropperDpi_ = 1.0f;
+    std::string lastSyncedIdentityHeaderKey_;
+    std::string lastSyncedTelemetryPillKey_;
+    std::uint32_t lastObservedCrashRecoveryCount_ = 0u;
+    std::filesystem::path lastBuildOutputDir_;
+    std::filesystem::path lastBuiltExePath_;
+    PrebuiltPlayerExportReport lastPlayerExportReport_{};
     StudioCursorShape lastAppliedCursorShape_ = StudioCursorShape::Arrow;
     bool hasAppliedCursorOnce_ = false;
 };

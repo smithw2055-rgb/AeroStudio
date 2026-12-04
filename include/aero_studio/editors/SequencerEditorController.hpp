@@ -72,6 +72,10 @@ public:
     bool SetClipLooping(bool looping);
 
     // Undoable Float Curve Track mutations via EditorTransactionBus
+    bool AddFloatTrack(
+        std::uint64_t entityId,
+        std::string_view propPath,
+        std::size_t* outTrackIdx = nullptr);
     bool AddOrUpdateFloatKey(
         std::uint64_t entityId,
         std::string_view propPath,
@@ -123,13 +127,31 @@ public:
 
     // Undoable Sprite / Hitbox / Script Event track mutations
     bool AddSpriteKey(std::uint64_t entityId, double time, std::string spritePath);
+    bool DeleteSpriteKey(std::size_t spriteTrackIdx, std::size_t keyIdx);
+    bool MoveSpriteKey(
+        std::size_t spriteTrackIdx,
+        std::size_t keyIdx,
+        double newTime,
+        std::string mergeKey = {});
     bool AddHitboxWindow(std::uint64_t entityId, double startTime, double endTime, bool active = true);
+    bool DeleteHitboxWindow(std::size_t hitboxTrackIdx, std::size_t windowIdx);
+    bool MoveHitboxWindow(
+        std::size_t hitboxTrackIdx,
+        std::size_t windowIdx,
+        double newStartTime,
+        double newEndTime,
+        std::string mergeKey = {});
     bool AddScriptEventKey(
         double time,
         std::uint64_t targetEntityId,
         std::string scriptTypeName,
         std::string methodName,
         std::string stringArg = {});
+    bool DeleteScriptEventKey(std::size_t eventKeyIdx);
+    bool MoveScriptEventKey(
+        std::size_t eventKeyIdx,
+        double newTime,
+        std::string mergeKey = {});
 
     // Auto-Key Recording Mode
     void SetAutoKeyEnabled(bool enabled) noexcept { autoKeyEnabled_ = enabled; }

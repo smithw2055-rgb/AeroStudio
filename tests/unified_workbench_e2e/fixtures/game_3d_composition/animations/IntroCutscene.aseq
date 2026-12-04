@@ -1,0 +1,6 @@
+@aero-seq guid=c3000003-0001-4000-8000-000000000003 name="IntroCutscene" duration=2.0000 loop=false
+
+[float_track entity=5 path="Transform/PositionY"]
+key t=0.0000 v=0.8000 in=0.0000 out=1.0000 mode=2
+key t=1.0000 v=1.6000 in=0.4000 out=0.4000 mode=2
+key t=2.0000 v=1.2000 in=0.2000 out=0.0000 mode=2

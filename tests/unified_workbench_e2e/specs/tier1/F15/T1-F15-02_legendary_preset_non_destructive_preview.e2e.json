@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "id": "T1-F15-02",
+  "title": "Selecting Legendary Design Data preset updates XAML preview without modifying HudWorkbench.xaml on disk",
+  "tier": 1,
+  "milestone": "M3",
+  "feature": "F15",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "apply_legendary_preset_non_destructively",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "Default", "extras": { "preset": "Default" } } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "preset_default.bmp" },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "Legendary", "extras": { "preset": "Legendary" } } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "preset_legendary.bmp" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        {
+          "type": "bmp_visual_check",
+          "path": "preset_legendary.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        },
+        {
+          "type": "bmp_diff",
+          "path_a": "preset_default.bmp",
+          "path_b": "preset_legendary.bmp",
+          "min_changed_ratio": 0.001
+        }
+      ]
+    },
+    {
+      "name": "verify_xaml_source_untouched_on_disk",
+      "type": "file_assert",
+      "assertions": [
+        { "type": "text_contains", "path": "ui/HudWorkbench.xaml", "value": "Energy: 40 / 100" },
+        { "type": "text_not_contains", "path": "ui/HudWorkbench.xaml", "value": "OVERDRIVE: LEGENDARY BEACON" },
+        { "type": "xml_utf8_valid", "path": "ui/HudWorkbench.xaml" }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

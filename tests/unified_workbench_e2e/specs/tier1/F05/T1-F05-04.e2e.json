@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "T1-F05-04",
+  "title": "Safe delete detects active referencers before deletion and preserves referenced asset on disk",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F05",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "safe_delete_blocks_referenced_boost_orb",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "safe_delete_asset", "asset_path": "animations/BoostOrb.amob" }
+      ],
+      "expected_exit_code": 1,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": false },
+        { "type": "state_equals", "json_path": "actions[1].ok", "expected": false },
+        { "type": "file_exists", "path": "animations/BoostOrb.amob" }
+      ]
+    },
+    {
+      "name": "request_delete_asset_opens_impact_analysis_without_deleting",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "request_delete_asset", "asset_path": "animations/BoostOrb.amob" },
+        { "action": "read_member", "target": "DeleteImpactPopup", "member": "IsOpen", "save_as": "impact_modal_open" },
+        { "action": "read_member", "target": "DeleteImpactTargetText", "member": "Text", "save_as": "impact_target_text" },
+        { "action": "query_diagnostics", "save_as": "diag" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.impact_modal_open", "expected": true },
+        { "type": "state_contains", "json_path": "variables.impact_target_text", "expected": "Warning" },
+        { "type": "file_exists", "path": "animations/BoostOrb.amob" }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "id": "T1-F15-01",
+  "title": "XAML Stage displays Design Data preset switcher and switches across Default, Empty, Legendary, LocalizationLong",
+  "tier": 1,
+  "milestone": "M3",
+  "feature": "F15",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "switch_design_data_presets_in_xaml_stage",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "Default", "extras": { "preset": "Default" } } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "dd_default.bmp" },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "Legendary", "extras": { "preset": "Legendary" } } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "dd_legendary.bmp" },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "Empty", "extras": { "preset": "Empty" } } },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "LocalizationLong", "extras": { "preset": "LocalizationLong" } } },
+        { "action": "query_ui_layout", "save_as": "layout" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "layout_bounds", "target": "_xamlTopContextBar", "found": true, "visible": true, "within_window": true },
+        {
+          "type": "bmp_diff",
+          "path_a": "dd_default.bmp",
+          "path_b": "dd_legendary.bmp",
+          "min_changed_ratio": 0.001
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

@@ -28,15 +28,20 @@ int CurrentPid() noexcept {
 #endif
 }
 
+std::string ToUtf8GenericStr(const std::filesystem::path& p) {
+    const auto u8 = p.generic_u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
 bool IsAutoSaveSnapshotFile(const std::filesystem::path& p) {
-    const std::string name = p.filename().string();
+    const std::string name = ToUtf8GenericStr(p.filename());
     return name.rfind("autosave_", 0) == 0 &&
            (p.extension() == ".autosave" || p.extension() == ".ascene" || p.extension() == ".xaml");
 }
 
 std::optional<std::uint64_t> ParseAutoSaveSequence(const std::filesystem::path& p) noexcept {
     if (!IsAutoSaveSnapshotFile(p)) return std::nullopt;
-    const std::string stem = p.stem().string();
+    const std::string stem = ToUtf8GenericStr(p.stem());
     constexpr std::string_view kPrefix = "autosave_";
     if (stem.rfind(kPrefix.data(), 0) != 0) return std::nullopt;
     const std::size_t sep = stem.find('_', kPrefix.size());
@@ -115,7 +120,7 @@ bool AutoSaveService::WriteFileAtomic(const std::filesystem::path& target, std::
     {
         std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
         if (!ofs.is_open()) {
-            if (outError) *outError = "Failed to open temporary autosave file: " + tmp.string();
+            if (outError) *outError = "Failed to open temporary autosave file: " + ToUtf8GenericStr(tmp);
             return false;
         }
         ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
@@ -123,7 +128,7 @@ bool AutoSaveService::WriteFileAtomic(const std::filesystem::path& target, std::
         if (!ofs.good()) {
             ofs.close();
             std::filesystem::remove(tmp, ec);
-            if (outError) *outError = "Failed writing temporary autosave file: " + tmp.string();
+            if (outError) *outError = "Failed writing temporary autosave file: " + ToUtf8GenericStr(tmp);
             return false;
         }
     }
@@ -156,7 +161,7 @@ std::vector<std::filesystem::path> AutoSaveService::ListSnapshots() const {
         }
     }
     std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) {
-        return a.filename().string() < b.filename().string();
+        return ToUtf8GenericStr(a.filename()) < ToUtf8GenericStr(b.filename());
     });
     return files;
 }
@@ -270,7 +275,7 @@ RecoveryCandidateInfo AutoSaveService::BeginSession(
     }
 
     sessionActive_ = true;
-    WriteLockFile(pendingRecovery_.hasPendingRecovery ? pendingRecovery_.snapshotPath.filename().string() : std::string{});
+    WriteLockFile(pendingRecovery_.hasPendingRecovery ? ToUtf8GenericStr(pendingRecovery_.snapshotPath.filename()) : std::string{});
     return pendingRecovery_;
 }
 
@@ -302,8 +307,8 @@ void AutoSaveService::SetActiveDocumentPath(std::string activeDocRelPath) noexce
     activeDocRelPath_ = std::move(activeDocRelPath);
     if (sessionActive_) {
         const std::string latestName = pendingRecovery_.hasPendingRecovery
-            ? pendingRecovery_.snapshotPath.filename().string()
-            : (lastWrittenSnapshotPath_.empty() ? std::string{} : lastWrittenSnapshotPath_.filename().string());
+            ? ToUtf8GenericStr(pendingRecovery_.snapshotPath.filename())
+            : (lastWrittenSnapshotPath_.empty() ? std::string{} : ToUtf8GenericStr(lastWrittenSnapshotPath_.filename()));
         WriteLockFile(latestName);
     }
 }
@@ -387,7 +392,7 @@ bool AutoSaveService::SaveSnapshotNow(
     lastSnapshotTimestampText_ = FormatTimestampNow();
     lastAutoSavedRevision_ = currentRevision;
     elapsedSinceSaveSec_ = 0.0;
-    WriteLockFile(target.filename().string());
+    WriteLockFile(ToUtf8GenericStr(target.filename()));
     RotateSnapshots();
 
     if (outWrittenPath) {
@@ -417,7 +422,7 @@ bool AutoSaveService::RecoverSnapshotText(
     }
     pendingRecovery_.hasPendingRecovery = false;
     manualDirty_ = true;
-    WriteLockFile(pendingRecovery_.snapshotPath.filename().string());
+    WriteLockFile(ToUtf8GenericStr(pendingRecovery_.snapshotPath.filename()));
     return true;
 }
 
@@ -431,7 +436,7 @@ void AutoSaveService::DiscardRecovery() {
     if (!dir.empty() && std::filesystem::exists(dir, ec) && std::filesystem::is_directory(dir, ec)) {
         for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
             if (!entry.is_regular_file(ec)) continue;
-            const auto ext = entry.path().extension().string();
+            const auto ext = ToUtf8GenericStr(entry.path().extension());
             if (ext == ".ascene" || ext == ".autosave" || ext == ".tmp") {
                 std::filesystem::remove(entry.path(), ec);
             }

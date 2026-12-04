@@ -6,10 +6,18 @@
 #include "aero_studio/profiler/FrameProfilerAndRewind.hpp"
 #include "aero_studio/publish/ProjectAotPackager.hpp"
 
+#include <atomic>
+#include <cstdint>
 #include <filesystem>
 #include <iostream>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 #define CHECK_TRUE(cond)                                                                      \
     do {                                                                                      \
@@ -21,8 +29,30 @@
 
 namespace {
 
+std::uint64_t CurrentProcessIdForTests() {
+#ifdef _WIN32
+    return static_cast<std::uint64_t>(GetCurrentProcessId());
+#else
+    return static_cast<std::uint64_t>(getpid());
+#endif
+}
+
+struct TempRootCleanup {
+    std::filesystem::path root;
+    ~TempRootCleanup() {
+        if (!root.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(root, ec);
+        }
+    }
+};
+
 std::filesystem::path MakeTempDir(const char* sub) {
-    auto p = std::filesystem::temp_directory_path() / "aerostudio_decoupled_tests" / sub;
+    static TempRootCleanup cleanup{
+        std::filesystem::temp_directory_path() /
+        ("aerostudio_dbg_aot_" + std::to_string(CurrentProcessIdForTests()))};
+    static std::atomic<std::uint64_t> seq{0};
+    auto p = cleanup.root / (std::to_string(++seq) + "_" + sub);
     std::error_code ec;
     std::filesystem::remove_all(p, ec);
     std::filesystem::create_directories(p, ec);
@@ -106,8 +136,16 @@ int TestAeroPakAotCookAndWorkshopMod() {
     reader.Close();
 
     // 2. ProjectAotPackager CookAndExportNativeAot + Workshop Mod Export
-    const std::filesystem::path projRoot =
+    const std::filesystem::path srcProjRoot =
         std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/hud_ui_workbench";
+    const std::filesystem::path projRoot = MakeTempDir("hud_proj_copy");
+    std::error_code copyEc;
+    std::filesystem::copy(
+        srcProjRoot,
+        projRoot,
+        std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
+        copyEc);
+    CHECK_TRUE(!copyEc);
     AssetDatabase db;
     CHECK_TRUE(db.OpenProjectRoot(projRoot));
     const auto* xamlRec = db.FindByRelativePath("ui/HudWorkbench.xaml");
@@ -132,6 +170,72 @@ int TestAeroPakAotCookAndWorkshopMod() {
         {{"ModMain.rs", "module Mod.HudTheme;\npublic class Entry { public int Version() { return 1; } }\n"}},
         outDir / "mod_export");
     CHECK_TRUE(modReport.succeeded && std::filesystem::exists(modReport.manifestJsonPath));
+
+    // 3. M1 Dual-Mode Shippable Game Exporter on examples/2d_platformer (Player2D : Behavior)
+    {
+        const std::filesystem::path platSrc =
+            std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/2d_platformer";
+        const std::filesystem::path platCopy = MakeTempDir("plat2d_ship_copy");
+        std::filesystem::copy(
+            platSrc,
+            platCopy,
+            std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
+            copyEc);
+        CHECK_TRUE(!copyEc);
+
+        AssetDatabase platDb;
+        CHECK_TRUE(platDb.OpenProjectRoot(platCopy));
+        const auto* levelRec = platDb.FindByRelativePath("scenes/Level1.ascene");
+        CHECK_TRUE(levelRec != nullptr);
+
+        ProjectAotPackager platPackager(platDb);
+
+        // Mode A: Instant Zero-Compiler Prebuilt Player Export (+ single-file trailer smoke run!)
+        const std::filesystem::path prebuiltPlayerCandidate =
+            std::filesystem::path(AEROENGINE_BUILD_DIR) / "Release" / "aero_player.exe";
+        if (std::filesystem::exists(prebuiltPlayerCandidate)) {
+            PrebuiltPlayerExportOptions modeAOpts{};
+            modeAOpts.prebuiltPlayerExe = prebuiltPlayerCandidate;
+            modeAOpts.executableName = "Platformer2D_Instant";
+            modeAOpts.singleFileExecutable = true;
+            modeAOpts.runSmokeAfterExport = true;
+            modeAOpts.smokeFrames = 3;
+            const auto modeAReport = platPackager.ExportPrebuiltPlayerBundle(
+                levelRec->guid, outDir / "mode_a_export", modeAOpts);
+            if (!modeAReport.succeeded) {
+                for (const auto& d : modeAReport.diagnostics) std::cerr << "Mode A Diag: " << d << "\n";
+            }
+            CHECK_TRUE(modeAReport.succeeded);
+            CHECK_TRUE(modeAReport.smokeRunSucceeded);
+            CHECK_TRUE(modeAReport.smokeOutput.find("[AeroShip] Booted") != std::string::npos);
+            CHECK_TRUE(modeAReport.smokeOutput.find("mode=PrebuiltPlayer") != std::string::npos);
+        }
+
+        // Mode B: Native C++17 /GR- AOT Export + CMake Build + Smoke Run via AeroEngine::PlayerMain
+        const auto modeBCookOut = outDir / "mode_b_aot";
+        const auto modeBCook = platPackager.CookAndExportNativeAot(
+            levelRec->guid, modeBCookOut, "Platformer2DAot", AotExportPreset::ReleaseAot);
+        if (!modeBCook.succeeded) {
+            for (const auto& d : modeBCook.diagnostics) std::cerr << "Mode B Cook Diag: " << d << "\n";
+        }
+        CHECK_TRUE(modeBCook.succeeded);
+
+        if (std::filesystem::exists(std::filesystem::path(AEROENGINE_BUILD_DIR) / "AeroEngineConfig.cmake")) {
+            ShipBuildOptions shipOpts{};
+            shipOpts.aeroEngineBuildDir = AEROENGINE_BUILD_DIR;
+            shipOpts.runSmokeAfterBuild = true;
+            shipOpts.smokeFrames = 3;
+            const auto shipBuild = ProjectAotPackager::BuildShippableExecutable(modeBCookOut, shipOpts);
+            if (!shipBuild.smokeRunSucceeded) {
+                std::cerr << "Mode B Build Error: " << shipBuild.error << "\n" << shipBuild.buildLog << "\n" << shipBuild.smokeOutput << "\n";
+            }
+            CHECK_TRUE(shipBuild.configureSucceeded);
+            CHECK_TRUE(shipBuild.buildSucceeded);
+            CHECK_TRUE(shipBuild.smokeRunSucceeded);
+            CHECK_TRUE(shipBuild.smokeOutput.find("[AeroShip] Booted") != std::string::npos);
+            CHECK_TRUE(shipBuild.smokeOutput.find("mode=NativeAOT") != std::string::npos);
+        }
+    }
     return 0;
 }
 

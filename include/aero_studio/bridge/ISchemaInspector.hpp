@@ -40,6 +40,8 @@ struct PropertyFieldSchema {
     std::string path;
     std::string label;
     FieldKind kind = FieldKind::String;
+    std::uint16_t byteOffset = 0u;
+    std::uint16_t byteSize = 0u;
     std::string currentValue;
     std::string defaultValue;
     double minVal = -1e9;
@@ -67,6 +69,7 @@ struct PropertyCardSchema {
 
 struct ComponentTypeSchema {
     std::string typeId;
+    std::uint32_t typeHash = 0u;
     std::string displayName;
     std::string category = "General";
     std::string iconKey = "component";
@@ -85,8 +88,37 @@ struct SchemaTreeNode {
     bool active = true;
     bool locked = false;
     bool isPrefabInstance = false;
+    realscript::text::AssetGuid prefabGuid{};
     std::string prefabPath;
     std::vector<std::string> attachedCardIds;
+};
+
+enum class EntityDiffKind : std::uint8_t {
+    Added = 0,
+    Removed = 1,
+    Modified = 2,
+};
+
+struct EntityPropertyChange {
+    std::string path;
+    std::string oldValue;
+    std::string newValue;
+};
+
+struct EntityDiffEntry {
+    std::uint64_t nodeId = 0u;
+    std::string entityName;
+    EntityDiffKind kind = EntityDiffKind::Modified;
+    std::vector<EntityPropertyChange> propertyChanges;
+};
+
+struct SceneMergeConflict {
+    std::uint64_t nodeId = 0u;
+    std::string entityName;
+    std::string propertyPath;
+    std::string baseValue;
+    std::string ourValue;
+    std::string theirValue;
 };
 
 // Tier-1 Declarative Component & ViewModel Schema Registry (JSON registration protocol).
@@ -152,10 +184,12 @@ public:
 class SchemaDocumentModel final : public ISchemaDocumentHost {
 public:
     using LivePatchHook = std::function<void(std::uint64_t nodeId, std::string_view fullPath, std::string_view value)>;
+    using CardActionHook = std::function<bool(std::uint64_t nodeId, std::string_view cardId, std::string_view actionId)>;
 
     SchemaDocumentModel(EditorTransactionBus& txBus, ComponentSchemaRegistry& registry);
 
     void SetLivePatchHook(LivePatchHook hook) { livePatchHook_ = std::move(hook); }
+    void SetCardActionHook(CardActionHook hook) { cardActionHook_ = std::move(hook); }
     [[nodiscard]] ComponentSchemaRegistry& Registry() noexcept { return registry_; }
     [[nodiscard]] const ComponentSchemaRegistry& Registry() const noexcept { return registry_; }
 
@@ -220,6 +254,21 @@ public:
     bool SaveShardedDirectory(const std::filesystem::path& dirPath, std::string* outError = nullptr) const;
     bool LoadShardedDirectory(const std::filesystem::path& dirPath, std::string* outError = nullptr);
 
+    // M4.4 Text-OFPA Collaboration, Per-Entity Baseline Tracking, Structured Diff & 3-Way Merge
+    void CaptureCollaborationBaseline() const;
+    [[nodiscard]] bool IsNodeModifiedSinceBaseline(std::uint64_t nodeId) const;
+    void SetShardLockOwner(std::uint64_t nodeId, std::string owner, const std::filesystem::path& ofpaDir = {});
+    [[nodiscard]] std::string GetShardLockOwner(std::uint64_t nodeId) const;
+    [[nodiscard]] std::vector<EntityDiffEntry> ComputeDiffAgainst(const SchemaDocumentModel& baselineDoc) const;
+    [[nodiscard]] std::vector<EntityDiffEntry> ComputeDiffAgainstBaseline() const;
+    [[nodiscard]] static std::string FormatDiffSummaryText(const std::vector<EntityDiffEntry>& diffs);
+    static bool ThreeWayMerge(
+        const SchemaDocumentModel& baseDoc,
+        const SchemaDocumentModel& ourDoc,
+        const SchemaDocumentModel& theirDoc,
+        SchemaDocumentModel& outMergedDoc,
+        std::vector<SceneMergeConflict>& outConflicts);
+
     [[nodiscard]] std::string SerializeToText() const override;
     bool ParseFromText(std::string_view text, std::string* outError = nullptr) override;
 
@@ -228,25 +277,37 @@ public:
         std::vector<std::string> cardOrder;
         std::map<std::string, std::map<std::string, std::string>> cardProps;
         std::set<std::string> prefabOverriddenKeys; // "<cardId>/<propPath>"
+        std::map<std::string, std::string> prefabInlineOverrides;
+        std::map<std::string, bool> scriptCardEnabled;
+        std::vector<std::string> passthroughLines;
     };
 
     [[nodiscard]] const std::vector<NodeRecord>& Nodes() const noexcept { return nodes_; }
+    [[nodiscard]] std::vector<NodeRecord>& NodesMutable() noexcept { return nodes_; }
     void ReplaceAllNodes(std::vector<NodeRecord> nextNodes);
+    void BumpNextNodeId(std::uint64_t candidateNextId) noexcept {
+        if (candidateNextId > nextNodeId_) nextNodeId_ = candidateNextId;
+    }
 
 private:
     [[nodiscard]] NodeRecord* FindMutable(std::uint64_t nodeId) noexcept;
     [[nodiscard]] const NodeRecord* FindConst(std::uint64_t nodeId) const noexcept;
     [[nodiscard]] bool IsAncestor(std::uint64_t ancestorId, std::uint64_t childId) const noexcept;
+    [[nodiscard]] static std::string SerializeNodeRecordToText(const NodeRecord& n);
 
     EditorTransactionBus& txBus_;
     ComponentSchemaRegistry& registry_;
     LivePatchHook livePatchHook_;
+    CardActionHook cardActionHook_;
 
     realscript::text::AssetGuid guid_{};
     std::string docKind_ = "AeroSchemaDOM";
     std::string docName_ = "MainStage";
     std::uint64_t nextNodeId_ = 1u;
     std::vector<NodeRecord> nodes_;
+    mutable std::string baselineSnapshotText_;
+    mutable std::unordered_map<std::uint64_t, std::string> baselineNodeTexts_;
+    std::unordered_map<std::uint64_t, std::string> shardLockOwners_;
 };
 
 } // namespace aero_studio::bridge

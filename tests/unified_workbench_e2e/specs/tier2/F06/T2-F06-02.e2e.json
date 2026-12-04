@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "T2-F06-02",
+  "title": "Tilemap entity with no tileset texture renders TilemapBrushesDrawer cleanly with zero console errors",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F06",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_2d_platformer",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "open_tilemap_drawer_with_no_tileset_texture",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "scenes/Level2D.ascene" },
+        { "action": "select_entity", "entity_id": 2 },
+        { "action": "execute_command", "command": "focus_pane_tilemap_palette" },
+        { "action": "read_member", "target": "TilemapPaletteStatusText", "member": "Text", "save_as": "tm_status" },
+        { "action": "query_ui_layout", "save_as": "layout" },
+        { "action": "query_diagnostics", "save_as": "diag" },
+        { "action": "capture_bmp", "out_path": "empty_tileset_drawer.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.ui_layout.chrome.TilemapBrushesDrawer.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.tm_status", "expected": "LevelTilemap" },
+        { "type": "state_equals", "json_path": "variables.diag.console.error_count", "expected": 0 },
+        {
+          "type": "bmp_visual_check",
+          "path": "empty_tileset_drawer.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "region": { "x": 343, "y": 144, "width": 252, "height": 312 }, "min_non_black_ratio": 0.15, "min_unique_colors": 5 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

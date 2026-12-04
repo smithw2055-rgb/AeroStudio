@@ -81,6 +81,7 @@ public:
     virtual void OnViewportResized(const ViewportResizeDesc& desc) = 0;
     virtual void OnViewportInput(const ViewportInputEvent& ev) = 0;
     virtual bool PollFrameOutput(ViewportFrameOutput& outFrame) = 0;
+    [[nodiscard]] virtual std::uint64_t CurrentFrameRevision() const noexcept { return 0u; }
 
     // Optional WYSIWYG Scene Picking, Streaming Preview Transform & 3-Stage Drag-Drop Ghost Protocol
     [[nodiscard]] virtual std::vector<std::uint64_t> PickEntitiesInRect(int x0, int y0, int x1, int y1) {
@@ -130,6 +131,7 @@ public:
     void OnViewportResized(const ViewportResizeDesc& desc) override;
     void OnViewportInput(const ViewportInputEvent& ev) override { (void)ev; }
     bool PollFrameOutput(ViewportFrameOutput& outFrame) override;
+    [[nodiscard]] std::uint64_t CurrentFrameRevision() const noexcept override { return revision_; }
 
 private:
     void RebuildPixels();

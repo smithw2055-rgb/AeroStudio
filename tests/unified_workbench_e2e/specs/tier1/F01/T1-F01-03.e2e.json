@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "T1-F01-03",
+  "title": "Editing active .ascene or .xaml marks tab dirty indicator and saving clears dirty state",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F01",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "edit_scene_and_xaml_verify_dirty_tab_indicator_then_save",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "select_entity", "entity_id": 5 },
+        { "action": "execute_command", "command": "create_empty" },
+        { "action": "query_document_tabs", "save_as": "dirty_state" },
+        { "action": "save_all" },
+        { "action": "step_frames", "count": 1, "dt": 0.016 },
+        { "action": "query_document_tabs", "save_as": "clean_state" },
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "execute_command", "command": "xaml_insert_slider" },
+        { "action": "query_document_tabs", "save_as": "dirty_xaml_state" },
+        { "action": "read_member", "target": "StatusText", "member": "Text", "save_as": "xaml_dirty_status" },
+        { "action": "execute_command", "command": "save_xaml" },
+        { "action": "query_document_tabs", "save_as": "clean_xaml_state" },
+        { "action": "read_member", "target": "StatusText", "member": "Text", "save_as": "xaml_clean_status" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.dirty_state.is_active_scene_dirty", "expected": true },
+        { "type": "state_contains", "json_path": "variables.dirty_state.host_serialized_document_tabs", "expected": "●" },
+        { "type": "state_equals", "json_path": "variables.clean_state.is_active_scene_dirty", "expected": false },
+        { "type": "state_contains", "json_path": "variables.dirty_xaml_state.host_serialized_document_tabs", "expected": "●" },
+        { "type": "state_contains", "json_path": "variables.xaml_dirty_status", "expected": "HudWorkbench.xaml*" },
+        { "type": "state_contains", "json_path": "variables.xaml_clean_status", "expected": "HudWorkbench.xaml " },
+        { "type": "state_equals", "json_path": "state.entity_count", "expected": 8 }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

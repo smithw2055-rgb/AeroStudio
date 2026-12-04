@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "id": "T2-F08-05",
+  "title": "Invalid .amob state index and unknown trigger fail safely without mutating Idle state",
+  "tier": 2,
+  "milestone": "M2",
+  "feature": "F08",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "reject_out_of_range_state_index",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "animations/BoostOrb.amob" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "motion_force_state", "payload": { "extras": { "layerIndex": 0, "stateIndex": 999 } } }
+      ],
+      "expected_exit_code": 1,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": false },
+        { "type": "state_equals", "json_path": "actions[2].ok", "expected": false },
+        { "type": "state_equals", "json_path": "state.motion_state.layer_states[0].current_state_name", "expected": "Idle" }
+      ]
+    },
+    {
+      "name": "reject_unknown_trigger_name",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "animations/BoostOrb.amob" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "motion_fire_trigger", "payload": { "signalName": "NonexistentTrigger" } }
+      ],
+      "expected_exit_code": 1,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": false },
+        { "type": "state_equals", "json_path": "actions[2].ok", "expected": false },
+        { "type": "state_equals", "json_path": "state.motion_state.layer_states[0].current_state_name", "expected": "Idle" }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

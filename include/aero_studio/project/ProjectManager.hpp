@@ -39,18 +39,26 @@ struct PhysicsLayerConfig {
 struct ProjectSettings {
     std::string projectName = "UntitledProject";
     std::string engineVersion = "0.2.0";
-    std::string startupXamlPath = "ui/MainHud.xaml";
-    std::string startupScenePath = "scenes/Main.ascene";
+    std::string startupXamlPath;
+    std::string startupScenePath;
     std::string runtimeExecutable; // Optional external engine runtime host executable
     std::string runtimeArgs;       // Optional CLI args passed when launching external host
     bool useTextOfpaShards = false;
     std::string defaultRenderMode = "UI"; // "UI", "2D", or "3D"
+    std::string physicsBackend2D = "Deterministic"; // "Deterministic" or "Box2D"
+    std::string physicsBackend3D = "Deterministic"; // "Deterministic" or "Jolt"
+    std::string audioBackend = "WASAPI";            // "WASAPI" or "Headless"
     std::uint32_t targetWidth = 1280u;
     std::uint32_t targetHeight = 720u;
+    std::vector<std::string> capabilities;
     std::vector<InputActionBinding> inputActions;
     PhysicsLayerConfig physicsLayers{};
 
     [[nodiscard]] bool HasExternalRuntimeHost() const noexcept { return !runtimeExecutable.empty(); }
+    [[nodiscard]] std::vector<std::string> InferredCapabilities() const;
+    [[nodiscard]] std::vector<std::string> EffectiveCapabilities() const;
+    [[nodiscard]] bool HasCapability(std::string_view token) const;
+    [[nodiscard]] std::string CapabilitiesSummary() const;
     [[nodiscard]] std::string SerializeToJson() const;
     [[nodiscard]] bool ParseFromJson(std::string_view jsonText, std::string* outError = nullptr);
     [[nodiscard]] bool SaveToFile(const std::filesystem::path& path, std::string* outError = nullptr) const;

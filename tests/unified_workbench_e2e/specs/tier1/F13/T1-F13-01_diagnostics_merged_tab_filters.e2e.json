@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "id": "T1-F13-01",
+  "title": "Diagnostics merges console and validator into single bottom deck tab with All/Console/Validator filter switching",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F13",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "switch_diagnostics_filters_and_verify_dock",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "focus_pane_diagnostics" },
+        { "action": "query_ui_layout", "save_as": "layout_all" },
+        { "action": "read_member", "member": "_diagMode", "save_as": "diag_mode_all" },
+        { "action": "capture_bmp", "out_path": "diag_all.bmp" },
+        { "action": "execute_command", "command": "focus_pane_console" },
+        { "action": "query_ui_layout", "save_as": "layout_console" },
+        { "action": "read_member", "member": "_diagMode", "save_as": "diag_mode_console" },
+        { "action": "capture_bmp", "out_path": "diag_console.bmp" },
+        { "action": "execute_command", "command": "focus_pane_validator" },
+        { "action": "query_ui_layout", "save_as": "layout_validator" },
+        { "action": "read_member", "member": "_diagMode", "save_as": "diag_mode_validator" },
+        { "action": "capture_bmp", "out_path": "diag_validator.bmp" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.diag_mode_console", "expected": "console" },
+        { "type": "state_equals", "json_path": "variables.diag_mode_validator", "expected": "validator" },
+        { "type": "state_equals", "json_path": "variables.layout_console.legacy_panes.console.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.layout_console.legacy_panes.validator.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.layout_validator.legacy_panes.console.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.layout_validator.legacy_panes.validator.visible", "expected": true },
+        {
+          "type": "layout_bounds",
+          "target": "diagnostics",
+          "found": true,
+          "visible": true,
+          "min_width": 400,
+          "min_height": 80,
+          "within_window": true
+        },
+        {
+          "type": "ui_tree",
+          "required_visible": ["diagnostics"],
+          "required_absent_in_dock": ["console", "validator"],
+          "dock_contains": ["diagnostics", "animation"],
+          "dock_not_contains": [",console,", ",console)", ",validator,", ",validator)"]
+        },
+        {
+          "type": "bmp_visual_check",
+          "path": "diag_validator.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        },
+        {
+          "type": "bmp_diff",
+          "path_a": "diag_console.bmp",
+          "path_b": "diag_validator.bmp",
+          "min_changed_ratio": 0.001
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

@@ -204,8 +204,29 @@ bool TearOffWindowManager::TearOffPane(const TearOffPaneSpec& spec, std::string*
             }
         };
         tryLoadFont("C:/Windows/Fonts/segoeui.ttf", "Segoe UI", true);
+        tryLoadFont("C:/Windows/Fonts/seguisb.ttf", "Segoe UI", false);
+        tryLoadFont("C:/Windows/Fonts/segoeuib.ttf", "Segoe UI", false);
+        tryLoadFont("C:/Windows/Fonts/seguisym.ttf", "Segoe UI Symbol", false);
+        tryLoadFont("C:/Windows/Fonts/CascadiaCode.ttf", "Cascadia Code", false);
+        tryLoadFont("C:/Windows/Fonts/CascadiaMono.ttf", "Cascadia Mono", false);
+        tryLoadFont("C:/Windows/Fonts/consola.ttf", "Consolas", false);
+        tryLoadFont("C:/Windows/Fonts/consolab.ttf", "Consolas", false);
+        tryLoadFont("C:/Windows/Fonts/msyh.ttc", "Microsoft YaHei UI", false);
+        tryLoadFont("C:/Windows/Fonts/msyhbd.ttc", "Microsoft YaHei UI", false);
+        tryLoadFont("C:/Windows/Fonts/msyh.ttc", "Microsoft YaHei", false);
         tryLoadFont("C:/Windows/Fonts/simhei.ttf", "SimHei", false);
         tryLoadFont("C:/Windows/Fonts/arial.ttf", "Arial", false);
+#ifdef AEROSTUDIO_ROOT_DIR
+        const std::filesystem::path fdir = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "resources" / "fonts";
+        std::error_code fec;
+        if (std::filesystem::exists(fdir / "Inter-Regular.ttf", fec)) {
+            (void)fonts.LoadTrueTypeFontFromFile((fdir / "Inter-Regular.ttf").generic_string(), "Inter", true, nullptr);
+            (void)fonts.LoadTrueTypeFontFromFile((fdir / "Inter-Medium.ttf").generic_string(), "Inter", false, nullptr);
+            (void)fonts.LoadTrueTypeFontFromFile((fdir / "Inter-SemiBold.ttf").generic_string(), "Inter", false, nullptr);
+            (void)fonts.LoadTrueTypeFontFromFile((fdir / "JetBrainsMono-Regular.ttf").generic_string(), "JetBrains Mono", false, nullptr);
+            (void)fonts.LoadTrueTypeFontFromFile((fdir / "JetBrainsMono-SemiBold.ttf").generic_string(), "JetBrains Mono", false, nullptr);
+        }
+#endif
     }
 #endif
 
@@ -254,7 +275,8 @@ bool TearOffWindowManager::TearOffPane(const TearOffPaneSpec& spec, std::string*
         "        xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"\n"
         "        xmlns:wb=\"clr-namespace:Aero.UI.Workbench;assembly=Aero.UI.Workbench\"\n"
         "        x:Class=\"AeroStudio.TearOff.TearOffPaneWin\"\n"
-        "        FontFamily=\"Segoe UI, SimHei, Arial\"\n"
+        "        FontSize=\"12\"\n"
+        "        FontFamily=\"Inter, Microsoft YaHei UI, Microsoft YaHei, Segoe UI, SimHei, Arial\"\n"
         "        Background=\"#FF0B1120\">\n"
         "  <Grid x:Name=\"RootGrid\" RowDefinitions=\"32,*\" FlowDirection=\"" + rtlFlow + "\">\n"
         "    <Border x:Name=\"HeaderBar\" Grid.Row=\"0\" Background=\"#FF111827\" BorderBrush=\"#FF1E293B\" BorderThickness=\"0,0,0,1\" Padding=\"8,4\">\n"

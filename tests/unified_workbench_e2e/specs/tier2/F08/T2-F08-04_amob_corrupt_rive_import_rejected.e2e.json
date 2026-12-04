@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "T2-F08-04",
+  "title": "Corrupt .riv import fails gracefully with diagnostic error and intact UI shell",
+  "tier": 2,
+  "milestone": "M2",
+  "feature": "F08",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/ui_motion_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "raw/bad.riv": "NOT_A_RIVE_FILE"
+    }
+  },
+  "steps": [
+    {
+      "name": "reject_corrupt_rive_import",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "execute_command", "command": "motion_import_rive", "asset_path": "raw/bad.riv" }
+      ],
+      "expected_exit_code": 1,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": false },
+        { "type": "state_equals", "json_path": "actions[0].ok", "expected": false },
+        { "type": "layout_bounds", "target": "LayoutRoot", "found": true, "visible": true }
+      ]
+    },
+    {
+      "name": "verify_rive_import_error_logged",
+      "type": "python_check",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nerrs = s['state']['diagnostics']['console']['error_count']\nassert errs >= 1, f'Expected console error_count >= 1 on bad .riv import, got {errs}'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

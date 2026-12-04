@@ -173,6 +173,12 @@ public:
 
     void InjectEngineAmbientStubs(const realscript::game::GameApi& api);
     void InjectAmbientStubText(std::string_view stubSource);
+    void SetUiStdlibRootDir(std::string_view stdlibRootDir);
+    void SetUiStdlibDllPath(std::string_view stdlibDllPath);
+    void SetStubCacheDir(std::string_view cacheDir);
+    void SetXamlCodeBehindSources(const std::vector<realscript::compiler::SourceFile>& xamlFiles);
+    void SyncProjectScriptSources(const std::vector<realscript::compiler::SourceFile>& scriptFiles);
+    void ResetProjectSources();
 
     std::vector<realscript::tooling::LanguageDiagnostic> OpenOrUpdateDocument(
         const std::string& virtualOrAbsPath,
@@ -195,9 +201,23 @@ public:
     [[nodiscard]] const XamlLanguageService& XamlService() const noexcept { return xamlService_; }
 
 private:
+    void EnsureAmbientSourcesSynced(std::string_view activeContent);
+
     realscript::tooling::LanguageService service_;
     XamlLanguageService xamlService_;
     std::int64_t nextVersion_ = 1;
+    std::string stdlibRootDir_;
+    std::string stdlibDllPath_;
+    std::string stubCacheDir_;
+    bool useCustomStdlibRoot_ = false;
+    bool uiPrecompiledAttached_ = false;
+    bool stdlibLoaded_ = false;
+    bool needUiStdlib_ = false;
+    bool ambientDirty_ = false;
+    std::vector<realscript::compiler::SourceFile> engineAmbientSources_;
+    std::vector<realscript::compiler::SourceFile> stdlibAmbientSources_;
+    std::vector<realscript::compiler::SourceFile> xamlGeneratedSources_;
+    std::vector<std::string> syncedProjectDocPaths_;
 };
 
 } // namespace aero_studio

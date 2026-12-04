@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "id": "T2-F05-05",
+  "title": "Malformed XAML ResourceDictionary is handled safely during resource lookup without crashing",
+  "tier": 2,
+  "milestone": "M2",
+  "feature": "F05",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "ui/BrokenRes.xaml": "<ResourceDictionary><Broken</ResourceDictionary>"
+    }
+  },
+  "steps": [
+    {
+      "name": "refresh_and_lookup_resources_with_malformed_dictionary",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "refresh_assets" },
+        { "action": "execute_command", "command": "project_lookup_xaml_resources" },
+        { "action": "query_diagnostics", "save_as": "diag" },
+        { "action": "query_ui_layout", "save_as": "layout" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "layout_bounds", "target": "project", "found": true, "visible": true, "within_window": true },
+        { "type": "state_equals", "json_path": "variables.diag.validation.is_clean", "expected": false },
+        { "type": "state_contains", "json_path": "variables.diag.validation.issues[0].source_path", "expected": "BrokenRes.xaml" }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

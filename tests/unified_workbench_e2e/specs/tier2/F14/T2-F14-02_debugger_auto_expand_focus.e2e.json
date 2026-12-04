@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "T2-F14-02",
+  "title": "Debugger auto-expands and focuses in Bottom Deck even when Animation or Profiler was active",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F14",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "focus_debugger_from_animation_context",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "execute_command", "command": "focus_pane_animation" },
+        { "action": "query_ui_layout", "save_as": "before_dbg" },
+        { "action": "execute_command", "command": "focus_pane_debugger" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "after_dbg" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.before_dbg.slots.debugger.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.after_dbg.slots.debugger.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.after_dbg.slots.debugger.in_dock_spec", "expected": true },
+        { "type": "layout_bounds", "target": "debugger", "found": true, "visible": true, "min_width": 400, "min_height": 80, "within_window": true }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

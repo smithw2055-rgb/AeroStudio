@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "T2-F13-01",
+  "title": "Clear console logs when entries exist and again when 0 entries exist without crash",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F13",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "clear_console_idempotently",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "show_about" },
+        { "action": "query_diagnostics", "save_as": "diag_populated" },
+        { "action": "execute_command", "command": "console_clear" },
+        { "action": "query_diagnostics", "save_as": "diag_cleared_once" },
+        { "action": "execute_command", "command": "console_clear" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_diagnostics", "save_as": "diag_cleared_twice" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.diag_cleared_once.console.total_count", "expected": 0 },
+        { "type": "state_equals", "json_path": "variables.diag_cleared_twice.console.total_count", "expected": 0 },
+        { "type": "state_equals", "json_path": "variables.diag_cleared_twice.console.error_count", "expected": 0 },
+        { "type": "state_equals", "json_path": "variables.diag_cleared_twice.console.warn_count", "expected": 0 },
+        { "type": "state_equals", "json_path": "variables.diag_cleared_twice.console.entries", "expected": [] }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

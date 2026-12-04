@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "id": "T1-F07-02",
+  "title": "XAML Design/Split/Code mode hotkeys update _xamlSplitMode, tool strip visibility, and framebuffer",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F07",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "switch_xaml_view_modes",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "inject_key", "key": "1", "alt": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "member": "_xamlSplitMode", "save_as": "m_design" },
+        { "action": "capture_bmp", "out_path": "m0.bmp", "width": 1440, "height": 860 },
+        { "action": "inject_key", "key": "2", "alt": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "member": "_xamlSplitMode", "save_as": "m_split" },
+        { "action": "capture_bmp", "out_path": "m1.bmp", "width": 1440, "height": 860 },
+        { "action": "inject_key", "key": "4", "alt": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "member": "_xamlSplitMode", "save_as": "m_code" },
+        { "action": "capture_bmp", "out_path": "m3.bmp", "width": 1440, "height": 860 },
+        { "action": "query_ui_layout" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.m_design", "expected": 0 },
+        { "type": "state_equals", "json_path": "variables.m_split", "expected": 1 },
+        { "type": "state_equals", "json_path": "variables.m_code", "expected": 3 },
+        { "type": "layout_bounds", "target": "_xamlLeftToolStrip", "found": true, "visible": false },
+        { "type": "bmp_diff", "path_a": "m0.bmp", "path_b": "m1.bmp", "min_changed_ratio": 0.05 },
+        { "type": "bmp_diff", "path_a": "m1.bmp", "path_b": "m3.bmp", "min_changed_ratio": 0.05 }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

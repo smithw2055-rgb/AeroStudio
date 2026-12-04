@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "T2-F13-02",
+  "title": "Burst 110+ console log entries caps query stream and renders Diagnostics without timeout",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F13",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "generate_burst_console_logs_via_python_script",
+      "type": "python_check",
+      "code": "import json, os, subprocess, sys\nws = os.environ['AERO_WORKSPACE']\ndriver = os.path.join(os.environ['AERO_E2E_BUILD_DIR'], 'unified_e2e_driver.exe')\nactions = [{'action': 'execute_command', 'command': 'console_clear'}]\nfor _ in range(120):\n    actions.append({'action': 'execute_command', 'command': 'show_about'})\nactions.extend([{'action': 'execute_command', 'command': 'focus_pane_console'}, {'action': 'query_diagnostics', 'save_as': 'diag'}, {'action': 'capture_bmp', 'out_path': 'burst.bmp'}])\nscript_path = os.path.join(ws, 'burst_actions.json')\nout_path = os.path.join(ws, 'burst_out.json')\nwith open(script_path, 'w', encoding='utf-8') as f:\n    json.dump({'actions': actions}, f)\nrc = subprocess.run([driver, '--project', ws, '--script', script_path, '--out', out_path], check=False)\nsys.exit(rc.returncode)\n",
+      "expected_exit_code": 0
+    },
+    {
+      "name": "verify_console_burst_cap_and_bmp",
+      "type": "file_assert",
+      "assertions": [
+        { "type": "json_match", "path": "burst_out.json", "json_path": "ok", "equals": true },
+        { "type": "json_match", "path": "burst_out.json", "json_path": "variables.diag.console.total_count", "equals": 120 },
+        { "type": "json_match", "path": "burst_out.json", "json_path": "variables.diag.console.entries", "min_length": 100 },
+        {
+          "type": "bmp_visual_check",
+          "path": "burst.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

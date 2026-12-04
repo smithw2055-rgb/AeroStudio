@@ -65,4 +65,10 @@ public partial class HudWorkbench : Window {
             this.StatusFooter.Text = "Updated live via RealScript (" + cntStr + " clicks)";
         }
     }
+    public void OnGridGotFocus(object sender, RoutedEventArgs e) {
+    }
+    public void OnWindowActivated(object sender, RoutedEventArgs e) {
+    }
+    public void OnBoostButtonClick(object sender, RoutedEventArgs e) {
+    }
 }

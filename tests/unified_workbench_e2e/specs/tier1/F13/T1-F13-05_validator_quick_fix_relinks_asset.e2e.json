@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "T1-F13-05",
+  "title": "Validator Quick Fix relinks broken asset path and drops validation error counter to 0",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F13",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "scenes/MainWorld.ascene": "@aero-scene guid=c3000001-0001-4000-8000-000000000001 version=1 name=\"MainWorld\"\n\n[entity id=1]\nname=\"MainIsoCam\"\nunique_name=\"MainCam\"\nparent=0\nactive=true\npos=0.0000,6.5000,11.0000\nrot=-28.0000,0.0000,0.0000\nscale=1.0000,1.0000,1.0000\ncamera.projection=0\ncamera.fov=50.0000\ncamera.ortho_half_h=6.0000\ncamera.near=0.1000\ncamera.far=400.0000\ncamera.primary=true\n\n[entity id=6]\nname=\"HudMount\"\nparent=0\nactive=true\npos=0.0000,0.0000,0.0000\nrot=0.0000,0.0000,0.0000\nscale=1.0000,1.0000,1.0000\ncard.add=\"UiDocumentMount\"\nprop.UiDocumentMount.XamlPath=\"broken_missing_dir/HudWorkbench.xaml\"\nprop.UiDocumentMount.WorldSpace=\"false\"\n"
+    }
+  },
+  "steps": [
+    {
+      "name": "validate_and_apply_quick_fix",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "validate_project" },
+        { "action": "query_diagnostics", "save_as": "diag_before" },
+        { "action": "execute_command", "command": "validator_quick_fix", "payload": { "textPayload": "issue_1" } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_diagnostics", "save_as": "diag_after" },
+        { "action": "save_all" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.diag_before.validation.error_count", "expected": 1 },
+        { "type": "state_equals", "json_path": "variables.diag_before.validation.fixable_count", "expected": 1 },
+        { "type": "state_equals", "json_path": "variables.diag_before.validation.issues[0].fixable", "expected": true },
+        { "type": "state_equals", "json_path": "variables.diag_after.validation.error_count", "expected": 0 },
+        { "type": "state_equals", "json_path": "variables.diag_after.validation.is_clean", "expected": true }
+      ]
+    },
+    {
+      "name": "verify_relinked_scene_persisted_on_disk",
+      "type": "file_assert",
+      "assertions": [
+        { "type": "text_contains", "path": "scenes/MainWorld.ascene", "value": "ui/HudWorkbench.xaml" },
+        { "type": "text_not_contains", "path": "scenes/MainWorld.ascene", "value": "broken_missing_dir/HudWorkbench.xaml" }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

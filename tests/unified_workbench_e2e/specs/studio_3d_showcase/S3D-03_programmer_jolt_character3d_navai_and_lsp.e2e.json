@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "id": "S3D-03",
+  "title": "Role 3 3D Gameplay & AI Programmer (3d_sentinel_outpost): ProjectSettings Jolt 3D physics round-trip, SentinelAI.agraph hooks, VanguardController.rs hot-reload + 0-error CLI LSP across all scripts, and Action3D starter template",
+  "tier": 4,
+  "milestone": "M5",
+  "feature": "S3D",
+  "timeout_sec": 180,
+  "workspace": {
+    "clone_from": "examples/3d_sentinel_outpost",
+    "overlay_dir": null,
+    "extra_files": {},
+    "watch_repo_paths": [
+      "examples/3d_sentinel_outpost"
+    ]
+  },
+  "steps": [
+    {
+      "name": "programmer_jolt_settings_sentinel_ai_graph_and_hotreload",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+
+        { "action": "open_asset", "path": "graphs/SentinelAI.agraph" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "graph_save_compile" },
+        { "action": "query_authoring_state", "save_as": "auth_graph" },
+
+        { "action": "open_asset", "path": "scripts/VanguardController.rs" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "save_hotreload", "save_as": "hotreload_res" },
+        { "action": "query_authoring_state", "save_as": "auth_script" },
+        { "action": "query_diagnostics", "save_as": "diag_script" },
+
+        { "action": "execute_command", "command": "open_project_settings" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        {
+          "action": "execute_command",
+          "command": "save_project_settings",
+          "payload": {
+            "projectName": "SentinelOutpost3D",
+            "startupScene": "scenes/SentinelOutpost.ascene",
+            "extras": {
+              "hasStartupScene": "1",
+              "renderMode": "3D",
+              "physicsBackend3D": "Deterministic",
+              "startupXaml": "ui/OutpostHud.xaml"
+            }
+          }
+        },
+        { "action": "query_authoring_state", "save_as": "auth_det" },
+
+        {
+          "action": "execute_command",
+          "command": "save_project_settings",
+          "payload": {
+            "projectName": "SentinelOutpost3D",
+            "startupScene": "scenes/SentinelOutpost.ascene",
+            "extras": {
+              "hasStartupScene": "1",
+              "renderMode": "3D",
+              "physicsBackend3D": "Jolt",
+              "startupXaml": "ui/OutpostHud.xaml"
+            }
+          }
+        },
+        { "action": "query_authoring_state", "save_as": "auth_jolt" },
+        { "action": "execute_command", "command": "open_project_settings" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "s3d_03_programmer_jolt_navai_lsp.bmp", "width": 1440, "height": 860, "save_as": "bmp" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": [
+        "[unified_e2e_driver] OK"
+      ],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.auth_graph.last_compiled_graph_is_glsl", "expected": false },
+        { "type": "state_contains", "json_path": "variables.auth_graph.last_compiled_graph_code", "expected": "OnEnter" },
+        { "type": "state_contains", "json_path": "variables.auth_graph.last_compiled_graph_code", "expected": "OnTick" },
+        { "type": "state_equals", "json_path": "variables.auth_script.script_reload.succeeded", "expected": true },
+        { "type": "state_equals", "json_path": "variables.auth_script.script_reload.diagnostic_count", "expected": 0 },
+        { "type": "state_equals", "json_path": "variables.diag_script.console.error_count", "expected": 0 },
+        { "type": "state_equals", "json_path": "variables.auth_det.project_settings.physics_backend_3d", "expected": "Deterministic" },
+        { "type": "state_equals", "json_path": "variables.auth_jolt.project_settings.physics_backend_3d", "expected": "Jolt" },
+        { "type": "json_match", "path": "project.aeroproj", "json_path": "physicsBackend3D", "equals": "Jolt" },
+        {
+          "type": "bmp_visual_check",
+          "path": "s3d_03_programmer_jolt_navai_lsp.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.30, "min_unique_colors": 16 }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "verify_cli_lsp_zero_errors_all_3d_scripts_and_action3d_template_unit_gate",
+      "type": "python_check",
+      "code": "import json, pathlib, subprocess\nws = pathlib.Path(r'''${WORKSPACE}''')\nbuild_dir = pathlib.Path(r'''${BUILD_DIR}''')\nstudio_exe = build_dir / 'aero_studio.exe'\n\nscript_files = sorted((ws / 'scripts').glob('*.rs'))\nassert len(script_files) >= 5, f'Expected >=5 scripts in examples/3d_sentinel_outpost/scripts/, found {[p.name for p in script_files]}'\n\ndef frame(msg):\n    b = json.dumps(msg).encode('utf-8')\n    return f'Content-Length: {len(b)}\\r\\n\\r\\n'.encode('ascii') + b\n\nrpc_msgs = [\n    frame({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'processId': None, 'rootUri': ws.resolve().as_uri(), 'capabilities': {}}}),\n    frame({'jsonrpc': '2.0', 'method': 'initialized', 'params': {}}),\n]\nfor idx, sp in enumerate(script_files, start=1):\n    rpc_msgs.append(frame({\n        'jsonrpc': '2.0',\n        'method': 'textDocument/didOpen',\n        'params': {\n            'textDocument': {\n                'uri': sp.resolve().as_uri(),\n                'languageId': 'realscript',\n                'version': idx,\n                'text': sp.read_text(encoding='utf-8'),\n            }\n        },\n    }))\nrpc_msgs.append(frame({'jsonrpc': '2.0', 'id': 99, 'method': 'shutdown', 'params': None}))\nrpc_msgs.append(frame({'jsonrpc': '2.0', 'method': 'exit', 'params': None}))\n\nproc = subprocess.run([str(studio_exe), '--lsp-stdio', '--project', str(ws)], input=b''.join(rpc_msgs), capture_output=True, timeout=30)\nassert proc.returncode == 0, f'LSP exited {proc.returncode}: stderr={proc.stderr.decode(errors=\"replace\")}'\n\nraw = proc.stdout\noff = 0\npublished = {}\nwhile off < len(raw):\n    hdr_end = raw.find(b'\\r\\n\\r\\n', off)\n    if hdr_end < 0:\n        break\n    hdr = raw[off:hdr_end].decode('ascii', errors='replace')\n    clen = 0\n    for line in hdr.split('\\r\\n'):\n        if line.lower().startswith('content-length:'):\n            clen = int(line.split(':', 1)[1].strip())\n    body = raw[hdr_end + 4 : hdr_end + 4 + clen]\n    off = hdr_end + 4 + clen\n    if body:\n        msg = json.loads(body.decode('utf-8', errors='replace'))\n        if msg.get('method') == 'textDocument/publishDiagnostics':\n            p = msg.get('params', {})\n            published[p.get('uri', '')] = p.get('diagnostics', [])\n\nfor sp in script_files:\n    matched = [diags for uri, diags in published.items() if sp.name.lower() in uri.lower()]\n    assert matched, f'LSP did not publish diagnostics notification for {sp.name}; uris={list(published.keys())}'\n    errs = [d for d in matched[-1] if d.get('severity', 1) == 1]\n    assert not errs, f'{sp.name} had LSP compile errors: {errs}'\n\n# Verify Action3D starter template & 3D schema unit test gate\nfnd_test = build_dir / 'foundation_and_schema_dom_tests.exe'\nassert fnd_test.is_file(), f'Missing {fnd_test}'\nuproc = subprocess.run([str(fnd_test)], capture_output=True, text=True, timeout=30)\nassert uproc.returncode == 0, f'foundation_and_schema_dom_tests failed: {uproc.stdout}\\n{uproc.stderr}'\nprint(f'S3D-03 passed: 0 LSP errors across {[p.name for p in script_files]} + Action3D template verified!')\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": [
+        "examples/3d_sentinel_outpost",
+        "examples/2d_cyber_knight",
+        "src",
+        "include",
+        "ui"
+      ]
+    }
+  ]
+}

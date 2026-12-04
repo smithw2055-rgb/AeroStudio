@@ -32,6 +32,7 @@ enum class AssetKind : std::uint8_t {
     Sequencer = 10,  // .aseq
     Folder = 11,     // Directory (for CreateNewAsset)
     Custom = 12,     // Plugin [AssetImporter] custom asset
+    Motion = 13,     // .amob / .riv (AeroMotion binary / Rive source)
 };
 
 struct AssetRecord {
@@ -153,6 +154,9 @@ private:
     realscript::text::AssetGuid EnsureTextAssetGuid(const std::filesystem::path& absPath, std::string_view normRelPath, AssetKind kind);
     realscript::text::AssetGuid EnsureSidecarImportGuid(const std::filesystem::path& absPath, std::string_view normRelPath, AssetKind kind);
     void ExtractDependencies(AssetRecord& record);
+    void ResolvePathDependencies(
+        std::unordered_map<realscript::text::AssetGuid, AssetRecord>& records,
+        const std::unordered_map<std::string, realscript::text::AssetGuid>& pathToGuid);
 
     std::filesystem::path projectRoot_;
     std::unordered_map<realscript::text::AssetGuid, AssetRecord> byGuid_;

@@ -32,12 +32,21 @@ std::string NormalizeRel(std::string_view p) {
     return realscript::text::AssetGuid::normalizeAssetPath(p);
 }
 
+std::string ToUtf8GenericStr(const std::filesystem::path& p) {
+    const auto u8 = p.generic_u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+std::filesystem::path U8Path(std::string_view utf8) {
+    return std::filesystem::u8path(utf8.begin(), utf8.end());
+}
+
 std::string FindRelinkCandidateByFilename(
     const AssetDatabase& assetDb,
     AssetKind expectedKind,
     std::string_view brokenPath) {
     if (brokenPath.empty()) return {};
-    const std::string targetFile = std::filesystem::path(NormalizeRel(brokenPath)).filename().string();
+    const std::string targetFile = ToUtf8GenericStr(U8Path(NormalizeRel(brokenPath)).filename());
     if (targetFile.empty()) return {};
     const std::string targetLower = ToLowerAscii(targetFile);
 
@@ -46,12 +55,12 @@ std::string FindRelinkCandidateByFilename(
         : assetDb.AssetsOfKind(expectedKind);
 
     for (const auto& rec : candidates) {
-        if (std::filesystem::path(rec.relativePath).filename().string() == targetFile) {
+        if (ToUtf8GenericStr(U8Path(rec.relativePath).filename()) == targetFile) {
             return rec.relativePath;
         }
     }
     for (const auto& rec : candidates) {
-        if (ToLowerAscii(std::filesystem::path(rec.relativePath).filename().string()) == targetLower) {
+        if (ToLowerAscii(ToUtf8GenericStr(U8Path(rec.relativePath).filename())) == targetLower) {
             return rec.relativePath;
         }
     }
@@ -169,7 +178,7 @@ ValidationReport ProjectValidator::Validate(
     // 2. Validate active Schema DOM hierarchy & AssetRef / EntityRef fields
     if (activeSchemaDoc) {
         ++report.scannedSceneCount;
-        const std::string docPathStr = activeDocPath.empty() ? "ActiveSchemaDoc" : activeDocPath.filename().generic_string();
+        const std::string docPathStr = activeDocPath.empty() ? "ActiveSchemaDoc" : ToUtf8GenericStr(activeDocPath.filename());
         std::vector<bridge::SchemaTreeNode> nodes;
         activeSchemaDoc->EnumerateTreeNodes(nodes);
         std::unordered_set<std::uint64_t> knownIds;
@@ -235,6 +244,29 @@ ValidationReport ProjectValidator::Validate(
                 iss.brokenTarget = rec.relativePath;
                 iss.message = "Invalid XAML '" + rec.relativePath + "': " + parseErr;
                 pushIssue(std::move(iss));
+            } else {
+                const std::filesystem::path xamlParent = U8Path(rec.relativePath).parent_path();
+                for (const auto& el : dom.Elements()) {
+                    const std::string tag = el.localName.empty() ? el.rawName : el.localName;
+                    if (tag != "MotionView") continue;
+                    const auto srcOpt = dom.GetAttributeValue(el.id, "Source");
+                    if (!srcOpt || srcOpt->empty()) continue;
+                    const std::string srcVal(*srcOpt);
+                    if (srcVal.front() == '{') continue;
+                    bool resolved = (assetDb.FindByRelativePath(srcVal) != nullptr);
+                    if (!resolved && !xamlParent.empty()) {
+                        const auto relU8 = (xamlParent / U8Path(srcVal)).lexically_normal().generic_u8string();
+                        const std::string joined(reinterpret_cast<const char*>(relU8.data()), relU8.size());
+                        resolved = (assetDb.FindByRelativePath(joined) != nullptr);
+                    }
+                    if (!resolved) {
+                        std::string elName = "MotionView";
+                        if (const auto xn = dom.GetAttributeValue(el.id, "x:Name"); xn && !xn->empty()) {
+                            elName = std::string(*xn);
+                        }
+                        checkAssetRef(rec.relativePath, false, 0u, elName, "MotionView/Source", srcVal, AssetKind::Motion);
+                    }
+                }
             }
         } else if (rec.kind == AssetKind::StateGraph) {
             const std::string txt = ReadTextFile(rec.absolutePath);

@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "id": "T2-F16-03",
+  "title": "Compile error introduced in Split .rs logs diagnostic to Diagnostics while preserving last good visual stage",
+  "tier": 2,
+  "milestone": "M3",
+  "feature": "F16",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "save_compile_error_in_split_rs",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "execute_command", "command": "toggle_split_rs" },
+        {
+          "action": "save_hotreload",
+          "code": "module Game3D;\npublic class HudWorkbench : Window {\n  broken_syntax_token ??? ;;;\n}\n",
+          "save_as": "reload_res"
+        }
+      ],
+      "expected_exit_code": 1,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": false },
+        { "type": "state_equals", "json_path": "actions[2].ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.reload_res.succeeded", "expected": false },
+        { "type": "state_equals", "json_path": "state.document_tabs.active_editor_mode", "expected": "Xaml" },
+        { "type": "state_contains", "json_path": "state.document_tabs.active_xaml_path", "expected": "HudWorkbench.xaml" },
+        { "type": "layout_bounds", "target": "document_stage", "found": true, "visible": true, "within_window": true }
+      ]
+    },
+    {
+      "name": "verify_hotreload_compile_errors_logged",
+      "type": "python_check",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\ncon = s['state']['diagnostics']['console']\nassert con['error_count'] >= 1, f\"Expected >=1 console errors, got {con['error_count']}\"\nassert any(e.get('severity') == 'Error' and e.get('source') == 'HotReload' for e in con['entries']), f\"Expected HotReload Error entry, got {con['entries']}\"\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

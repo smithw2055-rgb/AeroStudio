@@ -284,7 +284,8 @@ struct PartRequirement {
 [[nodiscard]] std::string NormalizePathKey(const std::filesystem::path& p) {
     std::error_code ec;
     const auto canon = std::filesystem::weakly_canonical(p, ec);
-    std::string s = (ec ? p : canon).generic_string();
+    const auto u8 = (ec ? p : canon).generic_u8string();
+    std::string s(reinterpret_cast<const char*>(u8.data()), u8.size());
     for (char& ch : s) {
         ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     }
@@ -373,13 +374,17 @@ void XamlResourceGraphIndex::IndexSingleDocument(
         return;
     }
 
-    std::string absStr = absPath.empty() ? std::string{} : absPath.generic_string();
+    auto toU8 = [](const std::filesystem::path& p) {
+        const auto u8 = p.generic_u8string();
+        return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+    };
+    std::string absStr = absPath.empty() ? std::string{} : toU8(absPath);
     std::string relStr = absStr;
     if (!absPath.empty() && !projectRoot.empty()) {
         std::error_code ec;
         const auto rel = std::filesystem::relative(absPath, projectRoot, ec);
         if (!ec && !rel.empty()) {
-            relStr = rel.generic_string();
+            relStr = toU8(rel);
         }
     }
 
@@ -419,7 +424,8 @@ void XamlResourceGraphIndex::ScanDocumentAndMergedDictionaries(
     if (!overrideText.empty()) {
         content.assign(overrideText);
     } else if (!filePath.empty()) {
-        const std::string genericKey = filePath.generic_string();
+        const auto genU8 = filePath.generic_u8string();
+        const std::string genericKey(reinterpret_cast<const char*>(genU8.data()), genU8.size());
         if (const auto it = unsavedBuffers.find(genericKey); it != unsavedBuffers.end()) {
             content = it->second;
         } else {
@@ -510,11 +516,13 @@ void XamlResourceGraphIndex::RebuildFromProject(
              !ec && it != std::filesystem::recursive_directory_iterator();
              it.increment(ec)) {
             if (!it->is_regular_file(ec)) continue;
-            std::string ext = it->path().extension().string();
+            const auto extU8 = it->path().extension().generic_u8string();
+            std::string ext(reinterpret_cast<const char*>(extU8.data()), extU8.size());
             for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
             if (ext != ".xaml") continue;
 
-            const std::string fname = it->path().filename().string();
+            const auto fnameU8 = it->path().filename().generic_u8string();
+            const std::string fname(reinterpret_cast<const char*>(fnameU8.data()), fnameU8.size());
             const std::string scope = (fname == "App.xaml") ? "App" : "Merged";
             ScanDocumentAndMergedDictionaries(it->path(), {}, scope, projectRoot, unsavedBuffers, visited);
         }
@@ -677,6 +685,205 @@ bool XamlTemplateAndResourceService::InjectControlTemplateCopy(
         }
     }
     return true;
+}
+
+bool XamlTemplateAndResourceService::InjectDataTemplateCopy(
+    aero::XamlDomDocument& dom,
+    std::int32_t targetItemsControlId,
+    std::string_view templateKey,
+    std::int32_t* outTemplateElemId,
+    std::string* outError) {
+    const auto* ctrlEl = dom.GetElement(targetItemsControlId);
+    if (!ctrlEl) {
+        if (outError) *outError = "Selected collection control does not exist";
+        return false;
+    }
+    const std::string ctrlTag = ctrlEl->localName.empty() ? ctrlEl->rawName : ctrlEl->localName;
+    std::string key = std::string(TrimSv(templateKey));
+    if (key.empty()) {
+        if (const auto nm = dom.GetAttributeValue(targetItemsControlId, "x:Name"); nm && !nm->empty()) {
+            key = std::string(*nm) + "ItemTemplate";
+        } else {
+            key = ctrlTag + "ItemTemplate";
+        }
+    }
+
+    if (!dom.SetAttributeInPlace(targetItemsControlId, "ItemTemplate", "{StaticResource " + key + "}", outError)) {
+        return false;
+    }
+
+    const std::int32_t resContainerId = EnsureDocumentResourcesContainer(dom, outError);
+    if (resContainerId < 0) return false;
+
+    const std::string dtXml =
+        "<DataTemplate x:Key=\"" + aero::EncodeXmlAttributeValue(key, '"') + "\">\n"
+        "    <Border Background=\"#FF1E293B\" BorderBrush=\"#FF334155\" BorderThickness=\"1\" CornerRadius=\"6\" Padding=\"10,6\" Margin=\"0,0,0,4\">\n"
+        "        <Grid>\n"
+        "            <Grid.ColumnDefinitions>\n"
+        "                <ColumnDefinition Width=\"*\"/>\n"
+        "                <ColumnDefinition Width=\"Auto\"/>\n"
+        "            </Grid.ColumnDefinitions>\n"
+        "            <TextBlock Text=\"{Binding Title, FallbackValue='Item Entry'}\" Foreground=\"#FFF8FAFC\" FontSize=\"12\" FontWeight=\"SemiBold\" VerticalAlignment=\"Center\"/>\n"
+        "            <TextBlock Grid.Column=\"1\" Text=\"{Binding Value, FallbackValue='x1'}\" Foreground=\"#FF38BDF8\" FontSize=\"11.5\" VerticalAlignment=\"Center\"/>\n"
+        "        </Grid>\n"
+        "    </Border>\n"
+        "</DataTemplate>";
+
+    if (!InsertMultilineChildClean(dom, resContainerId, dtXml, /*atFront=*/false, outError)) {
+        return false;
+    }
+
+    if (outTemplateElemId != nullptr) {
+        *outTemplateElemId = -1;
+        for (const auto& el : dom.Elements()) {
+            if ((el.localName.empty() ? el.rawName : el.localName) == "DataTemplate") {
+                if (const auto k = dom.GetAttributeValue(el.id, "x:Key"); k && *k == key) {
+                    *outTemplateElemId = el.id;
+                    break;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+bool XamlTemplateAndResourceService::SetItemsPanelKind(
+    aero::XamlDomDocument& dom,
+    std::int32_t targetItemsControlId,
+    std::string_view panelKind,
+    std::string* outError) {
+    const auto* el = dom.GetElement(targetItemsControlId);
+    if (!el) {
+        if (outError) *outError = "Invalid collection element";
+        return false;
+    }
+    const std::string rawOwner = el->rawName;
+    const std::string localOwner = el->localName.empty() ? el->rawName : el->localName;
+    const std::string propTag = rawOwner + ".ItemsPanel";
+    const std::string localPropTag = localOwner + ".ItemsPanel";
+
+    for (std::int32_t chId : el->children) {
+        const auto* ch = dom.GetElement(chId);
+        if (ch && (ch->rawName == propTag || ch->localName == localPropTag)) {
+            (void)dom.RemoveElementInPlace(chId, nullptr);
+            break;
+        }
+    }
+
+    const std::string cleanPanel(TrimSv(panelKind));
+    std::string panelInner = "<StackPanel Orientation=\"Vertical\" Spacing=\"4\"/>";
+    if (cleanPanel == "WrapPanel") {
+        panelInner = "<WrapPanel Orientation=\"Horizontal\"/>";
+    } else if (cleanPanel == "StackHorizontal") {
+        panelInner = "<StackPanel Orientation=\"Horizontal\" Spacing=\"6\"/>";
+    } else if (cleanPanel == "UniformGrid") {
+        panelInner = "<UniformGrid Columns=\"4\"/>";
+    }
+
+    const std::string block =
+        "<" + propTag + ">\n"
+        "    <ItemsPanelTemplate>\n"
+        "        " + panelInner + "\n"
+        "    </ItemsPanelTemplate>\n"
+        "</" + propTag + ">";
+    return InsertMultilineChildClean(dom, targetItemsControlId, block, /*atFront=*/true, outError);
+}
+
+bool XamlTemplateAndResourceService::ExtractElementToUserControl(
+    aero::XamlDomDocument& dom,
+    std::int32_t elemId,
+    std::string_view componentName,
+    std::string& outUserControlXaml,
+    std::string* outError) {
+    outUserControlXaml.clear();
+    const auto* el = dom.GetElement(elemId);
+    if (!el || elemId == dom.RootElementId() || el->parentId < 0) {
+        if (outError) *outError = "Select a non-root child element to extract into a UserControl";
+        return false;
+    }
+
+    std::string cleanComp(TrimSv(componentName));
+    cleanComp.erase(std::remove_if(cleanComp.begin(), cleanComp.end(), [](char c) {
+        return !(std::isalnum(static_cast<unsigned char>(c)) || c == '_');
+    }), cleanComp.end());
+    if (cleanComp.empty()) cleanComp = "ReusableCard";
+    if (std::isdigit(static_cast<unsigned char>(cleanComp.front()))) {
+        cleanComp.insert(0u, "Uc");
+    }
+
+    std::vector<std::pair<std::string, std::string>> hostPlacementAttrs;
+    std::vector<std::string> stripFromInnerRoot;
+    for (const auto& a : el->attributes) {
+        if (a.localName == "Margin" || a.localName == "HorizontalAlignment" || a.localName == "VerticalAlignment" ||
+            a.localName.find('.') != std::string::npos || a.rawName == "x:Name" || a.localName == "Name") {
+            hostPlacementAttrs.emplace_back(a.rawName, a.value);
+            if (a.localName.find('.') != std::string::npos || a.localName == "Margin" ||
+                a.rawName == "x:Name" || a.localName == "Name") {
+                stripFromInnerRoot.push_back(a.rawName);
+            }
+        }
+    }
+
+    aero::XamlDomDocument subDoc = dom;
+    for (const auto& rmAttr : stripFromInnerRoot) {
+        (void)subDoc.RemoveAttributeInPlace(elemId, rmAttr, nullptr);
+    }
+    const std::string bodySnippet = xaml_ops::ExtractElementNormalizedSnippet(subDoc, elemId);
+    if (bodySnippet.empty()) {
+        if (outError) *outError = "Failed to extract element XAML subtree";
+        return false;
+    }
+
+    outUserControlXaml =
+        "<UserControl xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"\n"
+        "             xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"\n"
+        "             xmlns:d=\"http://schemas.microsoft.com/expression/blend/2008\"\n"
+        "             xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"\n"
+        "             mc:Ignorable=\"d\"\n"
+        "             x:Class=\"Project.UI." + cleanComp + "\">\n"
+        "    " + IndentSubsequentLines(bodySnippet, 4u) + "\n"
+        "</UserControl>\n";
+
+    const std::int32_t rootId = dom.RootElementId();
+    if (const auto* rootEl = dom.GetElement(rootId)) {
+        bool hasLocalNs = false;
+        for (const auto& a : rootEl->attributes) {
+            if (a.rawName == "xmlns:local") {
+                hasLocalNs = true;
+                break;
+            }
+        }
+        if (!hasLocalNs) {
+            (void)dom.SetAttributeInPlace(rootId, "xmlns:local", "clr-namespace:Project.UI", nullptr);
+        }
+    }
+
+    const auto* refreshedEl = dom.GetElement(elemId);
+    if (!refreshedEl || refreshedEl->parentId < 0) return false;
+    const std::int32_t parentId = refreshedEl->parentId;
+    const auto* pEl = dom.GetElement(parentId);
+    if (!pEl) return false;
+
+    std::size_t childIdx = 0u;
+    for (std::size_t i = 0u; i < pEl->children.size(); ++i) {
+        if (pEl->children[i] == elemId) {
+            childIdx = i;
+            break;
+        }
+    }
+
+    std::string instanceTag = "<local:" + cleanComp;
+    for (const auto& [k, v] : hostPlacementAttrs) {
+        instanceTag += " " + k + "=\"" + aero::EncodeXmlAttributeValue(v, '"') + "\"";
+    }
+    instanceTag += "/>";
+
+    if (!dom.RemoveElementInPlace(elemId, outError)) {
+        return false;
+    }
+    const std::string reindented = xaml_ops::ReindentSnippetForParentInsertion(
+        dom, parentId, childIdx, instanceTag, 4u);
+    return xaml_ops::InsertChildAtIndexInPlace(dom, parentId, childIdx, reindented, 4u, outError);
 }
 
 std::string XamlTemplateAndResourceService::ResolveTemplateTargetType(
@@ -933,6 +1140,65 @@ bool XamlTemplateAndResourceService::ExtractElementToStyle(
     const std::int32_t resContainerId = EnsureDocumentResourcesContainer(dom, outError);
     if (resContainerId < 0) return false;
     return InsertMultilineChildClean(dom, resContainerId, styleSnippet, /*atFront=*/false, outError);
+}
+
+bool XamlTemplateAndResourceService::UpdateResourceValueInDom(
+    aero::XamlDomDocument& dom,
+    std::string_view resourceKey,
+    std::string_view newValue,
+    std::string* outError) {
+    const std::string_view cleanKey = TrimSv(resourceKey);
+    const std::string cleanVal(TrimSv(newValue));
+    if (cleanKey.empty() || cleanVal.empty()) {
+        if (outError) *outError = "Resource key and value must not be empty";
+        return false;
+    }
+    for (const auto& el : dom.Elements()) {
+        const auto k = dom.GetAttributeValue(el.id, "x:Key");
+        if (!k || *k != cleanKey) continue;
+        const std::string tag = el.localName.empty() ? el.rawName : el.localName;
+        if (tag == "SolidColorBrush") {
+            return dom.SetAttributeInPlace(el.id, "Color", cleanVal, outError);
+        }
+        if (dom.GetAttributeValue(el.id, "Value").has_value()) {
+            return dom.SetAttributeInPlace(el.id, "Value", cleanVal, outError);
+        }
+        const std::string replacement =
+            "<" + el.rawName + " x:Key=\"" + aero::EncodeXmlAttributeValue(cleanKey, '"') + "\">" +
+            aero::EncodeXmlAttributeValue(cleanVal, '"') + "</" + el.rawName + ">";
+        const std::int32_t parentId = el.parentId;
+        if (parentId < 0) return false;
+        const auto* pEl = dom.GetElement(parentId);
+        if (!pEl) return false;
+        std::size_t idx = 0u;
+        for (std::size_t i = 0u; i < pEl->children.size(); ++i) {
+            if (pEl->children[i] == el.id) { idx = i; break; }
+        }
+        if (!dom.RemoveElementInPlace(el.id, outError)) return false;
+        const std::string reindented = xaml_ops::ReindentSnippetForParentInsertion(dom, parentId, idx, replacement, 4u);
+        return xaml_ops::InsertChildAtIndexInPlace(dom, parentId, idx, reindented, 4u, outError);
+    }
+    if (outError) *outError = "Resource key not found in active XAML document";
+    return false;
+}
+
+int XamlTemplateAndResourceService::CountResourceUsagesInDom(
+    const aero::XamlDomDocument& dom,
+    std::string_view resourceKey) {
+    const std::string_view cleanKey = TrimSv(resourceKey);
+    if (cleanKey.empty()) return 0;
+    int count = 0;
+    const std::string patStatic = "StaticResource " + std::string(cleanKey);
+    const std::string patDyn = "DynamicResource " + std::string(cleanKey);
+    for (const auto& el : dom.Elements()) {
+        for (const auto& a : el.attributes) {
+            if (a.value.find(patStatic) != std::string::npos ||
+                a.value.find(patDyn) != std::string::npos) {
+                ++count;
+            }
+        }
+    }
+    return count;
 }
 
 std::vector<XamlGradientStop> XamlTemplateAndResourceService::ParseGradientStopsSpec(std::string_view stopsSpec) {

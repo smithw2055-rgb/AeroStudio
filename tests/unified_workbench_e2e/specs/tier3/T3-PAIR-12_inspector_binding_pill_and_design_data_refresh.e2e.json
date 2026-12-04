@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "T3-PAIR-12",
+  "title": "F11xF15: Binding ScoreLabel via Inspector pill updates live preview across Empty and Legendary Design Data presets",
+  "tier": 3,
+  "milestone": "M3",
+  "feature": "PAIR",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "bind_score_label_and_compare_design_data_presets",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 33, "codeCol": 18 } },
+        { "action": "execute_command", "command": "xaml_apply_binding", "payload": { "propPath": "Text", "textPayload": "EnergyDisplay", "extras": { "mode": "OneWay" } } },
+        { "action": "execute_command", "command": "save_xaml" },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "Empty", "extras": { "preset": "Empty" } } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "bound_empty.bmp", "width": 1440, "height": 860 },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "Legendary", "extras": { "preset": "Legendary" } } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "bound_leg.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "xml_utf8_valid", "path": "ui/HudWorkbench.xaml" },
+        { "type": "text_contains", "path": "ui/HudWorkbench.xaml", "value": "Text=\"{Binding EnergyDisplay" },
+        { "type": "bmp_diff", "path_a": "bound_empty.bmp", "path_b": "bound_leg.bmp", "min_changed_ratio": 0.001 }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

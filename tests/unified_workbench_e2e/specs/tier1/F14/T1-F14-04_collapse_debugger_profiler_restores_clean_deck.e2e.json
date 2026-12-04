@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "id": "T1-F14-04",
+  "title": "Stopping debug session and toggling off Debugger and Profiler collapses Slot 5 back to Animation and Diagnostics",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F14",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "open_and_collapse_debugger_and_profiler_tabs",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "focus_pane_debugger" },
+        { "action": "execute_command", "command": "focus_pane_profiler" },
+        { "action": "query_ui_layout", "save_as": "layout_both_open" },
+        { "action": "execute_command", "command": "toggle_debugger_tab" },
+        { "action": "execute_command", "command": "toggle_profiler_tab" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "layout_collapsed" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.layout_both_open.slots.debugger.in_dock_spec", "expected": true },
+        { "type": "state_equals", "json_path": "variables.layout_both_open.slots.profiler.in_dock_spec", "expected": true },
+        { "type": "state_equals", "json_path": "variables.layout_collapsed.slots.debugger.in_dock_spec", "expected": false },
+        { "type": "state_equals", "json_path": "variables.layout_collapsed.slots.profiler.in_dock_spec", "expected": false },
+        {
+          "type": "ui_tree",
+          "dock_contains": ["animation", "diagnostics"],
+          "dock_not_contains": [",debugger,", ",debugger)", ",profiler,", ",profiler)"]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

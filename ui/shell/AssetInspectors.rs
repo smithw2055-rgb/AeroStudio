@@ -27,6 +27,7 @@ public partial class StudioShell {
     public bool _suppressAssetInspEvents = false;
     public string _inspectedAssetKindUi = "None";
     public string _inspectedAssetPathUi = "";
+    public string _inspectorBackTargetLabel = "";
 
     // Material inspector controls & state
     public Button _btnMatShapeSphere;
@@ -101,15 +102,61 @@ public partial class StudioShell {
     public float[] _audioPeaks;
     public float _audioScrubNorm = 0.0f;
     public bool _audioPlayingUi = false;
+    public bool _audioWaveformScrubbing = false;
     public int AudioWaveformDrawCount = 0;
 
-    // glTF 3D stats controls
+    // glTF 3D stats & preview controls
     public TextBlock _gltfStatsText;
     public TextBlock _gltfBoundsText;
     public TextBlock _gltfMeshNamesText;
+    public TextBlock _gltfJointsText;
+    public TextBlock _gltfAnimHdrText;
+    public WrapPanel _gltfClipsWrap;
+    public Button _btnGltfPlayClip;
+    public TextBlock _gltfScaleLbl;
+    public TextBox _gltfScaleBox;
+    public Button _btnGltfSaveImport;
+    public Button _btnGltfInstantiate;
+    public int _gltfMeshCountUi = 0;
+    public int _gltfNodeCountUi = 0;
+    public int _gltfMatCountUi = 0;
+    public int _gltfTexCountUi = 0;
+    public int _gltfVertCountUi = 0;
+    public int _gltfTriCountUi = 0;
+    public string _gltfBoundsStrUi = "";
+    public string _gltfMeshNamesCsvUi = "";
+    public string _gltfAnimNamesCsvUi = "";
+    public string _gltfJointNamesCsvUi = "";
+    public string _gltfActiveClipUi = "";
+    public bool _gltfPlayingUi = false;
+    public float _gltfImportScaleUi = 1.0f;
+    public bool _gltfHasExtendedUi = false;
 
     private ScrollViewer BuildAssetInspectorHost() {
         var self = this;
+        this._suppressAssetInspEvents = false;
+        this._inspectedAssetKindUi = "None";
+        this._inspectedAssetPathUi = "";
+        this._inspectorBackTargetLabel = "";
+        this._matAlbR = 0.85f;
+        this._matAlbG = 0.88f;
+        this._matAlbB = 0.92f;
+        this._matAlbA = 1.0f;
+        this._texSrgbVal = true;
+        this._gltfMeshCountUi = 0;
+        this._gltfNodeCountUi = 0;
+        this._gltfMatCountUi = 0;
+        this._gltfTexCountUi = 0;
+        this._gltfVertCountUi = 0;
+        this._gltfTriCountUi = 0;
+        this._gltfBoundsStrUi = "";
+        this._gltfMeshNamesCsvUi = "";
+        this._gltfAnimNamesCsvUi = "";
+        this._gltfJointNamesCsvUi = "";
+        this._gltfActiveClipUi = "";
+        this._gltfPlayingUi = false;
+        this._gltfImportScaleUi = 1.0f;
+        this._gltfHasExtendedUi = false;
         this._materialSlotPaths = new string[0];
         this._materialSlotElements = new UIElement[0];
         this._materialSlotFilters = new string[0];
@@ -123,6 +170,7 @@ public partial class StudioShell {
         this._audioPeaks = new float[0];
 
         this.AssetInspectorHost = new ScrollViewer();
+        this.AssetInspectorHost.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
         this.AssetInspectorHost.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         this.AssetInspectorHost.Visibility = Visibility.Collapsed;
 
@@ -155,10 +203,9 @@ public partial class StudioShell {
         this._assetInspPathText.VerticalAlignment = VerticalAlignment.Center;
 
         this._btnAssetInspBack = this.MakeTinyButton(
-            this.LocText("BtnBackToEntity", "Entity"),
+            this.GetInspectorBackButtonLabel(),
             this.LocText("TipBackToEntity", "Switch Inspector Back to Selected Entity"),
-            "Theme.BgInput", "Theme.TextSecondary", "show_entity_inspector");
-        this.SetDualIconButtonContent(this._btnAssetInspBack, "exit_iso", "BtnBackToEntity", "Entity", "Theme.AccentHover", "Theme.TextSecondary", 11.0f);
+            "Theme.BgInput", "Theme.AccentHover", "show_entity_inspector");
 
         hdrRow.AddChild(this._btnAssetInspBack);
         hdrRow.AddChild(this._assetInspKindBadge);
@@ -250,46 +297,36 @@ public partial class StudioShell {
 
         var row = new StackPanel();
         row.Orientation = Orientation.Horizontal;
-        row.Spacing = 4.0f;
+        row.Spacing = 3.0f;
 
         var lbl = new TextBlock(labelText);
-        lbl.FontSize = 10.5f;
-        lbl.Width = 78.0f;
+        lbl.FontSize = 10.0f;
+        lbl.Width = 66.0f;
         lbl.VerticalAlignment = VerticalAlignment.Center;
         this.BindThemeForeground(lbl, "Theme.TextSecondary");
 
+        var valClip = new Border();
+        valClip.Width = (slotName == "custom_shader_graph") ? 56.0f : 90.0f;
+        valClip.ClipToBounds = true;
+        valClip.VerticalAlignment = VerticalAlignment.Center;
         var valTxt = new TextBlock("(None)");
-        valTxt.FontSize = 10.0f;
-        valTxt.Width = 96.0f;
+        valTxt.FontSize = 9.5f;
         valTxt.VerticalAlignment = VerticalAlignment.Center;
         this.BindThemeForeground(valTxt, "Theme.TextMuted");
+        valClip.Child = valTxt;
 
-        var pickBtn = new Button();
-        pickBtn.SetContent(this.LocText("BtnPickSlot", "Pick"));
-        pickBtn.FontSize = 10.0f;
+        var pickBtn = this.MakeTinyButton(this.LocText("BtnPickSlot", "Pick"), "Assign Asset from Project", "Theme.BgInput", "Theme.TextPrimary", "");
+        pickBtn.FontSize = 9.5f;
         pickBtn.Height = 20.0f;
-        pickBtn.Padding = new Thickness(5.0f, 0.0f, 5.0f, 0.0f);
-        pickBtn.CornerRadius = new CornerRadius(4.0f);
-        pickBtn.BorderThickness = new Thickness(1.0f);
-        this.BindThemeBorder(pickBtn, "Theme.BorderSubtle");
-        this.BindThemeBackground(pickBtn, "Theme.BgInput");
-        this.BindThemeForeground(pickBtn, "Theme.TextPrimary");
-        this.MarkButtonLocalChrome(pickBtn);
+        pickBtn.Padding = new Thickness(4.5f, 0.0f, 4.5f, 0.0f);
         pickBtn.Click += (object s, RoutedEventArgs e) => {
             self.HostOpenQuickOpenForAssetSlot("material:" + capSlot);
         };
 
-        var clrBtn = new Button();
-        clrBtn.SetContent(this.LocText("BtnClear", "Clear"));
-        clrBtn.FontSize = 10.0f;
+        var clrBtn = this.MakeTinyButton(this.LocText("BtnClear", "Clear"), "Clear Texture Slot", "Theme.BgInput", "Theme.TextSecondary", "");
+        clrBtn.FontSize = 9.5f;
         clrBtn.Height = 20.0f;
         clrBtn.Padding = new Thickness(4.0f, 0.0f, 4.0f, 0.0f);
-        clrBtn.CornerRadius = new CornerRadius(4.0f);
-        clrBtn.BorderThickness = new Thickness(1.0f);
-        this.BindThemeBorder(clrBtn, "Theme.BorderSubtle");
-        this.BindThemeBackground(clrBtn, "Theme.BgInput");
-        this.BindThemeForeground(clrBtn, "Theme.TextSecondary");
-        this.MarkButtonLocalChrome(clrBtn);
         clrBtn.Click += (object s, RoutedEventArgs e) => {
             string enc = self.EncodePayloadPair("propPath", capSlot) +
                          self.EncodePayloadPair("assetPath", "");
@@ -297,21 +334,14 @@ public partial class StudioShell {
         };
 
         row.AddChild(lbl);
-        row.AddChild(valTxt);
+        row.AddChild(valClip);
         row.AddChild(pickBtn);
         row.AddChild(clrBtn);
         if (slotName == "custom_shader_graph") {
-            this._btnMatOpenGraph = new Button();
-            this._btnMatOpenGraph.SetContent(this.LocText("BtnOpenGraph", "Graph"));
-            this._btnMatOpenGraph.FontSize = 10.0f;
+            this._btnMatOpenGraph = this.MakeTinyButton(this.LocText("BtnOpenGraph", "Graph"), "Open Linked Shader Graph (.agraph)", "Theme.Accent", "Theme.TextOnAccent", "");
+            this._btnMatOpenGraph.FontSize = 9.5f;
             this._btnMatOpenGraph.Height = 20.0f;
-            this._btnMatOpenGraph.Padding = new Thickness(5.0f, 0.0f, 5.0f, 0.0f);
-            this._btnMatOpenGraph.CornerRadius = new CornerRadius(4.0f);
-            this._btnMatOpenGraph.BorderThickness = new Thickness(1.0f);
-            this.BindThemeBorder(this._btnMatOpenGraph, "Theme.BorderSubtle");
-            this.BindThemeBackground(this._btnMatOpenGraph, "Theme.Accent");
-            this.BindThemeForeground(this._btnMatOpenGraph, "Theme.TextOnAccent");
-            this.MarkButtonLocalChrome(this._btnMatOpenGraph);
+            this._btnMatOpenGraph.Padding = new Thickness(4.5f, 0.0f, 4.5f, 0.0f);
             this._btnMatOpenGraph.Click += (object s, RoutedEventArgs e) => {
                 self.DispatchCommand("mat_open_shader_graph", "");
             };
@@ -378,6 +408,7 @@ public partial class StudioShell {
         nameLbl.VerticalAlignment = VerticalAlignment.Center;
         this.BindThemeForeground(nameLbl, "Theme.TextSecondary");
         this._matNameBox = new TextBox();
+        this.StyleStudioTextBox(this._matNameBox);
         this._matNameBox.Width = 170.0f;
         this._matNameBox.Height = 22.0f;
         this._matNameBox.FontSize = 11.0f;
@@ -473,7 +504,34 @@ public partial class StudioShell {
         this._matInspPanel.AddChild(this._btnMatSave);
     }
 
+    private string ByteToHex2Str(int v) {
+        int c = EditorMath.Clampi(v, 0, 255);
+        string hexDigits = "0123456789ABCDEF";
+        return hexDigits.Substring(c / 16, 1) + hexDigits.Substring(c % 16, 1);
+    }
+
+    internal void SyncMaterialAlbedoSwatchVisual() {
+        if (this._matAlbedoSwatch == null) { return; }
+        int r = EditorMath.Clampi((int)(Math.Clampf(this._matAlbR, 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255);
+        int g = EditorMath.Clampi((int)(Math.Clampf(this._matAlbG, 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255);
+        int b = EditorMath.Clampi((int)(Math.Clampf(this._matAlbB, 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255);
+        string hex = "#FF" + this.ByteToHex2Str(r) + this.ByteToHex2Str(g) + this.ByteToHex2Str(b);
+        this._matAlbedoSwatch.Background = new SolidColorBrush(hex);
+    }
+
+    internal void DispatchShaderRgbaParam(string paramId, float r, float g, float b, float a) {
+        if (this._suppressAssetInspEvents) { return; }
+        string enc = this.EncodePayloadPair("propPath", paramId) +
+                     this.EncodePayloadPair("extra.compCount", "4") +
+                     this.EncodePayloadPair("extra.v0", this.FloatToStr(r)) +
+                     this.EncodePayloadPair("extra.v1", this.FloatToStr(g)) +
+                     this.EncodePayloadPair("extra.v2", this.FloatToStr(b)) +
+                     this.EncodePayloadPair("extra.v3", this.FloatToStr(a));
+        this.DispatchCommand("mat_set_shader_param", enc);
+    }
+
     public void DispatchAlbedoFromSliders() {
+        this.SyncMaterialAlbedoSwatchVisual();
         if (this._suppressAssetInspEvents) { return; }
         string enc = this.EncodePayloadPair("extra.colorR", this.FloatToStr(this._matAlbR)) +
                      this.EncodePayloadPair("extra.colorG", this.FloatToStr(this._matAlbG)) +
@@ -562,9 +620,17 @@ public partial class StudioShell {
         ppuLbl.VerticalAlignment = VerticalAlignment.Center;
         this.BindThemeForeground(ppuLbl, "Theme.TextSecondary");
         this._texPpuBox = new TextBox();
+        this.StyleStudioTextBox(this._texPpuBox);
         this._texPpuBox.Text = "100";
         this._texPpuBox.Width = 64.0f;
         this._texPpuBox.Height = 22.0f;
+        this._texPpuBox.SetToolTip(this.BpLoc("TipTexPpu", "Pixels Per World Unit (Enter to apply)", "每世界单位像素数 PPU (回车生效)"));
+        this._texPpuBox.KeyDown += (object s, KeyEventArgs ke) => {
+            if (ke.Key == KeyCode.Enter && !self._suppressAssetInspEvents && self._inspectedAssetKindUi == "Texture") {
+                self.DispatchCommand("tex_set_import", self.EncodePayloadPair("textPayload", "ppu=" + self._texPpuBox.Text));
+                ke.Handled = true;
+            }
+        };
         this._texPpuBox.LostFocus += (object s, RoutedEventArgs re) => {
             if (!self._suppressAssetInspEvents && self._inspectedAssetKindUi == "Texture") {
                 self.DispatchCommand("tex_set_import", self.EncodePayloadPair("textPayload", "ppu=" + self._texPpuBox.Text));
@@ -574,43 +640,51 @@ public partial class StudioShell {
         ppuRow.AddChild(this._texPpuBox);
         this._texInspPanel.AddChild(ppuRow);
 
-        // Grid Slicer Row
+        // Grid Slicer Row (Cols, Rows, Pad, Margin)
         var gridRow = new StackPanel();
         gridRow.Orientation = Orientation.Horizontal;
-        gridRow.Spacing = 3.0f;
-        this._texColsBox = new TextBox(); this._texColsBox.Text = "4"; this._texColsBox.Width = 34.0f; this._texColsBox.Height = 22.0f;
-        this._texRowsBox = new TextBox(); this._texRowsBox.Text = "2"; this._texRowsBox.Width = 34.0f; this._texRowsBox.Height = 22.0f;
-        this._texPadBox = new TextBox(); this._texPadBox.Text = "0"; this._texPadBox.Width = 34.0f; this._texPadBox.Height = 22.0f;
-        this._texMarginBox = new TextBox(); this._texMarginBox.Text = "0"; this._texMarginBox.Width = 34.0f; this._texMarginBox.Height = 22.0f;
-        this._btnTexSliceGrid = this.MakeTinyButton(this.LocText("BtnSliceGrid", "Slice Grid"), this.LocText("TipSliceGrid", "Slice Sprite Sheet by Uniform Grid"), "Theme.BgSelected", "Theme.TextOnAccent", "");
+        gridRow.Spacing = 2.5f;
+        var lblC = new TextBlock("C"); lblC.FontSize = 9.5f; lblC.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lblC, "Theme.TextMuted");
+        this._texColsBox = new TextBox(); this.StyleStudioTextBox(this._texColsBox); this._texColsBox.Text = "4"; this._texColsBox.Width = 28.0f; this._texColsBox.Height = 22.0f; this._texColsBox.SetToolTip("Columns");
+        var lblR = new TextBlock("R"); lblR.FontSize = 9.5f; lblR.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lblR, "Theme.TextMuted");
+        this._texRowsBox = new TextBox(); this.StyleStudioTextBox(this._texRowsBox); this._texRowsBox.Text = "2"; this._texRowsBox.Width = 28.0f; this._texRowsBox.Height = 22.0f; this._texRowsBox.SetToolTip("Rows");
+        var lblP = new TextBlock("P"); lblP.FontSize = 9.5f; lblP.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lblP, "Theme.TextMuted");
+        this._texPadBox = new TextBox(); this.StyleStudioTextBox(this._texPadBox); this._texPadBox.Text = "0"; this._texPadBox.Width = 26.0f; this._texPadBox.Height = 22.0f; this._texPadBox.SetToolTip("Padding (px)");
+        var lblM = new TextBlock("M"); lblM.FontSize = 9.5f; lblM.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lblM, "Theme.TextMuted");
+        this._texMarginBox = new TextBox(); this.StyleStudioTextBox(this._texMarginBox); this._texMarginBox.Text = "0"; this._texMarginBox.Width = 26.0f; this._texMarginBox.Height = 22.0f; this._texMarginBox.SetToolTip("Outer Margin (px)");
+        this._btnTexSliceGrid = this.MakeTinyButton(this.LocText("BtnSliceGrid", "Slice Grid"), this.LocText("TipSliceGrid", "Slice Sprite Sheet by Uniform Grid"), "Theme.Accent", "Theme.TextOnAccent", "");
         this._btnTexSliceGrid.Click += (object s, RoutedEventArgs e) => {
             string spec = self._texColsBox.Text + "," + self._texRowsBox.Text + "," + self._texPadBox.Text + "," + self._texMarginBox.Text;
             self.DispatchCommand("tex_slice_grid", self.EncodePayloadPair("textPayload", spec));
         };
-        gridRow.AddChild(this._texColsBox);
-        gridRow.AddChild(this._texRowsBox);
-        gridRow.AddChild(this._texPadBox);
-        gridRow.AddChild(this._texMarginBox);
+        gridRow.AddChild(lblC); gridRow.AddChild(this._texColsBox);
+        gridRow.AddChild(lblR); gridRow.AddChild(this._texRowsBox);
+        gridRow.AddChild(lblP); gridRow.AddChild(this._texPadBox);
+        gridRow.AddChild(lblM); gridRow.AddChild(this._texMarginBox);
         gridRow.AddChild(this._btnTexSliceGrid);
         this._texInspPanel.AddChild(gridRow);
 
-        // 9-Patch Row
+        // 9-Patch Row (L, R, T, B)
         var nineRow = new StackPanel();
         nineRow.Orientation = Orientation.Horizontal;
-        nineRow.Spacing = 3.0f;
-        this._texNineLBox = new TextBox(); this._texNineLBox.Text = "8"; this._texNineLBox.Width = 34.0f; this._texNineLBox.Height = 22.0f;
-        this._texNineRBox = new TextBox(); this._texNineRBox.Text = "8"; this._texNineRBox.Width = 34.0f; this._texNineRBox.Height = 22.0f;
-        this._texNineTBox = new TextBox(); this._texNineTBox.Text = "8"; this._texNineTBox.Width = 34.0f; this._texNineTBox.Height = 22.0f;
-        this._texNineBBox = new TextBox(); this._texNineBBox.Text = "8"; this._texNineBBox.Width = 34.0f; this._texNineBBox.Height = 22.0f;
+        nineRow.Spacing = 2.5f;
+        var lbl9L = new TextBlock("L"); lbl9L.FontSize = 9.5f; lbl9L.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lbl9L, "Theme.TextMuted");
+        this._texNineLBox = new TextBox(); this.StyleStudioTextBox(this._texNineLBox); this._texNineLBox.Text = "8"; this._texNineLBox.Width = 28.0f; this._texNineLBox.Height = 22.0f; this._texNineLBox.SetToolTip("Left Border (px)");
+        var lbl9R = new TextBlock("R"); lbl9R.FontSize = 9.5f; lbl9R.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lbl9R, "Theme.TextMuted");
+        this._texNineRBox = new TextBox(); this.StyleStudioTextBox(this._texNineRBox); this._texNineRBox.Text = "8"; this._texNineRBox.Width = 28.0f; this._texNineRBox.Height = 22.0f; this._texNineRBox.SetToolTip("Right Border (px)");
+        var lbl9T = new TextBlock("T"); lbl9T.FontSize = 9.5f; lbl9T.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lbl9T, "Theme.TextMuted");
+        this._texNineTBox = new TextBox(); this.StyleStudioTextBox(this._texNineTBox); this._texNineTBox.Text = "8"; this._texNineTBox.Width = 26.0f; this._texNineTBox.Height = 22.0f; this._texNineTBox.SetToolTip("Top Border (px)");
+        var lbl9B = new TextBlock("B"); lbl9B.FontSize = 9.5f; lbl9B.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lbl9B, "Theme.TextMuted");
+        this._texNineBBox = new TextBox(); this.StyleStudioTextBox(this._texNineBBox); this._texNineBBox.Text = "8"; this._texNineBBox.Width = 26.0f; this._texNineBBox.Height = 22.0f; this._texNineBBox.SetToolTip("Bottom Border (px)");
         this._btnTexSliceNine = this.MakeTinyButton(this.LocText("BtnSliceNinePatch", "9-Patch"), this.LocText("TipSliceNinePatch", "Slice 9-Patch Borders (L/R/T/B)"), "Theme.BgInput", "Theme.TextSecondary", "");
         this._btnTexSliceNine.Click += (object s, RoutedEventArgs e) => {
             string spec = self._texNineLBox.Text + "," + self._texNineRBox.Text + "," + self._texNineTBox.Text + "," + self._texNineBBox.Text;
             self.DispatchCommand("tex_slice_ninepatch", self.EncodePayloadPair("textPayload", spec));
         };
-        nineRow.AddChild(this._texNineLBox);
-        nineRow.AddChild(this._texNineRBox);
-        nineRow.AddChild(this._texNineTBox);
-        nineRow.AddChild(this._texNineBBox);
+        nineRow.AddChild(lbl9L); nineRow.AddChild(this._texNineLBox);
+        nineRow.AddChild(lbl9R); nineRow.AddChild(this._texNineRBox);
+        nineRow.AddChild(lbl9T); nineRow.AddChild(this._texNineTBox);
+        nineRow.AddChild(lbl9B); nineRow.AddChild(this._texNineBBox);
         nineRow.AddChild(this._btnTexSliceNine);
         this._texInspPanel.AddChild(nineRow);
 
@@ -652,7 +726,32 @@ public partial class StudioShell {
             if (ParseUtil.IsValidHandle(self.AudioWaveformCanvas.__nativeHandle)) {
                 float lx = Visual_ScreenToLocal(self.AudioWaveformCanvas.__nativeHandle, e.X, e.Y, 0);
                 self._audioScrubNorm = Math.Clampf(lx / w, 0.0f, 1.0f);
+                self._audioWaveformScrubbing = true;
+                self.AudioWaveformCanvas.CaptureMouse();
                 self.AudioWaveformCanvas.InvalidateDraw();
+                string scrubEnc = self.EncodePayloadPair("floatVal", self.FloatToStr(self._audioScrubNorm)) +
+                                  self.EncodePayloadPair("extra.floatPayload", self.FloatToStr(self._audioScrubNorm));
+                self.DispatchCommand("audio_preview_scrub", scrubEnc);
+                e.Handled = true;
+            }
+        };
+        this.AudioWaveformCanvas.MouseMove += (object s, MouseEventArgs e) => {
+            if (!self._audioWaveformScrubbing) { return; }
+            float w = self.AudioWaveformCanvas.ActualWidth > 10.0f ? self.AudioWaveformCanvas.ActualWidth : 240.0f;
+            if (ParseUtil.IsValidHandle(self.AudioWaveformCanvas.__nativeHandle)) {
+                float lx = Visual_ScreenToLocal(self.AudioWaveformCanvas.__nativeHandle, e.X, e.Y, 0);
+                self._audioScrubNorm = Math.Clampf(lx / w, 0.0f, 1.0f);
+                self.AudioWaveformCanvas.InvalidateDraw();
+                string scrubEnc = self.EncodePayloadPair("floatVal", self.FloatToStr(self._audioScrubNorm)) +
+                                  self.EncodePayloadPair("extra.floatPayload", self.FloatToStr(self._audioScrubNorm));
+                self.DispatchCommand("audio_preview_scrub", scrubEnc);
+            }
+        };
+        this.AudioWaveformCanvas.MouseLeftButtonUp += (object s, MouseButtonEventArgs e) => {
+            if (self._audioWaveformScrubbing) {
+                self._audioWaveformScrubbing = false;
+                self.AudioWaveformCanvas.ReleaseMouseCapture();
+                e.Handled = true;
             }
         };
         wfBorder.Child = this.AudioWaveformCanvas;
@@ -671,11 +770,13 @@ public partial class StudioShell {
     }
 
     private void BuildGltfInspectorPanel() {
+        var self = this;
         this._gltfInspPanel = new StackPanel();
         this._gltfInspPanel.Orientation = Orientation.Vertical;
-        this._gltfInspPanel.Spacing = 5.0f;
+        this._gltfInspPanel.Spacing = 6.0f;
         this._gltfInspPanel.Visibility = Visibility.Collapsed;
 
+        // 1. 3D Orbitable Preview Box
         var previewBox = new Border();
         previewBox.Width = 224.0f;
         previewBox.Height = 224.0f;
@@ -695,26 +796,166 @@ public partial class StudioShell {
         this.WirePreviewOrbitHandlers(previewBox, "gltf_preview_orbit");
         this._gltfInspPanel.AddChild(previewBox);
 
+        // 2. Stats, Bounds & Submeshes Card
+        var statsCard = new Border();
+        this.BindThemeBackground(statsCard, "Theme.BgPanel");
+        this.BindThemeBorder(statsCard, "Theme.Border");
+        statsCard.BorderThickness = new Thickness(1.0f);
+        statsCard.CornerRadius = new CornerRadius(4.0f);
+        statsCard.Padding = new Thickness(6.0f, 5.0f, 6.0f, 5.0f);
+        var statsStack = new StackPanel();
+        statsStack.Orientation = Orientation.Vertical;
+        statsStack.Spacing = 3.0f;
+
         this._gltfStatsText = new TextBlock("");
         this._gltfStatsText.FontSize = 11.0f;
+        this._gltfStatsText.TextWrapping = TextWrapping.Wrap;
         this.BindThemeForeground(this._gltfStatsText, "Theme.TextPrimary");
+
         this._gltfBoundsText = new TextBlock("");
         this._gltfBoundsText.FontSize = 10.5f;
+        this._gltfBoundsText.TextWrapping = TextWrapping.Wrap;
         this.BindThemeForeground(this._gltfBoundsText, "Theme.TextSecondary");
+
         this._gltfMeshNamesText = new TextBlock("");
         this._gltfMeshNamesText.FontSize = 10.0f;
+        this._gltfMeshNamesText.TextWrapping = TextWrapping.Wrap;
         this.BindThemeForeground(this._gltfMeshNamesText, "Theme.TextMuted");
-        this._gltfInspPanel.AddChild(this._gltfStatsText);
-        this._gltfInspPanel.AddChild(this._gltfBoundsText);
-        this._gltfInspPanel.AddChild(this._gltfMeshNamesText);
+
+        statsStack.AddChild(this._gltfStatsText);
+        statsStack.AddChild(this._gltfBoundsText);
+        statsStack.AddChild(this._gltfMeshNamesText);
+        statsCard.Child = statsStack;
+        this._gltfInspPanel.AddChild(statsCard);
+
+        // 3. Skeleton / Socket Bones Card
+        var jointsCard = new Border();
+        this.BindThemeBackground(jointsCard, "Theme.BgPanel");
+        this.BindThemeBorder(jointsCard, "Theme.Border");
+        jointsCard.BorderThickness = new Thickness(1.0f);
+        jointsCard.CornerRadius = new CornerRadius(4.0f);
+        jointsCard.Padding = new Thickness(6.0f, 5.0f, 6.0f, 5.0f);
+        this._gltfJointsText = new TextBlock(this.LocText("LblGltfNoSkeleton", "Skeleton: Static Mesh (No Joints)"));
+        this._gltfJointsText.FontSize = 10.5f;
+        this._gltfJointsText.TextWrapping = TextWrapping.Wrap;
+        this.BindThemeForeground(this._gltfJointsText, "Theme.Info");
+        jointsCard.Child = this._gltfJointsText;
+        this._gltfInspPanel.AddChild(jointsCard);
+
+        // 4. Animation Clips & Playback Card
+        var animCard = new Border();
+        this.BindThemeBackground(animCard, "Theme.BgPanel");
+        this.BindThemeBorder(animCard, "Theme.Border");
+        animCard.BorderThickness = new Thickness(1.0f);
+        animCard.CornerRadius = new CornerRadius(4.0f);
+        animCard.Padding = new Thickness(6.0f, 5.0f, 6.0f, 5.0f);
+        var animStack = new StackPanel();
+        animStack.Orientation = Orientation.Vertical;
+        animStack.Spacing = 5.0f;
+
+        var animHdrRow = new Grid();
+        animHdrRow.SetColumnDefinitions("*,Auto");
+        this._gltfAnimHdrText = new TextBlock(this.LocText("HdrGltfAnimations", "Animation Clips"));
+        this._gltfAnimHdrText.FontSize = 10.5f;
+        this._gltfAnimHdrText.FontWeight = "Bold";
+        this._gltfAnimHdrText.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(this._gltfAnimHdrText, "Theme.AccentHover");
+        UIElement.SetGridColumn(this._gltfAnimHdrText, 0);
+
+        this._btnGltfPlayClip = this.MakeTinyButton(
+            this.LocText("BtnGltfPlayClip", "Play"),
+            this.LocText("TipGltfPlayClip", "Play / Pause 3D Clip Preview"),
+            "Theme.BgInput", "Theme.TextSecondary", "gltf_preview_toggle_play");
+        this.SetDualIconButtonContent(this._btnGltfPlayClip, "play", "BtnGltfPlayClip", "Play", "Theme.Success", "Theme.TextSecondary", 11.0f);
+        UIElement.SetGridColumn(this._btnGltfPlayClip, 1);
+
+        animHdrRow.AddChild(this._gltfAnimHdrText);
+        animHdrRow.AddChild(this._btnGltfPlayClip);
+
+        this._gltfClipsWrap = new WrapPanel();
+        this._gltfClipsWrap.Orientation = Orientation.Horizontal;
+        this._gltfClipsWrap.Spacing = 4.0f;
+
+        animStack.AddChild(animHdrRow);
+        animStack.AddChild(this._gltfClipsWrap);
+        animCard.Child = animStack;
+        this._gltfInspPanel.AddChild(animCard);
+
+        // 5. Import Scale Row
+        var scaleCard = new Border();
+        this.BindThemeBackground(scaleCard, "Theme.BgPanel");
+        this.BindThemeBorder(scaleCard, "Theme.Border");
+        scaleCard.BorderThickness = new Thickness(1.0f);
+        scaleCard.CornerRadius = new CornerRadius(4.0f);
+        scaleCard.Padding = new Thickness(6.0f, 5.0f, 6.0f, 5.0f);
+
+        var scaleRow = new StackPanel();
+        scaleRow.Orientation = Orientation.Horizontal;
+        scaleRow.Spacing = 6.0f;
+
+        this._gltfScaleLbl = new TextBlock(this.LocText("LblGltfImportScale", "Import Scale"));
+        this._gltfScaleLbl.FontSize = 10.5f;
+        this._gltfScaleLbl.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(this._gltfScaleLbl, "Theme.TextSecondary");
+
+        this._gltfScaleBox = new TextBox();
+        this.StyleStudioTextBox(this._gltfScaleBox);
+        this._gltfScaleBox.Text = "1.0";
+        this._gltfScaleBox.Width = 64.0f;
+        this._gltfScaleBox.Height = 22.0f;
+        this._gltfScaleBox.FontSize = 11.0f;
+        this._gltfScaleBox.KeyDown += (object s, KeyEventArgs ke) => {
+            if (ke.Key == KeyCode.Enter && !self._suppressAssetInspEvents && self._inspectedAssetKindUi == "MeshGltf") {
+                string sc = (self._gltfScaleBox != null && self._gltfScaleBox.Text != null) ? self._gltfScaleBox.Text.Trim() : "1.0";
+                if (sc.Length == 0) { sc = "1.0"; }
+                self.DispatchCommand("gltf_save_import", self.EncodePayloadPair("textPayload", "scale=" + sc));
+                ke.Handled = true;
+            }
+        };
+
+        this._btnGltfSaveImport = this.MakeTinyButton(
+            this.LocText("BtnSaveImport", "Write .import"),
+            this.LocText("TipGltfSaveImport", "Save glTF Import Scale to .import Sidecar"),
+            "Theme.BgInput", "Theme.TextSecondary", "");
+        this.SetDualIconButtonContent(this._btnGltfSaveImport, "save", "BtnSaveImport", "Write .import", "Theme.Success", "Theme.TextSecondary", 11.5f);
+        this._btnGltfSaveImport.Click += (object s, RoutedEventArgs e) => {
+            string sc = (self._gltfScaleBox != null && self._gltfScaleBox.Text != null) ? self._gltfScaleBox.Text.Trim() : "1.0";
+            if (sc.Length == 0) { sc = "1.0"; }
+            self.DispatchCommand("gltf_save_import", self.EncodePayloadPair("textPayload", "scale=" + sc));
+        };
+
+        scaleRow.AddChild(this._gltfScaleLbl);
+        scaleRow.AddChild(this._gltfScaleBox);
+        scaleRow.AddChild(this._btnGltfSaveImport);
+        scaleCard.Child = scaleRow;
+        this._gltfInspPanel.AddChild(scaleCard);
+
+        // 6. Prominent Instantiate in Scene Action Button
+        this._btnGltfInstantiate = this.MakeMiniButton(
+            this.LocText("BtnGltfInstantiate", "Instantiate in Scene"),
+            this.LocText("TipGltfInstantiate", "Spawn 3D glTF Entity in Active Scene"),
+            "Theme.Accent", "Theme.TextOnAccent", "gltf_instantiate_in_scene");
+        this._btnGltfInstantiate.HorizontalAlignment = HorizontalAlignment.Stretch;
+        this._btnGltfInstantiate.Height = 26.0f;
+        this.SetDualIconButtonContent(this._btnGltfInstantiate, "cube_add", "BtnGltfInstantiate", "Instantiate in Scene", "Theme.TextOnAccent", "Theme.TextOnAccent", 12.0f);
+        this._gltfInspPanel.AddChild(this._btnGltfInstantiate);
     }
 
     public void RenderTextureSliceOverlay(DrawingContext dc) {
-        if (dc == null) { return; }
-        this.TextureSliceOverlayDrawCount += 1;
         float w = this.TextureSliceOverlayCanvas != null && this.TextureSliceOverlayCanvas.ActualWidth > 20.0f ? this.TextureSliceOverlayCanvas.ActualWidth : 218.0f;
         float h = this.TextureSliceOverlayCanvas != null && this.TextureSliceOverlayCanvas.ActualHeight > 20.0f ? this.TextureSliceOverlayCanvas.ActualHeight : 218.0f;
+        this.RenderTextureSliceOverlayWithBounds(dc, w, h, true);
+    }
 
+    public void RenderAssetStageSliceOverlay(DrawingContext dc) {
+        float w = this._assetStageSliceCanvas != null && this._assetStageSliceCanvas.ActualWidth > 20.0f ? this._assetStageSliceCanvas.ActualWidth : 390.0f;
+        float h = this._assetStageSliceCanvas != null && this._assetStageSliceCanvas.ActualHeight > 20.0f ? this._assetStageSliceCanvas.ActualHeight : 390.0f;
+        this.RenderTextureSliceOverlayWithBounds(dc, w, h, false);
+    }
+
+    internal void RenderTextureSliceOverlayWithBounds(DrawingContext dc, float w, float h, bool countInsp) {
+        if (dc == null) { return; }
+        if (countInsp) { this.TextureSliceOverlayDrawCount += 1; }
         uint boxRgba = this.ThemeRgba("Theme.AccentHover", 220u);
         uint warnRgba = this.ThemeRgba("Theme.Warning", 220u);
         uint fillRgba = this.ThemeRgba("Theme.AccentSubtle", 60u);
@@ -733,11 +974,20 @@ public partial class StudioShell {
     }
 
     public void RenderAudioWaveformCanvas(DrawingContext dc) {
-        if (dc == null) { return; }
-        this.AudioWaveformDrawCount += 1;
         float w = this.AudioWaveformCanvas != null && this.AudioWaveformCanvas.ActualWidth > 20.0f ? this.AudioWaveformCanvas.ActualWidth : 240.0f;
         float h = this.AudioWaveformCanvas != null && this.AudioWaveformCanvas.ActualHeight > 20.0f ? this.AudioWaveformCanvas.ActualHeight : 110.0f;
+        this.RenderAudioWaveformWithBounds(dc, w, h, true);
+    }
 
+    public void RenderAssetStageWaveformCanvas(DrawingContext dc) {
+        float w = this._assetStageWaveformCanvas != null && this._assetStageWaveformCanvas.ActualWidth > 20.0f ? this._assetStageWaveformCanvas.ActualWidth : 480.0f;
+        float h = this._assetStageWaveformCanvas != null && this._assetStageWaveformCanvas.ActualHeight > 20.0f ? this._assetStageWaveformCanvas.ActualHeight : 190.0f;
+        this.RenderAudioWaveformWithBounds(dc, w, h, false);
+    }
+
+    internal void RenderAudioWaveformWithBounds(DrawingContext dc, float w, float h, bool countInsp) {
+        if (dc == null) { return; }
+        if (countInsp) { this.AudioWaveformDrawCount += 1; }
         uint bgRgba = this.ThemeRgba("Theme.BgCanvas", 255u);
         uint borderRgba = this.ThemeRgba("Theme.Border", 255u);
         uint midRgba = this.ThemeRgba("Theme.TextMuted", 180u);
@@ -766,6 +1016,12 @@ public partial class StudioShell {
         dc.DrawLine(phX, 2.0f, phX, h - 2.0f, playRgba, 1.5f);
     }
 
+    public void HostSetAudioScrubPosition(float norm) {
+        this._audioScrubNorm = Math.Clampf(norm, 0.0f, 1.0f);
+        if (this.AudioWaveformCanvas != null) { this.AudioWaveformCanvas.InvalidateDraw(); }
+        if (this._assetStageWaveformCanvas != null) { this._assetStageWaveformCanvas.InvalidateDraw(); }
+    }
+
     public int GetTextureSliceOverlayDrawCount() { return this.TextureSliceOverlayDrawCount; }
     public int GetAudioWaveformDrawCount() { return this.AudioWaveformDrawCount; }
 
@@ -787,6 +1043,7 @@ public partial class StudioShell {
         if (this._texInspPanel != null) { this._texInspPanel.Visibility = (kind == "Texture") ? Visibility.Visible : Visibility.Collapsed; }
         if (this._audioInspPanel != null) { this._audioInspPanel.Visibility = (kind == "Audio") ? Visibility.Visible : Visibility.Collapsed; }
         if (this._gltfInspPanel != null) { this._gltfInspPanel.Visibility = (kind == "MeshGltf") ? Visibility.Visible : Visibility.Collapsed; }
+        this.SyncAssetStagePaneVisuals();
     }
 
     public string HostGetInspectedAssetKind() { return this._inspectedAssetKindUi; }
@@ -808,6 +1065,7 @@ public partial class StudioShell {
         if (this._matNameBox != null) { this._matNameBox.Text = matName == null ? "" : matName; }
         this._matAlbR = albR; this._matAlbG = albG; this._matAlbB = albB; this._matAlbA = albA;
         this._matEmR = emR; this._matEmG = emG; this._matEmB = emB;
+        this.SyncMaterialAlbedoSwatchVisual();
         if (this._matAlbedoR != null) { this._matAlbedoR.Value = Math.Clampf(albR, 0.0f, 1.0f); }
         if (this._matAlbedoG != null) { this._matAlbedoG.Value = Math.Clampf(albG, 0.0f, 1.0f); }
         if (this._matAlbedoB != null) { this._matAlbedoB.Value = Math.Clampf(albB, 0.0f, 1.0f); }
@@ -819,12 +1077,30 @@ public partial class StudioShell {
         this._matDoubleSidedVal = doubleSided;
         this._matAlphaBlendVal = alphaBlend;
         this._matUnlitVal = unlit;
-        if (this._btnMatDoubleSided != null) { this.BindThemeBackground(this._btnMatDoubleSided, doubleSided ? "Theme.Accent" : "Theme.BgInput"); }
-        if (this._btnMatAlphaBlend != null) { this.BindThemeBackground(this._btnMatAlphaBlend, alphaBlend ? "Theme.Accent" : "Theme.BgInput"); }
-        if (this._btnMatUnlit != null) { this.BindThemeBackground(this._btnMatUnlit, unlit ? "Theme.Accent" : "Theme.BgInput"); }
-        if (this._btnMatShapeSphere != null) { this.BindThemeBackground(this._btnMatShapeSphere, previewSubject == 0 ? "Theme.Accent" : "Theme.BgInput"); }
-        if (this._btnMatShapeCube != null) { this.BindThemeBackground(this._btnMatShapeCube, previewSubject == 1 ? "Theme.Accent" : "Theme.BgInput"); }
-        if (this._btnMatShapePlane != null) { this.BindThemeBackground(this._btnMatShapePlane, previewSubject == 2 ? "Theme.Accent" : "Theme.BgInput"); }
+        if (this._btnMatDoubleSided != null) {
+            this.BindThemeBackground(this._btnMatDoubleSided, doubleSided ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnMatDoubleSided, doubleSided ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        if (this._btnMatAlphaBlend != null) {
+            this.BindThemeBackground(this._btnMatAlphaBlend, alphaBlend ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnMatAlphaBlend, alphaBlend ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        if (this._btnMatUnlit != null) {
+            this.BindThemeBackground(this._btnMatUnlit, unlit ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnMatUnlit, unlit ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        if (this._btnMatShapeSphere != null) {
+            this.BindThemeBackground(this._btnMatShapeSphere, previewSubject == 0 ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnMatShapeSphere, previewSubject == 0 ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        if (this._btnMatShapeCube != null) {
+            this.BindThemeBackground(this._btnMatShapeCube, previewSubject == 1 ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnMatShapeCube, previewSubject == 1 ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        if (this._btnMatShapePlane != null) {
+            this.BindThemeBackground(this._btnMatShapePlane, previewSubject == 2 ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnMatShapePlane, previewSubject == 2 ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
 
         string[] vals = new string[] { baseTex, normalTex, mrTex, emTex, shaderGraph };
         for (int i = 0; i < this._matSlotValueTexts.Length && i < vals.Length; i += 1) {
@@ -841,7 +1117,7 @@ public partial class StudioShell {
 
     public void HostClearMaterialShaderParams() {
         if (this._matShaderParamsPanel != null) {
-            this._matShaderParamsPanel.ClearChildren();
+            this.ClearPanelChildrenSafely(this._matShaderParamsPanel);
         }
     }
 
@@ -849,6 +1125,37 @@ public partial class StudioShell {
         if (this._matShaderParamsPanel == null) { return; }
         var self = this;
         string capId = nodeId == null ? "" : nodeId;
+        int capComp = compCount >= 4 ? 4 : 1;
+        float maxV = (capComp == 4) ? 1.0f : Math.Maxf(8.0f, v0 * 2.0f);
+        if (capComp >= 4) {
+            var grp = new StackPanel();
+            grp.Orientation = Orientation.Vertical;
+            grp.Spacing = 2.0f;
+            var hdr = new TextBlock(capId + " (RGBA)");
+            hdr.FontSize = 10.0f;
+            hdr.FontWeight = "SemiBold";
+            this.BindThemeForeground(hdr, "Theme.AccentHover");
+            grp.AddChild(hdr);
+
+            var slR = this.MakeUnitSlider(0.0f, 1.0f, Math.Clampf(v0, 0.0f, 1.0f));
+            var slG = this.MakeUnitSlider(0.0f, 1.0f, Math.Clampf(v1, 0.0f, 1.0f));
+            var slB = this.MakeUnitSlider(0.0f, 1.0f, Math.Clampf(v2, 0.0f, 1.0f));
+            float capA = v3;
+            slR.ValueChanged += (object s, RoutedPropertyChangedEventArgs<float> e) => {
+                self.DispatchShaderRgbaParam(capId, slR.Value, slG.Value, slB.Value, capA);
+            };
+            slG.ValueChanged += (object s, RoutedPropertyChangedEventArgs<float> e) => {
+                self.DispatchShaderRgbaParam(capId, slR.Value, slG.Value, slB.Value, capA);
+            };
+            slB.ValueChanged += (object s, RoutedPropertyChangedEventArgs<float> e) => {
+                self.DispatchShaderRgbaParam(capId, slR.Value, slG.Value, slB.Value, capA);
+            };
+            grp.AddChild(this.MakeLabeledSliderRow("  R", slR));
+            grp.AddChild(this.MakeLabeledSliderRow("  G", slG));
+            grp.AddChild(this.MakeLabeledSliderRow("  B", slB));
+            this._matShaderParamsPanel.AddChild(grp);
+            return;
+        }
         var row = new StackPanel();
         row.Orientation = Orientation.Horizontal;
         row.Spacing = 4.0f;
@@ -857,12 +1164,13 @@ public partial class StudioShell {
         lbl.Width = 108.0f;
         lbl.VerticalAlignment = VerticalAlignment.Center;
         this.BindThemeForeground(lbl, "Theme.TextSecondary");
-        var sl = this.MakeUnitSlider(0.0f, 1.0f, Math.Clampf(v0, 0.0f, 1.0f));
+        var sl = this.MakeUnitSlider(0.0f, maxV, Math.Clampf(v0, 0.0f, maxV));
         sl.Width = 96.0f;
         float capV1 = v1; float capV2 = v2; float capV3 = v3;
         sl.ValueChanged += (object s, RoutedPropertyChangedEventArgs<float> e) => {
             if (!self._suppressAssetInspEvents) {
                 string enc = self.EncodePayloadPair("propPath", capId) +
+                             self.EncodePayloadPair("extra.compCount", "1") +
                              self.EncodePayloadPair("extra.v0", self.FloatToStr(e.NewValue)) +
                              self.EncodePayloadPair("extra.v1", self.FloatToStr(capV1)) +
                              self.EncodePayloadPair("extra.v2", self.FloatToStr(capV2)) +
@@ -888,12 +1196,41 @@ public partial class StudioShell {
         }
         bool isNear = (filterMode == "nearest" || filterMode == "Nearest");
         bool isClamp = (wrapMode == "clamp" || wrapMode == "Clamp");
-        if (this._btnTexFilterLinear != null) { this.BindThemeBackground(this._btnTexFilterLinear, isNear ? "Theme.BgInput" : "Theme.Accent"); }
-        if (this._btnTexFilterNearest != null) { this.BindThemeBackground(this._btnTexFilterNearest, isNear ? "Theme.Accent" : "Theme.BgInput"); }
-        if (this._btnTexWrapRepeat != null) { this.BindThemeBackground(this._btnTexWrapRepeat, isClamp ? "Theme.BgInput" : "Theme.Accent"); }
-        if (this._btnTexWrapClamp != null) { this.BindThemeBackground(this._btnTexWrapClamp, isClamp ? "Theme.Accent" : "Theme.BgInput"); }
-        if (this._btnTexSrgb != null) { this.BindThemeBackground(this._btnTexSrgb, srgb ? "Theme.Accent" : "Theme.BgInput"); }
+        if (this._btnTexFilterLinear != null) {
+            this.BindThemeBackground(this._btnTexFilterLinear, isNear ? "Theme.BgInput" : "Theme.Accent");
+            this.BindThemeForeground(this._btnTexFilterLinear, isNear ? "Theme.TextSecondary" : "Theme.TextOnAccent");
+        }
+        if (this._btnTexFilterNearest != null) {
+            this.BindThemeBackground(this._btnTexFilterNearest, isNear ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnTexFilterNearest, isNear ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        if (this._btnTexWrapRepeat != null) {
+            this.BindThemeBackground(this._btnTexWrapRepeat, isClamp ? "Theme.BgInput" : "Theme.Accent");
+            this.BindThemeForeground(this._btnTexWrapRepeat, isClamp ? "Theme.TextSecondary" : "Theme.TextOnAccent");
+        }
+        if (this._btnTexWrapClamp != null) {
+            this.BindThemeBackground(this._btnTexWrapClamp, isClamp ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnTexWrapClamp, isClamp ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        if (this._btnTexSrgb != null) {
+            this.BindThemeBackground(this._btnTexSrgb, srgb ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnTexSrgb, srgb ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
         if (this._texPpuBox != null) { this._texPpuBox.Text = this.FloatToStr(ppu); }
+        this.SyncAssetStagePaneVisuals();
+        this._suppressAssetInspEvents = false;
+    }
+
+    public void HostSetTextureSlicerParams(int cols, int rows, int pad, int margin, int nineL, int nineR, int nineT, int nineB) {
+        this._suppressAssetInspEvents = true;
+        if (this._texColsBox != null) { this._texColsBox.Text = EditorMath.IntToStr(cols > 0 ? cols : 1); }
+        if (this._texRowsBox != null) { this._texRowsBox.Text = EditorMath.IntToStr(rows > 0 ? rows : 1); }
+        if (this._texPadBox != null) { this._texPadBox.Text = EditorMath.IntToStr(pad >= 0 ? pad : 0); }
+        if (this._texMarginBox != null) { this._texMarginBox.Text = EditorMath.IntToStr(margin >= 0 ? margin : 0); }
+        if (this._texNineLBox != null) { this._texNineLBox.Text = EditorMath.IntToStr(nineL >= 0 ? nineL : 0); }
+        if (this._texNineRBox != null) { this._texNineRBox.Text = EditorMath.IntToStr(nineR >= 0 ? nineR : 0); }
+        if (this._texNineTBox != null) { this._texNineTBox.Text = EditorMath.IntToStr(nineT >= 0 ? nineT : 0); }
+        if (this._texNineBBox != null) { this._texNineBBox.Text = EditorMath.IntToStr(nineB >= 0 ? nineB : 0); }
         this._suppressAssetInspEvents = false;
     }
 
@@ -917,6 +1254,7 @@ public partial class StudioShell {
             this._texSliceSummaryText.Text = "Slices: " + EditorMath.IntToStr(this._texSliceNames.Length);
         }
         if (this.TextureSliceOverlayCanvas != null) { this.TextureSliceOverlayCanvas.InvalidateDraw(); }
+        if (this._assetStageSliceCanvas != null) { this._assetStageSliceCanvas.InvalidateDraw(); }
     }
 
     public void HostSetAudioInspector(string relPath, int sampleRate, int channels, int frameCount, float durationSec, bool isPlaying) {
@@ -930,6 +1268,18 @@ public partial class StudioShell {
                                        this.FloatToStr(durationSec) + "s (" +
                                        EditorMath.IntToStr(frameCount) + " frames)";
         }
+        if (this._btnAudioPlay != null) {
+            this.BindThemeBackground(this._btnAudioPlay, isPlaying ? "Theme.Accent" : "Theme.BgInput");
+            this.SetDualIconButtonContent(
+                this._btnAudioPlay,
+                "play",
+                "BtnAudioPlay",
+                "Play",
+                isPlaying ? "Theme.TextOnAccent" : "Theme.Success",
+                isPlaying ? "Theme.TextOnAccent" : "Theme.TextSecondary",
+                11.5f);
+        }
+        this.SyncAssetStagePaneVisuals();
     }
 
     public void HostClearAudioPeaks() {
@@ -944,6 +1294,102 @@ public partial class StudioShell {
         if (this.AudioWaveformCanvas != null) {
             this.AudioWaveformCanvas.InvalidateDraw();
         }
+        if (this._assetStageWaveformCanvas != null) {
+            this._assetStageWaveformCanvas.InvalidateDraw();
+        }
+    }
+
+    internal string FormatGltfCsvList(string csv) {
+        if (csv == null || csv.Length == 0) { return ""; }
+        string[] parts = csv.Split(",");
+        string outStr = "";
+        int added = 0;
+        for (int i = 0; i < parts.Length; i += 1) {
+            string p = parts[i] == null ? "" : parts[i].Trim();
+            if (p.Length == 0) { continue; }
+            if (added > 0) { outStr = outStr + ", "; }
+            outStr = outStr + p;
+            added += 1;
+        }
+        return outStr;
+    }
+
+    internal void SyncGltfPlayButtonVisual() {
+        if (this._btnGltfPlayClip == null) { return; }
+        bool playing = this._gltfPlayingUi;
+        this.BindThemeBackground(this._btnGltfPlayClip, playing ? "Theme.Accent" : "Theme.BgInput");
+        string iconName = playing ? "pause" : "play";
+        string locKey = playing ? "BtnGltfPauseClip" : "BtnGltfPlayClip";
+        string fbTxt = playing ? "Pause" : "Play";
+        string iconBrush = playing ? "Theme.TextOnAccent" : "Theme.Success";
+        string textBrush = playing ? "Theme.TextOnAccent" : "Theme.TextSecondary";
+        this.SetDualIconButtonContent(this._btnGltfPlayClip, iconName, locKey, fbTxt, iconBrush, textBrush, 11.0f);
+        this._btnGltfPlayClip.SetToolTip(this.LocText("TipGltfPlayClip", "Play / Pause 3D Clip Preview"));
+    }
+
+    internal void RefreshGltfInspectorTextsAndVisuals() {
+        if (this._gltfStatsText != null) {
+            this._gltfStatsText.Text =
+                this.LocText("LblGltfMeshes", "Meshes") + ": " + EditorMath.IntToStr(this._gltfMeshCountUi) +
+                " | " + this.LocText("LblGltfNodes", "Nodes") + ": " + EditorMath.IntToStr(this._gltfNodeCountUi) +
+                " | " + this.LocText("LblGltfMats", "Mats") + ": " + EditorMath.IntToStr(this._gltfMatCountUi) +
+                " | " + this.LocText("LblGltfTex", "Tex") + ": " + EditorMath.IntToStr(this._gltfTexCountUi) +
+                "\n" + this.LocText("LblGltfVertices", "Vertices") + ": " + EditorMath.IntToStr(this._gltfVertCountUi) +
+                " | " + this.LocText("LblGltfTriangles", "Triangles") + ": " + EditorMath.IntToStr(this._gltfTriCountUi);
+        }
+        if (this._gltfBoundsText != null) {
+            this._gltfBoundsText.Text = this.LocText("LblGltfBounds", "Bounds") + ": " + (this._gltfBoundsStrUi == null ? "" : this._gltfBoundsStrUi);
+        }
+        if (this._gltfMeshNamesText != null) {
+            string cleanMeshes = this.FormatGltfCsvList(this._gltfMeshNamesCsvUi);
+            this._gltfMeshNamesText.Text = cleanMeshes.Length > 0
+                ? (this.LocText("LblGltfSubmeshes", "Submeshes") + ": " + cleanMeshes)
+                : "";
+            this._gltfMeshNamesText.Visibility = cleanMeshes.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (this._gltfJointsText != null) {
+            string cleanJoints = this.FormatGltfCsvList(this._gltfJointNamesCsvUi);
+            if (cleanJoints.Length > 0) {
+                this._gltfJointsText.Text = this.LocText("LblGltfSockets", "Sockets: ") + cleanJoints;
+                this.BindThemeForeground(this._gltfJointsText, "Theme.Info");
+            } else {
+                this._gltfJointsText.Text = this.LocText("LblGltfNoSkeleton", "Skeleton: Static Mesh (No Joints)");
+                this.BindThemeForeground(this._gltfJointsText, "Theme.TextMuted");
+            }
+        }
+        this.SyncGltfPlayButtonVisual();
+    }
+
+    internal void RebuildGltfClipButtons() {
+        if (this._gltfClipsWrap == null) { return; }
+        this.ClearPanelChildrenSafely(this._gltfClipsWrap);
+        var self = this;
+        string raw = this._gltfAnimNamesCsvUi == null ? "" : this._gltfAnimNamesCsvUi;
+        string[] parts = raw.Split(",");
+        int clipCount = 0;
+        for (int i = 0; i < parts.Length; i += 1) {
+            string clipName = parts[i] == null ? "" : parts[i].Trim();
+            if (clipName.Length == 0) { continue; }
+            clipCount += 1;
+            string capClip = clipName;
+            bool isAct = (clipName == this._gltfActiveClipUi);
+            var btn = this.MakeTinyButton(
+                clipName,
+                this.LocText("TipGltfSelectClip", "Preview Animation Clip: ") + clipName,
+                isAct ? "Theme.Accent" : "Theme.BgInput",
+                isAct ? "Theme.TextOnAccent" : "Theme.TextSecondary",
+                "");
+            btn.Click += (object s, RoutedEventArgs e) => {
+                self.DispatchCommand("gltf_preview_select_clip", self.EncodePayloadPair("textPayload", capClip));
+            };
+            this._gltfClipsWrap.AddChild(btn);
+        }
+        if (clipCount == 0) {
+            var emptyTb = new TextBlock(this.LocText("LblGltfNoClips", "(No animation clips)"));
+            emptyTb.FontSize = 10.0f;
+            this.BindThemeForeground(emptyTb, "Theme.TextMuted");
+            this._gltfClipsWrap.AddChild(emptyTb);
+        }
     }
 
     public void HostSetGltfInspector(
@@ -951,28 +1397,85 @@ public partial class StudioShell {
         int meshCount, int nodeCount, int matCount, int texCount, int vertCount, int triCount,
         string boundsStr, string meshNamesStr) {
         this._inspectedAssetPathUi = relPath == null ? "" : relPath;
+        this._gltfMeshCountUi = meshCount;
+        this._gltfNodeCountUi = nodeCount;
+        this._gltfMatCountUi = matCount;
+        this._gltfTexCountUi = texCount;
+        this._gltfVertCountUi = vertCount;
+        this._gltfTriCountUi = triCount;
+        this._gltfBoundsStrUi = boundsStr == null ? "" : boundsStr;
+        this._gltfMeshNamesCsvUi = meshNamesStr == null ? "" : meshNamesStr;
         if (this._assetInspKindBadge != null) { this._assetInspKindBadge.Text = "[glTF]"; }
         if (this._assetInspPathText != null) { this._assetInspPathText.Text = this._inspectedAssetPathUi; }
-        if (this._gltfStatsText != null) {
-            this._gltfStatsText.Text = "Meshes: " + EditorMath.IntToStr(meshCount) +
-                                       " | Nodes: " + EditorMath.IntToStr(nodeCount) +
-                                       " | Mats: " + EditorMath.IntToStr(matCount) +
-                                       " | Tex: " + EditorMath.IntToStr(texCount) +
-                                       "\nVertices: " + EditorMath.IntToStr(vertCount) +
-                                       " | Triangles: " + EditorMath.IntToStr(triCount);
+        this.RefreshGltfInspectorTextsAndVisuals();
+        if (!this._gltfHasExtendedUi) {
+            this.RebuildGltfClipButtons();
         }
-        if (this._gltfBoundsText != null) {
-            this._gltfBoundsText.Text = "Bounds: " + (boundsStr == null ? "" : boundsStr);
+    }
+
+    public void HostSetGltfInspectorExtended(
+        string relPath,
+        int meshCount, int nodeCount, int matCount, int texCount, int vertCount, int triCount,
+        string boundsStr, string meshNamesCsv, string animNamesCsv, string jointNamesCsv,
+        string activeClip, bool isPlaying, float importScale) {
+        this._suppressAssetInspEvents = true;
+        this._gltfHasExtendedUi = true;
+        this._inspectedAssetPathUi = relPath == null ? "" : relPath;
+        this._gltfMeshCountUi = meshCount;
+        this._gltfNodeCountUi = nodeCount;
+        this._gltfMatCountUi = matCount;
+        this._gltfTexCountUi = texCount;
+        this._gltfVertCountUi = vertCount;
+        this._gltfTriCountUi = triCount;
+        this._gltfBoundsStrUi = boundsStr == null ? "" : boundsStr;
+        this._gltfMeshNamesCsvUi = meshNamesCsv == null ? "" : meshNamesCsv;
+        this._gltfAnimNamesCsvUi = animNamesCsv == null ? "" : animNamesCsv;
+        this._gltfJointNamesCsvUi = jointNamesCsv == null ? "" : jointNamesCsv;
+        this._gltfActiveClipUi = activeClip == null ? "" : activeClip;
+        this._gltfPlayingUi = isPlaying;
+        float safeScale = importScale > 0.0001f ? importScale : 1.0f;
+        this._gltfImportScaleUi = safeScale;
+        if (this._assetInspKindBadge != null) { this._assetInspKindBadge.Text = "[glTF]"; }
+        if (this._assetInspPathText != null) { this._assetInspPathText.Text = this._inspectedAssetPathUi; }
+        if (this._gltfScaleBox != null) {
+            this._gltfScaleBox.Text = this.FloatToStr(safeScale);
         }
-        if (this._gltfMeshNamesText != null) {
-            this._gltfMeshNamesText.Text = (meshNamesStr != null && meshNamesStr.Length > 0) ? ("Submeshes: " + meshNamesStr) : "";
+        this.RefreshGltfInspectorTextsAndVisuals();
+        this.RebuildGltfClipButtons();
+        this.SyncAssetStagePaneVisuals();
+        this._suppressAssetInspEvents = false;
+    }
+
+    internal string GetInspectorBackButtonLabel() {
+        string target = (this._inspectorBackTargetLabel != null && this._inspectorBackTargetLabel.Length > 0)
+            ? this._inspectorBackTargetLabel
+            : this.LocText("BtnBackToEntity", "Entity");
+        return "← " + target;
+    }
+
+    public void HostSetInspectorBackTarget(string backLabel) {
+        string clean = (backLabel != null) ? backLabel.Trim() : "";
+        this._inspectorBackTargetLabel = clean;
+        string fullLabel = this.GetInspectorBackButtonLabel();
+        string target = clean.Length > 0 ? clean : this.LocText("BtnBackToEntity", "Entity");
+        string tip = this.LocText("TipBackToTarget", "Return Inspector to ") + target;
+        if (this._btnAssetInspBack != null) {
+            this._btnAssetInspBack.SetContent(fullLabel);
+            this._btnAssetInspBack.SetToolTip(tip);
+        }
+        if (this._btnCtxInspBack != null) {
+            this._btnCtxInspBack.SetContent(fullLabel);
+            this._btnCtxInspBack.SetToolTip(tip);
         }
     }
 
     private void ApplyLocalizedAssetInspectorUi() {
         if (this._btnAssetInspBack != null) {
-            this.SetDualIconButtonContent(this._btnAssetInspBack, "exit_iso", "BtnBackToEntity", "Entity", "Theme.AccentHover", "Theme.TextSecondary", 11.0f);
-            this._btnAssetInspBack.SetToolTip(this.LocText("TipBackToEntity", "Switch Inspector Back to Selected Entity"));
+            this._btnAssetInspBack.SetContent(this.GetInspectorBackButtonLabel());
+            string target = (this._inspectorBackTargetLabel != null && this._inspectorBackTargetLabel.Length > 0)
+                ? this._inspectorBackTargetLabel
+                : this.LocText("BtnBackToEntity", "Entity");
+            this._btnAssetInspBack.SetToolTip(this.LocText("TipBackToTarget", "Return Inspector to ") + target);
         }
         if (this._btnMatShapeSphere != null) { this._btnMatShapeSphere.SetContent(this.LocText("ShapeSphere", "Sphere")); }
         if (this._btnMatShapeCube != null) { this._btnMatShapeCube.SetContent(this.LocText("ShapeCube", "Cube")); }
@@ -995,5 +1498,21 @@ public partial class StudioShell {
         if (this._btnAudioStop != null) {
             this.SetDualIconButtonContent(this._btnAudioStop, "stop", "BtnAudioStop", "Stop", "Theme.Danger", "Theme.TextSecondary", 11.5f);
         }
+        if (this._gltfAnimHdrText != null) {
+            this._gltfAnimHdrText.Text = this.LocText("HdrGltfAnimations", "Animation Clips");
+        }
+        if (this._gltfScaleLbl != null) {
+            this._gltfScaleLbl.Text = this.LocText("LblGltfImportScale", "Import Scale");
+        }
+        if (this._btnGltfSaveImport != null) {
+            this.SetDualIconButtonContent(this._btnGltfSaveImport, "save", "BtnSaveImport", "Write .import", "Theme.Success", "Theme.TextSecondary", 11.5f);
+            this._btnGltfSaveImport.SetToolTip(this.LocText("TipGltfSaveImport", "Save glTF Import Scale to .import Sidecar"));
+        }
+        if (this._btnGltfInstantiate != null) {
+            this.SetDualIconButtonContent(this._btnGltfInstantiate, "cube_add", "BtnGltfInstantiate", "Instantiate in Scene", "Theme.TextOnAccent", "Theme.TextOnAccent", 12.0f);
+            this._btnGltfInstantiate.SetToolTip(this.LocText("TipGltfInstantiate", "Spawn 3D glTF Entity in Active Scene"));
+        }
+        this.RefreshGltfInspectorTextsAndVisuals();
+        this.RebuildGltfClipButtons();
     }
 }

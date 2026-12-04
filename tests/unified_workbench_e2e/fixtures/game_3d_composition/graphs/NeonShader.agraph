@@ -1,0 +1,4 @@
+@aero-graph guid=c3000005-0001-4000-8000-000000000005 domain="shader" material="NeonShader"
+
+shader_node id="BaseTint" op=0 val=0.1400,0.7200,0.9800,1.0000
+shader_node id="GlowGain" op=1 val=1.6000,1.6000,1.6000,1.0000 inA="BaseTint"

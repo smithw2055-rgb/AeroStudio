@@ -16,24 +16,37 @@ public partial class StudioShell {
     private Button _btnTmPalRect;
     private Button _btnTmPalFlood;
     private Button _btnTmPalEyedropper;
-    private Button _btnTmAddLayer;
-    private Button _btnTmToggleLayerVis;
+    private Button _btnTmAutoTile;
+    private Button _btnTmBrushSz1;
+    private Button _btnTmBrushSz2;
+    private Button _btnTmBrushSz3;
+    internal Button _btnTmAddLayer;
+    internal Button _btnTmRemoveLayer;
+    internal Button _btnTmToggleLayerVis;
+    internal Border _tmTilesetDropBox;
+    internal TextBox _tmTilesetPathBox;
+    internal Button _btnTmPickTileset;
+    internal TextBlock _tmTilesetLbl;
+    internal TextBlock _tmBrushSzLbl;
+    internal TextBlock _tmLayerLbl;
+    internal bool _suppressTilemapEvents = false;
 
-    private bool _tmHasTilemap = false;
-    private string _tmEntityName = "";
-    private string _tmTilesetPath = "";
-    private string _tmTilesetUri = "";
-    private int _tmCols = 4;
-    private int _tmRows = 4;
-    private int _tmActiveTileId = 1;
-    private int _tmStampCols = 1;
-    private int _tmStampRows = 1;
-    private string _tmStampCsv = "1";
-    private int _tmActiveLayer = 0;
-    private string _tmLayersCsv = "0:1:0:Layer 0";
-    private int _tmMode = 0;
-    private bool _tmEnabled = false;
-    private int _tmBrushRadius = 0;
+    public bool _tmHasTilemap = false;
+    public bool _tmAutoTileEnabled = false;
+    internal string _tmEntityName = "";
+    internal string _tmTilesetPath = "";
+    internal string _tmTilesetUri = "";
+    internal int _tmCols = 4;
+    internal int _tmRows = 4;
+    internal int _tmActiveTileId = 1;
+    internal int _tmStampCols = 1;
+    internal int _tmStampRows = 1;
+    internal string _tmStampCsv = "1";
+    internal int _tmActiveLayer = 0;
+    internal string _tmLayersCsv = "0:1:0:Layer 0";
+    internal int _tmMode = 0;
+    internal bool _tmEnabled = false;
+    internal int _tmBrushRadius = 0;
 
     private string[] _tmSliceNames;
     private float[] _tmSliceU0;
@@ -48,8 +61,54 @@ public partial class StudioShell {
     private int _tmSelEndRow = 0;
     public int TilemapPaletteDrawCount = 0;
 
+    internal void ApplyTilemapBrushStampSize(int dim) {
+        int s = EditorMath.Clampi(dim, 1, 3);
+        this._tmBrushRadius = s - 1;
+        this._tmStampCols = s;
+        this._tmStampRows = s;
+        int cols = this._tmCols > 0 ? this._tmCols : 4;
+        int rows = this._tmRows > 0 ? this._tmRows : 4;
+        int baseIdx = EditorMath.Maxi(0, this._tmActiveTileId - 1);
+        int c0 = baseIdx % cols;
+        int r0 = (baseIdx / cols) % rows;
+        string csv = "";
+        for (int r = 0; r < s; r += 1) {
+            for (int c = 0; c < s; c += 1) {
+                int cc = EditorMath.Mini(cols - 1, c0 + c);
+                int rr = EditorMath.Mini(rows - 1, r0 + r);
+                int tid = 1 + rr * cols + cc;
+                if (csv.Length > 0) { csv = csv + ","; }
+                csv = csv + EditorMath.IntToStr(tid);
+            }
+        }
+        this._tmStampCsv = csv;
+        string enc = this.EncodePayloadPair("extra.stampCols", EditorMath.IntToStr(s)) +
+                     this.EncodePayloadPair("extra.stampRows", EditorMath.IntToStr(s)) +
+                     this.EncodePayloadPair("extra.tileIds", csv) +
+                     this.EncodePayloadPair("extra.activeTileId", EditorMath.IntToStr(this._tmActiveTileId));
+        this.DispatchCommand("tilemap_set_stamp", enc);
+        this.SyncTilemapPaletteToolbarBrushes();
+        if (this.TilemapPaletteCanvas != null) { this.TilemapPaletteCanvas.InvalidateDraw(); }
+    }
+
     private Grid BuildTilemapPalettePane() {
         var self = this;
+        this._tmHasTilemap = false;
+        this._tmAutoTileEnabled = false;
+        this._tmEnabled = false;
+        this._tmEntityName = "";
+        this._tmTilesetPath = "";
+        this._tmTilesetUri = "";
+        this._tmCols = 4;
+        this._tmRows = 4;
+        this._tmActiveTileId = 1;
+        this._tmStampCols = 1;
+        this._tmStampRows = 1;
+        this._tmStampCsv = "1";
+        this._tmActiveLayer = 0;
+        this._tmLayersCsv = "0:1:0:Layer 0";
+        this._tmMode = 0;
+        this._tmBrushRadius = 0;
         this._tmSliceNames = new string[0];
         this._tmSliceU0 = new float[0];
         this._tmSliceV0 = new float[0];
@@ -57,23 +116,26 @@ public partial class StudioShell {
         this._tmSliceV1 = new float[0];
 
         var host = new Grid();
-        host.SetRowDefinitions("34,28,*");
+        host.SetRowDefinitions("30,26,26,26,*");
 
         var tmHeader = this.MakeStandardToolBar();
         UIElement.SetGridRow(tmHeader, 0);
 
-        this._btnTmPalOff = this.MakeCompactIconButton("close", "Disable 2D Tilemap Tool", "Theme.Accent", "Theme.TextOnAccent", "tilemap_mode_off");
-        this._btnTmPalBrush = this.MakeCompactIconButton("brush", "Tilemap Brush", "Theme.BgInput", "Theme.TextSecondary", "tilemap_mode_brush");
-        this._btnTmPalEraser = this.MakeCompactIconButton("eraser", "Tilemap Eraser", "Theme.BgInput", "Theme.Danger", "tilemap_mode_eraser");
-        this._btnTmPalRect = this.MakeCompactIconButton("rect_fill", "Tilemap Rect Fill", "Theme.BgInput", "Theme.TextSecondary", "tilemap_mode_rect");
-        this._btnTmPalFlood = this.MakeCompactIconButton("flood_fill", "Tilemap Flood Fill", "Theme.BgInput", "Theme.TextSecondary", "tilemap_mode_flood");
-        this._btnTmPalEyedropper = this.MakeCompactIconButton("eyedropper", "Tilemap Eyedropper", "Theme.BgInput", "Theme.TextSecondary", "tilemap_mode_eyedropper");
+        this._btnTmPalOff = this.MakeCompactIconButton("cursor", this.LocText("TipTmOff", "Select / Disable Tilemap Paint"), "Theme.Accent", "Theme.TextOnAccent", "tilemap_mode_off");
+        this._btnTmPalBrush = this.MakeCompactIconButton("brush", this.LocText("TipTmBrush", "Tilemap Brush Paint"), "Theme.BgInput", "Theme.TextSecondary", "tilemap_mode_brush");
+        this._btnTmPalEraser = this.MakeCompactIconButton("eraser", this.LocText("TipTmEraser", "Tilemap Eraser"), "Theme.BgInput", "Theme.Danger", "tilemap_mode_eraser");
+        this._btnTmPalRect = this.MakeCompactIconButton("rect_fill", this.LocText("TipTmRect", "Tilemap Rectangle Fill"), "Theme.BgInput", "Theme.TextSecondary", "tilemap_mode_rect");
+        this._btnTmPalFlood = this.MakeCompactIconButton("flood_fill", this.LocText("TipTmFlood", "Tilemap Flood Fill"), "Theme.BgInput", "Theme.TextSecondary", "tilemap_mode_flood");
+        this._btnTmPalEyedropper = this.MakeCompactIconButton("eyedropper", this.LocText("TipTmEyedropper", "Tilemap Eyedropper"), "Theme.BgInput", "Theme.TextSecondary", "tilemap_mode_eyedropper");
 
-        this.TilemapStampBadgeText = new TextBlock("1x1");
-        this.TilemapStampBadgeText.FontSize = 11.0f;
-        this.TilemapStampBadgeText.FontWeight = "Bold";
-        this.BindThemeForeground(this.TilemapStampBadgeText, "Theme.AccentHover");
-        this.TilemapStampBadgeText.VerticalAlignment = VerticalAlignment.Center;
+        this._btnTmAutoTile = this.MakeTinyButton(this.LocText("BtnAutoTile", "Auto-Tile"), this.LocText("TipAutoTile", "Toggle Terrain Bitmask Auto-Tiling"), "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnTmAutoTile.Height = 20.0f;
+        this.MarkButtonLocalChrome(this._btnTmAutoTile);
+        this._btnTmAutoTile.Click += (object s, RoutedEventArgs e) => {
+            self._tmAutoTileEnabled = !self._tmAutoTileEnabled;
+            self.SyncTilemapPaletteToolbarBrushes();
+            self.DispatchCommand("tilemap_toggle_autotile", "");
+        };
 
         tmHeader.AddItem(this._btnTmPalOff);
         tmHeader.AddItem(this._btnTmPalBrush);
@@ -82,47 +144,164 @@ public partial class StudioShell {
         tmHeader.AddItem(this._btnTmPalFlood);
         tmHeader.AddItem(this._btnTmPalEyedropper);
         tmHeader.AddItem(this.MakeToolbarSeparator());
-        tmHeader.AddItem(this.TilemapStampBadgeText);
+        tmHeader.AddItem(this._btnTmAutoTile);
+
+        // Row 1: Compact Tileset Picker / Path Row (accepts drag-drop & QuickOpen)
+        this._tmTilesetDropBox = new Border();
+        this._tmTilesetDropBox.Margin = new Thickness(4.0f, 1.0f, 4.0f, 1.0f);
+        this._tmTilesetDropBox.Padding = new Thickness(2.0f, 0.0f, 2.0f, 0.0f);
+        this._tmTilesetDropBox.CornerRadius = new CornerRadius(3.0f);
+        this.BindThemeBackground(this._tmTilesetDropBox, "Theme.Transparent");
+        UIElement.SetGridRow(this._tmTilesetDropBox, 1);
+
+        var tilesetRow = new Grid();
+        tilesetRow.SetColumnDefinitions("Auto,*,Auto");
+        tilesetRow.ColumnSpacing = 4.0f;
+
+        this._tmTilesetLbl = new TextBlock(this.LocText("LblTileset", "Tileset"));
+        this._tmTilesetLbl.FontSize = 12.0f;
+        this.BindThemeForeground(this._tmTilesetLbl, "Theme.TextMuted");
+        this._tmTilesetLbl.VerticalAlignment = VerticalAlignment.Center;
+        UIElement.SetGridColumn(this._tmTilesetLbl, 0);
+
+        this._tmTilesetPathBox = new TextBox();
+        this.StyleStudioTextBox(this._tmTilesetPathBox);
+        this._tmTilesetPathBox.PlaceholderText = this.LocText("HintTilesetPath", "Assign .png tileset...");
+        this._tmTilesetPathBox.Height = 20.0f;
+        this._tmTilesetPathBox.FontSize = 11.0f;
+        this._tmTilesetPathBox.Padding = new Thickness(5.0f, 1.0f, 5.0f, 1.0f);
+        this._tmTilesetPathBox.KeyDown += (object s, KeyEventArgs ke) => {
+            if (ke.Key == KeyCode.Enter && !self._suppressTilemapEvents) {
+                self.CommitTilemapTilesetPath(self._tmTilesetPathBox.Text);
+                ke.Handled = true;
+            }
+        };
+        this._tmTilesetPathBox.LostFocus += (object s, RoutedEventArgs re) => {
+            if (!self._suppressTilemapEvents && self._tmHasTilemap) {
+                string nextPath = self._tmTilesetPathBox.Text == null ? "" : self._tmTilesetPathBox.Text.Trim();
+                if (nextPath != self._tmTilesetPath) {
+                    self.CommitTilemapTilesetPath(nextPath);
+                }
+            }
+        };
+        UIElement.SetGridColumn(this._tmTilesetPathBox, 1);
+
+        this._btnTmPickTileset = this.MakeCompactIconButton("asset_pick", this.LocText("TipPickTileset", "Pick Tileset Texture Asset"), "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnTmPickTileset.Width = 22.0f;
+        this._btnTmPickTileset.Height = 20.0f;
+        this.MarkButtonLocalChrome(this._btnTmPickTileset);
+        this._btnTmPickTileset.Click += (object s, RoutedEventArgs e) => {
+            self.HostOpenQuickOpenForAssetSlot("tilemap:tileset");
+        };
+        UIElement.SetGridColumn(this._btnTmPickTileset, 2);
+
+        tilesetRow.AddChild(this._tmTilesetLbl);
+        tilesetRow.AddChild(this._tmTilesetPathBox);
+        tilesetRow.AddChild(this._btnTmPickTileset);
+        this._tmTilesetDropBox.Child = tilesetRow;
+
+        // Row 2: Brush Size + Active Stamp Badge
+        var brushRow = new Grid();
+        brushRow.SetColumnDefinitions("Auto,*,Auto");
+        brushRow.ColumnSpacing = 4.0f;
+        brushRow.Margin = new Thickness(6.0f, 2.0f, 6.0f, 2.0f);
+        UIElement.SetGridRow(brushRow, 2);
+
+        this._tmBrushSzLbl = new TextBlock(this.LocText("LblBrushSize", "Size"));
+        this._tmBrushSzLbl.FontSize = 12.0f;
+        this.BindThemeForeground(this._tmBrushSzLbl, "Theme.TextMuted");
+        this._tmBrushSzLbl.VerticalAlignment = VerticalAlignment.Center;
+        UIElement.SetGridColumn(this._tmBrushSzLbl, 0);
+
+        var szPills = new StackPanel();
+        szPills.Orientation = Orientation.Horizontal;
+        szPills.Spacing = 3.0f;
+        szPills.VerticalAlignment = VerticalAlignment.Center;
+        UIElement.SetGridColumn(szPills, 1);
+
+        this._btnTmBrushSz1 = this.MakeTinyButton("1×1", "1x1 Single-Tile Brush", "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnTmBrushSz1.Height = 19.0f;
+        this._btnTmBrushSz1.Click += (object s, RoutedEventArgs e) => { self.ApplyTilemapBrushStampSize(1); };
+
+        this._btnTmBrushSz2 = this.MakeTinyButton("2×2", "2x2 Brush Stamp", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnTmBrushSz2.Height = 19.0f;
+        this._btnTmBrushSz2.Click += (object s, RoutedEventArgs e) => { self.ApplyTilemapBrushStampSize(2); };
+
+        this._btnTmBrushSz3 = this.MakeTinyButton("3×3", "3x3 Brush Stamp", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnTmBrushSz3.Height = 19.0f;
+        this._btnTmBrushSz3.Click += (object s, RoutedEventArgs e) => { self.ApplyTilemapBrushStampSize(3); };
+
+        szPills.AddChild(this._btnTmBrushSz1);
+        szPills.AddChild(this._btnTmBrushSz2);
+        szPills.AddChild(this._btnTmBrushSz3);
+
+        this.TilemapStampBadgeText = new TextBlock("1x1");
+        this.TilemapStampBadgeText.FontSize = 10.5f;
+        this.TilemapStampBadgeText.FontWeight = "Bold";
+        this.BindThemeForeground(this.TilemapStampBadgeText, "Theme.AccentHover");
+        this.TilemapStampBadgeText.VerticalAlignment = VerticalAlignment.Center;
+        UIElement.SetGridColumn(this.TilemapStampBadgeText, 2);
+
+        brushRow.AddChild(this._tmBrushSzLbl);
+        brushRow.AddChild(szPills);
+        brushRow.AddChild(this.TilemapStampBadgeText);
 
         var layerRow = new StackPanel();
         layerRow.Orientation = Orientation.Horizontal;
-        layerRow.Spacing = 4.0f;
+        layerRow.Spacing = 3.0f;
         layerRow.Margin = new Thickness(6.0f, 2.0f, 6.0f, 2.0f);
-        UIElement.SetGridRow(layerRow, 1);
+        UIElement.SetGridRow(layerRow, 3);
 
-        var layerLbl = new TextBlock(this.LocText("LblTilemapLayer", "Layer"));
-        layerLbl.SetResourceReference("Text", "LblTilemapLayer");
-        layerLbl.FontSize = 11.0f;
-        this.BindThemeForeground(layerLbl, "Theme.TextMuted");
-        layerLbl.VerticalAlignment = VerticalAlignment.Center;
+        this._tmLayerLbl = new TextBlock(this.LocText("LblTilemapLayer", "Layer"));
+        this._tmLayerLbl.SetResourceReference("Text", "LblTilemapLayer");
+        this._tmLayerLbl.FontSize = 12.0f;
+        this.BindThemeForeground(this._tmLayerLbl, "Theme.TextMuted");
+        this._tmLayerLbl.VerticalAlignment = VerticalAlignment.Center;
 
         this.TilemapLayerStrip = new StackPanel();
         this.TilemapLayerStrip.Orientation = Orientation.Horizontal;
         this.TilemapLayerStrip.Spacing = 3.0f;
 
-        this._btnTmAddLayer = this.MakeTinyButton("Layer", "Add Tilemap Layer", "Theme.BgInput", "Theme.TextSecondary", "tilemap_add_layer");
-        this.SetIconChipContent(this._btnTmAddLayer, "add", "Layer", "Theme.AccentHover", "Theme.TextSecondary", 11.0f);
-        this._btnTmToggleLayerVis = this.MakeCompactIconButton("eye", "Toggle Active Layer Visibility", "Theme.BgInput", "Theme.TextSecondary", "tilemap_toggle_layer_visible");
+        this._btnTmAddLayer = this.MakeTinyButton("Layer", this.LocText("TipAddTilemapLayer", "Add Tilemap Layer"), "Theme.BgInput", "Theme.TextSecondary", "tilemap_add_layer");
+        this._btnTmAddLayer.Height = 20.0f;
+        this.SetIconChipContent(this._btnTmAddLayer, "add", this.LocText("LblTilemapLayer", "Layer"), "Theme.AccentHover", "Theme.TextSecondary", 11.0f);
+
+        this._btnTmRemoveLayer = this.MakeCompactIconButton("remove", this.LocText("TipRemoveTilemapLayer", "Remove Active Tilemap Layer"), "Theme.BgInput", "Theme.Danger", "");
+        this._btnTmRemoveLayer.Width = 20.0f;
+        this._btnTmRemoveLayer.Height = 20.0f;
+        this._btnTmRemoveLayer.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("tilemap_remove_layer", self.EncodePayloadPair("extra.layerIdx", EditorMath.IntToStr(self._tmActiveLayer)));
+        };
+
+        this._btnTmToggleLayerVis = this.MakeCompactIconButton("eye", this.LocText("TipToggleLayerVis", "Toggle Active Layer Visibility"), "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnTmToggleLayerVis.Width = 20.0f;
+        this._btnTmToggleLayerVis.Height = 20.0f;
+        this._btnTmToggleLayerVis.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("tilemap_toggle_layer_visible", self.EncodePayloadPair("extra.layerIdx", EditorMath.IntToStr(self._tmActiveLayer)));
+        };
+
         this.TilemapPaletteStatusText = new TextBlock("");
-        this.TilemapPaletteStatusText.FontSize = 10.5f;
+        this.TilemapPaletteStatusText.FontSize = 11.0f;
+        this.TilemapPaletteStatusText.TextTrimming = TextTrimming.CharacterEllipsis;
         this.BindThemeForeground(this.TilemapPaletteStatusText, "Theme.TextMuted");
         this.TilemapPaletteStatusText.VerticalAlignment = VerticalAlignment.Center;
 
-        layerRow.AddChild(layerLbl);
+        layerRow.AddChild(this._tmLayerLbl);
         layerRow.AddChild(this.TilemapLayerStrip);
         layerRow.AddChild(this._btnTmAddLayer);
+        layerRow.AddChild(this._btnTmRemoveLayer);
         layerRow.AddChild(this._btnTmToggleLayerVis);
         layerRow.AddChild(this.TilemapPaletteStatusText);
 
         var scroll = new ScrollViewer();
-        UIElement.SetGridRow(scroll, 2);
+        UIElement.SetGridRow(scroll, 4);
         this.TilemapPaletteCanvas = new CustomDrawElement((DrawingContext dc) => {
             self.RenderTilemapPaletteCanvas(dc);
         });
         this.TilemapPaletteCanvas.Focusable = true;
         this.TilemapPaletteCanvas.FlowDirection = "LeftToRight";
-        this.TilemapPaletteCanvas.MinWidth = 220.0f;
-        this.TilemapPaletteCanvas.MinHeight = 220.0f;
+        this.TilemapPaletteCanvas.MinWidth = 188.0f;
+        this.TilemapPaletteCanvas.MinHeight = 180.0f;
         this.TilemapPaletteCanvas.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
             self.OnTilemapPaletteMouseDown(e);
         };
@@ -135,20 +314,22 @@ public partial class StudioShell {
         scroll.Content = this.TilemapPaletteCanvas;
 
         host.AddChild(tmHeader);
+        host.AddChild(this._tmTilesetDropBox);
+        host.AddChild(brushRow);
         host.AddChild(layerRow);
         host.AddChild(scroll);
         return host;
     }
 
-    private float TilemapPaletteGridOriginX() { return 12.0f; }
-    private float TilemapPaletteGridOriginY() { return 12.0f; }
+    private float TilemapPaletteGridOriginX() { return 8.0f; }
+    private float TilemapPaletteGridOriginY() { return 8.0f; }
     private float TilemapPaletteCellSize() {
         float w = this.TilemapPaletteCanvas != null && this.TilemapPaletteCanvas.ActualWidth > 48.0f
             ? this.TilemapPaletteCanvas.ActualWidth
-            : 260.0f;
+            : 204.0f;
         int cols = this._tmCols > 0 ? this._tmCols : 4;
-        float avail = Math.Maxf(64.0f, w - 24.0f);
-        return Math.Clampf(avail / (float)cols, 24.0f, 56.0f);
+        float avail = Math.Maxf(64.0f, w - 16.0f);
+        return Math.Clampf(avail / (float)cols, 22.0f, 52.0f);
     }
 
     private void TilemapPalettePointToCell(float lx, float ly, ref int outCol, ref int outRow) {
@@ -222,6 +403,13 @@ public partial class StudioShell {
                      this.EncodePayloadPair("extra.tileIds", csv) +
                      this.EncodePayloadPair("extra.activeTileId", EditorMath.IntToStr(firstId));
         this.DispatchCommand("tilemap_set_stamp", enc);
+        if (!this._tmEnabled && this._tmHasTilemap) {
+            this._tmEnabled = true;
+            this._vpTilemapPaintActive = true;
+            this.DispatchCommand("tilemap_mode_brush", "");
+            this.SyncTilemapPaletteToolbarBrushes();
+            this.SyncViewportContextBarAndRail();
+        }
         if (this.TilemapPaletteCanvas != null) {
             this.TilemapPaletteCanvas.InvalidateDraw();
         }
@@ -244,6 +432,23 @@ public partial class StudioShell {
         this._tmSliceV1.Push(v1);
     }
 
+    internal void CommitTilemapTilesetPath(string rawPath) {
+        string clean = rawPath == null ? "" : rawPath.Trim();
+        this._tmTilesetPath = clean;
+        string enc = this.EncodePayloadPair("assetPath", clean) +
+                     this.EncodePayloadPair("textPayload", clean);
+        this.DispatchCommand("tilemap_set_tileset", enc);
+    }
+
+    public void HostSetTilemapAutoTile(bool enabled) {
+        this._tmAutoTileEnabled = enabled;
+        this.SyncTilemapPaletteToolbarBrushes();
+    }
+
+    public bool IsTilemapAutoTileEnabled() {
+        return this._tmAutoTileEnabled;
+    }
+
     public void HostSetTilemapPaletteState(
         bool hasTilemap, string entityName, string tilesetPath, string tilesetUri,
         int cols, int rows, int activeTileId, int stampCols, int stampRows,
@@ -263,6 +468,16 @@ public partial class StudioShell {
         this._tmMode = mode;
         this._tmBrushRadius = brushRadius;
 
+        if (this._tmTilesetPathBox != null) {
+            this._suppressTilemapEvents = true;
+            this._tmTilesetPathBox.Text = this._tmTilesetPath;
+            this._tmTilesetPathBox.IsEnabled = hasTilemap;
+            this._suppressTilemapEvents = false;
+        }
+        if (this._btnTmPickTileset != null) {
+            this._btnTmPickTileset.IsEnabled = hasTilemap;
+        }
+
         if (this.TilemapStampBadgeText != null) {
             this.TilemapStampBadgeText.Text = EditorMath.IntToStr(this._tmStampCols) + "x" +
                 EditorMath.IntToStr(this._tmStampRows) + " (#" + EditorMath.IntToStr(this._tmActiveTileId) + ")";
@@ -276,18 +491,32 @@ public partial class StudioShell {
                 this.TilemapPaletteStatusText.Text = this._tmEntityName;
             }
         }
+        if (!hasTilemap) {
+            this._tilemapDrawerUserClosed = false;
+            this._vpTilemapPaintActive = false;
+            this._tmEnabled = false;
+            if (this.TilemapBrushesDrawer != null) {
+                this.TilemapBrushesDrawer.Visibility = Visibility.Collapsed;
+            }
+        } else {
+            this._vpTilemapPaintActive = this._tmEnabled;
+            if (this.TilemapBrushesDrawer != null) {
+                this.TilemapBrushesDrawer.Visibility = this._tilemapDrawerUserClosed ? Visibility.Collapsed : Visibility.Visible;
+            }
+        }
         this.SyncTilemapPaletteToolbarBrushes();
+        this.SyncViewportContextBarAndRail();
         this.RebuildTilemapLayerButtons();
         if (this.TilemapPaletteCanvas != null) {
             this.TilemapPaletteCanvas.InvalidateDraw();
         }
     }
 
-    private void SyncTilemapPaletteToolbarBrushes() {
+    internal void SyncTilemapPaletteToolbarBrushes() {
         bool en = this._tmEnabled;
         if (this._btnTmPalOff != null) {
             this.BindThemeBackground(this._btnTmPalOff, !en ? "Theme.Accent" : "Theme.BgInput");
-            this.SetPureIconButtonContent(this._btnTmPalOff, "close", !en ? "Theme.TextOnAccent" : "Theme.TextSecondary", 11.5f);
+            this.SetPureIconButtonContent(this._btnTmPalOff, "cursor", !en ? "Theme.TextOnAccent" : "Theme.TextSecondary", 11.5f);
         }
         if (this._btnTmPalBrush != null) {
             bool on = en && this._tmMode == 0;
@@ -314,11 +543,28 @@ public partial class StudioShell {
             this.BindThemeBackground(this._btnTmPalEyedropper, on ? "Theme.Accent" : "Theme.BgInput");
             this.SetPureIconButtonContent(this._btnTmPalEyedropper, "eyedropper", on ? "Theme.TextOnAccent" : "Theme.TextSecondary", 12.0f);
         }
+        if (this._btnTmAutoTile != null) {
+            this.BindThemeBackground(this._btnTmAutoTile, this._tmAutoTileEnabled ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnTmAutoTile, this._tmAutoTileEnabled ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        int curSz = (this._tmStampCols == this._tmStampRows && this._tmStampCols >= 1 && this._tmStampCols <= 3) ? this._tmStampCols : 0;
+        if (this._btnTmBrushSz1 != null) {
+            this.BindThemeBackground(this._btnTmBrushSz1, curSz == 1 ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnTmBrushSz1, curSz == 1 ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        if (this._btnTmBrushSz2 != null) {
+            this.BindThemeBackground(this._btnTmBrushSz2, curSz == 2 ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnTmBrushSz2, curSz == 2 ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        if (this._btnTmBrushSz3 != null) {
+            this.BindThemeBackground(this._btnTmBrushSz3, curSz == 3 ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnTmBrushSz3, curSz == 3 ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
     }
 
     private void RebuildTilemapLayerButtons() {
         if (this.TilemapLayerStrip == null) { return; }
-        this.TilemapLayerStrip.ClearChildren();
+        this.ClearPanelChildrenSafely(this.TilemapLayerStrip);
         if (this._tmLayersCsv == null || this._tmLayersCsv.Length == 0) { return; }
         var self = this;
         string[] entries = this._tmLayersCsv.Split(";");
@@ -327,26 +573,112 @@ public partial class StudioShell {
             if (ent == null || ent.Length == 0) { continue; }
             string[] parts = ent.Split(":");
             if (parts.Length < 4) { continue; }
-            int lIdx = i;
+            int lIdx = ParseUtil.ParseInt(parts[0], i);
             bool vis = parts[1] != "0";
             string lName = parts[3];
             int capturedIdx = lIdx;
+            bool active = (lIdx == this._tmActiveLayer);
+
+            var pill = new Border();
+            pill.CornerRadius = new CornerRadius(4.0f);
+            pill.BorderThickness = new Thickness(1.0f);
+            pill.Padding = new Thickness(1.0f, 0.0f, 1.0f, 0.0f);
+            this.BindThemeBorder(pill, active ? "Theme.BorderFocus" : "Theme.BorderSubtle");
+            this.BindThemeBackground(pill, active ? "Theme.Accent" : "Theme.BgInput");
+
+            var pillRow = new StackPanel();
+            pillRow.Orientation = Orientation.Horizontal;
+            pillRow.Spacing = 1.0f;
+            pillRow.VerticalAlignment = VerticalAlignment.Center;
+
+            var visBtn = new Button();
+            visBtn.Width = 17.0f;
+            visBtn.Height = 18.0f;
+            visBtn.Padding = new Thickness(0.0f);
+            visBtn.BorderThickness = new Thickness(0.0f);
+            visBtn.CornerRadius = new CornerRadius(3.0f);
+            visBtn.SetToolTip(this.LocText("MenuToggleLayerVis", "Toggle Layer Visibility"));
+            this.BindThemeBackground(visBtn, "Theme.Transparent");
+            this.BindThemeBorder(visBtn, "Theme.Transparent");
+            this.MarkButtonLocalChrome(visBtn);
+            string eyeIcon = vis ? "eye" : "eye_off";
+            string eyeColor = active ? "Theme.TextOnAccent" : (vis ? "Theme.TextSecondary" : "Theme.Warning");
+            this.SetPureIconButtonContent(visBtn, eyeIcon, eyeColor, 10.5f);
+            visBtn.Click += (object s, RoutedEventArgs e) => {
+                self.DispatchCommand("tilemap_toggle_layer_visible", self.EncodePayloadPair("extra.layerIdx", EditorMath.IntToStr(capturedIdx)));
+            };
+
             var btn = new Button();
             btn.SetContent(vis ? lName : (lName + " (H)"));
             btn.FontSize = 10.5f;
-            btn.Height = 20.0f;
-            btn.Padding = new Thickness(6.0f, 0.0f, 6.0f, 0.0f);
-            btn.CornerRadius = new CornerRadius(4.0f);
-            btn.BorderThickness = new Thickness(1.0f);
-            bool active = (lIdx == this._tmActiveLayer);
-            this.BindThemeBorder(btn, "Theme.BorderSubtle");
-            this.BindThemeBackground(btn, active ? "Theme.Accent" : "Theme.BgInput");
+            btn.Height = 18.0f;
+            btn.Padding = new Thickness(4.0f, 0.0f, 5.0f, 0.0f);
+            btn.CornerRadius = new CornerRadius(3.0f);
+            btn.BorderThickness = new Thickness(0.0f);
+            this.BindThemeBorder(btn, "Theme.Transparent");
+            this.BindThemeBackground(btn, "Theme.Transparent");
             this.BindThemeForeground(btn, active ? "Theme.TextOnAccent" : (vis ? "Theme.TextSecondary" : "Theme.TextMuted"));
             this.MarkButtonLocalChrome(btn);
             btn.Click += (object s, RoutedEventArgs e) => {
                 self.DispatchCommand("tilemap_set_layer", self.EncodePayloadPair("extra.layerIdx", EditorMath.IntToStr(capturedIdx)));
             };
-            this.TilemapLayerStrip.AddChild(btn);
+
+            var cm = new ContextMenu();
+            this.PrepareCleanContextMenu(cm);
+            var miVis = this.MakeStudioMenuItem(vis ? "eye_off" : "eye", this.LocText("MenuToggleLayerVis", "Toggle Layer Visibility"), "", true, vis, "Theme.AccentHover");
+            miVis.Click += (object s, RoutedEventArgs e) => {
+                self.DispatchCommand("tilemap_toggle_layer_visible", self.EncodePayloadPair("extra.layerIdx", EditorMath.IntToStr(capturedIdx)));
+            };
+            cm.AddItem(miVis);
+            var miDel = this.MakeStudioMenuItem("trash", this.LocText("MenuDeleteLayer", "Delete Layer"), "", false, false, "Theme.Danger");
+            miDel.Click += (object s, RoutedEventArgs e) => {
+                self.DispatchCommand("tilemap_remove_layer", self.EncodePayloadPair("extra.layerIdx", EditorMath.IntToStr(capturedIdx)));
+            };
+            cm.AddItem(miDel);
+            btn.ContextMenu = cm;
+            pill.ContextMenu = cm;
+
+            pillRow.AddChild(visBtn);
+            pillRow.AddChild(btn);
+            pill.Child = pillRow;
+            this.TilemapLayerStrip.AddChild(pill);
+        }
+    }
+
+    internal void ApplyLocalizedTilemapPaletteUi() {
+        if (this._btnTmAutoTile != null) {
+            this._btnTmAutoTile.SetContent(this.LocText("BtnAutoTile", "Auto-Tile"));
+            this._btnTmAutoTile.SetToolTip(this.LocText("TipAutoTile", "Toggle Terrain Bitmask Auto-Tiling"));
+        }
+        if (this._tmTilesetLbl != null) {
+            this._tmTilesetLbl.Text = this.LocText("LblTileset", "Tileset");
+        }
+        if (this._tmTilesetPathBox != null) {
+            this._tmTilesetPathBox.PlaceholderText = this.LocText("HintTilesetPath", "Assign .png tileset...");
+        }
+        if (this._btnTmPickTileset != null) {
+            this.SetPureIconButtonContent(this._btnTmPickTileset, "asset_pick", "Theme.TextSecondary", 12.0f);
+            this._btnTmPickTileset.SetToolTip(this.LocText("TipPickTileset", "Pick Tileset Texture Asset"));
+        }
+        if (this._tmBrushSzLbl != null) {
+            this._tmBrushSzLbl.Text = this.LocText("LblBrushSize", "Size");
+        }
+        if (this._btnTmAddLayer != null) {
+            this.SetIconChipContent(this._btnTmAddLayer, "add", this.LocText("LblTilemapLayer", "Layer"), "Theme.AccentHover", "Theme.TextSecondary", 11.0f);
+            this._btnTmAddLayer.SetToolTip(this.LocText("TipAddTilemapLayer", "Add Tilemap Layer"));
+        }
+        if (this._btnTmRemoveLayer != null) {
+            this._btnTmRemoveLayer.SetToolTip(this.LocText("TipRemoveTilemapLayer", "Remove Active Tilemap Layer"));
+        }
+        if (this._btnTmToggleLayerVis != null) {
+            this._btnTmToggleLayerVis.SetToolTip(this.LocText("TipToggleLayerVis", "Toggle Active Layer Visibility"));
+        }
+        if (!this._tmHasTilemap && this.TilemapPaletteStatusText != null) {
+            this.TilemapPaletteStatusText.Text = this.LocText("TilemapNoEntity", "Select a Tilemap2D entity");
+        }
+        this.RebuildTilemapLayerButtons();
+        if (this.TilemapPaletteCanvas != null) {
+            this.TilemapPaletteCanvas.InvalidateDraw();
         }
     }
 

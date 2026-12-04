@@ -40,13 +40,13 @@ public partial class StudioShell {
         string capturedCmd = cmd;
         var btn = new Button();
         btn.SetContent(fallbackText);
-        btn.SetToolTip(fallbackTip);
+        if (fallbackTip != null && fallbackTip.Length > 0) { btn.SetToolTip(fallbackTip); }
         btn.FontSize = 11.0f;
-        btn.Height = 24.0f;
+        btn.Height = 23.0f;
         btn.Padding = new Thickness(8.0f, 1.0f, 8.0f, 1.0f);
-        btn.CornerRadius = new CornerRadius(4.0f);
+        btn.CornerRadius = new CornerRadius(3.0f);
         btn.BorderThickness = new Thickness(1.0f);
-        this.BindThemeBorder(btn, "Theme.BorderSubtle");
+        this.BindThemeBorder(btn, "Theme.Border");
         btn.HorizontalContentAlignment = HorizontalAlignment.Center;
         btn.VerticalContentAlignment = VerticalAlignment.Center;
         this.ApplyColorOrThemeBg(btn, bgHex);
@@ -63,13 +63,13 @@ public partial class StudioShell {
         string capturedCmd = cmd;
         var btn = new Button();
         btn.SetContent(fallbackText);
-        btn.SetToolTip(fallbackTip);
-        btn.FontSize = 11.0f;
-        btn.Height = 24.0f;
+        if (fallbackTip != null && fallbackTip.Length > 0) { btn.SetToolTip(fallbackTip); }
+        btn.FontSize = 10.5f;
+        btn.Height = 22.0f;
         btn.Padding = new Thickness(7.0f, 1.0f, 7.0f, 1.0f);
-        btn.CornerRadius = new CornerRadius(4.0f);
+        btn.CornerRadius = new CornerRadius(3.0f);
         btn.BorderThickness = new Thickness(1.0f);
-        this.BindThemeBorder(btn, "Theme.BorderSubtle");
+        this.BindThemeBorder(btn, "Theme.Border");
         btn.HorizontalContentAlignment = HorizontalAlignment.Center;
         btn.VerticalContentAlignment = VerticalAlignment.Center;
         this.ApplyColorOrThemeBg(btn, bgHex);
@@ -81,6 +81,40 @@ public partial class StudioShell {
         return btn;
     }
 
+    public Button MakeDropdownButton(string label, string tip, string bgTok, string fgTok) {
+        var btn = new Button();
+        if (tip != null && tip.Length > 0) { btn.SetToolTip(tip); }
+        btn.FontSize = 10.5f;
+        btn.Height = 22.0f;
+        btn.Padding = new Thickness(7.0f, 1.0f, 6.0f, 1.0f);
+        btn.CornerRadius = new CornerRadius(3.0f);
+        btn.BorderThickness = new Thickness(1.0f);
+        this.BindThemeBorder(btn, "Theme.Border");
+        btn.HorizontalContentAlignment = HorizontalAlignment.Center;
+        btn.VerticalContentAlignment = VerticalAlignment.Center;
+        string resolvedBg = (bgTok == null || bgTok.Length == 0) ? "Theme.BgInput" : bgTok;
+        string resolvedFg = (fgTok == null || fgTok.Length == 0) ? "Theme.TextSecondary" : fgTok;
+        this.ApplyColorOrThemeBg(btn, resolvedBg);
+        this.ApplyColorOrThemeFg(btn, resolvedFg);
+        this.MarkButtonLocalChrome(btn);
+        this.SetDropdownButtonLabel(btn, label, resolvedFg);
+        return btn;
+    }
+
+    public void ApplyFlatIconToggleVisual(Button btn, string iconName, bool isActive, float iconSize) {
+        this.ApplyFlatIconToggleVisualWithColor(btn, iconName, isActive, "Theme.AccentHover", "Theme.TextSecondary", iconSize);
+    }
+
+    public void ApplyFlatIconToggleVisualWithColor(Button btn, string iconName, bool isActive, string activeIconTok, string idleIconTok, float iconSize) {
+        if (btn == null) { return; }
+        btn.BorderThickness = new Thickness(0.0f);
+        btn.CornerRadius = new CornerRadius(3.0f);
+        this.BindThemeBorder(btn, "Theme.Transparent");
+        this.BindThemeBackground(btn, "Theme.Transparent");
+        this.MarkButtonLocalChrome(btn);
+        this.SetPureIconButtonContent(btn, iconName, isActive ? activeIconTok : idleIconTok, iconSize);
+    }
+
     private Button MakeIconButton(string iconName, string tipText, string bgTok, string iconTok, string cmd) {
         var self = this;
         string capturedCmd = cmd;
@@ -89,12 +123,13 @@ public partial class StudioShell {
         btn.Width = 26.0f;
         btn.Height = 24.0f;
         btn.Padding = new Thickness(0.0f);
-        btn.CornerRadius = new CornerRadius(4.0f);
-        btn.BorderThickness = new Thickness(1.0f);
-        this.BindThemeBorder(btn, "Theme.BorderSubtle");
+        btn.CornerRadius = new CornerRadius(3.0f);
+        btn.BorderThickness = new Thickness(0.0f);
+        this.BindThemeBorder(btn, "Theme.Transparent");
         btn.HorizontalContentAlignment = HorizontalAlignment.Center;
         btn.VerticalContentAlignment = VerticalAlignment.Center;
-        this.ApplyColorOrThemeBg(btn, bgTok);
+        string resolvedBg = (bgTok == null || bgTok.Length == 0 || bgTok == "Theme.BgInput") ? "Theme.Transparent" : bgTok;
+        this.ApplyColorOrThemeBg(btn, resolvedBg);
         this.MarkButtonLocalChrome(btn);
         this.SetPureIconButtonContent(btn, iconName, iconTok, 13.0f);
         if (capturedCmd != null && capturedCmd.Length > 0) {
@@ -106,7 +141,7 @@ public partial class StudioShell {
     private Button MakeCompactIconButton(string iconName, string tipText, string bgTok, string iconTok, string cmd) {
         Button btn = this.MakeIconButton(iconName, tipText, bgTok, iconTok, cmd);
         btn.Width = 24.0f;
-        btn.Height = 24.0f;
+        btn.Height = 22.0f;
         this.MarkButtonLocalChrome(btn);
         this.SetPureIconButtonContent(btn, iconName, iconTok, 12.0f);
         return btn;
@@ -118,7 +153,7 @@ public partial class StudioShell {
         this.BindThemeBackground(tb, "Theme.BgHeader");
         this.BindThemeBorder(tb, "Theme.Border");
         tb.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 1.0f);
-        tb.Padding = new Thickness(0.0f, 2.0f, 6.0f, 2.0f);
+        tb.Padding = new Thickness(2.0f, 2.0f, 6.0f, 2.0f);
         tb.ClipToBounds = true;
         tb.VerticalAlignment = VerticalAlignment.Stretch;
         return tb;
@@ -127,7 +162,7 @@ public partial class StudioShell {
     private Separator MakeToolbarSeparator() {
         var sep = new Separator();
         sep.Width = 1.0f;
-        sep.Height = 16.0f;
+        sep.Height = 14.0f;
         sep.Margin = new Thickness(4.0f, 0.0f, 4.0f, 0.0f);
         sep.HorizontalAlignment = HorizontalAlignment.Center;
         sep.VerticalAlignment = VerticalAlignment.Center;
@@ -144,31 +179,27 @@ public partial class StudioShell {
     private Button MakeIconCloseButton(string tip) {
         var btn = new Button();
         btn.SetToolTip(tip);
-        btn.Width = 22.0f;
-        btn.Height = 22.0f;
+        btn.Width = 20.0f;
+        btn.Height = 20.0f;
         btn.Padding = new Thickness(0.0f);
-        btn.CornerRadius = new CornerRadius(4.0f);
-        btn.BorderThickness = new Thickness(1.0f);
-        this.BindThemeBorder(btn, "Theme.BorderSubtle");
+        btn.CornerRadius = new CornerRadius(3.0f);
+        btn.BorderThickness = new Thickness(0.0f);
+        this.BindThemeBorder(btn, "Theme.Transparent");
         btn.HorizontalContentAlignment = HorizontalAlignment.Center;
         btn.VerticalContentAlignment = VerticalAlignment.Center;
-        this.BindThemeBackground(btn, "Theme.BgInput");
+        this.BindThemeBackground(btn, "Theme.Transparent");
         this.MarkButtonLocalChrome(btn);
-        this.SetPureIconButtonContent(btn, "close", "Theme.TextSecondary", 10.0f);
+        this.SetPureIconButtonContent(btn, "close", "Theme.TextMuted", 9.5f);
         return btn;
     }
 
-    private MenuItem MakeMenuAction(string label, string gesture, string cmd) {
+    public MenuItem MakeMenuAction(string label, string gesture, string cmd) {
         var self = this;
         string capturedCmd = cmd;
-        var mi = new MenuItem(label);
-        mi.FontSize = 11.5f;
-        mi.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
-        this.BindThemeForeground(mi, "Theme.TextSecondary");
+        string iconName = this.ResolveMenuCommandIcon(cmd);
+        string iconBrush = this.ResolveMenuCommandBrush(cmd);
+        MenuItem mi = this.MakeStudioMenuItem(iconName, label, gesture, false, false, iconBrush);
         this.AttachCleanMenuSubmenuHook(mi);
-        if (gesture != null && gesture.Length > 0) {
-            mi.InputGestureText = gesture;
-        }
         if (capturedCmd != null && capturedCmd.Length > 0) {
             mi.Click += (object s, RoutedEventArgs e) => {
                 if (capturedCmd == "save_hotreload") { self.RequestSaveScript(); }
@@ -176,6 +207,7 @@ public partial class StudioShell {
                 else if (capturedCmd == "save_all") { self.RequestSaveAll(); }
                 else if (capturedCmd == "open_quick_open") { self.HostOpenQuickOpen(false); }
                 else if (capturedCmd == "open_command_palette") { self.HostOpenQuickOpen(true); }
+                else if (capturedCmd == "open_build_publish_modal") { self.HostRequestOpenBuildPublishModal(); }
                 else if (capturedCmd == "code_format") { self.RequestCodeFormat(); }
                 else { self.DispatchCommand(capturedCmd, ""); }
             };
@@ -183,10 +215,116 @@ public partial class StudioShell {
         return mi;
     }
 
+    internal UIElement _quickOpenModalCard;
+    internal UIElement _projectHubModalCard;
+    internal UIElement _projectSettingsModalCard;
+    internal UIElement _deleteImpactModalCard;
+    internal UIElement _undoHistoryModalCard;
+    internal UIElement _dirtyCloseModalCard;
+    internal UIElement _crashRecoveryModalCard;
+    internal UIElement _aboutModalCard;
+    public Popup AboutPopup;
+    private TextBlock _aboutTitleText;
+    private TextBlock _aboutSubtitleText;
+    private TextBlock _aboutBodyText;
+    private Button _btnAboutClose;
+    internal TextBlock _undoHistoryTitleText;
+    internal Popup _activeModalSyncPopup;
+
+    internal Popup MakeModalPopupCompatShim() {
+        var p = new Popup();
+        p.StaysOpen = true;
+        p.IsHitTestVisible = false;
+        p.Width = 0.0f;
+        p.Height = 0.0f;
+        return p;
+    }
+
+    public void ShowStudioModal(string modalId, UIElement card, Popup syncPopup, bool allowBackdropClose) {
+        if (card == null) { return; }
+        if (this._activeStudioModalId != null && this._activeStudioModalId.Length > 0 && this._activeStudioModalId != modalId) {
+            if (this._activeModalSyncPopup != null && this._activeModalSyncPopup != syncPopup) {
+                this._activeModalSyncPopup.IsOpen = false;
+            }
+            if (this._activeStudioModalId == "build_publish") {
+                this._buildPublishModalOpen = false;
+            }
+        }
+        this._activeStudioModalId = modalId == null ? "" : modalId;
+        this._activeModalAllowBackdropClose = allowBackdropClose;
+        this._activeModalSyncPopup = syncPopup;
+        if (syncPopup != null) {
+            syncPopup.IsOpen = true;
+        }
+        if (this.ModalCardContainer != null) {
+            this.ModalCardContainer.ClearChildren();
+            if (card.Parent != null) {
+                card.Parent.RemoveChild(card);
+            }
+            this.ModalCardContainer.AddChild(card);
+            card.RefreshDynamicResourcesRecursive();
+        }
+        if (this.ModalScrimLayer != null) {
+            this.ModalScrimLayer.Visibility = Visibility.Visible;
+        }
+        this.ApplyThemeToBuiltInControls();
+    }
+
+    public void CloseStudioModal(string modalId) {
+        string target = modalId == null ? "" : modalId;
+        if (target == "quick_open" && this.QuickOpenPopup != null) { this.QuickOpenPopup.IsOpen = false; }
+        else if (target == "project_hub" && this.ProjectHubPopup != null) { this.ProjectHubPopup.IsOpen = false; }
+        else if (target == "project_settings" && this.ProjectSettingsPopup != null) { this.ProjectSettingsPopup.IsOpen = false; }
+        else if (target == "editor_preferences" && this.EditorPreferencesPopup != null) {
+            this._recordingKbActionId = "";
+            this._recordingKbContext = "";
+            this.EditorPreferencesPopup.IsOpen = false;
+        }
+        else if (target == "save_custom_layout" && this.SaveCustomLayoutPopup != null) {
+            this.SaveCustomLayoutPopup.IsOpen = false;
+        }
+        else if (target == "delete_impact" && this.DeleteImpactPopup != null) { this.DeleteImpactPopup.IsOpen = false; }
+        else if (target == "undo_history" && this.UndoHistoryPopup != null) { this.UndoHistoryPopup.IsOpen = false; }
+        else if (target == "dirty_close" && this.DirtyCloseConfirmPopup != null) { this.DirtyCloseConfirmPopup.IsOpen = false; }
+        else if (target == "crash_recovery" && this.CrashRecoveryPopup != null) { this.CrashRecoveryPopup.IsOpen = false; }
+        else if (target == "about" && this.AboutPopup != null) { this.AboutPopup.IsOpen = false; }
+        else if (target == "build_publish") {
+            this._buildPublishModalOpen = false;
+            if (this.BuildPublishPopup != null) { this.BuildPublishPopup.IsOpen = false; }
+        }
+
+        if (target.Length == 0 || this._activeStudioModalId == target) {
+            if (this._activeModalSyncPopup != null) {
+                this._activeModalSyncPopup.IsOpen = false;
+                this._activeModalSyncPopup = null;
+            }
+            this._activeStudioModalId = "";
+            this._activeModalAllowBackdropClose = false;
+            if (this.ModalCardContainer != null) {
+                this.ModalCardContainer.ClearChildren();
+            }
+            if (this.ModalScrimLayer != null) {
+                this.ModalScrimLayer.Visibility = Visibility.Collapsed;
+            }
+        }
+    }
+
+    public void OnModalBackdropClicked(MouseButtonEventArgs e) {
+        if (e != null) { e.Handled = true; }
+        if (!this._activeModalAllowBackdropClose) {
+            return;
+        }
+        string id = this._activeStudioModalId;
+        if (id == "quick_open") { this.HostCloseQuickOpen(); }
+        else if (id == "undo_history") { this.HostCloseUndoHistoryDialog(); }
+        else if (id != null && id.Length > 0) { this.CloseStudioModal(id); }
+    }
+
     private MenuItem MakeTopMenu(string label) {
         var mi = new MenuItem(label);
-        mi.FontSize = 11.5f;
-        mi.Height = 18.0f;
+        mi.FontSize = 12.0f;
+        mi.Height = 22.0f;
+        mi.VerticalAlignment = VerticalAlignment.Center;
         mi.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
         mi.MarkLocalProperty("Padding");
         this.BindThemeForeground(mi, "Theme.TextSecondary");
@@ -211,21 +349,43 @@ public partial class StudioShell {
             }
         }
         var self = this;
+        bool hasScene = this._capScene3D || this._capScene2D;
 
         this._miFile = this.MakeTopMenu(this.LocText("MenuFile", "File"));
         this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuProjectHub", "Project Hub..."), "", "open_project_hub"));
+        this._miFile.AddItem(this.MakeMenuAction(this.BpLoc("MenuOpenProjectFolder", "Open Project Folder...", "打开项目目录..."), "", "hub_browse_folder"));
         this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuProjectSettings", "Project Settings..."), "", "open_project_settings"));
         this._miFile.AddItem(new Separator());
-        this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewScene", "New Scene"), "", "new_scene"));
-        this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewScript", "New Script"), "", "new_script"));
-        this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewMaterial", "New Material (.amat)"), "", "new_material"));
-        this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewSequencer", "New Sequencer (.aseq)"), "", "new_sequencer"));
+        if (hasScene) {
+            this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewScene", "New Scene"), "", "new_scene"));
+        }
+        if (this._capUi) {
+            this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewXaml", "New XAML View (.xaml)"), "", "new_xaml"));
+        }
+        if (this._capMotion) {
+            this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewMotion", "New Motion (.amob)"), "", "new_motion"));
+        }
+        if (this._capScript) {
+            this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewScript", "New Script"), "", "new_script"));
+            this._miFile.AddItem(this.MakeMenuAction(this.BpLoc("MenuNewGraph", "New Visual Graph (.agraph)", "新建可视化图 (.agraph)"), "", "new_graph"));
+        }
+        if (this._capScene3D) {
+            this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewMaterial", "New Material (.amat)"), "", "new_material"));
+        }
+        if (hasScene) {
+            this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewSequencer", "New Sequencer (.aseq)"), "", "new_sequencer"));
+        }
         this._miFile.AddItem(new Separator());
-        this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveScene", "Save Scene"), "Ctrl+S", "save_scene"));
-        this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveXaml", "Save XAML"), "", "save_xaml"));
+        if (hasScene) {
+            this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveScene", "Save Scene"), "Ctrl+S", "save_scene"));
+        }
+        if (this._capUi) {
+            this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveXaml", "Save XAML"), "", "save_xaml"));
+        }
         this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveAll", "Save All"), "Ctrl+Shift+S", "save_all"));
         this._miFile.AddItem(new Separator());
-        this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveLayout", "Save Layout"), "", "save_layout"));
+        this._miFile.AddItem(this.MakeMenuAction(this.LocText("BuildPublishTitle", "Build & Publish..."), "", "open_build_publish_modal"));
+        this._miFile.AddItem(new Separator());
         this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuQuickOpen", "Quick Open..."), "Ctrl+P", "open_quick_open"));
 
         this._miEdit = this.MakeTopMenu(this.LocText("MenuEdit", "Edit"));
@@ -235,15 +395,12 @@ public partial class StudioShell {
         this._miEdit.AddItem(this.MakeMenuAction(this.LocText("BtnDup", "Duplicate"), "Ctrl+D", "duplicate_entity"));
         this._miEdit.AddItem(this.MakeMenuAction(this.LocText("BtnDel", "Delete"), "Del", "delete_entity"));
         this._miEdit.AddItem(new Separator());
-        var kbSub = new MenuItem(this.LocText("MenuKeybindingPreset", "Keybinding Preset"));
-        kbSub.FontSize = 11.5f;
-        kbSub.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
-        this.AttachCleanMenuSubmenuHook(kbSub);
-        var miUnity = new MenuItem(this.LocText("PresetUnityUe", "Unity / UE")); miUnity.FontSize = 11.5f;
+        MenuItem kbSub = this.MakeStudioSubmenuItem("keyboard", this.LocText("MenuKeybindingPreset", "Keybinding Preset"), "Theme.AccentHover");
+        var miUnity = this.MakeStudioMenuItem("keyboard", this.LocText("PresetUnityUe", "Unity / UE"), "", true, this._activeKeybindingPreset == "UnityUe", "Theme.AccentHover");
         miUnity.Click += (object s, RoutedEventArgs e) => { self.HostSelectKeybindingPreset("UnityUe"); };
-        var miGodot = new MenuItem(this.LocText("PresetGodot", "Godot")); miGodot.FontSize = 11.5f;
+        var miGodot = this.MakeStudioMenuItem("keyboard", this.LocText("PresetGodot", "Godot"), "", true, this._activeKeybindingPreset == "Godot", "Theme.AccentHover");
         miGodot.Click += (object s, RoutedEventArgs e) => { self.HostSelectKeybindingPreset("Godot"); };
-        var miBlender = new MenuItem(this.LocText("PresetBlender", "Blender")); miBlender.FontSize = 11.5f;
+        var miBlender = this.MakeStudioMenuItem("keyboard", this.LocText("PresetBlender", "Blender"), "", true, this._activeKeybindingPreset == "Blender", "Theme.AccentHover");
         miBlender.Click += (object s, RoutedEventArgs e) => { self.HostSelectKeybindingPreset("Blender"); };
         kbSub.AddItem(miUnity);
         kbSub.AddItem(miGodot);
@@ -252,99 +409,158 @@ public partial class StudioShell {
         this._miEdit.AddItem(new Separator());
         this._miEdit.AddItem(this.MakeMenuAction(this.LocText("MenuFormatScript", "Format Script"), "Shift+Alt+F", "code_format"));
         this._miEdit.AddItem(this.MakeMenuAction(this.LocText("MenuCommandPalette", "Command Palette..."), "Ctrl+Shift+P", "open_command_palette"));
+        this._miEdit.AddItem(new Separator());
+        this._miEdit.AddItem(this.MakeMenuAction(this.BpLoc("MenuEditorPreferences", "Editor Preferences...", "编辑器首选项..."), "Ctrl+Alt+S", "open_editor_preferences"));
 
-        this._miEntity = this.MakeTopMenu(this.LocText("MenuEntity", "Entity"));
-        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateEmpty", "Create Empty"), "", "create_empty"));
-        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCube", "Create 3D Cube"), "", "create_cube"));
-        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSphere", "Create 3D Sphere"), "", "create_sphere"));
-        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePlane", "Create 3D Plane"), "", "create_plane"));
-        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCamera", "Create Camera"), "", "create_camera"));
-        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateLight", "Create Directional Light"), "", "create_light"));
-        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePointLight", "Create Point Light"), "", "create_point_light"));
-        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSpotLight", "Create Spot Light"), "", "create_spot_light"));
-        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateWorldEnv", "Create World Environment"), "", "create_world_env"));
-        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateAudioSource", "Create Audio Source"), "", "create_audio_source"));
-        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSprite", "Create 2D Sprite"), "", "create_sprite"));
-        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateTilemap", "Create 2D Tilemap"), "", "create_tilemap"));
-        this._miEntity.AddItem(new Separator());
-        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuExtractPrefab", "Extract Subtree to Prefab"), "", "extract_prefab"));
-        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuFocusSelected", "Focus Selected"), "F", "focus_selected"));
-        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuFrameAll", "Frame All"), "", "frame_all"));
-        this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuSnapToSurface", "Snap to Surface Below"), "", "snap_selected_to_surface"));
+        if (hasScene) {
+            this._miEntity = this.MakeTopMenu(this.LocText("MenuEntity", "Entity"));
+            this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateEmpty", "Create Empty"), "", "create_empty"));
+            if (this._capScene3D) {
+                this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCube", "Create 3D Cube"), "", "create_cube"));
+                this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSphere", "Create 3D Sphere"), "", "create_sphere"));
+                this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePlane", "Create 3D Plane"), "", "create_plane"));
+                this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCamera", "Create Camera"), "", "create_camera"));
+                this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateLight", "Create Directional Light"), "", "create_light"));
+                this._miEntity.AddItem(this.MakeActorsAndLighting3DSubmenu());
+                this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateAudioSource", "Create Audio Source"), "", "create_audio_source"));
+                this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSprite", "Create 2D Sprite"), "", "create_sprite"));
+                this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateTilemap", "Create 2D Tilemap"), "", "create_tilemap"));
+                if (this._capScene2D) {
+                    this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePointLight2D", "Create 2D Point Light"), "", "create_point_light_2d"));
+                    this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateParticle2D", "Create 2D Particle Emitter"), "", "create_particle_2d"));
+                }
+            } else {
+                this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSprite", "Create 2D Sprite"), "", "create_sprite"));
+                this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateTilemap", "Create 2D Tilemap"), "", "create_tilemap"));
+                this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePointLight2D", "Create 2D Point Light"), "", "create_point_light_2d"));
+                this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateParticle2D", "Create 2D Particle Emitter"), "", "create_particle_2d"));
+                this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCamera", "Create Camera"), "", "create_camera"));
+                this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuCreateAudioSource", "Create Audio Source"), "", "create_audio_source"));
+                MenuItem primSub = this.MakeStudioSubmenuItem("cube", this.LocText("MenuPrimitives3D", "3D Primitives"), "Theme.AccentHover");
+                primSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCube", "Create 3D Cube"), "", "create_cube"));
+                primSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSphere", "Create 3D Sphere"), "", "create_sphere"));
+                primSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePlane", "Create 3D Plane"), "", "create_plane"));
+                primSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreateLight", "Create Directional Light"), "", "create_light"));
+                primSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePointLight", "Create Point Light"), "", "create_point_light"));
+                primSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSpotLight", "Create Spot Light"), "", "create_spot_light"));
+                primSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreateWorldEnv", "Create World Environment"), "", "create_world_env"));
+                this._miEntity.AddItem(primSub);
+            }
+            this._miEntity.AddItem(new Separator());
+            this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuExtractPrefab", "Extract Subtree to Prefab"), "", "extract_prefab"));
+            this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuFocusSelected", "Focus Selected"), "F", "focus_selected"));
+            this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuFrameAll", "Frame All"), "", "frame_all"));
+            if (this._capScene3D) {
+                this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuSnapToSurface", "Snap to Surface Below"), "", "snap_selected_to_surface"));
+                this._miEntity.AddItem(this.MakeMenuAction(this.LocText("MenuAlignCameraToView", "Align Selected Camera to View"), "", "align_camera_with_view"));
+            }
+        } else {
+            this._miEntity = null;
+        }
 
         this._miView = this.MakeTopMenu(this.LocText("MenuView", "View"));
-        this._miView.AddItem(this.MakeMenuAction(this.LocText("BtnToggle2D3D", "3D / 2D"), "", "toggle_2d_3d"));
-        var shadeSub = new MenuItem(this.LocText("MenuShadingMode", "Shading Mode"));
-        shadeSub.FontSize = 11.5f;
-        shadeSub.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
-        this.AttachCleanMenuSubmenuHook(shadeSub);
-        shadeSub.AddItem(this.MakeMenuAction(this.LocText("ShadeLit", "Lit"), "", "shading_lit"));
-        shadeSub.AddItem(this.MakeMenuAction(this.LocText("ShadeUnlit", "Unlit"), "", "shading_unlit"));
-        shadeSub.AddItem(this.MakeMenuAction(this.LocText("ShadeWireframe", "Wireframe"), "", "shading_wireframe"));
-        shadeSub.AddItem(this.MakeMenuAction(this.LocText("ShadeNormals", "Normals"), "", "shading_normals"));
-        shadeSub.AddItem(this.MakeMenuAction(this.LocText("ShadeEntityId", "Entity ID"), "", "shading_entity_id"));
-        this._miView.AddItem(shadeSub);
-        this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuToggleGrid", "Toggle Grid"), "", "toggle_grid"));
-        this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuToggleColliders2D", "Toggle 2D Colliders"), "", "toggle_2d_colliders"));
-        this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuToggleCollidersAll", "Toggle All Colliders"), "", "toggle_collider_gizmos"));
-        this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuToggleCameraGizmos", "Toggle Camera Gizmos"), "", "toggle_camera_gizmos"));
-        this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuToggleLightGizmos", "Toggle Light Gizmos"), "", "toggle_light_gizmos"));
-        this._miView.AddItem(new Separator());
-        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneOutliner", "Outliner"), "", "focus_pane_outliner"));
+        if (hasScene) {
+            this._miView.AddItem(this.MakeMenuAction(this.LocText("BtnToggle2D3D", "3D / 2D"), "", "toggle_2d_3d"));
+            MenuItem shadeSub = this.MakeStudioSubmenuItem("shading", this.LocText("MenuShadingMode", "Shading Mode"), "Theme.Info");
+            shadeSub.AddItem(this.MakeMenuAction(this.LocText("ShadeLit", "Lit"), "", "shading_lit"));
+            shadeSub.AddItem(this.MakeMenuAction(this.LocText("ShadeUnlit", "Unlit"), "", "shading_unlit"));
+            shadeSub.AddItem(this.MakeMenuAction(this.LocText("ShadeWireframe", "Wireframe"), "", "shading_wireframe"));
+            shadeSub.AddItem(this.MakeMenuAction(this.LocText("ShadeNormals", "Normals"), "", "shading_normals"));
+            shadeSub.AddItem(this.MakeMenuAction(this.LocText("ShadeEntityId", "Entity ID"), "", "shading_entity_id"));
+            this._miView.AddItem(shadeSub);
+            this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuToggleGrid", "Toggle Grid"), "", "toggle_grid"));
+            this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuToggleColliders2D", "Toggle 2D Colliders"), "", "toggle_2d_colliders"));
+            this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuToggleCollidersAll", "Toggle All Colliders"), "", "toggle_collider_gizmos"));
+            this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuToggleCameraGizmos", "Toggle Camera Gizmos"), "", "toggle_camera_gizmos"));
+            this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuToggleLightGizmos", "Toggle Light Gizmos"), "", "toggle_light_gizmos"));
+            if (this._capScene3D) {
+                this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuToggleNavMeshGizmos", "NavMesh Wireframe"), "", "toggle_navmesh_gizmos"));
+                this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuBakeNavMesh3D", "Bake 3D NavMesh"), "", "bake_navmesh_3d"));
+            }
+            this._miView.AddItem(new Separator());
+        }
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneHierarchy", "Hierarchy"), "", "focus_pane_hierarchy"));
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneProject", "Project"), "", "focus_pane_project"));
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneDocumentStage", "Document Stage"), "", "focus_pane_document_stage"));
         this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneInspector", "Inspector"), "", "focus_pane_inspector"));
-        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneAssets", "Assets"), "", "focus_pane_assets"));
-        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneViewport", "Scene Viewport"), "", "focus_pane_viewport"));
-        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneGameViewport", "Game Viewport"), "", "focus_pane_game_viewport"));
-        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneScript", "Code (.rs)"), "", "focus_pane_script"));
-        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneXaml", "XAML Split Designer"), "", "focus_pane_xaml"));
-        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneConsole", "Console & Diagnostics"), "", "focus_pane_console"));
-        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneDebugger", "Debugger"), "", "focus_pane_debugger"));
-        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneProfiler", "Profiler & Rewind"), "", "focus_pane_profiler"));
-        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneHistory", "Undo History"), "", "focus_pane_history"));
-        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneValidator", "Project Validator"), "", "focus_pane_validator"));
-        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneTilemapPalette", "Tilemap Palette"), "", "focus_pane_tilemap_palette"));
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneAnimation", "Animation / Timeline"), "", "focus_pane_animation"));
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneDiagnostics", "Diagnostics"), "", "focus_pane_diagnostics"));
+        this._miView.AddItem(new Separator());
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneDebugger", "Debugger"), "", "toggle_debugger_tab"));
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneProfiler", "Profiler & Rewind"), "", "toggle_profiler_tab"));
+        this._miView.AddItem(this.MakeMenuAction(this.LocText("PaneHistory", "Undo History"), "", "open_undo_history"));
+        if (hasScene) {
+            this._miView.AddItem(this.MakeMenuAction(this.LocText("TilemapBrushesTitle", "Tilemap Brushes"), "", "focus_pane_tilemap_palette"));
+        }
         this._miView.AddItem(new Separator());
         this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuMaximizePane", "Maximize / Restore Active Pane"), "Shift+Space", "pane_maximize"));
         this._miView.AddItem(this.MakeMenuAction(this.LocText("MenuResetLayout", "Reset Dock Layout"), "", "reset_layout"));
 
-        var langSub = new MenuItem(this.LocText("MenuLanguage", "Language"));
-        langSub.FontSize = 11.5f;
-        langSub.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
-        this.AttachCleanMenuSubmenuHook(langSub);
-        var miEn = new MenuItem("English"); miEn.FontSize = 11.5f; miEn.Click += (object s, RoutedEventArgs e) => { self.SelectLanguageByCode("en"); self.DispatchCommand("language_changed", self.EncodePayloadPair("textPayload", "en")); };
-        var miZh = new MenuItem("简体中文"); miZh.FontSize = 11.5f; miZh.Click += (object s, RoutedEventArgs e) => { self.SelectLanguageByCode("zh"); self.DispatchCommand("language_changed", self.EncodePayloadPair("textPayload", "zh")); };
-        var miJp = new MenuItem("日本語"); miJp.FontSize = 11.5f; miJp.Click += (object s, RoutedEventArgs e) => { self.SelectLanguageByCode("jp"); self.DispatchCommand("language_changed", self.EncodePayloadPair("textPayload", "jp")); };
-        var miAr = new MenuItem("عربي"); miAr.FontSize = 11.5f; miAr.Click += (object s, RoutedEventArgs e) => { self.SelectLanguageByCode("ar"); self.DispatchCommand("language_changed", self.EncodePayloadPair("textPayload", "ar")); };
+        MenuItem langSub = this.MakeStudioSubmenuItem("world", this.LocText("MenuLanguage", "Language"), "Theme.AccentHover");
+        var miEn = this.MakeStudioMenuItem("world", "English", "", true, this.ActiveLanguageCode == "en", "Theme.AccentHover");
+        miEn.Click += (object s, RoutedEventArgs e) => { self.SelectLanguageByCode("en"); self.DispatchCommand("language_changed", self.EncodePayloadPair("textPayload", "en")); };
+        var miZh = this.MakeStudioMenuItem("world", "简体中文", "", true, this.ActiveLanguageCode == "zh", "Theme.AccentHover");
+        miZh.Click += (object s, RoutedEventArgs e) => { self.SelectLanguageByCode("zh"); self.DispatchCommand("language_changed", self.EncodePayloadPair("textPayload", "zh")); };
+        var miJp = this.MakeStudioMenuItem("world", "日本語", "", true, this.ActiveLanguageCode == "jp", "Theme.AccentHover");
+        miJp.Click += (object s, RoutedEventArgs e) => { self.SelectLanguageByCode("jp"); self.DispatchCommand("language_changed", self.EncodePayloadPair("textPayload", "jp")); };
+        var miAr = this.MakeStudioMenuItem("world", "عربي", "", true, this.ActiveLanguageCode == "ar", "Theme.AccentHover");
+        miAr.Click += (object s, RoutedEventArgs e) => { self.SelectLanguageByCode("ar"); self.DispatchCommand("language_changed", self.EncodePayloadPair("textPayload", "ar")); };
         langSub.AddItem(miEn);
         langSub.AddItem(miZh);
         langSub.AddItem(miJp);
         langSub.AddItem(miAr);
         this._miView.AddItem(langSub);
 
-        this._miWindow = new MenuItem(this.LocText("MenuWindow", "Window"));
-        this._miWindow.FontSize = 11.5f;
-        this._miWindow.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
-        this.BindThemeForeground(this._miWindow, "Theme.TextSecondary");
-        this.AttachCleanMenuSubmenuHook(this._miWindow);
-        var presetSub = new MenuItem(this.LocText("MenuLayoutPresets", "Layout Presets"));
-        presetSub.FontSize = 11.5f;
-        presetSub.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
-        this.AttachCleanMenuSubmenuHook(presetSub);
+        this._miWindow = this.MakeTopMenu(this.LocText("MenuWindow", "Window"));
+        MenuItem presetSub = this.MakeStudioSubmenuItem("layout_dock", this.LocText("MenuLayoutPresets", "Layout Presets"), "Theme.AccentHover");
         presetSub.AddItem(this.MakeMenuAction(this.LocText("PresetDefault", "Default"), "", "layout_preset_default"));
         presetSub.AddItem(this.MakeMenuAction(this.LocText("Preset2D", "2D"), "", "layout_preset_2d"));
+        presetSub.AddItem(this.MakeMenuAction(this.LocText("PresetUI", "UI Layout"), "", "layout_preset_ui"));
         presetSub.AddItem(this.MakeMenuAction(this.LocText("PresetAnimation", "Animation"), "", "layout_preset_animation"));
         presetSub.AddItem(this.MakeMenuAction(this.LocText("PresetScripting", "Scripting"), "", "layout_preset_scripting"));
         presetSub.AddItem(this.MakeMenuAction(this.LocText("PresetTall", "Tall"), "", "layout_preset_tall"));
+        if (this._customLayoutNames != null && this._customLayoutNames.Length > 0) {
+            presetSub.AddItem(new Separator());
+            for (int li = 0; li < this._customLayoutNames.Length; li += 1) {
+                string capLay = this._customLayoutNames[li];
+                MenuItem miCustom = this.MakeStudioMenuItem("layout_dock", capLay, "", false, false, "Theme.AccentHover");
+                miCustom.Click += (object s, RoutedEventArgs e) => {
+                    self.DispatchCommand("load_custom_layout", self.EncodePayloadPair("textPayload", capLay));
+                };
+                presetSub.AddItem(miCustom);
+            }
+            MenuItem delLaySub = this.MakeStudioSubmenuItem("trash", this.BpLoc("MenuDeleteCustomLayout", "Delete Saved Layout", "删除自定义布局"), "Theme.Danger");
+            for (int li = 0; li < this._customLayoutNames.Length; li += 1) {
+                string capDelLay = this._customLayoutNames[li];
+                MenuItem miDelLay = this.MakeStudioMenuItem("trash", capDelLay, "", false, false, "Theme.Danger");
+                miDelLay.Click += (object s, RoutedEventArgs e) => {
+                    self.DispatchCommand("delete_custom_layout", self.EncodePayloadPair("textPayload", capDelLay));
+                };
+                delLaySub.AddItem(miDelLay);
+            }
+            presetSub.AddItem(delLaySub);
+        }
+        presetSub.AddItem(new Separator());
+        MenuItem miSaveAs = this.MakeStudioMenuItem("save", this.BpLoc("MenuSaveLayoutAs", "Save Current Layout As...", "将当前布局另存为..."), "", false, false, "Theme.Success");
+        miSaveAs.Click += (object s, RoutedEventArgs e) => {
+            self.HostOpenSaveCustomLayoutModal();
+        };
+        presetSub.AddItem(miSaveAs);
         this._miWindow.AddItem(presetSub);
 
-        var themeSub = new MenuItem(this.LocText("MenuTheme", "Theme"));
-        themeSub.FontSize = 11.5f;
-        themeSub.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
-        this.AttachCleanMenuSubmenuHook(themeSub);
-        themeSub.AddItem(this.MakeMenuAction(this.LocText("ThemeDarkSlate", "Dark Slate"), "", "theme_dark_slate"));
-        themeSub.AddItem(this.MakeMenuAction(this.LocText("ThemeMidnight", "Midnight"), "", "theme_midnight"));
-        themeSub.AddItem(this.MakeMenuAction(this.LocText("ThemeLight", "Light"), "", "theme_light"));
-        themeSub.AddItem(this.MakeMenuAction(this.LocText("ThemeHighContrast", "High Contrast"), "", "theme_high_contrast"));
+        MenuItem themeSub = this.MakeStudioSubmenuItem("material", this.LocText("MenuTheme", "Theme"), "Theme.Purple");
+        var miDark = this.MakeStudioMenuItem("shading", this.LocText("ThemeDarkSlate", "Dark Slate"), "", true, this._activeThemeId == "DarkSlate", "Theme.AccentHover");
+        miDark.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("theme_dark_slate", ""); };
+        var miMid = this.MakeStudioMenuItem("shading", this.LocText("ThemeMidnight", "Midnight"), "", true, this._activeThemeId == "Midnight", "Theme.AccentHover");
+        miMid.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("theme_midnight", ""); };
+        var miLight = this.MakeStudioMenuItem("shading", this.LocText("ThemeLight", "Light"), "", true, this._activeThemeId == "Light", "Theme.AccentHover");
+        miLight.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("theme_light", ""); };
+        var miHc = this.MakeStudioMenuItem("shading", this.LocText("ThemeHighContrast", "High Contrast"), "", true, this._activeThemeId == "HighContrast", "Theme.AccentHover");
+        miHc.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("theme_high_contrast", ""); };
+        themeSub.AddItem(miDark);
+        themeSub.AddItem(miMid);
+        themeSub.AddItem(miLight);
+        themeSub.AddItem(miHc);
         this._miWindow.AddItem(themeSub);
         this._miWindow.AddItem(new Separator());
         this._miWindow.AddItem(this.MakeMenuAction(this.LocText("MenuSaveLayout", "Save Layout"), "", "save_layout"));
@@ -352,29 +568,18 @@ public partial class StudioShell {
         this._miWindow.AddItem(this.MakeMenuAction(this.LocText("MenuMaximizePane", "Maximize / Restore Active Pane"), "Shift+Space", "pane_maximize"));
         this._miWindow.AddItem(new Separator());
         this._miWindow.AddItem(this.MakeMenuAction(this.LocText("MenuTearOffActivePane", "Tear Off Active Pane"), "", "toggle_tearoff_pane"));
-        var tearSub = new MenuItem(this.LocText("MenuTearOffPane", "Tear Off Pane"));
-        tearSub.FontSize = 11.5f;
-        tearSub.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
-        this.AttachCleanMenuSubmenuHook(tearSub);
-        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneOutliner", "Outliner"), "", "tearoff_pane:outliner"));
+        MenuItem tearSub = this.MakeStudioSubmenuItem("tearoff", this.LocText("MenuTearOffPane", "Tear Off Pane"), "Theme.TextSecondary");
+        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneHierarchy", "Hierarchy"), "", "tearoff_pane:hierarchy"));
+        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneProject", "Project"), "", "tearoff_pane:project"));
+        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneDocumentStage", "Document Stage"), "", "tearoff_pane:document_stage"));
         tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneInspector", "Inspector"), "", "tearoff_pane:inspector"));
-        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneAssets", "Assets"), "", "tearoff_pane:assets"));
-        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneViewport", "Scene Viewport"), "", "tearoff_pane:viewport"));
-        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneGameViewport", "Game Viewport"), "", "tearoff_pane:game_viewport"));
-        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneScript", "Code (.rs)"), "", "tearoff_pane:script"));
-        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneXaml", "XAML Split Designer"), "", "tearoff_pane:xaml"));
-        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneConsole", "Console & Diagnostics"), "", "tearoff_pane:console"));
-        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneGraph", "Visual Graph (.agraph)"), "", "tearoff_pane:agraph"));
-        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneSequencer", "Sequencer"), "", "tearoff_pane:sequencer"));
+        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneAnimation", "Animation / Timeline"), "", "tearoff_pane:animation"));
+        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneDiagnostics", "Diagnostics"), "", "tearoff_pane:diagnostics"));
         tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneProfiler", "Profiler & Rewind"), "", "tearoff_pane:profiler"));
         tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneDebugger", "Debugger"), "", "tearoff_pane:debugger"));
-        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneHistory", "Undo History"), "", "tearoff_pane:history"));
-        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneValidator", "Project Validator"), "", "tearoff_pane:validator"));
-        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneTilemapPalette", "Tilemap Palette"), "", "tearoff_pane:tilemap_palette"));
+        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneGameViewport", "Game View"), "", "tearoff_pane:game_viewport"));
         this._miWindow.AddItem(tearSub);
         this._miWindow.AddItem(this.MakeMenuAction(this.LocText("MenuRedockAllPanes", "Redock All Panes"), "", "redock_all_panes"));
-        this._miView.AddItem(new Separator());
-        this._miView.AddItem(this._miWindow);
 
         this._miBuild = this.MakeTopMenu(this.LocText("MenuBuild", "Build"));
         this._miBuild.AddItem(this.MakeMenuAction(this.LocText("BtnPlay", "Play"), "F5", "toggle_play"));
@@ -383,21 +588,16 @@ public partial class StudioShell {
         this._miBuild.AddItem(this.MakeMenuAction(this.LocText("BtnStop", "Stop"), "", "stop"));
         this._miBuild.AddItem(this.MakeMenuAction(this.LocText("BtnSave", "Save & HotReload"), "", "save_hotreload"));
         this._miBuild.AddItem(new Separator());
-        this.ToolsMenu = new MenuItem(this.LocText("MenuTools", "Tools"));
-        this.ToolsMenu.FontSize = 11.5f;
-        this.ToolsMenu.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
-        this.AttachCleanMenuSubmenuHook(this.ToolsMenu);
-        this.PluginsMenu = new MenuItem(this.LocText("MenuPlugins", "Plugins"));
-        this.PluginsMenu.FontSize = 11.5f;
-        this.PluginsMenu.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
-        this.AttachCleanMenuSubmenuHook(this.PluginsMenu);
+        this.ToolsMenu = this.MakeStudioSubmenuItem("wrench", this.LocText("MenuTools", "Tools"), "Theme.TextSecondary");
+        this.PluginsMenu = this.MakeStudioSubmenuItem("plugin", this.LocText("MenuPlugins", "Plugins"), "Theme.Purple");
         this.RebuildPluginsMenuItems();
         this.ToolsMenu.AddItem(this.PluginsMenu);
         this.ToolsMenu.AddItem(this.MakeMenuAction(this.LocText("BtnScanProject", "Validate Project"), "", "validate_project"));
         this.ToolsMenu.AddItem(this.MakeMenuAction(this.LocText("MenuAutoSaveNow", "Auto-Save Snapshot Now"), "", "autosave_now"));
         this._miBuild.AddItem(this.ToolsMenu);
         this._miBuild.AddItem(new Separator());
-        this._miBuild.AddItem(this.MakeMenuAction(this.LocText("BtnExportAot", "AOT"), "", "export_aot"));
+        this._miBuild.AddItem(this.MakeMenuAction(this.LocText("BuildPublishTitle", "Build & Publish..."), "", "open_build_publish_modal"));
+        this._miBuild.AddItem(this.MakeMenuAction(this.LocText("BtnExportAot", "Export Native AOT"), "", "export_aot"));
 
         this._miHelp = this.MakeTopMenu(this.LocText("MenuHelp", "Help"));
         this._miHelp.AddItem(this.MakeMenuAction(this.LocText("MenuCommandPalette", "Command Palette..."), "Ctrl+Shift+P", "open_command_palette"));
@@ -405,28 +605,29 @@ public partial class StudioShell {
 
         this.TopMenuBar.AddItem(this._miFile);
         this.TopMenuBar.AddItem(this._miEdit);
-        this.TopMenuBar.AddItem(this._miEntity);
+        if (this._miEntity != null) {
+            this.TopMenuBar.AddItem(this._miEntity);
+        }
         this.TopMenuBar.AddItem(this._miView);
+        if (this._miWindow != null) {
+            this.TopMenuBar.AddItem(this._miWindow);
+        }
         this.TopMenuBar.AddItem(this._miBuild);
         this.TopMenuBar.AddItem(this._miHelp);
+        this.PolishTopMenuBarImmediate();
     }
 
     private void BuildQuickOpenPalette() {
         var self = this;
-        this.QuickOpenPopup = new Popup();
-        this.QuickOpenPopup.PlacementTarget = this.LayoutRoot;
-        this.QuickOpenPopup.Placement = "Bottom";
-        this.QuickOpenPopup.HorizontalOffset = 320.0f;
-        this.QuickOpenPopup.VerticalOffset = -560.0f;
-        this.QuickOpenPopup.StaysOpen = false;
+        this.QuickOpenPopup = this.MakeModalPopupCompatShim();
 
         var card = new Border();
-        this.BindThemeBackground(card, "Theme.BgSurface");
-        this.BindThemeBorder(card, "Theme.BorderStrong");
+        this.BindThemeBackground(card, "Theme.BgCard");
+        this.BindThemeBorder(card, "Theme.BorderFocus");
         card.BorderThickness = new Thickness(1.5f);
         card.CornerRadius = new CornerRadius(8.0f);
-        card.Padding = new Thickness(10.0f);
-        card.Width = 520.0f;
+        card.Padding = new Thickness(12.0f);
+        card.Width = 540.0f;
 
         var layout = new Grid();
         layout.SetRowDefinitions("24,32,260");
@@ -448,6 +649,7 @@ public partial class StudioShell {
         hdrRow.AddChild(closeBtn);
 
         this.QuickOpenSearchBox = new TextBox();
+        this.StyleStudioTextBox(this.QuickOpenSearchBox);
         this.QuickOpenSearchBox.PlaceholderText = this.LocText("QuickOpenPlaceholder", "Type to search assets, entities, or >commands...");
         this.QuickOpenSearchBox.Height = 28.0f;
         this.QuickOpenSearchBox.FontSize = 12.5f;
@@ -477,7 +679,7 @@ public partial class StudioShell {
         layout.AddChild(this.QuickOpenSearchBox);
         layout.AddChild(resultsScroll);
         card.Child = layout;
-        this.QuickOpenPopup.Child = card;
+        this._quickOpenModalCard = card;
     }
 
     private void OpenQuickOpenInternal(bool commandOnly) {
@@ -491,9 +693,7 @@ public partial class StudioShell {
             this.QuickOpenSearchBox.Text = commandOnly ? ">" : "";
         }
         this.RebuildQuickOpenResults();
-        if (this.QuickOpenPopup != null) {
-            this.QuickOpenPopup.IsOpen = true;
-        }
+        this.ShowStudioModal("quick_open", this._quickOpenModalCard, this.QuickOpenPopup, true);
         if (this.QuickOpenSearchBox != null) {
             this.QuickOpenSearchBox.Focus();
         }
@@ -501,19 +701,26 @@ public partial class StudioShell {
 
     public void HostOpenQuickOpen(bool commandOnly) {
         this._pendingAssetPickPropPath = "";
+        this._pendingEntityPickPropPath = "";
         this.OpenQuickOpenInternal(commandOnly);
     }
 
     public void HostOpenQuickOpenForAssetSlot(string propPath) {
         this._pendingAssetPickPropPath = propPath == null ? "" : propPath;
+        this._pendingEntityPickPropPath = "";
+        this.OpenQuickOpenInternal(false);
+    }
+
+    public void HostOpenQuickOpenForEntitySlot(string propPath) {
+        this._pendingEntityPickPropPath = propPath == null ? "" : propPath;
+        this._pendingAssetPickPropPath = "";
         this.OpenQuickOpenInternal(false);
     }
 
     public void HostCloseQuickOpen() {
         this._pendingAssetPickPropPath = "";
-        if (this.QuickOpenPopup != null) {
-            this.QuickOpenPopup.IsOpen = false;
-        }
+        this._pendingEntityPickPropPath = "";
+        this.CloseStudioModal("quick_open");
     }
 
     public bool IsQuickOpenVisible() {
@@ -539,8 +746,27 @@ public partial class StudioShell {
 
     public void ExecuteQuickOpenItem(string kind, string payload, int entityId) {
         string targetProp = this._pendingAssetPickPropPath == null ? "" : this._pendingAssetPickPropPath;
+        string targetEntProp = this._pendingEntityPickPropPath == null ? "" : this._pendingEntityPickPropPath;
         this.HostCloseQuickOpen();
+        if (kind == "Entity" && targetEntProp.Length > 0) {
+            string entNm = payload == null ? "" : payload;
+            if (this.EntityInspector != null) {
+                this.EntityInspector.AssignEntityRef(targetEntProp, entityId, entNm);
+            } else {
+                string enc = this.EncodePayloadPair("propPath", targetEntProp) +
+                             this.EncodePayloadPair("valueKind", "entity_ref") +
+                             this.EncodePayloadPair("floatVal", EditorMath.IntToStr(entityId)) +
+                             this.EncodePayloadPair("extra.intVal", EditorMath.IntToStr(entityId)) +
+                             this.EncodePayloadPair("textPayload", entNm);
+                this.DispatchCommand("commit_prop", enc);
+            }
+            return;
+        }
         if (kind == "Asset" && targetProp.Length > 0) {
+            if (targetProp == "tilemap:tileset") {
+                this.CommitTilemapTilesetPath(payload == null ? "" : payload);
+                return;
+            }
             if (targetProp.StartsWith("material:")) {
                 string slotName = targetProp.Substring(9);
                 string matEnc = this.EncodePayloadPair("propPath", slotName) +
@@ -568,6 +794,8 @@ public partial class StudioShell {
             else if (payload == "save_all") { this.RequestSaveAll(); }
             else if (payload == "code_format") { this.RequestCodeFormat(); }
             else if (payload == "code_complete") { this.RequestCodeComplete(); }
+            else if (payload == "open_build_publish_modal") { this.HostRequestOpenBuildPublishModal(); }
+            else if (payload == "open_editor_preferences") { this.HostOpenEditorPreferences(); }
             else { this.DispatchCommand(payload, ""); }
         }
     }
@@ -618,7 +846,7 @@ public partial class StudioShell {
 
     public void RebuildQuickOpenResults() {
         if (this.QuickOpenResultsList == null) { return; }
-        this.QuickOpenResultsList.ClearChildren();
+        this.ClearPanelChildrenSafely(this.QuickOpenResultsList);
         this._qoMatchKinds = new string[0];
         this._qoMatchPayloads = new string[0];
         this._qoMatchEntityIds = new int[0];
@@ -630,21 +858,37 @@ public partial class StudioShell {
             raw = raw.Substring(1).Trim();
         }
         string q = raw.ToLower();
+        bool entPickMode = !cmdOnly && this._pendingEntityPickPropPath != null && this._pendingEntityPickPropPath.Length > 0;
+        if (entPickMode) {
+            if (q.Length == 0 || "none".Contains(q) || "clear".Contains(q)) {
+                this.AddQuickOpenRow("Entity", this.BpLoc("LblClearEntityRef", "None (Clear Reference)", "无（清空实体引用）"), "", 0, "Theme.TextMuted");
+            }
+            for (int i = 0; i < this._outlinerIds.Length; i += 1) {
+                int eid = this._outlinerIds[i];
+                string nm = this._outlinerNames[i];
+                string idStr = "#" + EditorMath.IntToStr(eid);
+                if (q.Length == 0 || nm.ToLower().Contains(q) || idStr.Contains(q)) {
+                    this.AddQuickOpenRow("Entity", idStr + "  " + nm, nm, eid, "Theme.AccentHover");
+                }
+            }
+            return;
+        }
         bool matPickMode = !cmdOnly && this._pendingAssetPickPropPath != null && this._pendingAssetPickPropPath.StartsWith("material:");
-        string matPickSlot = matPickMode ? this._pendingAssetPickPropPath.Substring(9) : "";
+        bool tmPickMode = !cmdOnly && this._pendingAssetPickPropPath == "tilemap:tileset";
+        string matPickSlot = matPickMode ? this._pendingAssetPickPropPath.Substring(9) : (tmPickMode ? "base_color_tex" : "");
 
         if (!cmdOnly) {
             for (int i = 0; i < this._assetPaths.Length; i += 1) {
                 string p = this._assetPaths[i];
                 string k = this._assetKinds[i];
-                if (matPickMode && !this.MatchesMaterialQuickOpenSlot(p, k, matPickSlot)) {
+                if ((matPickMode || tmPickMode) && !this.MatchesMaterialQuickOpenSlot(p, k, matPickSlot)) {
                     continue;
                 }
                 if (q.Length == 0 || p.ToLower().Contains(q) || k.ToLower().Contains(q)) {
                     this.AddQuickOpenRow("Asset", p + " (" + k + ")", p, 0, "Theme.AccentHover");
                 }
             }
-            if (!matPickMode) {
+            if (!matPickMode && !tmPickMode) {
                 for (int i = 0; i < this._outlinerIds.Length; i += 1) {
                     string nm = this._outlinerNames[i];
                     if (q.Length == 0 || nm.ToLower().Contains(q)) {
@@ -653,12 +897,12 @@ public partial class StudioShell {
                 }
             }
         }
-        if (matPickMode) {
+        if (matPickMode || tmPickMode) {
             return;
         }
 
-        string[] cmdIds = new string[38];
-        string[] cmdLabels = new string[38];
+        string[] cmdIds = new string[43];
+        string[] cmdLabels = new string[43];
         cmdIds[0] = "save_scene"; cmdLabels[0] = "File: Save Active Scene";
         cmdIds[1] = "save_all"; cmdLabels[1] = "File: Save All (Scene + Script + XAML)";
         cmdIds[2] = "save_xaml"; cmdLabels[2] = "File: Save Active XAML";
@@ -697,6 +941,11 @@ public partial class StudioShell {
         cmdIds[35] = "theme_light"; cmdLabels[35] = "Window: Theme -> Light";
         cmdIds[36] = "theme_high_contrast"; cmdLabels[36] = "Window: Theme -> High Contrast";
         cmdIds[37] = "redock_all_panes"; cmdLabels[37] = "Window: Redock All Torn-Off Panes";
+        cmdIds[38] = "open_build_publish_modal"; cmdLabels[38] = "Build: Open Build & Publish Center...";
+        cmdIds[39] = "layout_preset_ui"; cmdLabels[39] = "Window: Layout Preset -> UI Layout";
+        cmdIds[40] = "create_point_light_2d"; cmdLabels[40] = "Entity: Create 2D Point Light";
+        cmdIds[41] = "create_particle_2d"; cmdLabels[41] = "Entity: Create 2D Particle Emitter";
+        cmdIds[42] = "open_editor_preferences"; cmdLabels[42] = "Edit: Editor Preferences... (Ctrl+Alt+S)";
 
         for (int i = 0; i < cmdIds.Length; i += 1) {
             if (q.Length == 0 || cmdLabels[i].ToLower().Contains(q) || cmdIds[i].Contains(q)) {
@@ -713,105 +962,352 @@ public partial class StudioShell {
         }
     }
 
+    public TextBox HubOpenPathBox;
+    public StackPanel ProjectHubSampleList;
+    internal string _hubSelectedTemplate = "hub_create_platformer2d";
+    private TextBlock _hubTitleText;
+    private TextBlock _hubOpenHdrText;
+    private Button _btnHubOpenPath;
+    private Button _btnHubBrowseFolder;
+    private Border _hubStatusBanner;
+    private TextBlock _hubStatusText;
+    private TextBlock _hubSamplesHdrText;
+    private TextBlock _hubCreateHdrText;
+    private Button _btnHubTplBlank;
+    private Button _btnHubTpl2D;
+    private Button _btnHubTpl3D;
+    private Button _btnHubTplUi;
+    private Button _btnHubCreateNow;
+    private TextBlock _hubRecentsHdrText;
+    private string[] _sampleProjNames = new string[0];
+    private string[] _sampleProjDirs = new string[0];
+    private string[] _sampleProjBadges = new string[0];
+
     private void BuildProjectHubModal() {
         var self = this;
-        this.ProjectHubPopup = new Popup();
-        this.ProjectHubPopup.PlacementTarget = this.LayoutRoot;
-        this.ProjectHubPopup.Placement = "Bottom";
-        this.ProjectHubPopup.HorizontalOffset = 260.0f;
-        this.ProjectHubPopup.VerticalOffset = -560.0f;
-        this.ProjectHubPopup.StaysOpen = false;
+        this._hubSelectedTemplate = "hub_create_platformer2d";
+        this._sampleProjNames = new string[0];
+        this._sampleProjDirs = new string[0];
+        this._sampleProjBadges = new string[0];
+        this.ProjectHubPopup = this.MakeModalPopupCompatShim();
 
         var card = new Border();
-        this.BindThemeBackground(card, "Theme.BgSurface");
-        this.BindThemeBorder(card, "Theme.BorderStrong");
+        this.BindThemeBackground(card, "Theme.BgCard");
+        this.BindThemeBorder(card, "Theme.BorderFocus");
         card.BorderThickness = new Thickness(1.5f);
         card.CornerRadius = new CornerRadius(8.0f);
-        card.Padding = new Thickness(12.0f);
-        card.Width = 560.0f;
+        card.Padding = new Thickness(16.0f);
+        card.Width = 680.0f;
 
-        var layout = new Grid();
-        layout.SetRowDefinitions("26,Auto,Auto,170");
-        layout.RowSpacing = 8.0f;
+        var layout = new StackPanel();
+        layout.Orientation = Orientation.Vertical;
+        layout.Spacing = 10.0f;
 
+        // 1. Header Row
         var hdrRow = new Grid();
-        hdrRow.SetColumnDefinitions("*,Auto");
-        UIElement.SetGridRow(hdrRow, 0);
-        var hdrTxt = new TextBlock(this.LocText("ProjectHubTitle", "Project Hub — Recent Projects & Templates"));
-        hdrTxt.FontSize = 13.0f;
-        hdrTxt.FontWeight = "Bold";
-        this.BindThemeForeground(hdrTxt, "Theme.AccentHover");
-        hdrTxt.VerticalAlignment = VerticalAlignment.Center;
-        UIElement.SetGridColumn(hdrTxt, 0);
-        var closeBtn = this.MakeIconCloseButton("Close Project Hub (Esc)");
+        hdrRow.SetColumnDefinitions("Auto,*,Auto");
+        hdrRow.ColumnSpacing = 8.0f;
+        Path hubIcon = this.MakeVectorIcon("folder", 16.0f, "Theme.AccentHover");
+        UIElement.SetGridColumn(hubIcon, 0);
+
+        this._hubTitleText = new TextBlock(this.BpLoc("ProjectHubTitle", "Project Hub", "项目中心"));
+        this._hubTitleText.FontSize = 14.0f;
+        this._hubTitleText.FontWeight = "Bold";
+        this._hubTitleText.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(this._hubTitleText, "Theme.TextPrimary");
+        UIElement.SetGridColumn(this._hubTitleText, 1);
+
+        var closeBtn = this.MakeIconCloseButton(this.LocText("BtnClose", "Close (Esc)"));
         closeBtn.Click += (object s, RoutedEventArgs e) => { self.HostCloseProjectHub(); };
-        UIElement.SetGridColumn(closeBtn, 1);
-        hdrRow.AddChild(hdrTxt);
+        UIElement.SetGridColumn(closeBtn, 2);
+
+        hdrRow.AddChild(hubIcon);
+        hdrRow.AddChild(this._hubTitleText);
         hdrRow.AddChild(closeBtn);
+        layout.AddChild(hdrRow);
 
-        var createStack = new StackPanel();
-        createStack.Orientation = Orientation.Vertical;
-        createStack.Spacing = 5.0f;
-        UIElement.SetGridRow(createStack, 1);
-        var newLbl = new TextBlock("Create New Project from Template:");
-        newLbl.FontSize = 11.5f;
-        newLbl.FontWeight = "Bold";
-        this.BindThemeForeground(newLbl, "Theme.TextSecondary");
-        var nameRow = new StackPanel();
-        nameRow.Orientation = Orientation.Horizontal;
-        nameRow.Spacing = 6.0f;
-        this.HubProjectNameBox = new TextBox();
-        this.HubProjectNameBox.PlaceholderText = "Project Name (e.g. MyAeroGame)";
-        this.HubProjectNameBox.Text = "MyAeroGame";
-        this.HubProjectNameBox.Width = 220.0f;
-        this.HubProjectNameBox.Height = 24.0f;
-        this.HubProjectNameBox.FontSize = 11.5f;
-        this.HubProjectDirBox = new TextBox();
-        this.HubProjectDirBox.PlaceholderText = "Optional target folder path...";
-        this.HubProjectDirBox.Width = 290.0f;
-        this.HubProjectDirBox.Height = 24.0f;
-        this.HubProjectDirBox.FontSize = 11.5f;
-        nameRow.AddChild(this.HubProjectNameBox);
-        nameRow.AddChild(this.HubProjectDirBox);
+        // 2. Open Existing Project Card (Path + Open + Native Browse...)
+        var openCard = new Border();
+        this.BindThemeBackground(openCard, "Theme.BgPanel");
+        this.BindThemeBorder(openCard, "Theme.Border");
+        openCard.BorderThickness = new Thickness(1.0f);
+        openCard.CornerRadius = new CornerRadius(6.0f);
+        openCard.Padding = new Thickness(10.0f, 8.0f, 10.0f, 8.0f);
 
-        var tplBtns = new StackPanel();
-        tplBtns.Orientation = Orientation.Horizontal;
-        tplBtns.Spacing = 6.0f;
-        var btnBlank = this.MakeMiniButton("Blank", "Create Blank Project", "Theme.BgInput", "Theme.TextSecondary", "");
-        btnBlank.Click += (object s, RoutedEventArgs e) => { self.TriggerHubCreate("hub_create_blank"); };
-        var btn2D = this.MakeMiniButton("Platformer 2D", "Create 2D Platformer Template Project", "Theme.Success", "Theme.TextOnAccent", "");
-        btn2D.Click += (object s, RoutedEventArgs e) => { self.TriggerHubCreate("hub_create_platformer2d"); };
-        var btn3D = this.MakeMiniButton("Action 3D", "Create 3D Action Template Project", "Theme.Accent", "Theme.TextOnAccent", "");
-        btn3D.Click += (object s, RoutedEventArgs e) => { self.TriggerHubCreate("hub_create_action3d"); };
-        var btnUi = this.MakeMiniButton("UI App", "Create AeroGUI2 UI App Template Project", "Theme.Purple", "Theme.TextOnAccent", "");
-        btnUi.Click += (object s, RoutedEventArgs e) => { self.TriggerHubCreate("hub_create_uiapp"); };
-        tplBtns.AddChild(btnBlank);
-        tplBtns.AddChild(btn2D);
-        tplBtns.AddChild(btn3D);
-        tplBtns.AddChild(btnUi);
-        createStack.AddChild(newLbl);
-        createStack.AddChild(nameRow);
-        createStack.AddChild(tplBtns);
+        var openStack = new StackPanel();
+        openStack.Orientation = Orientation.Vertical;
+        openStack.Spacing = 5.0f;
 
-        var recLbl = new TextBlock("Recent Projects:");
-        recLbl.FontSize = 11.5f;
-        recLbl.FontWeight = "Bold";
-        this.BindThemeForeground(recLbl, "Theme.TextMuted");
-        UIElement.SetGridRow(recLbl, 2);
+        this._hubOpenHdrText = new TextBlock(this.BpLoc("HubOpenExistingHdr", "Open Existing Project", "打开已有项目"));
+        this._hubOpenHdrText.FontSize = 11.0f;
+        this._hubOpenHdrText.FontWeight = "SemiBold";
+        this.BindThemeForeground(this._hubOpenHdrText, "Theme.AccentHover");
+
+        var openRow = new Grid();
+        openRow.SetColumnDefinitions("*,Auto,Auto");
+        openRow.ColumnSpacing = 6.0f;
+
+        this.HubOpenPathBox = new TextBox();
+        this.StyleStudioTextBox(this.HubOpenPathBox);
+        this.HubOpenPathBox.FlowDirection = "LeftToRight";
+        this.HubOpenPathBox.PlaceholderText = this.BpLoc("HubOpenPathHint", "Enter project folder or project.aeroproj path...", "输入项目目录或 project.aeroproj 路径...");
+        this.HubOpenPathBox.Height = 25.0f;
+        this.HubOpenPathBox.FontSize = 11.5f;
+        this.HubOpenPathBox.KeyDown += (object s, KeyEventArgs ke) => {
+            if (ke.Key == KeyCode.Enter) {
+                string rawP = self.HubOpenPathBox.Text == null ? "" : self.HubOpenPathBox.Text.Trim();
+                if (rawP.Length > 0) {
+                    self.DispatchCommand("hub_open_folder", self.EncodePayloadPair("projectDir", rawP));
+                }
+                ke.Handled = true;
+            }
+        };
+        UIElement.SetGridColumn(this.HubOpenPathBox, 0);
+
+        this._btnHubOpenPath = this.MakeMiniButton(this.LocText("BtnOpen", "Open"), "Open Project at Typed Path", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnHubOpenPath.Height = 25.0f;
+        this._btnHubOpenPath.Click += (object s, RoutedEventArgs e) => {
+            string rawP = (self.HubOpenPathBox != null && self.HubOpenPathBox.Text != null) ? self.HubOpenPathBox.Text.Trim() : "";
+            if (rawP.Length > 0) {
+                self.DispatchCommand("hub_open_folder", self.EncodePayloadPair("projectDir", rawP));
+            }
+        };
+        UIElement.SetGridColumn(this._btnHubOpenPath, 1);
+
+        this._btnHubBrowseFolder = this.MakeMiniButton("", "Browse Project Folder...", "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnHubBrowseFolder.Height = 25.0f;
+        this.SetIconChipContent(this._btnHubBrowseFolder, "folder", this.BpLoc("HubBtnBrowse", "Browse...", "浏览目录..."), "Theme.TextOnAccent", "Theme.TextOnAccent", 11.5f);
+        this._btnHubBrowseFolder.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("hub_browse_folder", "");
+        };
+        UIElement.SetGridColumn(this._btnHubBrowseFolder, 2);
+
+        openRow.AddChild(this.HubOpenPathBox);
+        openRow.AddChild(this._btnHubOpenPath);
+        openRow.AddChild(this._btnHubBrowseFolder);
+
+        this._hubStatusBanner = new Border();
+        this._hubStatusBanner.CornerRadius = new CornerRadius(4.0f);
+        this._hubStatusBanner.BorderThickness = new Thickness(1.0f);
+        this._hubStatusBanner.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
+        this._hubStatusBanner.Visibility = Visibility.Collapsed;
+        this.BindThemeBackground(this._hubStatusBanner, "Theme.BgInput");
+        this.BindThemeBorder(this._hubStatusBanner, "Theme.Danger");
+        this._hubStatusText = new TextBlock("");
+        this._hubStatusText.FontSize = 10.5f;
+        this.BindThemeForeground(this._hubStatusText, "Theme.Danger");
+        this._hubStatusBanner.Child = this._hubStatusText;
+
+        openStack.AddChild(this._hubOpenHdrText);
+        openStack.AddChild(openRow);
+        openStack.AddChild(this._hubStatusBanner);
+        openCard.Child = openStack;
+        layout.AddChild(openCard);
+
+        // 3. Two-Column Projects Browser: Left = Showcase Samples | Right = Recent Projects
+        var browserGrid = new Grid();
+        browserGrid.SetColumnDefinitions("*,*");
+        browserGrid.ColumnSpacing = 10.0f;
+
+        // Left: Built-in Showcase & Sample Projects (2D Cyber Knight, 3D Sentinel Outpost, etc.)
+        var smpCard = new Border();
+        this.BindThemeBackground(smpCard, "Theme.BgPanel");
+        this.BindThemeBorder(smpCard, "Theme.Border");
+        smpCard.BorderThickness = new Thickness(1.0f);
+        smpCard.CornerRadius = new CornerRadius(6.0f);
+        smpCard.Padding = new Thickness(10.0f, 8.0f, 10.0f, 8.0f);
+        UIElement.SetGridColumn(smpCard, 0);
+
+        var smpGrid = new Grid();
+        smpGrid.SetRowDefinitions("Auto,152");
+        smpGrid.RowSpacing = 5.0f;
+        this._hubSamplesHdrText = new TextBlock(this.BpLoc("HubShowcaseHdr", "Showcase & Sample Projects", "内置样板工程 (2D / 3D / UI)"));
+        this._hubSamplesHdrText.FontSize = 11.0f;
+        this._hubSamplesHdrText.FontWeight = "SemiBold";
+        this.BindThemeForeground(this._hubSamplesHdrText, "Theme.TextPrimary");
+        UIElement.SetGridRow(this._hubSamplesHdrText, 0);
+
+        var smpScroll = new ScrollViewer();
+        UIElement.SetGridRow(smpScroll, 1);
+        this.ProjectHubSampleList = new StackPanel();
+        this.ProjectHubSampleList.Orientation = Orientation.Vertical;
+        this.ProjectHubSampleList.Spacing = 4.0f;
+        smpScroll.Content = this.ProjectHubSampleList;
+        smpGrid.AddChild(this._hubSamplesHdrText);
+        smpGrid.AddChild(smpScroll);
+        smpCard.Child = smpGrid;
+
+        // Right: Clean Recent Projects (with Remove ×)
+        var recCard = new Border();
+        this.BindThemeBackground(recCard, "Theme.BgPanel");
+        this.BindThemeBorder(recCard, "Theme.Border");
+        recCard.BorderThickness = new Thickness(1.0f);
+        recCard.CornerRadius = new CornerRadius(6.0f);
+        recCard.Padding = new Thickness(10.0f, 8.0f, 10.0f, 8.0f);
+        UIElement.SetGridColumn(recCard, 1);
+
+        var recGrid = new Grid();
+        recGrid.SetRowDefinitions("Auto,152");
+        recGrid.RowSpacing = 5.0f;
+        this._hubRecentsHdrText = new TextBlock(this.BpLoc("HubRecentsHdr", "Recent Projects", "最近打开的项目"));
+        this._hubRecentsHdrText.FontSize = 11.0f;
+        this._hubRecentsHdrText.FontWeight = "SemiBold";
+        this.BindThemeForeground(this._hubRecentsHdrText, "Theme.TextPrimary");
+        UIElement.SetGridRow(this._hubRecentsHdrText, 0);
 
         var recScroll = new ScrollViewer();
-        UIElement.SetGridRow(recScroll, 3);
+        UIElement.SetGridRow(recScroll, 1);
         this.ProjectHubRecentList = new StackPanel();
         this.ProjectHubRecentList.Orientation = Orientation.Vertical;
         this.ProjectHubRecentList.Spacing = 4.0f;
         recScroll.Content = this.ProjectHubRecentList;
+        recGrid.AddChild(this._hubRecentsHdrText);
+        recGrid.AddChild(recScroll);
+        recCard.Child = recGrid;
 
-        layout.AddChild(hdrRow);
-        layout.AddChild(createStack);
-        layout.AddChild(recLbl);
-        layout.AddChild(recScroll);
+        browserGrid.AddChild(smpCard);
+        browserGrid.AddChild(recCard);
+        layout.AddChild(browserGrid);
+
+        // 4. Create New Project Card
+        var createCard = new Border();
+        this.BindThemeBackground(createCard, "Theme.BgPanel");
+        this.BindThemeBorder(createCard, "Theme.Border");
+        createCard.BorderThickness = new Thickness(1.0f);
+        createCard.CornerRadius = new CornerRadius(6.0f);
+        createCard.Padding = new Thickness(10.0f, 8.0f, 10.0f, 8.0f);
+
+        var createStack = new StackPanel();
+        createStack.Orientation = Orientation.Vertical;
+        createStack.Spacing = 6.0f;
+
+        this._hubCreateHdrText = new TextBlock(this.BpLoc("HubCreateHdr", "Create New Project from Template", "从模板新建项目"));
+        this._hubCreateHdrText.FontSize = 11.0f;
+        this._hubCreateHdrText.FontWeight = "SemiBold";
+        this.BindThemeForeground(this._hubCreateHdrText, "Theme.TextPrimary");
+
+        var nameRow = new Grid();
+        nameRow.SetColumnDefinitions("210,*");
+        nameRow.ColumnSpacing = 6.0f;
+        this.HubProjectNameBox = new TextBox();
+        this.StyleStudioTextBox(this.HubProjectNameBox);
+        this.HubProjectNameBox.PlaceholderText = this.BpLoc("HubNameHint", "Project Name (e.g. MyAeroGame)", "项目名称 (如 MyAeroGame)");
+        this.HubProjectNameBox.Text = "MyAeroGame";
+        this.HubProjectNameBox.Height = 25.0f;
+        this.HubProjectNameBox.FontSize = 11.5f;
+        UIElement.SetGridColumn(this.HubProjectNameBox, 0);
+
+        this.HubProjectDirBox = new TextBox();
+        this.StyleStudioTextBox(this.HubProjectDirBox);
+        this.HubProjectDirBox.FlowDirection = "LeftToRight";
+        this.HubProjectDirBox.PlaceholderText = this.BpLoc("HubDirHint", "Optional target folder path...", "可选目标文件夹路径...");
+        this.HubProjectDirBox.Height = 25.0f;
+        this.HubProjectDirBox.FontSize = 11.5f;
+        UIElement.SetGridColumn(this.HubProjectDirBox, 1);
+
+        nameRow.AddChild(this.HubProjectNameBox);
+        nameRow.AddChild(this.HubProjectDirBox);
+
+        var tplFooter = new Grid();
+        tplFooter.SetColumnDefinitions("*,Auto");
+        tplFooter.ColumnSpacing = 8.0f;
+
+        var tplBtns = new StackPanel();
+        tplBtns.Orientation = Orientation.Horizontal;
+        tplBtns.Spacing = 5.0f;
+        UIElement.SetGridColumn(tplBtns, 0);
+
+        this._btnHubTpl2D = this.MakeTinyButton("Platformer 2D", "2D Orthographic Action Platformer Starter", "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnHubTpl2D.Height = 25.0f;
+        this._btnHubTpl2D.Click += (object s, RoutedEventArgs e) => { self._hubSelectedTemplate = "hub_create_platformer2d"; self.SyncProjectHubTemplateVisuals(); };
+
+        this._btnHubTpl3D = this.MakeTinyButton("Action 3D", "3D Perspective Action Adventure Starter", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnHubTpl3D.Height = 25.0f;
+        this._btnHubTpl3D.Click += (object s, RoutedEventArgs e) => { self._hubSelectedTemplate = "hub_create_action3d"; self.SyncProjectHubTemplateVisuals(); };
+
+        this._btnHubTplUi = this.MakeTinyButton("UI App", "AeroGUI2 XAML + RealScript App Starter", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnHubTplUi.Height = 25.0f;
+        this._btnHubTplUi.Click += (object s, RoutedEventArgs e) => { self._hubSelectedTemplate = "hub_create_uiapp"; self.SyncProjectHubTemplateVisuals(); };
+
+        this._btnHubTplBlank = this.MakeTinyButton("Blank", "Minimal Empty Project", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnHubTplBlank.Height = 25.0f;
+        this._btnHubTplBlank.Click += (object s, RoutedEventArgs e) => { self._hubSelectedTemplate = "hub_create_blank"; self.SyncProjectHubTemplateVisuals(); };
+
+        tplBtns.AddChild(this._btnHubTpl2D);
+        tplBtns.AddChild(this._btnHubTpl3D);
+        tplBtns.AddChild(this._btnHubTplUi);
+        tplBtns.AddChild(this._btnHubTplBlank);
+
+        this._btnHubCreateNow = this.MakeMiniButton("", "Create & Open New Project", "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnHubCreateNow.Height = 26.0f;
+        this._btnHubCreateNow.Padding = new Thickness(12.0f, 2.0f, 12.0f, 2.0f);
+        this.SetIconChipContent(this._btnHubCreateNow, "add", this.BpLoc("HubBtnCreate", "Create Project", "创建项目"), "Theme.TextOnAccent", "Theme.TextOnAccent", 11.5f);
+        this._btnHubCreateNow.Click += (object s, RoutedEventArgs e) => {
+            self.TriggerHubCreate(self._hubSelectedTemplate);
+        };
+        UIElement.SetGridColumn(this._btnHubCreateNow, 1);
+
+        tplFooter.AddChild(tplBtns);
+        tplFooter.AddChild(this._btnHubCreateNow);
+
+        createStack.AddChild(this._hubCreateHdrText);
+        createStack.AddChild(nameRow);
+        createStack.AddChild(tplFooter);
+        createCard.Child = createStack;
+        layout.AddChild(createCard);
+
         card.Child = layout;
-        this.ProjectHubPopup.Child = card;
+        this._projectHubModalCard = card;
+        this.SyncProjectHubTemplateVisuals();
+    }
+
+    internal void SyncProjectHubTemplateVisuals() {
+        string sel = this._hubSelectedTemplate == null ? "hub_create_platformer2d" : this._hubSelectedTemplate;
+        if (this._btnHubTpl2D != null) {
+            bool on = (sel == "hub_create_platformer2d");
+            this.BindThemeBackground(this._btnHubTpl2D, on ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnHubTpl2D, on ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        if (this._btnHubTpl3D != null) {
+            bool on = (sel == "hub_create_action3d");
+            this.BindThemeBackground(this._btnHubTpl3D, on ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnHubTpl3D, on ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        if (this._btnHubTplUi != null) {
+            bool on = (sel == "hub_create_uiapp");
+            this.BindThemeBackground(this._btnHubTplUi, on ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnHubTplUi, on ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        if (this._btnHubTplBlank != null) {
+            bool on = (sel == "hub_create_blank");
+            this.BindThemeBackground(this._btnHubTplBlank, on ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnHubTplBlank, on ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+    }
+
+    internal void ApplyLocalizedProjectHubUi() {
+        if (this._hubTitleText != null) { this._hubTitleText.Text = this.BpLoc("ProjectHubTitle", "Project Hub", "项目中心"); }
+        if (this._hubOpenHdrText != null) { this._hubOpenHdrText.Text = this.BpLoc("HubOpenExistingHdr", "Open Existing Project", "打开已有项目"); }
+        if (this.HubOpenPathBox != null) { this.HubOpenPathBox.PlaceholderText = this.BpLoc("HubOpenPathHint", "Enter project folder or project.aeroproj path...", "输入项目目录或 project.aeroproj 路径..."); }
+        if (this._btnHubOpenPath != null) { this._btnHubOpenPath.SetContent(this.LocText("BtnOpen", "Open")); }
+        if (this._btnHubBrowseFolder != null) {
+            this.SetIconChipContent(this._btnHubBrowseFolder, "folder", this.BpLoc("HubBtnBrowse", "Browse...", "浏览目录..."), "Theme.TextOnAccent", "Theme.TextOnAccent", 11.5f);
+        }
+        if (this._hubSamplesHdrText != null) { this._hubSamplesHdrText.Text = this.BpLoc("HubShowcaseHdr", "Showcase & Sample Projects", "内置样板工程 (2D / 3D / UI)"); }
+        if (this._hubRecentsHdrText != null) { this._hubRecentsHdrText.Text = this.BpLoc("HubRecentsHdr", "Recent Projects", "最近打开的项目"); }
+        if (this._hubCreateHdrText != null) { this._hubCreateHdrText.Text = this.BpLoc("HubCreateHdr", "Create New Project from Template", "从模板新建项目"); }
+        if (this.HubProjectNameBox != null) { this.HubProjectNameBox.PlaceholderText = this.BpLoc("HubNameHint", "Project Name (e.g. MyAeroGame)", "项目名称 (如 MyAeroGame)"); }
+        if (this.HubProjectDirBox != null) { this.HubProjectDirBox.PlaceholderText = this.BpLoc("HubDirHint", "Optional target folder path...", "可选目标文件夹路径..."); }
+        if (this._btnHubTpl2D != null) { this._btnHubTpl2D.SetContent(this.BpLoc("HubTpl2D", "Platformer 2D", "2D 横版动作")); }
+        if (this._btnHubTpl3D != null) { this._btnHubTpl3D.SetContent(this.BpLoc("HubTpl3D", "Action 3D", "3D 动作冒险")); }
+        if (this._btnHubTplUi != null) { this._btnHubTplUi.SetContent(this.BpLoc("HubTplUi", "UI App", "UI 桌面应用")); }
+        if (this._btnHubTplBlank != null) { this._btnHubTplBlank.SetContent(this.BpLoc("HubTplBlank", "Blank", "空白工程")); }
+        if (this._btnHubCreateNow != null) {
+            this.SetIconChipContent(this._btnHubCreateNow, "add", this.BpLoc("HubBtnCreate", "Create Project", "创建项目"), "Theme.TextOnAccent", "Theme.TextOnAccent", 11.5f);
+        }
+        this.SyncProjectHubTemplateVisuals();
+        this.HostCommitSampleProjects();
+        this.HostCommitRecentProjects();
     }
 
     public void TriggerHubCreate(string cmd) {
@@ -821,40 +1317,75 @@ public partial class StudioShell {
         this.DispatchCommand(cmd, payload);
     }
 
+    public TextBox ProjSettingsStartupXamlBox;
+    public TextBox ProjSettingsNewActionBox;
+    public TextBox ProjSettingsNewKeyBox;
+    public Button ProjSettingsAddBindingBtn;
+    internal string _projSettingsRenderMode = "3D";
+    internal string _projSettingsPhysics2D = "Deterministic";
+    internal string _projSettingsPhysics3D = "Deterministic";
+    internal string _projSettingsStartupXaml = "";
+    internal TextBlock _lblProjHeader;
+    internal TextBlock _lblProjName;
+    internal TextBlock _lblProjStartupScene;
+    internal TextBlock _lblProjStartupXaml;
+    internal TextBlock _lblProjRenderMode;
+    internal TextBlock _lblProjPhysics2D;
+    internal TextBlock _lblProjPhysics3D;
+    internal TextBlock _lblProjInputHdr;
+    internal TextBlock _lblProjPhysicsHdr;
+    internal Button _btnProjRender2D;
+    internal Button _btnProjRender3D;
+    internal Button _btnProjPhysDet;
+    internal Button _btnProjPhysBox2D;
+    internal Button _btnProjPhys3DDet;
+    internal Button _btnProjPhys3DJolt;
+    internal Button _btnProjSaveSettings;
+    internal Button _btnProjCloseSettings;
+    internal int _projInputBindingCount = 0;
+    internal string[] _projPhysLayerNames = new string[0];
+    internal Dictionary<int, bool> _projPhysPairCollide;
+
     private void BuildProjectSettingsModal() {
         var self = this;
-        this.ProjectSettingsPopup = new Popup();
-        this.ProjectSettingsPopup.PlacementTarget = this.LayoutRoot;
-        this.ProjectSettingsPopup.Placement = "Bottom";
-        this.ProjectSettingsPopup.HorizontalOffset = 240.0f;
-        this.ProjectSettingsPopup.VerticalOffset = -570.0f;
-        this.ProjectSettingsPopup.StaysOpen = false;
+        this._projSettingsRenderMode = "3D";
+        this._projSettingsPhysics2D = "Deterministic";
+        this._projSettingsPhysics3D = "Deterministic";
+        this._projSettingsStartupXaml = "";
+        this._projInputBindingCount = 0;
+        this._projPhysLayerNames = new string[0];
+        this._projPhysPairCollide = new Dictionary<int, bool>();
+        this.ProjectSettingsPopup = this.MakeModalPopupCompatShim();
 
         var card = new Border();
-        this.BindThemeBackground(card, "Theme.BgSurface");
-        this.BindThemeBorder(card, "Theme.Success");
+        this.BindThemeBackground(card, "Theme.BgCard");
+        this.BindThemeBorder(card, "Theme.BorderFocus");
         card.BorderThickness = new Thickness(1.5f);
         card.CornerRadius = new CornerRadius(8.0f);
-        card.Padding = new Thickness(12.0f);
-        card.Width = 580.0f;
+        card.Padding = new Thickness(16.0f);
+        card.Width = 650.0f;
 
         var layout = new Grid();
-        layout.SetRowDefinitions("26,Auto,160,30");
+        layout.SetRowDefinitions("26,Auto,210,30");
         layout.RowSpacing = 8.0f;
 
         var hdrRow = new Grid();
-        hdrRow.SetColumnDefinitions("*,Auto");
+        hdrRow.SetColumnDefinitions("Auto,*,Auto");
+        hdrRow.ColumnSpacing = 8.0f;
         UIElement.SetGridRow(hdrRow, 0);
-        var hdrTxt = new TextBlock(this.LocText("ProjectSettingsTitle", "Project Settings (project.aeroproj)"));
-        hdrTxt.FontSize = 13.0f;
-        hdrTxt.FontWeight = "Bold";
-        this.BindThemeForeground(hdrTxt, "Theme.Success");
-        hdrTxt.VerticalAlignment = VerticalAlignment.Center;
-        UIElement.SetGridColumn(hdrTxt, 0);
-        var closeBtn = this.MakeIconCloseButton("Close Project Settings (Esc)");
+        Path setIcon = this.MakeVectorIcon("wrench", 15.0f, "Theme.AccentHover");
+        UIElement.SetGridColumn(setIcon, 0);
+        this._lblProjHeader = new TextBlock(this.LocText("ProjectSettingsTitle", "Project Settings"));
+        this._lblProjHeader.FontSize = 14.0f;
+        this._lblProjHeader.FontWeight = "Bold";
+        this.BindThemeForeground(this._lblProjHeader, "Theme.TextPrimary");
+        this._lblProjHeader.VerticalAlignment = VerticalAlignment.Center;
+        UIElement.SetGridColumn(this._lblProjHeader, 1);
+        var closeBtn = this.MakeIconCloseButton(this.LocText("BtnClose", "Close (Esc)"));
         closeBtn.Click += (object s, RoutedEventArgs e) => { self.HostCloseProjectSettings(); };
-        UIElement.SetGridColumn(closeBtn, 1);
-        hdrRow.AddChild(hdrTxt);
+        UIElement.SetGridColumn(closeBtn, 2);
+        hdrRow.AddChild(setIcon);
+        hdrRow.AddChild(this._lblProjHeader);
         hdrRow.AddChild(closeBtn);
 
         var genStack = new StackPanel();
@@ -865,37 +1396,131 @@ public partial class StudioShell {
         var r1 = new StackPanel();
         r1.Orientation = Orientation.Horizontal;
         r1.Spacing = 8.0f;
-        var lName = new TextBlock("Project Name:"); lName.FontSize = 11.5f; lName.Width = 110.0f; this.BindThemeForeground(lName, "Theme.TextSecondary"); lName.VerticalAlignment = VerticalAlignment.Center;
+        this._lblProjName = new TextBlock(this.LocText("LblProjName", "Project Name:"));
+        this._lblProjName.FontSize = 11.5f;
+        this._lblProjName.Width = 126.0f;
+        this.BindThemeForeground(this._lblProjName, "Theme.TextSecondary");
+        this._lblProjName.VerticalAlignment = VerticalAlignment.Center;
         this.ProjSettingsNameBox = new TextBox();
-        this.ProjSettingsNameBox.Width = 220.0f;
+        this.StyleStudioTextBox(this.ProjSettingsNameBox);
+        this.ProjSettingsNameBox.Width = 240.0f;
         this.ProjSettingsNameBox.Height = 24.0f;
         this.ProjSettingsNameBox.FontSize = 11.5f;
-        r1.AddChild(lName);
+        r1.AddChild(this._lblProjName);
         r1.AddChild(this.ProjSettingsNameBox);
 
         var r2 = new StackPanel();
         r2.Orientation = Orientation.Horizontal;
         r2.Spacing = 8.0f;
-        var lScene = new TextBlock("Startup Scene:"); lScene.FontSize = 11.5f; lScene.Width = 110.0f; this.BindThemeForeground(lScene, "Theme.TextSecondary"); lScene.VerticalAlignment = VerticalAlignment.Center;
+        this._lblProjStartupScene = new TextBlock(this.LocText("LblProjStartupScene", "Startup Scene:"));
+        this._lblProjStartupScene.FontSize = 11.5f;
+        this._lblProjStartupScene.Width = 126.0f;
+        this.BindThemeForeground(this._lblProjStartupScene, "Theme.TextSecondary");
+        this._lblProjStartupScene.VerticalAlignment = VerticalAlignment.Center;
         this.ProjSettingsStartupSceneBox = new TextBox();
-        this.ProjSettingsStartupSceneBox.Width = 300.0f;
+        this.StyleStudioTextBox(this.ProjSettingsStartupSceneBox);
+        this.ProjSettingsStartupSceneBox.Width = 320.0f;
         this.ProjSettingsStartupSceneBox.Height = 24.0f;
         this.ProjSettingsStartupSceneBox.FontSize = 11.5f;
-        r2.AddChild(lScene);
+        r2.AddChild(this._lblProjStartupScene);
         r2.AddChild(this.ProjSettingsStartupSceneBox);
+
+        var rXaml = new StackPanel();
+        rXaml.Orientation = Orientation.Horizontal;
+        rXaml.Spacing = 8.0f;
+        this._lblProjStartupXaml = new TextBlock(this.LocText("LblProjStartupXaml", "Startup XAML HUD:"));
+        this._lblProjStartupXaml.FontSize = 11.5f;
+        this._lblProjStartupXaml.Width = 126.0f;
+        this.BindThemeForeground(this._lblProjStartupXaml, "Theme.TextSecondary");
+        this._lblProjStartupXaml.VerticalAlignment = VerticalAlignment.Center;
+        this.ProjSettingsStartupXamlBox = new TextBox();
+        this.StyleStudioTextBox(this.ProjSettingsStartupXamlBox);
+        this.ProjSettingsStartupXamlBox.PlaceholderText = "ui/MainHud.xaml";
+        this.ProjSettingsStartupXamlBox.Width = 320.0f;
+        this.ProjSettingsStartupXamlBox.Height = 24.0f;
+        this.ProjSettingsStartupXamlBox.FontSize = 11.5f;
+        rXaml.AddChild(this._lblProjStartupXaml);
+        rXaml.AddChild(this.ProjSettingsStartupXamlBox);
+
+        var rMode = new StackPanel();
+        rMode.Orientation = Orientation.Horizontal;
+        rMode.Spacing = 6.0f;
+        this._lblProjRenderMode = new TextBlock(this.LocText("LblProjRenderMode", "Default Render Mode:"));
+        this._lblProjRenderMode.FontSize = 11.5f;
+        this._lblProjRenderMode.Width = 126.0f;
+        this.BindThemeForeground(this._lblProjRenderMode, "Theme.TextSecondary");
+        this._lblProjRenderMode.VerticalAlignment = VerticalAlignment.Center;
+
+        this._btnProjRender2D = this.MakeTinyButton("2D", "Default 2D Orthographic Mode", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnProjRender2D.Click += (object s, RoutedEventArgs e) => {
+            self._projSettingsRenderMode = "2D";
+            self.SyncProjectSettingsSelectorsVisual();
+        };
+        this._btnProjRender3D = this.MakeTinyButton("3D", "Default 3D Perspective Mode", "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnProjRender3D.Click += (object s, RoutedEventArgs e) => {
+            self._projSettingsRenderMode = "3D";
+            self.SyncProjectSettingsSelectorsVisual();
+        };
+
+        this._lblProjPhysics2D = new TextBlock(this.LocText("LblProjPhysics2D", "2D Physics:"));
+        this._lblProjPhysics2D.FontSize = 11.5f;
+        this._lblProjPhysics2D.Margin = new Thickness(12.0f, 0.0f, 0.0f, 0.0f);
+        this.BindThemeForeground(this._lblProjPhysics2D, "Theme.TextSecondary");
+        this._lblProjPhysics2D.VerticalAlignment = VerticalAlignment.Center;
+
+        this._btnProjPhysDet = this.MakeTinyButton(this.LocText("BtnPhysDeterministic", "Deterministic"), this.LocText("TipProjPhys2DDet", "Built-in Deterministic 2D Physics"), "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnProjPhysDet.Click += (object s, RoutedEventArgs e) => {
+            self._projSettingsPhysics2D = "Deterministic";
+            self.SyncProjectSettingsSelectorsVisual();
+        };
+        this._btnProjPhysBox2D = this.MakeTinyButton(this.LocText("BtnPhysBox2D", "Box2D"), this.LocText("TipProjPhysBox2D", "Box2D RigidBody Backend"), "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnProjPhysBox2D.Click += (object s, RoutedEventArgs e) => {
+            self._projSettingsPhysics2D = "Box2D";
+            self.SyncProjectSettingsSelectorsVisual();
+        };
+
+        rMode.AddChild(this._lblProjRenderMode);
+        rMode.AddChild(this._btnProjRender2D);
+        rMode.AddChild(this._btnProjRender3D);
+        rMode.AddChild(this._lblProjPhysics2D);
+        rMode.AddChild(this._btnProjPhysDet);
+        rMode.AddChild(this._btnProjPhysBox2D);
 
         var r3 = new StackPanel();
         r3.Orientation = Orientation.Horizontal;
-        r3.Spacing = 8.0f;
-        this.ProjSettingsOfpaToggle = this.MakeMiniButton("Text-OFPA Shards: OFF", "Save Scenes as One-File-Per-Actor Shards (entities/<id>.aent)", "Theme.BgInput", "Theme.TextSecondary", "");
+        r3.Spacing = 6.0f;
+        this._lblProjPhysics3D = new TextBlock(this.LocText("LblProjPhysics3D", "3D Physics:"));
+        this._lblProjPhysics3D.FontSize = 11.5f;
+        this._lblProjPhysics3D.Width = 126.0f;
+        this.BindThemeForeground(this._lblProjPhysics3D, "Theme.TextSecondary");
+        this._lblProjPhysics3D.VerticalAlignment = VerticalAlignment.Center;
+
+        this._btnProjPhys3DDet = this.MakeTinyButton(this.LocText("BtnPhysDeterministic", "Deterministic"), this.LocText("TipProjPhys3DDet", "Built-in Deterministic 3D Physics"), "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnProjPhys3DDet.Click += (object s, RoutedEventArgs e) => {
+            self._projSettingsPhysics3D = "Deterministic";
+            self.SyncProjectSettingsSelectorsVisual();
+        };
+        this._btnProjPhys3DJolt = this.MakeTinyButton(this.LocText("BtnPhysJolt", "Jolt"), this.LocText("TipProjPhys3DJolt", "Jolt 3D RigidBody & Character Physics Backend"), "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnProjPhys3DJolt.Click += (object s, RoutedEventArgs e) => {
+            self._projSettingsPhysics3D = "Jolt";
+            self.SyncProjectSettingsSelectorsVisual();
+        };
+
+        this.ProjSettingsOfpaToggle = this.MakeMiniButton(this.LocText("BtnProjOfpaOff", "Text-OFPA Shards: OFF"), "Save Scenes as One-File-Per-Actor Shards (entities/<id>.aent)", "Theme.BgInput", "Theme.TextSecondary", "");
+        this.ProjSettingsOfpaToggle.Margin = new Thickness(12.0f, 0.0f, 0.0f, 0.0f);
         this.ProjSettingsOfpaToggle.Click += (object s, RoutedEventArgs e) => {
             self._projSettingsOfpaEnabled = !self._projSettingsOfpaEnabled;
             self.UpdateOfpaToggleVisual();
         };
+        r3.AddChild(this._lblProjPhysics3D);
+        r3.AddChild(this._btnProjPhys3DDet);
+        r3.AddChild(this._btnProjPhys3DJolt);
         r3.AddChild(this.ProjSettingsOfpaToggle);
 
         genStack.AddChild(r1);
         genStack.AddChild(r2);
+        genStack.AddChild(rXaml);
+        genStack.AddChild(rMode);
         genStack.AddChild(r3);
 
         var cols = new Grid();
@@ -903,31 +1528,107 @@ public partial class StudioShell {
         cols.ColumnSpacing = 8.0f;
         UIElement.SetGridRow(cols, 2);
 
+        // Left Column: Interactive InputMap Bindings (+ Add + Remove)
         var inCard = new Border();
         this.BindThemeBackground(inCard, "Theme.BgPanel");
         this.BindThemeBorder(inCard, "Theme.Border");
         inCard.BorderThickness = new Thickness(1.0f);
+        inCard.CornerRadius = new CornerRadius(4.0f);
         inCard.Padding = new Thickness(6.0f);
         UIElement.SetGridColumn(inCard, 0);
+
+        var inGrid = new Grid();
+        inGrid.SetRowDefinitions("Auto,Auto,*");
+        inGrid.RowSpacing = 4.0f;
+
+        this._lblProjInputHdr = new TextBlock(this.LocText("LblProjInputMap", "InputMap Bindings"));
+        this._lblProjInputHdr.FontSize = 11.0f;
+        this._lblProjInputHdr.FontWeight = "Bold";
+        this.BindThemeForeground(this._lblProjInputHdr, "Theme.AccentHover");
+        UIElement.SetGridRow(this._lblProjInputHdr, 0);
+
+        var addBindRow = new Grid();
+        addBindRow.SetColumnDefinitions("*,*,Auto");
+        addBindRow.ColumnSpacing = 4.0f;
+        UIElement.SetGridRow(addBindRow, 1);
+
+        this.ProjSettingsNewActionBox = new TextBox();
+        this.StyleStudioTextBox(this.ProjSettingsNewActionBox);
+        this.ProjSettingsNewActionBox.PlaceholderText = this.LocText("HintProjInputAction", "Action (Dash)");
+        this.ProjSettingsNewActionBox.Height = 22.0f;
+        this.ProjSettingsNewActionBox.FontSize = 10.5f;
+        UIElement.SetGridColumn(this.ProjSettingsNewActionBox, 0);
+
+        this.ProjSettingsNewKeyBox = new TextBox();
+        this.StyleStudioTextBox(this.ProjSettingsNewKeyBox);
+        this.ProjSettingsNewKeyBox.PlaceholderText = this.LocText("HintProjInputKey", "Keys (Shift, K)");
+        this.ProjSettingsNewKeyBox.Height = 22.0f;
+        this.ProjSettingsNewKeyBox.FontSize = 10.5f;
+        UIElement.SetGridColumn(this.ProjSettingsNewKeyBox, 1);
+
+        this.ProjSettingsAddBindingBtn = this.MakeTinyButton(this.LocText("BtnProjAddBinding", "+ Add"), "Add Input Action Binding", "Theme.Accent", "Theme.TextOnAccent", "");
+        this.ProjSettingsAddBindingBtn.Height = 22.0f;
+        this.ProjSettingsAddBindingBtn.Click += (object s, RoutedEventArgs e) => {
+            string act = self.ProjSettingsNewActionBox.Text == null ? "" : self.ProjSettingsNewActionBox.Text.Trim();
+            string keys = self.ProjSettingsNewKeyBox.Text == null ? "" : self.ProjSettingsNewKeyBox.Text.Trim();
+            if (act.Length > 0) {
+                if (keys.Length == 0) { keys = "Space"; }
+                string enc = self.EncodePayloadPair("newInputAction", act) +
+                             self.EncodePayloadPair("newInputKeys", keys) +
+                             self.EncodePayloadPair("extra.actionName", act) +
+                             self.EncodePayloadPair("extra.keysCsv", keys);
+                self.DispatchCommand("proj_add_input_binding", enc);
+                self.ProjSettingsNewActionBox.Text = "";
+                self.ProjSettingsNewKeyBox.Text = "";
+            }
+        };
+        UIElement.SetGridColumn(this.ProjSettingsAddBindingBtn, 2);
+
+        addBindRow.AddChild(this.ProjSettingsNewActionBox);
+        addBindRow.AddChild(this.ProjSettingsNewKeyBox);
+        addBindRow.AddChild(this.ProjSettingsAddBindingBtn);
+
         var inScroll = new ScrollViewer();
+        UIElement.SetGridRow(inScroll, 2);
         this.ProjSettingsInputList = new StackPanel();
         this.ProjSettingsInputList.Orientation = Orientation.Vertical;
         this.ProjSettingsInputList.Spacing = 3.0f;
         inScroll.Content = this.ProjSettingsInputList;
-        inCard.Child = inScroll;
 
+        inGrid.AddChild(this._lblProjInputHdr);
+        inGrid.AddChild(addBindRow);
+        inGrid.AddChild(inScroll);
+        inCard.Child = inGrid;
+
+        // Right Column: Interactive Physics Layers & Collision Matrix Pairs
         var physCard = new Border();
         this.BindThemeBackground(physCard, "Theme.BgPanel");
         this.BindThemeBorder(physCard, "Theme.Border");
         physCard.BorderThickness = new Thickness(1.0f);
+        physCard.CornerRadius = new CornerRadius(4.0f);
         physCard.Padding = new Thickness(6.0f);
         UIElement.SetGridColumn(physCard, 1);
+
+        var physGrid = new Grid();
+        physGrid.SetRowDefinitions("Auto,*");
+        physGrid.RowSpacing = 4.0f;
+
+        this._lblProjPhysicsHdr = new TextBlock(this.LocText("LblProjPhysicsLayers", "Physics Layers & Matrix"));
+        this._lblProjPhysicsHdr.FontSize = 11.0f;
+        this._lblProjPhysicsHdr.FontWeight = "Bold";
+        this.BindThemeForeground(this._lblProjPhysicsHdr, "Theme.AccentHover");
+        UIElement.SetGridRow(this._lblProjPhysicsHdr, 0);
+
         var physScroll = new ScrollViewer();
+        UIElement.SetGridRow(physScroll, 1);
         this.ProjSettingsPhysicsLayersList = new StackPanel();
         this.ProjSettingsPhysicsLayersList.Orientation = Orientation.Vertical;
         this.ProjSettingsPhysicsLayersList.Spacing = 3.0f;
         physScroll.Content = this.ProjSettingsPhysicsLayersList;
-        physCard.Child = physScroll;
+
+        physGrid.AddChild(this._lblProjPhysicsHdr);
+        physGrid.AddChild(physScroll);
+        physCard.Child = physGrid;
 
         cols.AddChild(inCard);
         cols.AddChild(physCard);
@@ -935,45 +1636,179 @@ public partial class StudioShell {
         var footBar = new StackPanel();
         footBar.Orientation = Orientation.Horizontal;
         footBar.Spacing = 8.0f;
+        footBar.HorizontalAlignment = HorizontalAlignment.Right;
         UIElement.SetGridRow(footBar, 3);
-        var saveBtn = this.MakeMiniButton("Save project.aeroproj", "Save Project Settings to project.aeroproj", "Theme.Success", "Theme.TextOnAccent", "");
-        saveBtn.Click += (object s, RoutedEventArgs e) => {
+        this._btnProjCloseSettings = this.MakeMiniButton(this.LocText("BtnClose", "Close"), "Close Settings Dialog", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnProjCloseSettings.Height = 26.0f;
+        this._btnProjCloseSettings.Click += (object s, RoutedEventArgs e) => { self.HostCloseProjectSettings(); };
+        this._btnProjSaveSettings = this.MakeMiniButton(this.LocText("BtnSaveProjectSettings", "Save project.aeroproj"), "Save Project Settings to project.aeroproj", "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnProjSaveSettings.Height = 26.0f;
+        this._btnProjSaveSettings.Padding = new Thickness(12.0f, 2.0f, 12.0f, 2.0f);
+        this._btnProjSaveSettings.Click += (object s, RoutedEventArgs e) => {
             string pName = self.ProjSettingsNameBox.Text == null ? "" : self.ProjSettingsNameBox.Text.Trim();
             string sc = self.ProjSettingsStartupSceneBox.Text == null ? "" : self.ProjSettingsStartupSceneBox.Text.Trim();
+            string sx = (self.ProjSettingsStartupXamlBox != null && self.ProjSettingsStartupXamlBox.Text != null)
+                ? self.ProjSettingsStartupXamlBox.Text.Trim()
+                : self._projSettingsStartupXaml;
             string payload = self.EncodePayloadPair("projectName", pName)
                 + self.EncodePayloadPair("startupScene", sc)
+                + self.EncodePayloadPair("extra.hasStartupScene", "1")
                 + self.EncodePayloadPair("useOfpa", self._projSettingsOfpaEnabled ? "1" : "0")
-                + self.EncodePayloadPair("extra.hasUseOfpa", "1");
+                + self.EncodePayloadPair("extra.hasUseOfpa", "1")
+                + self.EncodePayloadPair("extra.renderMode", self._projSettingsRenderMode)
+                + self.EncodePayloadPair("extra.physicsBackend2D", self._projSettingsPhysics2D)
+                + self.EncodePayloadPair("extra.physicsBackend3D", self._projSettingsPhysics3D)
+                + self.EncodePayloadPair("extra.startupXaml", sx);
             self.DispatchCommand("save_project_settings", payload);
         };
-        var doneBtn = this.MakeMiniButton(this.LocText("BtnClose", "Close"), "Close Settings Dialog", "Theme.BgInput", "Theme.TextSecondary", "");
-        doneBtn.Click += (object s, RoutedEventArgs e) => { self.HostCloseProjectSettings(); };
-        footBar.AddChild(saveBtn);
-        footBar.AddChild(doneBtn);
+        footBar.AddChild(this._btnProjCloseSettings);
+        footBar.AddChild(this._btnProjSaveSettings);
 
         layout.AddChild(hdrRow);
         layout.AddChild(genStack);
         layout.AddChild(cols);
         layout.AddChild(footBar);
         card.Child = layout;
-        this.ProjectSettingsPopup.Child = card;
+        this._projectSettingsModalCard = card;
+        this.SyncProjectSettingsSelectorsVisual();
+    }
+
+    internal void SyncProjectSettingsSelectorsVisual() {
+        bool is2D = (this._projSettingsRenderMode == "2D");
+        if (this._btnProjRender2D != null) {
+            this.BindThemeBackground(this._btnProjRender2D, is2D ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnProjRender2D, is2D ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        if (this._btnProjRender3D != null) {
+            this.BindThemeBackground(this._btnProjRender3D, !is2D ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnProjRender3D, !is2D ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        bool isBox = (this._projSettingsPhysics2D == "Box2D");
+        if (this._btnProjPhysDet != null) {
+            this.BindThemeBackground(this._btnProjPhysDet, !isBox ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnProjPhysDet, !isBox ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        if (this._btnProjPhysBox2D != null) {
+            this.BindThemeBackground(this._btnProjPhysBox2D, isBox ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnProjPhysBox2D, isBox ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        bool isJolt = (this._projSettingsPhysics3D == "Jolt");
+        if (this._btnProjPhys3DDet != null) {
+            this.BindThemeBackground(this._btnProjPhys3DDet, !isJolt ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnProjPhys3DDet, !isJolt ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        if (this._btnProjPhys3DJolt != null) {
+            this.BindThemeBackground(this._btnProjPhys3DJolt, isJolt ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnProjPhys3DJolt, isJolt ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
     }
 
     public void UpdateOfpaToggleVisual() {
         if (this.ProjSettingsOfpaToggle == null) { return; }
-        this.ProjSettingsOfpaToggle.SetContent(this._projSettingsOfpaEnabled ? "Text-OFPA Shards: ON" : "Text-OFPA Shards: OFF");
-        this.BindThemeBackground(this.ProjSettingsOfpaToggle, this._projSettingsOfpaEnabled ? "Theme.Success" : "Theme.BgInput");
+        this.ProjSettingsOfpaToggle.SetContent(this._projSettingsOfpaEnabled
+            ? this.LocText("BtnProjOfpaOn", "Text-OFPA Shards: ON")
+            : this.LocText("BtnProjOfpaOff", "Text-OFPA Shards: OFF"));
+        this.BindThemeBackground(this.ProjSettingsOfpaToggle, this._projSettingsOfpaEnabled ? "Theme.Accent" : "Theme.BgInput");
         this.BindThemeForeground(this.ProjSettingsOfpaToggle, this._projSettingsOfpaEnabled ? "Theme.TextOnAccent" : "Theme.TextSecondary");
     }
 
     public void HostOpenProjectHub() {
-        if (this.ProjectHubPopup != null) { this.ProjectHubPopup.IsOpen = true; }
+        if (this._hubStatusBanner != null) {
+            this._hubStatusBanner.Visibility = Visibility.Collapsed;
+        }
+        this.ShowStudioModal("project_hub", this._projectHubModalCard, this.ProjectHubPopup, true);
     }
     public void HostCloseProjectHub() {
-        if (this.ProjectHubPopup != null) { this.ProjectHubPopup.IsOpen = false; }
+        this.CloseStudioModal("project_hub");
     }
     public bool IsProjectHubVisible() {
         return this.ProjectHubPopup != null && this.ProjectHubPopup.IsOpen;
+    }
+
+    public void HostSetProjectHubStatus(bool ok, string msg) {
+        if (this._hubStatusBanner == null || this._hubStatusText == null) { return; }
+        string txt = msg == null ? "" : msg;
+        this._hubStatusBanner.Visibility = txt.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        this.BindThemeBorder(this._hubStatusBanner, ok ? "Theme.Success" : "Theme.Danger");
+        this.BindThemeForeground(this._hubStatusText, ok ? "Theme.Success" : "Theme.Danger");
+        this._hubStatusText.Text = txt;
+    }
+
+    public void HostClearSampleProjects() {
+        this._sampleProjNames = new string[0];
+        this._sampleProjDirs = new string[0];
+        this._sampleProjBadges = new string[0];
+    }
+
+    public void HostAddSampleProject(string name, string dirPath, string modeBadge) {
+        if (this._sampleProjNames == null) { this.HostClearSampleProjects(); }
+        this._sampleProjNames.Push(name == null ? "Sample" : name);
+        this._sampleProjDirs.Push(dirPath == null ? "" : dirPath);
+        this._sampleProjBadges.Push((modeBadge == null || modeBadge.Length == 0) ? "3D" : modeBadge);
+    }
+
+    public void HostCommitSampleProjects() {
+        if (this.ProjectHubSampleList == null) { return; }
+        this.ClearPanelChildrenSafely(this.ProjectHubSampleList);
+        var self = this;
+        if (this._sampleProjNames == null || this._sampleProjNames.Length == 0) {
+            var empty = new TextBlock(this.BpLoc("HubNoSamples", "No showcase projects found.", "未发现内置样板工程。"));
+            empty.FontSize = 10.5f;
+            this.BindThemeForeground(empty, "Theme.TextMuted");
+            this.ProjectHubSampleList.AddChild(empty);
+            return;
+        }
+        for (int i = 0; i < this._sampleProjNames.Length; i += 1) {
+            string sName = this._sampleProjNames[i];
+            string sDir = this._sampleProjDirs[i];
+            string sBadge = this._sampleProjBadges[i];
+            string capDir = sDir;
+
+            var btn = new Button();
+            btn.Height = 26.0f;
+            btn.Padding = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
+            btn.CornerRadius = new CornerRadius(4.0f);
+            btn.BorderThickness = new Thickness(1.0f);
+            btn.HorizontalAlignment = HorizontalAlignment.Stretch;
+            btn.HorizontalContentAlignment = HorizontalAlignment.Left;
+            this.BindThemeBackground(btn, "Theme.BgInput");
+            this.BindThemeBorder(btn, "Theme.BorderSubtle");
+            this.MarkButtonLocalChrome(btn);
+
+            var rGrid = new Grid();
+            rGrid.SetColumnDefinitions("Auto,*");
+            rGrid.ColumnSpacing = 6.0f;
+            rGrid.IsHitTestVisible = false;
+
+            var badgePill = new Border();
+            badgePill.CornerRadius = new CornerRadius(3.0f);
+            badgePill.Padding = new Thickness(5.0f, 1.0f, 5.0f, 1.0f);
+            badgePill.VerticalAlignment = VerticalAlignment.Center;
+            string bBg = sBadge == "2D" ? "Theme.BadgeScene" : (sBadge == "UI" ? "Theme.Purple" : "Theme.Accent");
+            this.BindThemeBackground(badgePill, bBg);
+            var badgeTb = new TextBlock(sBadge);
+            badgeTb.FontSize = 9.5f;
+            badgeTb.FontWeight = "Bold";
+            this.BindThemeForeground(badgeTb, "Theme.TextOnAccent");
+            badgePill.Child = badgeTb;
+            UIElement.SetGridColumn(badgePill, 0);
+
+            var nameTb = new TextBlock(sName);
+            nameTb.FontSize = 11.0f;
+            nameTb.FontWeight = "SemiBold";
+            nameTb.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeForeground(nameTb, "Theme.TextPrimary");
+            UIElement.SetGridColumn(nameTb, 1);
+
+            rGrid.AddChild(badgePill);
+            rGrid.AddChild(nameTb);
+            btn.SetContent(rGrid);
+            btn.SetToolTip(sDir);
+            btn.Click += (object s, RoutedEventArgs e) => {
+                self.DispatchCommand("hub_open_recent", self.EncodePayloadPair("projectDir", capDir));
+            };
+            this.ProjectHubSampleList.AddChild(btn);
+        }
     }
 
     public void HostClearRecentProjects() {
@@ -988,11 +1823,11 @@ public partial class StudioShell {
 
     public void HostCommitRecentProjects() {
         if (this.ProjectHubRecentList == null) { return; }
-        this.ProjectHubRecentList.ClearChildren();
+        this.ClearPanelChildrenSafely(this.ProjectHubRecentList);
         var self = this;
-        if (this._recentProjNames.Length == 0) {
-            var empty = new TextBlock("No recent projects recorded yet.");
-            empty.FontSize = 11.0f;
+        if (this._recentProjNames == null || this._recentProjNames.Length == 0) {
+            var empty = new TextBlock(this.BpLoc("HubNoRecents", "No recent projects recorded yet.", "暂无最近打开的项目记录。"));
+            empty.FontSize = 10.5f;
             this.BindThemeForeground(empty, "Theme.TextMuted");
             this.ProjectHubRecentList.AddChild(empty);
             return;
@@ -1001,32 +1836,69 @@ public partial class StudioShell {
             string pName = this._recentProjNames[i];
             string pDir = this._recentProjDirs[i];
             string capDir = pDir;
+
+            var rowGrid = new Grid();
+            rowGrid.SetColumnDefinitions("*,Auto");
+            rowGrid.ColumnSpacing = 4.0f;
+
             var btn = new Button();
-            btn.SetContent(pName + "  (" + pDir + ")");
-            btn.FontSize = 11.0f;
-            btn.Height = 24.0f;
-            btn.Padding = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
+            btn.Height = 26.0f;
+            btn.Padding = new Thickness(7.0f, 2.0f, 7.0f, 2.0f);
             btn.CornerRadius = new CornerRadius(4.0f);
             btn.BorderThickness = new Thickness(1.0f);
             btn.HorizontalAlignment = HorizontalAlignment.Stretch;
             btn.HorizontalContentAlignment = HorizontalAlignment.Left;
             this.BindThemeBackground(btn, "Theme.BgInput");
             this.BindThemeBorder(btn, "Theme.BorderSubtle");
-            this.BindThemeForeground(btn, "Theme.TextSecondary");
             this.MarkButtonLocalChrome(btn);
+
+            string shortDir = pDir;
+            if (shortDir != null && shortDir.Length > 34) {
+                shortDir = "..." + shortDir.Substring(shortDir.Length - 31);
+            }
+            var innerRow = new StackPanel();
+            innerRow.Orientation = Orientation.Horizontal;
+            innerRow.Spacing = 6.0f;
+            innerRow.VerticalAlignment = VerticalAlignment.Center;
+            innerRow.IsHitTestVisible = false;
+            Path fIcon = this.MakeVectorIcon("folder", 12.0f, "Theme.AccentHover");
+            var nmTb = new TextBlock(pName);
+            nmTb.FontSize = 11.0f;
+            nmTb.FontWeight = "SemiBold";
+            this.BindThemeForeground(nmTb, "Theme.TextPrimary");
+            var dirTb = new TextBlock(shortDir);
+            dirTb.FontSize = 9.5f;
+            dirTb.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeForeground(dirTb, "Theme.TextMuted");
+            innerRow.AddChild(fIcon);
+            innerRow.AddChild(nmTb);
+            innerRow.AddChild(dirTb);
+            btn.SetContent(innerRow);
+            btn.SetToolTip(pDir);
             btn.Click += (object s, RoutedEventArgs e) => {
-                self.HostCloseProjectHub();
                 self.DispatchCommand("hub_open_recent", self.EncodePayloadPair("projectDir", capDir));
             };
-            this.ProjectHubRecentList.AddChild(btn);
+            UIElement.SetGridColumn(btn, 0);
+
+            var remBtn = this.MakeCompactIconButton("close", this.BpLoc("HubRemoveRecent", "Remove from Recent Projects", "从最近列表移除"), "Theme.Transparent", "Theme.TextMuted", "");
+            remBtn.Width = 22.0f;
+            remBtn.Height = 26.0f;
+            remBtn.Click += (object s, RoutedEventArgs e) => {
+                self.DispatchCommand("hub_remove_recent", self.EncodePayloadPair("projectDir", capDir));
+            };
+            UIElement.SetGridColumn(remBtn, 1);
+
+            rowGrid.AddChild(btn);
+            rowGrid.AddChild(remBtn);
+            this.ProjectHubRecentList.AddChild(rowGrid);
         }
     }
 
     public void HostOpenProjectSettings() {
-        if (this.ProjectSettingsPopup != null) { this.ProjectSettingsPopup.IsOpen = true; }
+        this.ShowStudioModal("project_settings", this._projectSettingsModalCard, this.ProjectSettingsPopup, true);
     }
     public void HostCloseProjectSettings() {
-        if (this.ProjectSettingsPopup != null) { this.ProjectSettingsPopup.IsOpen = false; }
+        this.CloseStudioModal("project_settings");
     }
     public bool IsProjectSettingsVisible() {
         return this.ProjectSettingsPopup != null && this.ProjectSettingsPopup.IsOpen;
@@ -1034,54 +1906,254 @@ public partial class StudioShell {
 
     public void HostSetProjectSettings(string name, string startupScene, bool useOfpa, string renderMode) {
         this._projSettingsOfpaEnabled = useOfpa;
+        if (renderMode != null && renderMode.Length > 0) {
+            this._projSettingsRenderMode = (renderMode == "2D") ? "2D" : "3D";
+        }
         if (this.ProjSettingsNameBox != null) { this.ProjSettingsNameBox.Text = name == null ? "" : name; }
         if (this.ProjSettingsStartupSceneBox != null) { this.ProjSettingsStartupSceneBox.Text = startupScene == null ? "" : startupScene; }
         this.UpdateOfpaToggleVisual();
+        this.SyncProjectSettingsSelectorsVisual();
+    }
+
+    public void HostSetProjectSettingsExtended(string renderMode, string physics2D, string startupXaml) {
+        if (renderMode != null && renderMode.Length > 0) {
+            this._projSettingsRenderMode = (renderMode == "2D") ? "2D" : "3D";
+        }
+        if (physics2D != null && physics2D.Length > 0) {
+            this._projSettingsPhysics2D = (physics2D == "Box2D") ? "Box2D" : "Deterministic";
+        }
+        this._projSettingsStartupXaml = startupXaml == null ? "" : startupXaml;
+        if (this.ProjSettingsStartupXamlBox != null) {
+            this.ProjSettingsStartupXamlBox.Text = this._projSettingsStartupXaml;
+        }
+        this.SyncProjectSettingsSelectorsVisual();
+    }
+
+    public void HostSetProjectSettings3D(string physics3D) {
+        if (physics3D != null && physics3D.Length > 0) {
+            this._projSettingsPhysics3D = (physics3D == "Jolt" || physics3D == "jolt") ? "Jolt" : "Deterministic";
+        } else {
+            this._projSettingsPhysics3D = "Deterministic";
+        }
+        this.SyncProjectSettingsSelectorsVisual();
+    }
+
+    public string HostGetProjectSettingsPhysics3D() {
+        return this._projSettingsPhysics3D;
     }
 
     public void HostClearProjectInputBindings() {
+        this._projInputBindingCount = 0;
         if (this.ProjSettingsInputList != null) {
-            this.ProjSettingsInputList.ClearChildren();
-            var hdr = new TextBlock("InputMap Bindings:");
-            hdr.FontSize = 11.0f;
-            hdr.FontWeight = "Bold";
-            this.BindThemeForeground(hdr, "Theme.AccentHover");
-            this.ProjSettingsInputList.AddChild(hdr);
+            this.ClearPanelChildrenSafely(this.ProjSettingsInputList);
         }
     }
 
     public void HostAddProjectInputBinding(string actionName, string keysCsv, string axisName) {
         if (this.ProjSettingsInputList == null) { return; }
-        string txt = actionName + " : [" + (keysCsv == null ? "" : keysCsv) + "]";
+        var self = this;
+        string capAct = actionName == null ? "" : actionName;
+        int capIdx = this._projInputBindingCount;
+        this._projInputBindingCount += 1;
+
+        var row = new Grid();
+        row.SetColumnDefinitions("*,Auto");
+        row.ColumnSpacing = 4.0f;
+
+        string txt = capAct + " : [" + (keysCsv == null ? "" : keysCsv) + "]";
         if (axisName != null && axisName.Length > 0) { txt = txt + " -> " + axisName; }
         var tb = new TextBlock(txt);
         tb.FontSize = 10.5f;
+        tb.VerticalAlignment = VerticalAlignment.Center;
         this.BindThemeForeground(tb, "Theme.TextSecondary");
-        this.ProjSettingsInputList.AddChild(tb);
+        UIElement.SetGridColumn(tb, 0);
+
+        var remBtn = this.MakeCompactIconButton("close", this.LocText("TipProjRemoveBinding", "Remove Input Binding"), "Theme.BgInput", "Theme.Danger", "");
+        remBtn.Width = 18.0f;
+        remBtn.Height = 18.0f;
+        remBtn.Click += (object s, RoutedEventArgs e) => {
+            string remEnc = self.EncodePayloadPair("newInputAction", capAct) +
+                            self.EncodePayloadPair("inputAction", capAct) +
+                            self.EncodePayloadPair("textPayload", capAct) +
+                            self.EncodePayloadPair("extra.actionName", capAct) +
+                            self.EncodePayloadPair("extra.index", EditorMath.IntToStr(capIdx));
+            self.DispatchCommand("proj_remove_input_binding", remEnc);
+        };
+        UIElement.SetGridColumn(remBtn, 1);
+
+        row.AddChild(tb);
+        row.AddChild(remBtn);
+        this.ProjSettingsInputList.AddChild(row);
     }
 
     public void HostCommitProjectInputBindings() {}
 
     public void HostClearPhysicsLayers() {
+        this._projPhysLayerNames = new string[0];
+        if (this._projPhysPairCollide == null) {
+            this._projPhysPairCollide = new Dictionary<int, bool>();
+        }
         if (this.ProjSettingsPhysicsLayersList != null) {
-            this.ProjSettingsPhysicsLayersList.ClearChildren();
-            var hdr = new TextBlock("Physics Layers (0..7):");
-            hdr.FontSize = 11.0f;
-            hdr.FontWeight = "Bold";
-            this.BindThemeForeground(hdr, "Theme.Success");
-            this.ProjSettingsPhysicsLayersList.AddChild(hdr);
+            this.ClearPanelChildrenSafely(this.ProjSettingsPhysicsLayersList);
         }
     }
 
     public void HostAddPhysicsLayer(int idx, string name) {
-        if (this.ProjSettingsPhysicsLayersList == null) { return; }
-        var tb = new TextBlock("Layer " + EditorMath.IntToStr(idx) + ": " + (name == null ? "" : name));
-        tb.FontSize = 10.5f;
-        this.BindThemeForeground(tb, "Theme.TextSecondary");
-        this.ProjSettingsPhysicsLayersList.AddChild(tb);
+        while (this._projPhysLayerNames.Length <= idx) {
+            this._projPhysLayerNames.Push("Layer " + EditorMath.IntToStr(this._projPhysLayerNames.Length));
+        }
+        this._projPhysLayerNames[idx] = (name != null && name.Length > 0) ? name : ("Layer " + EditorMath.IntToStr(idx));
     }
 
-    public void HostCommitPhysicsLayers() {}
+    public void HostSetPhysicsLayerPair(int layerA, int layerB, bool collide) {
+        if (this._projPhysPairCollide == null) {
+            this._projPhysPairCollide = new Dictionary<int, bool>();
+        }
+        int a = EditorMath.Mini(layerA, layerB);
+        int b = EditorMath.Maxi(layerA, layerB);
+        this._projPhysPairCollide[a * 16 + b] = collide;
+    }
+
+    public void HostCommitPhysicsLayers() {
+        if (this.ProjSettingsPhysicsLayersList == null) { return; }
+        this.ClearPanelChildrenSafely(this.ProjSettingsPhysicsLayersList);
+        var self = this;
+        if (this._projPhysPairCollide == null) {
+            this._projPhysPairCollide = new Dictionary<int, bool>();
+        }
+
+        // Common Collision Matrix Pair Toggles
+        int[] pairAs = new int[6];
+        int[] pairBs = new int[6];
+        pairAs[0] = 1; pairBs[0] = 3;
+        pairAs[1] = 1; pairBs[1] = 2;
+        pairAs[2] = 1; pairBs[2] = 4;
+        pairAs[3] = 1; pairBs[3] = 5;
+        pairAs[4] = 2; pairBs[4] = 3;
+        pairAs[5] = 2; pairBs[5] = 6;
+
+        for (int pi = 0; pi < 6; pi += 1) {
+            int la = pairAs[pi];
+            int lb = pairBs[pi];
+            if (la >= this._projPhysLayerNames.Length || lb >= this._projPhysLayerNames.Length) { continue; }
+            int pKey = EditorMath.Mini(la, lb) * 16 + EditorMath.Maxi(la, lb);
+            bool curCol = !this._projPhysPairCollide.ContainsKey(pKey) || this._projPhysPairCollide[pKey];
+            string na = this._projPhysLayerNames[la];
+            string nb = this._projPhysLayerNames[lb];
+            int capA = la;
+            int capB = lb;
+            int capKey = pKey;
+            string capNa = na;
+            string capNb = nb;
+
+            var pBtn = this.MakeTinyButton(
+                (curCol ? "✓ " : "✕ ") + na + " ↔ " + nb,
+                "Toggle Collision Between " + na + " and " + nb,
+                curCol ? "Theme.AccentSubtle" : "Theme.BgInput",
+                curCol ? "Theme.Success" : "Theme.TextMuted",
+                "");
+            pBtn.Height = 20.0f;
+            pBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+            pBtn.HorizontalContentAlignment = HorizontalAlignment.Left;
+            pBtn.Click += (object s, RoutedEventArgs e) => {
+                bool wasCol = !self._projPhysPairCollide.ContainsKey(capKey) || self._projPhysPairCollide[capKey];
+                bool nextCol = !wasCol;
+                self._projPhysPairCollide[capKey] = nextCol;
+                pBtn.SetContent((nextCol ? "✓ " : "✕ ") + capNa + " ↔ " + capNb);
+                self.BindThemeBackground(pBtn, nextCol ? "Theme.AccentSubtle" : "Theme.BgInput");
+                self.BindThemeForeground(pBtn, nextCol ? "Theme.Success" : "Theme.TextMuted");
+                string pairEnc = self.EncodePayloadPair("physicsLayerIndex", EditorMath.IntToStr(capA)) +
+                                 self.EncodePayloadPair("extra.layerA", EditorMath.IntToStr(capA)) +
+                                 self.EncodePayloadPair("extra.layerB", EditorMath.IntToStr(capB)) +
+                                 self.EncodePayloadPair("extra.collide", nextCol ? "1" : "0") +
+                                 self.EncodePayloadPair("boolVal", nextCol ? "1" : "0");
+                self.DispatchCommand("proj_set_physics_layer", pairEnc);
+            };
+            this.ProjSettingsPhysicsLayersList.AddChild(pBtn);
+        }
+
+        // Editable Layer Name Rows (0..7)
+        for (int li = 0; li < this._projPhysLayerNames.Length; li += 1) {
+            int capIdx = li;
+            string curName = this._projPhysLayerNames[li];
+            var lRow = new Grid();
+            lRow.SetColumnDefinitions("48,*");
+            lRow.ColumnSpacing = 4.0f;
+
+            var idxLbl = new TextBlock("L" + EditorMath.IntToStr(li) + ":");
+            idxLbl.FontSize = 10.5f;
+            idxLbl.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeForeground(idxLbl, "Theme.TextMuted");
+            UIElement.SetGridColumn(idxLbl, 0);
+
+            var nameBox = new TextBox();
+            this.StyleStudioTextBox(nameBox);
+            nameBox.Text = curName;
+            nameBox.Height = 20.0f;
+            nameBox.FontSize = 10.5f;
+            nameBox.KeyDown += (object s, KeyEventArgs ke) => {
+                if (ke.Key == KeyCode.Enter) {
+                    string nextNm = nameBox.Text == null ? "" : nameBox.Text.Trim();
+                    if (nextNm.Length > 0 && nextNm != self._projPhysLayerNames[capIdx]) {
+                        self._projPhysLayerNames[capIdx] = nextNm;
+                        string lEnc = self.EncodePayloadPair("physicsLayerIndex", EditorMath.IntToStr(capIdx)) +
+                                      self.EncodePayloadPair("physicsLayerName", nextNm);
+                        self.DispatchCommand("proj_set_physics_layer", lEnc);
+                    }
+                    ke.Handled = true;
+                }
+            };
+            nameBox.LostFocus += (object s, RoutedEventArgs re) => {
+                string nextNm = nameBox.Text == null ? "" : nameBox.Text.Trim();
+                if (nextNm.Length > 0 && capIdx < self._projPhysLayerNames.Length && nextNm != self._projPhysLayerNames[capIdx]) {
+                    self._projPhysLayerNames[capIdx] = nextNm;
+                    string lEnc = self.EncodePayloadPair("physicsLayerIndex", EditorMath.IntToStr(capIdx)) +
+                                  self.EncodePayloadPair("physicsLayerName", nextNm);
+                    self.DispatchCommand("proj_set_physics_layer", lEnc);
+                }
+            };
+            UIElement.SetGridColumn(nameBox, 1);
+
+            lRow.AddChild(idxLbl);
+            lRow.AddChild(nameBox);
+            this.ProjSettingsPhysicsLayersList.AddChild(lRow);
+        }
+    }
+
+    internal void ApplyLocalizedProjectSettingsUi() {
+        if (this._lblProjHeader != null) { this._lblProjHeader.Text = this.LocText("ProjectSettingsTitle", "Project Settings"); }
+        if (this._lblProjName != null) { this._lblProjName.Text = this.LocText("LblProjName", "Project Name:"); }
+        if (this._lblProjStartupScene != null) { this._lblProjStartupScene.Text = this.LocText("LblProjStartupScene", "Startup Scene:"); }
+        if (this._lblProjStartupXaml != null) { this._lblProjStartupXaml.Text = this.LocText("LblProjStartupXaml", "Startup XAML HUD:"); }
+        if (this._lblProjRenderMode != null) { this._lblProjRenderMode.Text = this.LocText("LblProjRenderMode", "Default Render Mode:"); }
+        if (this._lblProjPhysics2D != null) { this._lblProjPhysics2D.Text = this.LocText("LblProjPhysics2D", "2D Physics:"); }
+        if (this._lblProjPhysics3D != null) { this._lblProjPhysics3D.Text = this.LocText("LblProjPhysics3D", "3D Physics:"); }
+        if (this._btnProjPhysDet != null) {
+            this._btnProjPhysDet.SetContent(this.LocText("BtnPhysDeterministic", "Deterministic"));
+            this._btnProjPhysDet.SetToolTip(this.LocText("TipProjPhys2DDet", "Built-in Deterministic 2D Physics"));
+        }
+        if (this._btnProjPhysBox2D != null) {
+            this._btnProjPhysBox2D.SetContent(this.LocText("BtnPhysBox2D", "Box2D"));
+            this._btnProjPhysBox2D.SetToolTip(this.LocText("TipProjPhysBox2D", "Box2D RigidBody Backend"));
+        }
+        if (this._btnProjPhys3DDet != null) {
+            this._btnProjPhys3DDet.SetContent(this.LocText("BtnPhysDeterministic", "Deterministic"));
+            this._btnProjPhys3DDet.SetToolTip(this.LocText("TipProjPhys3DDet", "Built-in Deterministic 3D Physics"));
+        }
+        if (this._btnProjPhys3DJolt != null) {
+            this._btnProjPhys3DJolt.SetContent(this.LocText("BtnPhysJolt", "Jolt"));
+            this._btnProjPhys3DJolt.SetToolTip(this.LocText("TipProjPhys3DJolt", "Jolt 3D RigidBody & Character Physics Backend"));
+        }
+        if (this._lblProjInputHdr != null) { this._lblProjInputHdr.Text = this.LocText("LblProjInputMap", "InputMap Bindings"); }
+        if (this._lblProjPhysicsHdr != null) { this._lblProjPhysicsHdr.Text = this.LocText("LblProjPhysicsLayers", "Physics Layers & Matrix"); }
+        if (this.ProjSettingsNewActionBox != null) { this.ProjSettingsNewActionBox.PlaceholderText = this.LocText("HintProjInputAction", "Action (Dash)"); }
+        if (this.ProjSettingsNewKeyBox != null) { this.ProjSettingsNewKeyBox.PlaceholderText = this.LocText("HintProjInputKey", "Keys (Shift, K)"); }
+        if (this.ProjSettingsAddBindingBtn != null) { this.ProjSettingsAddBindingBtn.SetContent(this.LocText("BtnProjAddBinding", "+ Add")); }
+        if (this._btnProjSaveSettings != null) { this._btnProjSaveSettings.SetContent(this.LocText("BtnSaveProjectSettings", "Save project.aeroproj")); }
+        if (this._btnProjCloseSettings != null) { this._btnProjCloseSettings.SetContent(this.LocText("BtnClose", "Close")); }
+        this.UpdateOfpaToggleVisual();
+        this.SyncProjectSettingsSelectorsVisual();
+    }
 
     public void HostClearPluginMenus() {
         this._pluginMenuPaths = new string[0];
@@ -1107,8 +2179,7 @@ public partial class StudioShell {
         this.PluginsMenu.AddItem(this.MakeMenuAction(this.LocText("MenuRescanPlugins", "Rescan Plugins"), "", "plugin_rescan"));
         this.PluginsMenu.AddItem(new Separator());
         if (this._pluginMenuPaths == null || this._pluginMenuPaths.Length == 0) {
-            var none = new MenuItem(this.LocText("MenuNoPlugins", "(No plugins discovered)"));
-            none.FontSize = 11.0f;
+            MenuItem none = this.MakeStudioMenuItem("info", this.LocText("MenuNoPlugins", "(No plugins discovered)"), "", false, false, "Theme.TextMuted");
             none.IsEnabled = false;
             this.PluginsMenu.AddItem(none);
             return;
@@ -1138,11 +2209,7 @@ public partial class StudioShell {
                 if (foundIdx >= 0) {
                     parentMenu = folderMenus[foundIdx];
                 } else {
-                    var sub = new MenuItem(seg);
-                    sub.FontSize = 11.5f;
-                    sub.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
-                    this.BindThemeForeground(sub, "Theme.TextSecondary");
-                    this.AttachCleanMenuSubmenuHook(sub);
+                    MenuItem sub = this.MakeStudioSubmenuItem("folder", seg, "Theme.AccentHover");
                     parentMenu.AddItem(sub);
                     folderKeys.Push(prefix);
                     folderMenus.Push(sub);
@@ -1186,6 +2253,7 @@ public partial class StudioShell {
             string icon = (this._pluginToolbarIcons != null && i < this._pluginToolbarIcons.Length && this._pluginToolbarIcons[i].Length > 0)
                 ? this._pluginToolbarIcons[i] : "plugin";
             var btn = this.MakeMiniButton(lbl, tip, "Theme.BgInput", "Theme.TextSecondary", "plugin_toolbar:" + bid);
+            if (tip != null && tip.Length > 0) { btn.SetToolTip(tip); }
             this.SetIconButtonContent(btn, icon, "", lbl, "Theme.TextSecondary", 11.0f);
             this.PluginToolbarPanel.AddChild(btn);
         }
@@ -1212,6 +2280,9 @@ public partial class StudioShell {
     }
 
     public void HostCommitPluginContextMenus() {
+        int curCnt = this._pluginCtxTargets != null ? this._pluginCtxTargets.Length : 0;
+        if (curCnt == 0 && !this._hasSyncedPluginCtxItems) { return; }
+        this._hasSyncedPluginCtxItems = (curCnt > 0);
         this.BuildOutlinerContextMenu();
         if (this.OutlinerTree != null) {
             this.OutlinerTree.ContextMenu = this.OutlinerContextMenu;
@@ -1244,13 +2315,7 @@ public partial class StudioShell {
                 ? this._pluginCtxShortcuts[i] : "";
             string capCmd = "plugin_ctx:" + targetName + "|" + cid;
             string capAsset = assetPathPayload == null ? "" : assetPathPayload;
-            var mi = new MenuItem(lbl);
-            mi.FontSize = 11.5f;
-            mi.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
-            this.BindThemeForeground(mi, "Theme.TextSecondary");
-            if (sc != null && sc.Length > 0) {
-                mi.InputGestureText = sc;
-            }
+            MenuItem mi = this.MakeStudioMenuItem("plugin", lbl, sc, false, false, "Theme.Purple");
             mi.Click += (object s, RoutedEventArgs e) => {
                 string payload = capAsset.Length > 0 ? self.EncodePayloadPair("assetPath", capAsset) : "";
                 self.DispatchCommand(capCmd, payload);
@@ -1316,7 +2381,7 @@ public partial class StudioShell {
     }
 
     public void HostCommitPluginPanes() {
-        if (this.MainDock == null || this._pluginPaneIds == null) { return; }
+        if (this.MainDock == null || this._pluginPaneIds == null || this._pluginPaneIds.Length == 0) { return; }
         bool addedRightPane = false;
         for (int i = 0; i < this._pluginPaneIds.Length; i += 1) {
             string pid = this._pluginPaneIds[i];
@@ -1370,19 +2435,14 @@ public partial class StudioShell {
 
     private void BuildDeleteImpactModal() {
         var self = this;
-        this.DeleteImpactPopup = new Popup();
-        this.DeleteImpactPopup.PlacementTarget = this.LayoutRoot;
-        this.DeleteImpactPopup.Placement = "Bottom";
-        this.DeleteImpactPopup.HorizontalOffset = 300.0f;
-        this.DeleteImpactPopup.VerticalOffset = -520.0f;
-        this.DeleteImpactPopup.StaysOpen = false;
+        this.DeleteImpactPopup = this.MakeModalPopupCompatShim();
 
         var card = new Border();
-        this.BindThemeBackground(card, "Theme.BgSurface");
+        this.BindThemeBackground(card, "Theme.BgCard");
         this.BindThemeBorder(card, "Theme.Danger");
         card.BorderThickness = new Thickness(1.5f);
         card.CornerRadius = new CornerRadius(8.0f);
-        card.Padding = new Thickness(12.0f);
+        card.Padding = new Thickness(14.0f);
         card.Width = 480.0f;
 
         var layout = new Grid();
@@ -1444,7 +2504,7 @@ public partial class StudioShell {
         layout.AddChild(refsBorder);
         layout.AddChild(footBar);
         card.Child = layout;
-        this.DeleteImpactPopup.Child = card;
+        this._deleteImpactModalCard = card;
     }
 
     public void HostOpenDeleteImpactModal(string relPath, string guidStr, string pipeSeparatedRefs) {
@@ -1453,7 +2513,7 @@ public partial class StudioShell {
             this.DeleteImpactTitleText.Text = this.LocText("DeleteModalTitle", "Confirm Asset Deletion");
         }
         if (this.DeleteImpactRefsList != null) {
-            this.DeleteImpactRefsList.ClearChildren();
+            this.ClearPanelChildrenSafely(this.DeleteImpactRefsList);
             if (pipeSeparatedRefs == null || pipeSeparatedRefs.Length == 0) {
                 if (this.DeleteImpactTargetText != null) {
                     this.DeleteImpactTargetText.Text = this.LocText("DeleteModalSafeMsg", "No references found — safe to delete:") + " " + this._pendingDeleteAssetPath;
@@ -1477,15 +2537,11 @@ public partial class StudioShell {
                 }
             }
         }
-        if (this.DeleteImpactPopup != null) {
-            this.DeleteImpactPopup.IsOpen = true;
-        }
+        this.ShowStudioModal("delete_impact", this._deleteImpactModalCard, this.DeleteImpactPopup, false);
     }
 
     public void HostCloseDeleteImpactModal() {
-        if (this.DeleteImpactPopup != null) {
-            this.DeleteImpactPopup.IsOpen = false;
-        }
+        this.CloseStudioModal("delete_impact");
     }
 
     public bool IsDeleteImpactModalVisible() {
@@ -1494,5 +2550,786 @@ public partial class StudioShell {
 
     public int DeleteImpactReferencerCount() {
         return this.DeleteImpactRefsList != null ? this.DeleteImpactRefsList.Children().Length : 0;
+    }
+
+    public Popup UndoHistoryPopup;
+
+    private void BuildUndoHistoryModal() {
+        var self = this;
+        this.UndoHistoryPopup = this.MakeModalPopupCompatShim();
+
+        var card = new Border();
+        this.BindThemeBackground(card, "Theme.BgCard");
+        this.BindThemeBorder(card, "Theme.BorderFocus");
+        card.BorderThickness = new Thickness(1.5f);
+        card.CornerRadius = new CornerRadius(8.0f);
+        card.Padding = new Thickness(12.0f);
+        card.Width = 460.0f;
+        card.Height = 380.0f;
+
+        var layout = new Grid();
+        layout.SetRowDefinitions("26,*");
+        layout.RowSpacing = 6.0f;
+
+        var hdrRow = new Grid();
+        hdrRow.SetColumnDefinitions("*,Auto");
+        UIElement.SetGridRow(hdrRow, 0);
+        this._undoHistoryTitleText = new TextBlock(this.LocText("PaneHistory", "Undo History"));
+        this._undoHistoryTitleText.FontSize = 13.0f;
+        this._undoHistoryTitleText.FontWeight = "Bold";
+        this.BindThemeForeground(this._undoHistoryTitleText, "Theme.AccentHover");
+        this._undoHistoryTitleText.VerticalAlignment = VerticalAlignment.Center;
+        UIElement.SetGridColumn(this._undoHistoryTitleText, 0);
+        var closeBtn = this.MakeIconCloseButton(this.LocText("BtnClose", "Close (Esc)"));
+        closeBtn.Click += (object s, RoutedEventArgs e) => { self.HostCloseUndoHistoryDialog(); };
+        UIElement.SetGridColumn(closeBtn, 1);
+        hdrRow.AddChild(this._undoHistoryTitleText);
+        hdrRow.AddChild(closeBtn);
+        layout.AddChild(hdrRow);
+
+        if (this.PaneRootHistory != null) {
+            UIElement.SetGridRow(this.PaneRootHistory, 1);
+            layout.AddChild(this.PaneRootHistory);
+        }
+        card.Child = layout;
+        this._undoHistoryModalCard = card;
+    }
+
+    public void HostOpenUndoHistoryDialog() {
+        this.RebuildHistoryRows();
+        this.ShowStudioModal("undo_history", this._undoHistoryModalCard, this.UndoHistoryPopup, true);
+    }
+
+    public void HostCloseUndoHistoryDialog() {
+        this.CloseStudioModal("undo_history");
+    }
+
+    public bool IsUndoHistoryDialogOpen() {
+        return this.UndoHistoryPopup != null && this.UndoHistoryPopup.IsOpen;
+    }
+
+    internal void BuildAboutModal() {
+        var self = this;
+        this.AboutPopup = this.MakeModalPopupCompatShim();
+
+        var card = new Border();
+        this.BindThemeBackground(card, "Theme.BgCard");
+        this.BindThemeBorder(card, "Theme.BorderFocus");
+        card.BorderThickness = new Thickness(1.5f);
+        card.CornerRadius = new CornerRadius(8.0f);
+        card.Padding = new Thickness(18.0f);
+        card.Width = 460.0f;
+
+        var layout = new StackPanel();
+        layout.Orientation = Orientation.Vertical;
+        layout.Spacing = 10.0f;
+
+        var hdrRow = new Grid();
+        hdrRow.SetColumnDefinitions("Auto,*,Auto");
+        hdrRow.ColumnSpacing = 8.0f;
+        var badge = new Border();
+        badge.Width = 24.0f;
+        badge.Height = 24.0f;
+        badge.CornerRadius = new CornerRadius(5.0f);
+        this.BindThemeBackground(badge, "Theme.Accent");
+        var badgeTb = new TextBlock("A");
+        badgeTb.FontSize = 12.5f;
+        badgeTb.FontWeight = "Bold";
+        badgeTb.HorizontalAlignment = HorizontalAlignment.Center;
+        badgeTb.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(badgeTb, "Theme.TextOnAccent");
+        badge.Child = badgeTb;
+        UIElement.SetGridColumn(badge, 0);
+
+        this._aboutTitleText = new TextBlock(this.LocText("MenuAbout", "About AeroStudio"));
+        this._aboutTitleText.FontSize = 14.0f;
+        this._aboutTitleText.FontWeight = "Bold";
+        this._aboutTitleText.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(this._aboutTitleText, "Theme.TextPrimary");
+        UIElement.SetGridColumn(this._aboutTitleText, 1);
+
+        var closeBtn = this.MakeIconCloseButton(this.LocText("BtnClose", "Close (Esc)"));
+        closeBtn.Click += (object s, RoutedEventArgs e) => { self.HostCloseAboutModal(); };
+        UIElement.SetGridColumn(closeBtn, 2);
+        hdrRow.AddChild(badge);
+        hdrRow.AddChild(this._aboutTitleText);
+        hdrRow.AddChild(closeBtn);
+
+        this._aboutSubtitleText = new TextBlock(this.BpLoc(
+            "AboutSubtitle",
+            "AeroStudio v3.0 — Unified 2D / 3D / UI Game & Authoring Workbench",
+            "AeroStudio v3.0 — 一体化 2D / 3D / UI 游戏与创作工作台"));
+        this._aboutSubtitleText.FontSize = 11.5f;
+        this._aboutSubtitleText.FontWeight = "SemiBold";
+        this.BindThemeForeground(this._aboutSubtitleText, "Theme.AccentHover");
+
+        this._aboutBodyText = new TextBlock(this.BpLoc(
+            "AboutBody",
+            "• Decoupled Zero-RTTI (/GR-) AeroEngine 2D/3D Runtime + DXGI Zero-Copy IPC\n• Self-Hosted AeroGUI2 XAML Designer 4.0 + RealScript Live Sandbox & LSP\n• Vector Skeletal Motion Deck (.amob), Sequencer (.aseq) & Visual Graph (.agraph)\n• One-Click Standalone Player Bundle & Native C++17 AOT Shipping Pipeline",
+            "• 零 RTTI (/GR-) AeroEngine 2D/3D 双后端运行时 + DXGI 零拷贝共享纹理\n• 自举 AeroGUI2 XAML Designer 4.0 + RealScript 实时热重载与语言服务\n• 矢量骨骼状态机动效台 (.amob)、过场时间轴 (.aseq) 与状态/着色器图 (.agraph)\n• 一键导出独立运行包 (.aeropak) 与原生 C++17 AOT 发行工程"));
+        this._aboutBodyText.FontSize = 11.0f;
+        this._aboutBodyText.TextWrapping = TextWrapping.Wrap;
+        this.BindThemeForeground(this._aboutBodyText, "Theme.TextSecondary");
+
+        var footRow = new StackPanel();
+        footRow.Orientation = Orientation.Horizontal;
+        footRow.HorizontalAlignment = HorizontalAlignment.Right;
+        this._btnAboutClose = this.MakeMiniButton(this.LocText("BtnClose", "Close"), "Close", "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnAboutClose.Height = 26.0f;
+        this._btnAboutClose.Padding = new Thickness(14.0f, 2.0f, 14.0f, 2.0f);
+        this._btnAboutClose.Click += (object s, RoutedEventArgs e) => { self.HostCloseAboutModal(); };
+        footRow.AddChild(this._btnAboutClose);
+
+        layout.AddChild(hdrRow);
+        layout.AddChild(this._aboutSubtitleText);
+        layout.AddChild(this._aboutBodyText);
+        layout.AddChild(footRow);
+        card.Child = layout;
+        this._aboutModalCard = card;
+    }
+
+    public void HostOpenAboutModal() {
+        if (this._aboutModalCard == null) { this.BuildAboutModal(); }
+        this.ShowStudioModal("about", this._aboutModalCard, this.AboutPopup, true);
+    }
+
+    public void HostCloseAboutModal() {
+        this.CloseStudioModal("about");
+    }
+
+    private Border _editorPreferencesCard;
+    private TextBlock _lblEditorPrefHeader;
+    private TextBlock _lblEditorPrefSubtitle;
+    private Button _btnPrefThemeDark;
+    private Button _btnPrefThemeMidnight;
+    private Button _btnPrefThemeLight;
+    private Button _btnPrefThemeHC;
+    private Button _btnPrefLangEn;
+    private Button _btnPrefLangZh;
+    private Button _btnPrefPieTintToggle;
+    private Button _btnPrefAutoSaveToggle;
+    private Button _btnPrefAutoSave30;
+    private Button _btnPrefAutoSave60;
+    private Button _btnPrefAutoSave120;
+    private Button _btnPrefAutoSave300;
+    private Button _btnPrefFly4;
+    private Button _btnPrefFly8;
+    private Button _btnPrefFly16;
+    private Button _btnPrefFly32;
+    private Button _btnPrefPresetUnity;
+    private Button _btnPrefPresetGodot;
+    private Button _btnPrefPresetBlender;
+    private TextBox _prefKbSearchBox;
+    private StackPanel _prefKbRowsPanel;
+    private TextBlock _lblPrefConflictSummary;
+    private Button _btnEditorPrefClose;
+
+    internal void DispatchAutoSaveConfigFromPrefs(bool enabled, float intervalSec) {
+        string enc = this.EncodePayloadPair("boolVal", enabled ? "1" : "0") +
+                     this.EncodePayloadPair("extra.enabled", enabled ? "1" : "0") +
+                     this.EncodePayloadPair("floatVal", this.FloatToStr(intervalSec)) +
+                     this.EncodePayloadPair("extra.intervalSeconds", this.FloatToStr(intervalSec));
+        this.DispatchCommand("autosave_set_config", enc);
+    }
+
+    internal void DispatchFlySpeedFromPrefs(float spd) {
+        this._flySpeed = spd;
+        this.DispatchCommand("set_fly_speed", this.EncodePayloadPair("floatVal", this.FloatToStr(spd)));
+        this.RefreshEditorPreferencesModalUi();
+    }
+
+    private void BuildEditorPreferencesModal() {
+        var self = this;
+        this.EditorPreferencesPopup = this.MakeModalPopupCompatShim();
+
+        var card = new Border();
+        this.BindThemeBackground(card, "Theme.BgCard");
+        this.BindThemeBorder(card, "Theme.BorderFocus");
+        card.BorderThickness = new Thickness(1.5f);
+        card.CornerRadius = new CornerRadius(8.0f);
+        card.Padding = new Thickness(16.0f);
+        card.Width = 680.0f;
+
+        var layout = new Grid();
+        layout.SetRowDefinitions("26,18,Auto,235,30");
+        layout.RowSpacing = 8.0f;
+
+        var hdrRow = new Grid();
+        hdrRow.SetColumnDefinitions("Auto,*,Auto");
+        hdrRow.ColumnSpacing = 8.0f;
+        UIElement.SetGridRow(hdrRow, 0);
+        Path prefIcon = this.MakeVectorIcon("wrench", 15.0f, "Theme.AccentHover");
+        UIElement.SetGridColumn(prefIcon, 0);
+        this._lblEditorPrefHeader = new TextBlock(this.BpLoc("EditorPreferencesTitle", "Editor Preferences", "编辑器首选项"));
+        this._lblEditorPrefHeader.FontSize = 14.0f;
+        this._lblEditorPrefHeader.FontWeight = "Bold";
+        this.BindThemeForeground(this._lblEditorPrefHeader, "Theme.TextPrimary");
+        this._lblEditorPrefHeader.VerticalAlignment = VerticalAlignment.Center;
+        UIElement.SetGridColumn(this._lblEditorPrefHeader, 1);
+        var closeBtn = this.MakeIconCloseButton(this.LocText("BtnClose", "Close (Esc)"));
+        closeBtn.Click += (object s, RoutedEventArgs e) => { self.HostCloseEditorPreferences(); };
+        UIElement.SetGridColumn(closeBtn, 2);
+        hdrRow.AddChild(prefIcon);
+        hdrRow.AddChild(this._lblEditorPrefHeader);
+        hdrRow.AddChild(closeBtn);
+
+        this._lblEditorPrefSubtitle = new TextBlock(this.BpLoc(
+            "EditorPreferencesSubtitle",
+            "Per-user workbench settings (.aerocache/preferences.json & keybindings.json — never pollutes Git project.aeroproj)",
+            "个人工作台偏好设置（保存于 .aerocache/preferences.json 与 keybindings.json，不污染 Git 项目配置）"));
+        this._lblEditorPrefSubtitle.FontSize = 10.5f;
+        this.BindThemeForeground(this._lblEditorPrefSubtitle, "Theme.TextMuted");
+        UIElement.SetGridRow(this._lblEditorPrefSubtitle, 1);
+
+        var genStack = new StackPanel();
+        genStack.Orientation = Orientation.Vertical;
+        genStack.Spacing = 6.0f;
+        UIElement.SetGridRow(genStack, 2);
+
+        // Row 1: Theme
+        var rTheme = new StackPanel();
+        rTheme.Orientation = Orientation.Horizontal;
+        rTheme.Spacing = 6.0f;
+        var lblTheme = new TextBlock(this.BpLoc("LblPrefTheme", "Color Theme:", "界面主题:"));
+        lblTheme.FontSize = 11.5f;
+        lblTheme.Width = 132.0f;
+        lblTheme.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(lblTheme, "Theme.TextSecondary");
+        this._btnPrefThemeDark = this.MakeTinyButton("Dark Slate", "Dark Slate Theme", "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnPrefThemeDark.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("theme_dark_slate", ""); self.RefreshEditorPreferencesModalUi(); };
+        this._btnPrefThemeMidnight = this.MakeTinyButton("Midnight", "Midnight Indigo Theme", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnPrefThemeMidnight.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("theme_midnight", ""); self.RefreshEditorPreferencesModalUi(); };
+        this._btnPrefThemeLight = this.MakeTinyButton("Light", "Daylight Light Theme", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnPrefThemeLight.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("theme_light", ""); self.RefreshEditorPreferencesModalUi(); };
+        this._btnPrefThemeHC = this.MakeTinyButton("High Contrast", "High Contrast Accessibility Theme", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnPrefThemeHC.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("theme_high_contrast", ""); self.RefreshEditorPreferencesModalUi(); };
+        rTheme.AddChild(lblTheme);
+        rTheme.AddChild(this._btnPrefThemeDark);
+        rTheme.AddChild(this._btnPrefThemeMidnight);
+        rTheme.AddChild(this._btnPrefThemeLight);
+        rTheme.AddChild(this._btnPrefThemeHC);
+
+        // Row 2: Language & PIE Tint
+        var rLang = new StackPanel();
+        rLang.Orientation = Orientation.Horizontal;
+        rLang.Spacing = 6.0f;
+        var lblLang = new TextBlock(this.BpLoc("LblPrefLanguage", "UI Language:", "界面语言:"));
+        lblLang.FontSize = 11.5f;
+        lblLang.Width = 132.0f;
+        lblLang.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(lblLang, "Theme.TextSecondary");
+        this._btnPrefLangEn = this.MakeTinyButton("English", "Switch to English", "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnPrefLangEn.Click += (object s, RoutedEventArgs e) => {
+            self.SelectLanguageByCode("en");
+            self.DispatchCommand("language_changed", self.EncodePayloadPair("textPayload", "en"));
+            self.RefreshEditorPreferencesModalUi();
+        };
+        this._btnPrefLangZh = this.MakeTinyButton("简体中文", "切换为简体中文", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnPrefLangZh.Click += (object s, RoutedEventArgs e) => {
+            self.SelectLanguageByCode("zh");
+            self.DispatchCommand("language_changed", self.EncodePayloadPair("textPayload", "zh"));
+            self.RefreshEditorPreferencesModalUi();
+        };
+        var lblPie = new TextBlock(this.BpLoc("LblPrefPieTint", "PIE Play Tint:", "运行态着色提示:"));
+        lblPie.FontSize = 11.5f;
+        lblPie.Margin = new Thickness(16.0f, 0.0f, 0.0f, 0.0f);
+        lblPie.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(lblPie, "Theme.TextSecondary");
+        this._btnPrefPieTintToggle = this.MakeTinyButton("Enabled", "Highlight Header & Inspector during Play Mode", "Theme.Success", "Theme.TextOnAccent", "");
+        this._btnPrefPieTintToggle.Click += (object s, RoutedEventArgs e) => {
+            self._pieTintEnabled = !self._pieTintEnabled;
+            self.SyncToolbarDynamicThemeBrushes();
+            self.RefreshEditorPreferencesModalUi();
+        };
+        rLang.AddChild(lblLang);
+        rLang.AddChild(this._btnPrefLangEn);
+        rLang.AddChild(this._btnPrefLangZh);
+        rLang.AddChild(lblPie);
+        rLang.AddChild(this._btnPrefPieTintToggle);
+
+        // Row 3: Auto-Save
+        var rAuto = new StackPanel();
+        rAuto.Orientation = Orientation.Horizontal;
+        rAuto.Spacing = 6.0f;
+        var lblAuto = new TextBlock(this.BpLoc("LblPrefAutoSave", "Auto-Save Recovery:", "自动保存恢复:"));
+        lblAuto.FontSize = 11.5f;
+        lblAuto.Width = 132.0f;
+        lblAuto.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(lblAuto, "Theme.TextSecondary");
+        this._btnPrefAutoSaveToggle = this.MakeTinyButton("Enabled", "Toggle Background Auto-Save Snapshots", "Theme.Success", "Theme.TextOnAccent", "");
+        this._btnPrefAutoSaveToggle.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchAutoSaveConfigFromPrefs(!self._autoSaveEnabledUi, self._autoSaveIntervalSecUi);
+        };
+        this._btnPrefAutoSave30 = this.MakeTinyButton("30s", "Auto-Save Every 30 Seconds", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnPrefAutoSave30.Click += (object s, RoutedEventArgs e) => { self.DispatchAutoSaveConfigFromPrefs(true, 30.0f); };
+        this._btnPrefAutoSave60 = this.MakeTinyButton("60s", "Auto-Save Every 60 Seconds", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnPrefAutoSave60.Click += (object s, RoutedEventArgs e) => { self.DispatchAutoSaveConfigFromPrefs(true, 60.0f); };
+        this._btnPrefAutoSave120 = this.MakeTinyButton("120s", "Auto-Save Every 2 Minutes", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnPrefAutoSave120.Click += (object s, RoutedEventArgs e) => { self.DispatchAutoSaveConfigFromPrefs(true, 120.0f); };
+        this._btnPrefAutoSave300 = this.MakeTinyButton("300s", "Auto-Save Every 5 Minutes", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnPrefAutoSave300.Click += (object s, RoutedEventArgs e) => { self.DispatchAutoSaveConfigFromPrefs(true, 300.0f); };
+        rAuto.AddChild(lblAuto);
+        rAuto.AddChild(this._btnPrefAutoSaveToggle);
+        rAuto.AddChild(this._btnPrefAutoSave30);
+        rAuto.AddChild(this._btnPrefAutoSave60);
+        rAuto.AddChild(this._btnPrefAutoSave120);
+        rAuto.AddChild(this._btnPrefAutoSave300);
+
+        // Row 4: Fly Speed
+        var rFly = new StackPanel();
+        rFly.Orientation = Orientation.Horizontal;
+        rFly.Spacing = 6.0f;
+        var lblFly = new TextBlock(this.BpLoc("LblPrefFlySpeed", "Camera Fly Speed:", "默认漫游速度:"));
+        lblFly.FontSize = 11.5f;
+        lblFly.Width = 132.0f;
+        lblFly.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(lblFly, "Theme.TextSecondary");
+        this._btnPrefFly4 = this.MakeTinyButton("4 m/s", "Slow Precision Camera Fly Speed", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnPrefFly4.Click += (object s, RoutedEventArgs e) => { self.DispatchFlySpeedFromPrefs(4.0f); };
+        this._btnPrefFly8 = this.MakeTinyButton("8 m/s", "Default Camera Fly Speed", "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnPrefFly8.Click += (object s, RoutedEventArgs e) => { self.DispatchFlySpeedFromPrefs(8.0f); };
+        this._btnPrefFly16 = this.MakeTinyButton("16 m/s", "Fast Camera Fly Speed", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnPrefFly16.Click += (object s, RoutedEventArgs e) => { self.DispatchFlySpeedFromPrefs(16.0f); };
+        this._btnPrefFly32 = this.MakeTinyButton("32 m/s", "Large World Camera Fly Speed", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnPrefFly32.Click += (object s, RoutedEventArgs e) => { self.DispatchFlySpeedFromPrefs(32.0f); };
+        rFly.AddChild(lblFly);
+        rFly.AddChild(this._btnPrefFly4);
+        rFly.AddChild(this._btnPrefFly8);
+        rFly.AddChild(this._btnPrefFly16);
+        rFly.AddChild(this._btnPrefFly32);
+
+        genStack.AddChild(rTheme);
+        genStack.AddChild(rLang);
+        genStack.AddChild(rAuto);
+        genStack.AddChild(rFly);
+
+        // Keybindings Remapper Box
+        var kbBox = new Border();
+        this.BindThemeBackground(kbBox, "Theme.BgSurface");
+        this.BindThemeBorder(kbBox, "Theme.BorderSubtle");
+        kbBox.BorderThickness = new Thickness(1.0f);
+        kbBox.CornerRadius = new CornerRadius(6.0f);
+        kbBox.Padding = new Thickness(8.0f);
+        UIElement.SetGridRow(kbBox, 3);
+
+        var kbGrid = new Grid();
+        kbGrid.SetRowDefinitions("26,*");
+        kbGrid.RowSpacing = 6.0f;
+
+        var kbTopBar = new Grid();
+        kbTopBar.SetColumnDefinitions("Auto,Auto,Auto,Auto,*,Auto");
+        kbTopBar.ColumnSpacing = 5.0f;
+        UIElement.SetGridRow(kbTopBar, 0);
+
+        var lblPreset = new TextBlock(this.BpLoc("LblPrefKeyPreset", "Keymap:", "键位预设:"));
+        lblPreset.FontSize = 11.0f;
+        lblPreset.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(lblPreset, "Theme.TextSecondary");
+        UIElement.SetGridColumn(lblPreset, 0);
+
+        this._btnPrefPresetUnity = this.MakeTinyButton("Unity / UE", "Apply Unity / Unreal Keymap Preset", "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnPrefPresetUnity.Click += (object s, RoutedEventArgs e) => { self.HostSelectKeybindingPreset("UnityUe"); };
+        UIElement.SetGridColumn(this._btnPrefPresetUnity, 1);
+
+        this._btnPrefPresetGodot = this.MakeTinyButton("Godot", "Apply Godot Keymap Preset", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnPrefPresetGodot.Click += (object s, RoutedEventArgs e) => { self.HostSelectKeybindingPreset("Godot"); };
+        UIElement.SetGridColumn(this._btnPrefPresetGodot, 2);
+
+        this._btnPrefPresetBlender = this.MakeTinyButton("Blender", "Apply Blender Keymap Preset", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnPrefPresetBlender.Click += (object s, RoutedEventArgs e) => { self.HostSelectKeybindingPreset("Blender"); };
+        UIElement.SetGridColumn(this._btnPrefPresetBlender, 3);
+
+        this._prefKbSearchBox = new TextBox();
+        this.StyleStudioTextBox(this._prefKbSearchBox);
+        this._prefKbSearchBox.Height = 23.0f;
+        this._prefKbSearchBox.FontSize = 11.0f;
+        this._prefKbSearchBox.PlaceholderText = this.BpLoc("PrefKbSearchPlaceholder", "Search shortcut actions or keys...", "搜索动作或快捷键...");
+        this._prefKbSearchBox.TextChanged += (object s, TextChangedEventArgs e) => {
+            self.RebuildEditorPreferencesKeybindingRows();
+        };
+        UIElement.SetGridColumn(this._prefKbSearchBox, 4);
+
+        this._lblPrefConflictSummary = new TextBlock("");
+        this._lblPrefConflictSummary.FontSize = 10.5f;
+        this._lblPrefConflictSummary.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(this._lblPrefConflictSummary, "Theme.Warning");
+        UIElement.SetGridColumn(this._lblPrefConflictSummary, 5);
+
+        kbTopBar.AddChild(lblPreset);
+        kbTopBar.AddChild(this._btnPrefPresetUnity);
+        kbTopBar.AddChild(this._btnPrefPresetGodot);
+        kbTopBar.AddChild(this._btnPrefPresetBlender);
+        kbTopBar.AddChild(this._prefKbSearchBox);
+        kbTopBar.AddChild(this._lblPrefConflictSummary);
+
+        var kbScroll = new ScrollViewer();
+        kbScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        UIElement.SetGridRow(kbScroll, 1);
+        this._prefKbRowsPanel = new StackPanel();
+        this._prefKbRowsPanel.Orientation = Orientation.Vertical;
+        this._prefKbRowsPanel.Spacing = 3.0f;
+        kbScroll.Content = this._prefKbRowsPanel;
+
+        kbGrid.AddChild(kbTopBar);
+        kbGrid.AddChild(kbScroll);
+        kbBox.Child = kbGrid;
+
+        var footRow = new StackPanel();
+        footRow.Orientation = Orientation.Horizontal;
+        footRow.HorizontalAlignment = HorizontalAlignment.Right;
+        UIElement.SetGridRow(footRow, 4);
+        this._btnEditorPrefClose = this.MakeMiniButton(this.LocText("BtnClose", "Done"), "Close Editor Preferences", "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnEditorPrefClose.Height = 26.0f;
+        this._btnEditorPrefClose.Padding = new Thickness(16.0f, 2.0f, 16.0f, 2.0f);
+        this._btnEditorPrefClose.Click += (object s, RoutedEventArgs e) => { self.HostCloseEditorPreferences(); };
+        footRow.AddChild(this._btnEditorPrefClose);
+
+        layout.AddChild(hdrRow);
+        layout.AddChild(this._lblEditorPrefSubtitle);
+        layout.AddChild(genStack);
+        layout.AddChild(kbBox);
+        layout.AddChild(footRow);
+        card.Child = layout;
+        this._editorPreferencesCard = card;
+    }
+
+    private void StylePrefTogglePill(Button btn, bool active) {
+        if (btn == null) { return; }
+        this.BindThemeBackground(btn, active ? "Theme.Accent" : "Theme.BgInput");
+        this.BindThemeForeground(btn, active ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        this.BindThemeBorder(btn, active ? "Theme.BorderFocus" : "Theme.BorderSubtle");
+    }
+
+    private bool HasKeybindingConflictAt(int idx) {
+        if (this._kbActionIds == null || idx < 0 || idx >= this._kbActionIds.Length) { return false; }
+        int kc = this._kbKeyCodes[idx];
+        int md = this._kbModifiers[idx];
+        string ctx = this._kbContexts[idx];
+        if (kc <= 0) { return false; }
+        for (int j = 0; j < this._kbActionIds.Length; j += 1) {
+            if (j == idx) { continue; }
+            if (this._kbKeyCodes[j] == kc && this._kbModifiers[j] == md) {
+                string otherCtx = this._kbContexts[j];
+                if (otherCtx == ctx || ctx == "global" || otherCtx == "global") {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    public void RebuildEditorPreferencesKeybindingRows() {
+        if (this._prefKbRowsPanel == null) { return; }
+        this.ClearPanelChildrenSafely(this._prefKbRowsPanel);
+        if (this._kbActionIds == null) { return; }
+        var self = this;
+        string q = (this._prefKbSearchBox != null && this._prefKbSearchBox.Text != null)
+            ? this._prefKbSearchBox.Text.Trim().ToLower()
+            : "";
+
+        int conflictCount = 0;
+        for (int i = 0; i < this._kbActionIds.Length; i += 1) {
+            string actId = this._kbActionIds[i];
+            string ctx = this._kbContexts[i];
+            string chordDisp = this.FormatChordDisplay(this._kbKeyCodes[i], this._kbModifiers[i]);
+            bool hasConflict = this.HasKeybindingConflictAt(i);
+            if (hasConflict) { conflictCount += 1; }
+            if (q.Length > 0 &&
+                !actId.ToLower().Contains(q) &&
+                !ctx.ToLower().Contains(q) &&
+                !chordDisp.ToLower().Contains(q)) {
+                continue;
+            }
+
+            var rowBorder = new Border();
+            rowBorder.CornerRadius = new CornerRadius(4.0f);
+            rowBorder.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
+            rowBorder.BorderThickness = new Thickness(1.0f);
+            this.BindThemeBackground(rowBorder, hasConflict ? "Theme.AnimKeyBg" : "Theme.BgCard");
+            this.BindThemeBorder(rowBorder, hasConflict ? "Theme.Warning" : "Theme.BorderSubtle");
+
+            var rowGrid = new Grid();
+            rowGrid.SetColumnDefinitions("*,Auto,Auto,136");
+            rowGrid.ColumnSpacing = 8.0f;
+
+            var lblAct = new TextBlock(actId);
+            lblAct.FontSize = 11.5f;
+            lblAct.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeForeground(lblAct, "Theme.TextPrimary");
+            UIElement.SetGridColumn(lblAct, 0);
+            rowGrid.AddChild(lblAct);
+
+            var lblCtx = new TextBlock("[" + ctx + "]");
+            lblCtx.FontSize = 10.5f;
+            lblCtx.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeForeground(lblCtx, "Theme.TextMuted");
+            UIElement.SetGridColumn(lblCtx, 1);
+            rowGrid.AddChild(lblCtx);
+
+            if (hasConflict) {
+                var warnTxt = new TextBlock(this.BpLoc("LblKbConflict", "Conflict", "键位冲突"));
+                warnTxt.FontSize = 10.5f;
+                warnTxt.FontWeight = "SemiBold";
+                warnTxt.VerticalAlignment = VerticalAlignment.Center;
+                this.BindThemeForeground(warnTxt, "Theme.Warning");
+                UIElement.SetGridColumn(warnTxt, 2);
+                rowGrid.AddChild(warnTxt);
+            }
+
+            bool isRec = (this._recordingKbActionId == actId && this._recordingKbContext == ctx);
+            string btnTxt = isRec
+                ? this.BpLoc("LblPressShortcut", "Press Key... (Esc)", "请按键... (Esc)")
+                : (chordDisp.Length > 0 ? chordDisp : "Unbound");
+            var bindBtn = this.MakeTinyButton(
+                btnTxt,
+                "Click then press new key chord to rebind",
+                isRec ? "Theme.Warning" : "Theme.BgInput",
+                isRec ? "Theme.TextOnAccent" : "Theme.AccentHover",
+                "");
+            bindBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+            string capAct = actId;
+            string capCtx = ctx;
+            bindBtn.Click += (object s, RoutedEventArgs e) => {
+                if (self._recordingKbActionId == capAct && self._recordingKbContext == capCtx) {
+                    self._recordingKbActionId = "";
+                    self._recordingKbContext = "";
+                } else {
+                    self._recordingKbActionId = capAct;
+                    self._recordingKbContext = capCtx;
+                }
+                self.RebuildEditorPreferencesKeybindingRows();
+            };
+            UIElement.SetGridColumn(bindBtn, 3);
+            rowGrid.AddChild(bindBtn);
+
+            rowBorder.Child = rowGrid;
+            this._prefKbRowsPanel.AddChild(rowBorder);
+        }
+
+        if (this._lblPrefConflictSummary != null) {
+            this._lblPrefConflictSummary.Text = conflictCount > 0
+                ? (EditorMath.IntToStr(conflictCount) + " " + this.BpLoc("LblConflictsSuffix", "conflicts", "处冲突"))
+                : this.BpLoc("LblNoKbConflicts", "0 conflicts", "无冲突");
+            this.BindThemeForeground(this._lblPrefConflictSummary, conflictCount > 0 ? "Theme.Warning" : "Theme.Success");
+        }
+    }
+
+    public void RefreshEditorPreferencesModalUi() {
+        if (this._editorPreferencesCard == null) { return; }
+        this.StylePrefTogglePill(this._btnPrefThemeDark, this._activeThemeId == "DarkSlate");
+        this.StylePrefTogglePill(this._btnPrefThemeMidnight, this._activeThemeId == "Midnight");
+        this.StylePrefTogglePill(this._btnPrefThemeLight, this._activeThemeId == "Light");
+        this.StylePrefTogglePill(this._btnPrefThemeHC, this._activeThemeId == "HighContrast");
+
+        bool isZh = this.ActiveLanguageCode != null && this.ActiveLanguageCode.StartsWith("zh");
+        this.StylePrefTogglePill(this._btnPrefLangEn, !isZh);
+        this.StylePrefTogglePill(this._btnPrefLangZh, isZh);
+
+        if (this._btnPrefPieTintToggle != null) {
+            this._btnPrefPieTintToggle.SetContent(this._pieTintEnabled
+                ? this.BpLoc("LblEnabled", "Enabled", "已开启")
+                : this.BpLoc("LblDisabled", "Off", "已关闭"));
+            this.BindThemeBackground(this._btnPrefPieTintToggle, this._pieTintEnabled ? "Theme.Success" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnPrefPieTintToggle, this._pieTintEnabled ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+
+        if (this._btnPrefAutoSaveToggle != null) {
+            this._btnPrefAutoSaveToggle.SetContent(this._autoSaveEnabledUi
+                ? this.BpLoc("LblEnabled", "Enabled", "已启用")
+                : this.BpLoc("LblDisabled", "Disabled", "已停用"));
+            this.BindThemeBackground(this._btnPrefAutoSaveToggle, this._autoSaveEnabledUi ? "Theme.Success" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnPrefAutoSaveToggle, this._autoSaveEnabledUi ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        int curSec = EditorMath.RoundToInt(this._autoSaveIntervalSecUi);
+        this.StylePrefTogglePill(this._btnPrefAutoSave30, this._autoSaveEnabledUi && curSec == 30);
+        this.StylePrefTogglePill(this._btnPrefAutoSave60, this._autoSaveEnabledUi && curSec == 60);
+        this.StylePrefTogglePill(this._btnPrefAutoSave120, this._autoSaveEnabledUi && curSec == 120);
+        this.StylePrefTogglePill(this._btnPrefAutoSave300, this._autoSaveEnabledUi && curSec == 300);
+
+        int curFly = EditorMath.RoundToInt(this._flySpeed);
+        this.StylePrefTogglePill(this._btnPrefFly4, curFly == 4);
+        this.StylePrefTogglePill(this._btnPrefFly8, curFly == 8);
+        this.StylePrefTogglePill(this._btnPrefFly16, curFly == 16);
+        this.StylePrefTogglePill(this._btnPrefFly32, curFly == 32);
+
+        this.StylePrefTogglePill(this._btnPrefPresetUnity, this._activeKeybindingPreset == "UnityUe");
+        this.StylePrefTogglePill(this._btnPrefPresetGodot, this._activeKeybindingPreset == "Godot");
+        this.StylePrefTogglePill(this._btnPrefPresetBlender, this._activeKeybindingPreset == "Blender");
+
+        this.RebuildEditorPreferencesKeybindingRows();
+    }
+
+    public void HostOpenEditorPreferences() {
+        if (this._editorPreferencesCard == null) {
+            this.BuildEditorPreferencesModal();
+        }
+        this._recordingKbActionId = "";
+        this._recordingKbContext = "";
+        this.RefreshEditorPreferencesModalUi();
+        this.ShowStudioModal("editor_preferences", this._editorPreferencesCard, this.EditorPreferencesPopup, true);
+    }
+
+    public void HostCloseEditorPreferences() {
+        this._recordingKbActionId = "";
+        this._recordingKbContext = "";
+        this.CloseStudioModal("editor_preferences");
+    }
+
+    public bool IsEditorPreferencesVisible() {
+        return this.EditorPreferencesPopup != null && this.EditorPreferencesPopup.IsOpen;
+    }
+
+    internal Border _saveCustomLayoutCard;
+    internal TextBox _saveLayoutNameBox;
+
+    public void HostSetCustomLayouts(string newlineList) {
+        var next = new string[0];
+        if (newlineList != null && newlineList.Length > 0) {
+            string[] lines = newlineList.Replace("\r", "").Split("\n");
+            for (int i = 0; i < lines.Length; i += 1) {
+                string t = lines[i].Trim();
+                if (t.Length > 0) { next.Push(t); }
+            }
+        }
+        this._customLayoutNames = next;
+        this.BuildTopMenuBar();
+        this.EnsureWideShelfLayoutMenuOption();
+    }
+
+    private void BuildSaveCustomLayoutModal() {
+        var self = this;
+        this.SaveCustomLayoutPopup = this.MakeModalPopupCompatShim();
+        var card = new Border();
+        this.BindThemeBackground(card, "Theme.BgCard");
+        this.BindThemeBorder(card, "Theme.BorderFocus");
+        card.BorderThickness = new Thickness(1.5f);
+        card.CornerRadius = new CornerRadius(8.0f);
+        card.Padding = new Thickness(16.0f);
+        card.Width = 400.0f;
+
+        var layout = new StackPanel();
+        layout.Orientation = Orientation.Vertical;
+        layout.Spacing = 10.0f;
+
+        var hdr = new TextBlock(this.BpLoc("SaveLayoutModalTitle", "Save Current Layout As...", "另存当前工作区布局"));
+        hdr.FontSize = 13.5f;
+        hdr.FontWeight = "Bold";
+        this.BindThemeForeground(hdr, "Theme.TextPrimary");
+
+        this._saveLayoutNameBox = new TextBox();
+        this.StyleStudioTextBox(this._saveLayoutNameBox);
+        this._saveLayoutNameBox.Height = 26.0f;
+        this._saveLayoutNameBox.FontSize = 12.0f;
+        this._saveLayoutNameBox.PlaceholderText = "My_Level_Art_Layout";
+        this._saveLayoutNameBox.KeyDown += (object s, KeyEventArgs ke) => {
+            if (ke.Key == KeyCode.Enter) {
+                self.CommitSaveCustomLayoutFromModal();
+                ke.Handled = true;
+            } else if (ke.Key == KeyCode.Escape) {
+                self.HostCloseSaveCustomLayoutModal();
+                ke.Handled = true;
+            }
+        };
+
+        var foot = new StackPanel();
+        foot.Orientation = Orientation.Horizontal;
+        foot.HorizontalAlignment = HorizontalAlignment.Right;
+        foot.Spacing = 8.0f;
+
+        var btnCancel = this.MakeMiniButton(this.LocText("BtnCancel", "Cancel"), "Cancel", "Theme.BgInput", "Theme.TextSecondary", "");
+        btnCancel.Height = 26.0f;
+        btnCancel.Padding = new Thickness(12.0f, 2.0f, 12.0f, 2.0f);
+        btnCancel.Click += (object s, RoutedEventArgs e) => { self.HostCloseSaveCustomLayoutModal(); };
+
+        var btnSave = this.MakeMiniButton(this.BpLoc("BtnSaveShort", "Save", "保存"), "Save Named Layout", "Theme.Accent", "Theme.TextOnAccent", "");
+        btnSave.Height = 26.0f;
+        btnSave.Padding = new Thickness(14.0f, 2.0f, 14.0f, 2.0f);
+        btnSave.Click += (object s, RoutedEventArgs e) => { self.CommitSaveCustomLayoutFromModal(); };
+
+        foot.AddChild(btnCancel);
+        foot.AddChild(btnSave);
+
+        layout.AddChild(hdr);
+        layout.AddChild(this._saveLayoutNameBox);
+        layout.AddChild(foot);
+        card.Child = layout;
+        this._saveCustomLayoutCard = card;
+    }
+
+    internal void CommitSaveCustomLayoutFromModal() {
+        string nm = (this._saveLayoutNameBox != null && this._saveLayoutNameBox.Text != null)
+            ? this._saveLayoutNameBox.Text.Trim()
+            : "";
+        if (nm.Length == 0) { nm = "Custom_Layout"; }
+        this.HostCloseSaveCustomLayoutModal();
+        this.DispatchCommand("save_custom_layout", this.EncodePayloadPair("textPayload", nm));
+    }
+
+    public void HostOpenSaveCustomLayoutModal() {
+        if (this._saveCustomLayoutCard == null) {
+            this.BuildSaveCustomLayoutModal();
+        }
+        if (this._saveLayoutNameBox != null) {
+            this._saveLayoutNameBox.Text = "Custom_Layout";
+        }
+        this.ShowStudioModal("save_custom_layout", this._saveCustomLayoutCard, this.SaveCustomLayoutPopup, true);
+        if (this._saveLayoutNameBox != null) {
+            this._saveLayoutNameBox.Focus();
+            this._saveLayoutNameBox.SelectAll();
+        }
+    }
+
+    public void HostCloseSaveCustomLayoutModal() {
+        this.CloseStudioModal("save_custom_layout");
+    }
+
+    internal void ApplyLocalizedModalsAndSafetyUi() {
+        if (this.QuickOpenSearchBox != null) {
+            this.QuickOpenSearchBox.PlaceholderText = this.LocText("QuickOpenPlaceholder", "Type to search assets, entities, or >commands...");
+        }
+        if (this.QuickOpenHeaderText != null) {
+            this.QuickOpenHeaderText.Text = this._quickOpenCommandOnly
+                ? this.LocText("CommandPaletteTitle", "Command Palette (Ctrl+Shift+P)")
+                : this.LocText("QuickOpenTitle", "Quick Open (Ctrl+P)");
+        }
+        if (this._undoHistoryTitleText != null) {
+            this._undoHistoryTitleText.Text = this.LocText("PaneHistory", "Undo History");
+        }
+        if (this.DeleteImpactTitleText != null) {
+            this.DeleteImpactTitleText.Text = this.LocText("DeleteModalTitle", "Confirm Asset Deletion");
+        }
+        if (this._dirtyCloseTitleText != null) {
+            this._dirtyCloseTitleText.Text = this.LocText("DirtyCloseTitle", "Unsaved Document Changes");
+        }
+        if (this._btnDirtyCloseSave != null) {
+            this._btnDirtyCloseSave.SetContent(this.BpLoc("BtnSaveShort", "Save", "保存"));
+        }
+        if (this._btnDirtyCloseDiscard != null) {
+            this._btnDirtyCloseDiscard.SetContent(this.LocText("BtnDontSave", "Don't Save"));
+        }
+        if (this._btnDirtyCloseCancel != null) {
+            this._btnDirtyCloseCancel.SetContent(this.LocText("BtnCancel", "Cancel"));
+        }
+        if (this.CrashRecoveryTitleText != null) {
+            this.CrashRecoveryTitleText.Text = this.LocText("CrashRecoveryTitle", "Auto-Save Recovery Available");
+        }
+        if (this._aboutTitleText != null) {
+            this._aboutTitleText.Text = this.LocText("MenuAbout", "About AeroStudio");
+        }
+        if (this._aboutSubtitleText != null) {
+            this._aboutSubtitleText.Text = this.BpLoc(
+                "AboutSubtitle",
+                "AeroStudio v3.0 — Unified 2D / 3D / UI Game & Authoring Workbench",
+                "AeroStudio v3.0 — 一体化 2D / 3D / UI 游戏与创作工作台");
+        }
+        if (this._aboutBodyText != null) {
+            this._aboutBodyText.Text = this.BpLoc(
+                "AboutBody",
+                "• Decoupled Zero-RTTI (/GR-) AeroEngine 2D/3D Runtime + DXGI Zero-Copy IPC\n• Self-Hosted AeroGUI2 XAML Designer 4.0 + RealScript Live Sandbox & LSP\n• Vector Skeletal Motion Deck (.amob), Sequencer (.aseq) & Visual Graph (.agraph)\n• One-Click Standalone Player Bundle & Native C++17 AOT Shipping Pipeline",
+                "• 零 RTTI (/GR-) AeroEngine 2D/3D 双后端运行时 + DXGI 零拷贝共享纹理\n• 自举 AeroGUI2 XAML Designer 4.0 + RealScript 实时热重载与语言服务\n• 矢量骨骼状态机动效台 (.amob)、过场时间轴 (.aseq) 与状态/着色器图 (.agraph)\n• 一键导出独立运行包 (.aeropak) 与原生 C++17 AOT 发行工程");
+        }
+        if (this._btnAboutClose != null) {
+            this._btnAboutClose.SetContent(this.LocText("BtnClose", "Close"));
+        }
     }
 }

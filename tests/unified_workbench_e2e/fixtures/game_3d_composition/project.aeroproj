@@ -1,0 +1,30 @@
+{
+  "format": "aeroproj-v2",
+  "projectName": "Game3DComposition",
+  "engineVersion": "0.2.0",
+  "capabilities": ["scene3d", "scene2d", "ui", "motion", "script"],
+  "startupScenePath": "scenes/MainWorld.ascene",
+  "startupXamlPath": "ui/HudWorkbench.xaml",
+  "runtimeExecutable": "",
+  "runtimeArgs": "",
+  "useTextOfpaShards": false,
+  "defaultRenderMode": "3D",
+  "targetWidth": 1280,
+  "targetHeight": 720,
+  "inputActions": [
+    {
+      "actionName": "Boost",
+      "keys": ["Space", "E"],
+      "mouseButtons": ["Left"],
+      "axisName": "",
+      "axisScale": 1.0
+    },
+    {
+      "actionName": "MoveForward",
+      "keys": ["W", "Up"],
+      "mouseButtons": [],
+      "axisName": "MoveY",
+      "axisScale": 1.0
+    }
+  ]
+}

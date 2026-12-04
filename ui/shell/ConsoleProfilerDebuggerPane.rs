@@ -6,14 +6,35 @@ import Aero.Native;
 import RealScript.Math;
 
 public partial class StudioShell {
+    public Button _btnConModeConsole;
+    public Button _btnConModeProblems;
+    public bool _consoleShowProblems = false;
+    public ScrollViewer _consoleLogScroll;
+    public ScrollViewer _consoleProblemsScroll;
+    public StackPanel _bottomProblemsList;
+    public string _scrDiagFilePath = "";
+    internal ToolBar _conInnerToolbar;
+
     private Grid BuildConsolePane() {
         var self = this;
+        this._consoleShowProblems = false;
+        if (this._scrDiagFilePath == null) { this._scrDiagFilePath = ""; }
         var conHost = new Grid();
         conHost.Background = new SolidColorBrush("#01000000");
         conHost.SetRowDefinitions("34,*");
 
         var conHeader = this.MakeStandardToolBar();
+        this._conInnerToolbar = conHeader;
         UIElement.SetGridRow(conHeader, 0);
+
+        this._btnConModeConsole = this.MakeTinyButton("Console", "Show Runtime & Editor Console Logs", "Theme.Accent", "Theme.TextOnAccent", "");
+        this.MarkButtonLocalChrome(this._btnConModeConsole);
+        this._btnConModeConsole.Click += (object s, RoutedEventArgs e) => { self.SetConsoleBottomMode(false); };
+
+        this._btnConModeProblems = this.MakeTinyButton("Problems", "Show Script Compiler Diagnostics & Errors", "Theme.BgInput", "Theme.TextSecondary", "");
+        this.SetIconChipContent(this._btnConModeProblems, "check", "Problems 0", "Theme.Success", "Theme.TextSecondary", 11.0f);
+        this.MarkButtonLocalChrome(this._btnConModeProblems);
+        this._btnConModeProblems.Click += (object s, RoutedEventArgs e) => { self.SetConsoleBottomMode(true); };
 
         this._btnConAll = this.MakeTinyButton("All", "Show All Console Entries", "Theme.Accent", "Theme.TextOnAccent", "");
         this._btnConAll.Click += (object s, RoutedEventArgs e) => { self.SetConsoleFilter(-1); };
@@ -31,20 +52,29 @@ public partial class StudioShell {
         this._btnConCollapse.Click += (object s, RoutedEventArgs e) => {
             self.ToggleConsoleCollapse();
         };
-        this._btnConClear = this.MakeIconButton("trash", "Clear Console Log", "Theme.BgInput", "Theme.Danger", "");
-        this._btnConClear.Click += (object s, RoutedEventArgs e) => { self.HostClearConsole(); };
+        this._btnConClear = this.MakeIconButton("trash", this.LocText("TipClear", "Clear Console Log"), "Theme.BgInput", "Theme.Danger", "");
+        this._btnConClear.Click += (object s, RoutedEventArgs e) => {
+            self.HostClearConsole();
+            self.DispatchCommand("console_clear", "");
+        };
 
         this.ConsoleSearchBox = new TextBox();
+        this.StyleStudioTextBox(this.ConsoleSearchBox);
         this.ConsoleSearchBox.PlaceholderText = this.LocText("FilterLogsPlaceholder", "Filter logs...");
-        this.ConsoleSearchBox.Width = 170.0f;
-        this.ConsoleSearchBox.Height = 24.0f;
-        this.ConsoleSearchBox.Padding = new Thickness(6.0f, 2.0f, 6.0f, 2.0f);
+        this.ConsoleSearchBox.Width = 185.0f;
+        this.ConsoleSearchBox.Height = 22.0f;
+        this.ConsoleSearchBox.Padding = new Thickness(7.0f, 1.0f, 7.0f, 1.0f);
         this.ConsoleSearchBox.FontSize = 11.0f;
         this.ConsoleSearchBox.TextChanged += (object s, TextChangedEventArgs e) => {
             self._consoleSearchText = self.ConsoleSearchBox.Text == null ? "" : self.ConsoleSearchBox.Text.Trim().ToLower();
             self.RebuildConsoleRows();
+            self.RebuildBottomProblemsRows();
+            self.RebuildValidatorRows();
         };
 
+        conHeader.AddItem(this._btnConModeConsole);
+        conHeader.AddItem(this._btnConModeProblems);
+        conHeader.AddItem(this.MakeToolbarSeparator());
         conHeader.AddItem(this._btnConAll);
         conHeader.AddItem(this._btnConInfo);
         conHeader.AddItem(this._btnConWarn);
@@ -52,28 +82,177 @@ public partial class StudioShell {
         conHeader.AddItem(this.MakeToolbarSeparator());
         conHeader.AddItem(this._btnConCollapse);
         conHeader.AddItem(this._btnConClear);
-        conHeader.AddItem(this.MakeToolbarSeparator());
-        conHeader.AddItem(this.ConsoleSearchBox);
 
-        var conScroll = new ScrollViewer();
-        UIElement.SetGridRow(conScroll, 1);
+        this._consoleLogScroll = new ScrollViewer();
+        UIElement.SetGridRow(this._consoleLogScroll, 1);
         var conInner = new StackPanel();
         conInner.Orientation = Orientation.Vertical;
         conInner.Spacing = 2.0f;
-        conInner.Margin = new Thickness(6.0f);
+        conInner.Margin = new Thickness(6.0f, 3.0f, 6.0f, 4.0f);
         this.ConsoleOutput = new TextBlock("AeroStudio Ready");
-        this.ConsoleOutput.FontSize = 11.5f;
+        this.ConsoleOutput.FontSize = 11.0f;
+        this.ConsoleOutput.Visibility = Visibility.Collapsed;
         this.BindThemeForeground(this.ConsoleOutput, "Theme.TextMuted");
         this.ConsoleLogList = new StackPanel();
         this.ConsoleLogList.Orientation = Orientation.Vertical;
         this.ConsoleLogList.Spacing = 2.0f;
         conInner.AddChild(this.ConsoleOutput);
         conInner.AddChild(this.ConsoleLogList);
-        conScroll.Content = conInner;
+        this._consoleLogScroll.Content = conInner;
+
+        this._consoleProblemsScroll = new ScrollViewer();
+        this._consoleProblemsScroll.Visibility = Visibility.Collapsed;
+        UIElement.SetGridRow(this._consoleProblemsScroll, 1);
+        this._bottomProblemsList = new StackPanel();
+        this._bottomProblemsList.Orientation = Orientation.Vertical;
+        this._bottomProblemsList.Spacing = 2.0f;
+        this._bottomProblemsList.Margin = new Thickness(6.0f);
+        this._consoleProblemsScroll.Content = this._bottomProblemsList;
 
         conHost.AddChild(conHeader);
-        conHost.AddChild(conScroll);
+        conHost.AddChild(this._consoleLogScroll);
+        conHost.AddChild(this._consoleProblemsScroll);
+        this.RebuildBottomProblemsRows();
         return conHost;
+    }
+
+    public void SetConsoleBottomMode(bool showProblems) {
+        this._consoleShowProblems = showProblems;
+        if (this._consoleLogScroll != null) {
+            this._consoleLogScroll.Visibility = showProblems ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (this._consoleProblemsScroll != null) {
+            this._consoleProblemsScroll.Visibility = showProblems ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (this._btnConModeConsole != null) {
+            this.BindThemeBackground(this._btnConModeConsole, !showProblems ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnConModeConsole, !showProblems ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        this.UpdateProblemsTabBadgeVisual();
+    }
+
+    public void OpenBottomProblemsPane() {
+        this.SetConsoleBottomMode(true);
+        this.HostSetDiagnosticsFilter("console");
+        if (this.MainDock != null) {
+            this.MainDock.ActivatePane("diagnostics");
+        }
+    }
+
+    public void HostSetScriptDiagnosticsFile(string relPath) {
+        this._scrDiagFilePath = relPath == null ? "" : relPath;
+    }
+
+    public void UpdateProblemsTabBadgeVisual() {
+        int diagCount = this._scrDiagMsgs != null ? this._scrDiagMsgs.Length : 0;
+        bool hasErr = diagCount > 0;
+        if (this._btnConModeProblems != null) {
+            bool active = this._consoleShowProblems;
+            this.BindThemeBackground(this._btnConModeProblems, active ? (hasErr ? "Theme.Danger" : "Theme.Accent") : "Theme.BgInput");
+            string ic = hasErr ? "error" : "check";
+            string icKey = active ? "Theme.TextOnAccent" : (hasErr ? "Theme.Danger" : "Theme.Success");
+            string txKey = active ? "Theme.TextOnAccent" : (hasErr ? "Theme.Danger" : "Theme.TextSecondary");
+            this.SetIconChipContent(this._btnConModeProblems, ic, "Problems " + EditorMath.IntToStr(diagCount), icKey, txKey, 11.0f);
+        }
+        if (this._btnCodeDiagBadge != null) {
+            this.BindThemeBackground(this._btnCodeDiagBadge, hasErr ? "Theme.BgInput" : "Theme.Transparent");
+            this.SetIconChipContent(
+                this._btnCodeDiagBadge,
+                hasErr ? "error" : "check",
+                hasErr ? (EditorMath.IntToStr(diagCount) + " Problems") : "0 Problems",
+                hasErr ? "Theme.Danger" : "Theme.Success",
+                hasErr ? "Theme.Danger" : "Theme.TextMuted",
+                10.5f);
+        }
+        if (this._btnScriptCtxDiagBadge != null) {
+            this.BindThemeBackground(this._btnScriptCtxDiagBadge, hasErr ? "Theme.BgInput" : "Theme.BgSurface");
+            this.BindThemeBorder(this._btnScriptCtxDiagBadge, hasErr ? "Theme.Danger" : "Theme.BorderSubtle");
+            this.SetIconChipContent(
+                this._btnScriptCtxDiagBadge,
+                hasErr ? "error" : "check",
+                EditorMath.IntToStr(diagCount),
+                hasErr ? "Theme.Danger" : "Theme.Success",
+                hasErr ? "Theme.Danger" : "Theme.Success",
+                10.5f);
+        }
+    }
+
+    public void RebuildBottomProblemsRows() {
+        this.UpdateProblemsTabBadgeVisual();
+        if (this._bottomProblemsList == null) { return; }
+        this.ClearPanelChildrenSafely(this._bottomProblemsList);
+        var self = this;
+        int total = this._scrDiagMsgs != null ? this._scrDiagMsgs.Length : 0;
+        if (total == 0) {
+            var okRow = new StackPanel();
+            okRow.Orientation = Orientation.Horizontal;
+            okRow.Spacing = 6.0f;
+            okRow.Margin = new Thickness(4.0f, 6.0f, 4.0f, 4.0f);
+            okRow.AddChild(this.MakeVectorIcon("check", 13.0f, "Theme.Success"));
+            var okTb = new TextBlock(this.LocText("CtxNoDiagnostics", "No problems detected in active script."));
+            okTb.FontSize = 11.5f;
+            okTb.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeForeground(okTb, "Theme.Success");
+            okRow.AddChild(okTb);
+            this._bottomProblemsList.AddChild(okRow);
+            return;
+        }
+        string q = this._consoleSearchText == null ? "" : this._consoleSearchText;
+        string fileLbl = (this._scrDiagFilePath != null && this._scrDiagFilePath.Length > 0) ? this._scrDiagFilePath : "Active Script";
+        for (int i = 0; i < total; i += 1) {
+            int ln = this._scrDiagLines[i];
+            int col = this._scrDiagCols[i];
+            string msg = this._scrDiagMsgs[i] == null ? "" : this._scrDiagMsgs[i];
+            if (q.Length > 0 && !msg.ToLower().Contains(q) && !fileLbl.ToLower().Contains(q)) {
+                continue;
+            }
+            int capLn = ln;
+            int capCol = col;
+            var rowCard = new Border();
+            rowCard.CornerRadius = new CornerRadius(3.0f);
+            rowCard.Padding = new Thickness(6.0f, 4.0f, 8.0f, 4.0f);
+            rowCard.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 1.0f);
+            rowCard.Background = Brushes.Transparent();
+            this.BindThemeBorder(rowCard, "Theme.BorderSubtle");
+            Border capRow = rowCard;
+            rowCard.AddStateInvalidatedHook(() => {
+                capRow.Background = capRow.IsMouseOver ? self.ThemeBrush("Theme.BgHover") : Brushes.Transparent();
+            });
+            rowCard.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
+                self.HostActivateDockPane("script");
+                string enc = self.EncodePayloadPair("codeLine", EditorMath.IntToStr(capLn)) +
+                             self.EncodePayloadPair("codeCol", EditorMath.IntToStr(capCol));
+                self.DispatchCommand("code_goto_line", enc);
+                if (e != null) { e.Handled = true; }
+            };
+
+            var rowGrid = new Grid();
+            rowGrid.SetColumnDefinitions("18,*,Auto");
+            rowGrid.ColumnSpacing = 6.0f;
+
+            Path sevIc = this.MakeVectorIcon("error", 12.0f, "Theme.Danger");
+            UIElement.SetGridColumn(sevIc, 0);
+
+            var msgTb = new TextBlock(msg);
+            msgTb.FontSize = 11.0f;
+            msgTb.TextWrapping = TextWrapping.Wrap;
+            msgTb.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeForeground(msgTb, "Theme.TextPrimary");
+            UIElement.SetGridColumn(msgTb, 1);
+
+            var locTb = new TextBlock(fileLbl + "  [" + EditorMath.IntToStr(ln) + ":" + EditorMath.IntToStr(col) + "]");
+            locTb.FontSize = 10.5f;
+            locTb.FontFamily = "JetBrains Mono, Cascadia Code, Consolas, Microsoft YaHei UI, Segoe UI";
+            locTb.VerticalAlignment = VerticalAlignment.Center;
+            this.BindThemeForeground(locTb, "Theme.TextMuted");
+            UIElement.SetGridColumn(locTb, 2);
+
+            rowGrid.AddChild(sevIc);
+            rowGrid.AddChild(msgTb);
+            rowGrid.AddChild(locTb);
+            rowCard.Child = rowGrid;
+            this._bottomProblemsList.AddChild(rowCard);
+        }
     }
 
     private Grid BuildProfilerPane() {
@@ -177,6 +356,7 @@ public partial class StudioShell {
         UIElement.SetGridRow(watchRow, 1);
 
         this.DebugWatchBox = new TextBox();
+        this.StyleStudioTextBox(this.DebugWatchBox);
         this.DebugWatchBox.PlaceholderText = "Watch expression (e.g. speed)...";
         this.DebugWatchBox.Height = 22.0f;
         this.DebugWatchBox.FontSize = 11.0f;
@@ -267,6 +447,10 @@ public partial class StudioShell {
         this.RebuildConsoleRows();
     }
 
+    public void HostAppendConsoleEntry(int severity, string source, string message) {
+        this.HostAddConsoleEntry(severity, source, message);
+    }
+
     public void HostClearConsole() {
         this._consoleSevs = new int[0];
         this._consoleSources = new string[0];
@@ -289,6 +473,25 @@ public partial class StudioShell {
             bool on = this._consoleSeverityFilter == 2;
             this.SetIconChipContent(this._btnConError, "error", EditorMath.IntToStr(errCount), on ? "Theme.TextOnAccent" : "Theme.Danger", on ? "Theme.TextOnAccent" : "Theme.TextSecondary", 11.5f);
         }
+        this.UpdateDiagnosticsSummaryBadge();
+    }
+
+    public void UpdateDiagnosticsSummaryBadge() {
+        int conErr = 0;
+        int conWarn = 0;
+        if (this._consoleSevs != null) {
+            for (int i = 0; i < this._consoleSevs.Length; i += 1) {
+                if (this._consoleSevs[i] == 2) { conErr += 1; }
+                else if (this._consoleSevs[i] == 1) { conWarn += 1; }
+            }
+        }
+        int totErr = conErr + this._valErrorCount;
+        int totWarn = conWarn + this._valWarningCount;
+        if (this._diagSummaryBadge != null) {
+            this._diagSummaryBadge.Text = EditorMath.IntToStr(totErr) + " Errors | " + EditorMath.IntToStr(totWarn) + " Warnings";
+            this.BindThemeForeground(this._diagSummaryBadge, totErr > 0 ? "Theme.Danger" : (totWarn > 0 ? "Theme.Warning" : "Theme.Success"));
+        }
+        this.SyncUnifiedDiagnosticsHeaderPills(totErr, totWarn);
     }
 
     public void SetConsoleFilter(int sevFilter) {
@@ -304,9 +507,9 @@ public partial class StudioShell {
     public void ToggleConsoleCollapse() {
         this._consoleCollapse = !this._consoleCollapse;
         if (this._btnConCollapse != null) {
-            this.BindThemeBackground(this._btnConCollapse, this._consoleCollapse ? "Theme.Accent" : "Theme.BgInput");
-            this.SetPureIconButtonContent(this._btnConCollapse, "collapse", this._consoleCollapse ? "Theme.TextOnAccent" : "Theme.TextSecondary", 12.5f);
+            this.ApplyFlatIconToggleVisual(this._btnConCollapse, "collapse", this._consoleCollapse, 12.5f);
         }
+        this.SyncUnifiedDiagnosticsCollapseVisual();
         this.RebuildConsoleRows();
     }
 
@@ -314,9 +517,9 @@ public partial class StudioShell {
         this._consoleCollapse = collapse;
         this._consoleSearchText = searchText == null ? "" : searchText.Trim().ToLower();
         if (this._btnConCollapse != null) {
-            this.BindThemeBackground(this._btnConCollapse, collapse ? "Theme.Accent" : "Theme.BgInput");
-            this.SetPureIconButtonContent(this._btnConCollapse, "collapse", collapse ? "Theme.TextOnAccent" : "Theme.TextSecondary", 12.5f);
+            this.ApplyFlatIconToggleVisual(this._btnConCollapse, "collapse", collapse, 12.5f);
         }
+        this.SyncUnifiedDiagnosticsCollapseVisual();
         this.SetConsoleFilter(sevFilter);
     }
 
@@ -333,6 +536,7 @@ public partial class StudioShell {
         this.ClearPanelChildrenSafely(this.ConsoleLogList);
         string q = this._consoleSearchText == null ? "" : this._consoleSearchText;
         string prevKey = "";
+        TextBlock prevRepeatBadge = null;
         int repeatCount = 1;
         int infoCount = 0;
         int warnCount = 0;
@@ -344,13 +548,17 @@ public partial class StudioShell {
             else if (sev == 1) { warnCount += 1; }
             else { infoCount += 1; }
             if (this._consoleSeverityFilter >= 0 && sev != this._consoleSeverityFilter) { continue; }
-            string src = this._consoleSources[i];
-            string msg = this._consoleMsgs[i];
+            string src = this._consoleSources[i] == null ? "" : this._consoleSources[i];
+            string msg = this._consoleMsgs[i] == null ? "" : this._consoleMsgs[i];
             if (q.Length > 0 && !src.ToLower().Contains(q) && !msg.ToLower().Contains(q)) { continue; }
 
             string key = EditorMath.IntToStr(sev) + "|" + src + "|" + msg;
             if (this._consoleCollapse && key == prevKey) {
                 repeatCount += 1;
+                if (prevRepeatBadge != null) {
+                    prevRepeatBadge.Text = "×" + EditorMath.IntToStr(repeatCount);
+                    prevRepeatBadge.Visibility = Visibility.Visible;
+                }
                 continue;
             }
             prevKey = key;
@@ -365,11 +573,10 @@ public partial class StudioShell {
             string capMsg = msg == null ? "" : msg;
 
             var rowBorder = new Border();
-            rowBorder.CornerRadius = new CornerRadius(4.0f);
-            rowBorder.Padding = new Thickness(5.0f, 2.0f, 5.0f, 2.0f);
-            this.BindThemeBackground(rowBorder, "Theme.BgSurface");
-            this.BindThemeBorder(rowBorder, "Theme.BorderSubtle");
-            rowBorder.BorderThickness = new Thickness(1.0f);
+            rowBorder.Background = Brushes.Transparent();
+            rowBorder.BorderThickness = new Thickness(0.0f);
+            rowBorder.CornerRadius = new CornerRadius(0.0f);
+            rowBorder.Padding = new Thickness(4.0f, 1.0f, 4.0f, 1.0f);
 
             var rowStack = new StackPanel();
             rowStack.Orientation = Orientation.Horizontal;
@@ -387,16 +594,32 @@ public partial class StudioShell {
             pill.Child = pillTxt;
             rowStack.AddChild(pill);
 
+            var repTxt = new TextBlock("");
+            repTxt.FontSize = 9.5f;
+            repTxt.FontWeight = "Bold";
+            repTxt.VerticalAlignment = VerticalAlignment.Center;
+            repTxt.Visibility = Visibility.Collapsed;
+            this.BindThemeForeground(repTxt, "Theme.AccentHover");
+            prevRepeatBadge = repTxt;
+            rowStack.AddChild(repTxt);
+
             var row = new TextBlock("[" + capSrc + "] " + capMsg);
             row.FontSize = 11.0f;
-            row.FontFamily = "JetBrains Mono, Cascadia Code, Consolas";
+            row.FontFamily = "JetBrains Mono, Cascadia Code, Consolas, Microsoft YaHei UI, Segoe UI";
             row.VerticalAlignment = VerticalAlignment.Center;
             this.BindThemeForeground(row, msgTok);
             rowStack.AddChild(row);
 
             var self = this;
             rowBorder.PreviewMouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
-                self.NavigateConsoleDiagnostic(capSrc, capMsg);
+                if (!self.NavigateConsoleDiagnostic(capSrc, capMsg) && self.ConsoleSearchBox != null) {
+                    self.ConsoleSearchBox.Focus();
+                }
+            };
+            rowBorder.MouseLeftButtonUp += (object s, MouseButtonEventArgs e) => {
+                if (self.ConsoleSearchBox != null && !(InputDispatcher.FocusedElement() is Button)) {
+                    self.ConsoleSearchBox.Focus();
+                }
             };
             rowBorder.Child = rowStack;
             this.ConsoleLogList.AddChild(rowBorder);
@@ -423,23 +646,25 @@ public partial class StudioShell {
         return 1;
     }
 
-    public void NavigateConsoleDiagnostic(string src, string msg) {
+    public bool NavigateConsoleDiagnostic(string src, string msg) {
         string lowSrc = src == null ? "" : src.ToLower();
         string lowMsg = msg == null ? "" : msg.ToLower();
         int ln = this.ExtractFirstLineNumberFromDiagnostic(msg);
         if (lowSrc.Contains("xaml") || lowMsg.Contains(".xaml")) {
-            if (this.MainDock != null) { this.MainDock.ActivatePane("xaml"); }
+            this.HostActivateDockPane("xaml");
             if (this.XamlCodeWorkbench != null) {
                 this.XamlCodeWorkbench.SetCaretPosition(EditorMath.Maxi(0, ln - 1), 0);
                 this.XamlCodeWorkbench.ActiveExecutionLine = ln;
             }
-            return;
+            return true;
         }
         if (lowSrc.Contains("script") || lowSrc.Contains("compile") || lowSrc.Contains("reload") || lowMsg.Contains(".rs")) {
             string enc = this.EncodePayloadPair("codeLine", EditorMath.IntToStr(ln)) +
                          this.EncodePayloadPair("codeCol", "1");
             this.DispatchCommand("code_goto_line", enc);
+            return true;
         }
+        return false;
     }
 
     public void HostSetStatusTelemetry(string perfLine) {

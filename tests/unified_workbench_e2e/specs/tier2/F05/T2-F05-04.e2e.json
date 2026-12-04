@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "id": "T2-F05-04",
+  "title": "External asset creation and deletion synchronize deterministically after refresh_assets",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F05",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "initial_project_validation",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "validate_project", "save_as": "val" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.val.error_count", "expected": 0 },
+        { "type": "state_equals", "json_path": "variables.val.warning_count", "expected": 0 },
+        { "type": "state_equals", "json_path": "variables.val.scanned_asset_count", "expected": 9 },
+        { "type": "state_equals", "json_path": "variables.val.entity_count", "expected": 7 }
+      ]
+    },
+    {
+      "name": "create_and_delete_files_externally_on_workspace",
+      "type": "python_check",
+      "code": "import os, pathlib\nws = pathlib.Path(os.environ['AERO_WORKSPACE'])\n(ws / 'scripts' / 'DynamicAdded.rs').write_text('module Game3D; public class DynamicAdded { public int X = 42; }\\n', encoding='utf-8')\n(ws / 'graphs' / 'NeonShader.agraph').unlink()\n",
+      "expected_exit_code": 0
+    },
+    {
+      "name": "refresh_assets_and_open_newly_added_script",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "refresh_assets" },
+        { "action": "open_asset", "path": "scripts/DynamicAdded.rs" },
+        { "action": "query_document_tabs", "save_as": "tabs" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.tabs.active_editor_mode", "expected": "Script" },
+        { "type": "state_contains", "json_path": "variables.tabs.active_script_path", "expected": "DynamicAdded.rs" }
+      ]
+    },
+    {
+      "name": "verify_deleted_agraph_fails_open_asset",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "refresh_assets" },
+        { "action": "open_asset", "path": "graphs/NeonShader.agraph" }
+      ],
+      "expected_exit_code": 1,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": false },
+        { "type": "state_equals", "json_path": "actions[2].ok", "expected": false }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

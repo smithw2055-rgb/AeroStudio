@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "id": "T2-F18-03",
+  "title": "UI-only project executing legacy viewport focus or 3D creation command is gated safely without crash",
+  "tier": 2,
+  "milestone": "M4",
+  "feature": "F18",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/ui_motion_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "invoke_3d_scene_commands_in_ui_only_project",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_capabilities", "save_as": "caps" },
+        { "action": "execute_command", "command": "create_cube" },
+        { "action": "query_ui_layout", "save_as": "layout" }
+      ],
+      "expected_exit_codes": [0, 1],
+      "assertions": [
+        { "type": "state_equals", "json_path": "variables.caps.effective_capabilities", "expected": ["ui", "motion", "script"] },
+        { "type": "state_equals", "json_path": "state.entity_count", "expected": 0 },
+        { "type": "layout_bounds", "target": "document_stage", "found": true, "visible": true, "within_window": true }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

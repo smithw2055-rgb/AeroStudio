@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "T2-F09-01",
+  "title": "Invalid .agraph edge connection to missing node reports failure or diagnostics without hang",
+  "tier": 2,
+  "milestone": "M2",
+  "feature": "F09",
+  "timeout_sec": 30,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "graphs/BadCycle.agraph": "@aero-graph guid=c3000099-0001-4000-8000-000000000099 version=1 module=\"Bad\" class=\"Cycle\"\nstate id=\"A\" title=\"A\" pos=60.0,80.0 initial=true\ntransition from=\"A\" to=\"MissingNode\" trigger=\"Go\"\n"
+    }
+  },
+  "steps": [
+    {
+      "name": "open_bad_graph_and_attempt_missing_connect",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "graphs/BadCycle.agraph" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "graph_connect", "payload": { "graphFromNode": "A", "graphToNode": "MissingNode" } },
+        { "action": "query_diagnostics" }
+      ],
+      "expected_exit_codes": [0, 1],
+      "assertions": [
+        { "type": "layout_bounds", "target": "LayoutRoot", "found": true, "visible": true }
+      ]
+    },
+    {
+      "name": "verify_rejected_or_diagnosed",
+      "type": "python_check",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\ncmds = [a for a in s['actions'] if a.get('action') == 'execute_command']\nassert len(cmds) == 1, f'Expected 1 execute_command action, got {cmds}'\nfailed_action = not cmds[0]['ok']\ndiag = s['state']['diagnostics']\ndiag_errs = diag['validation']['error_count'] + diag['console']['error_count']\nassert failed_action or diag_errs >= 1, f'Expected failed graph_connect action or diagnostic error, got ok={s[\"ok\"]}, cmd={cmds[0]}, diag={diag}'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

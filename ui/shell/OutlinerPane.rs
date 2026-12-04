@@ -19,66 +19,301 @@ public partial class StudioShell {
         this._btnExtractPrefab = this.MakeCompactIconButton("prefab", "Extract Selected Subtree into a Reusable Prefab", "Theme.BgInput", "Theme.Info", "extract_prefab");
         this._btnDelEnt = this.MakeCompactIconButton("trash", "Delete Selected Entity (Delete)", "Theme.BgInput", "Theme.Danger", "delete_entity");
 
-        outlinerHeader.AddItem(this._btnAddCube);
-        outlinerHeader.AddItem(this._btnAddSprite);
+        this._btnOutlinerAddMenu = this.MakeIconDropdownButton("add", this.BpLoc("BtnHierAddShort", "Add", "添加"), "Create Entity / Actor / Light / UI (Shift+A)", "Theme.BgInput", "Theme.AccentHover", "Theme.TextPrimary");
+        this._btnOutlinerAddMenu.Height = 22.0f;
+        this._btnOutlinerAddMenu.Padding = new Thickness(7.0f, 0.0f, 6.0f, 0.0f);
+        this.MarkButtonLocalChrome(this._btnOutlinerAddMenu);
+        this._btnOutlinerAddMenu.Click += (object s, RoutedEventArgs e) => {
+            self.OpenOutlinerQuickAddMenu();
+        };
+
+        this._btnOutlinerCollapseAll = this.MakeCompactIconButton("tree_view", "Collapse / Expand All Hierarchy Nodes", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnOutlinerCollapseAll.Click += (object s, RoutedEventArgs e) => {
+            self.ToggleCollapseAllOutlinerNodes();
+        };
+
+        outlinerHeader.AddItem(this._btnOutlinerAddMenu);
+        outlinerHeader.AddItem(this._btnOutlinerCollapseAll);
         outlinerHeader.AddItem(this.MakeToolbarSeparator());
         outlinerHeader.AddItem(this._btnDupEnt);
-        outlinerHeader.AddItem(this._btnReparentEnt);
         outlinerHeader.AddItem(this._btnExtractPrefab);
-        outlinerHeader.AddItem(this.MakeToolbarSeparator());
         outlinerHeader.AddItem(this._btnDelEnt);
 
+        this._btnOutlinerPieLocal = this.MakeTinyButton("Local", "Show Authored Scene Hierarchy", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnOutlinerPieLocal.Visibility = Visibility.Collapsed;
+        this._btnOutlinerPieLocal.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("set_outliner_pie_mode", self.EncodePayloadPair("textPayload", "local"));
+        };
+        this._btnOutlinerPieRemote = this.MakeTinyButton("Remote", "Show Live PIE Engine World Hierarchy", "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnOutlinerPieRemote.Visibility = Visibility.Collapsed;
+        this._btnOutlinerPieRemote.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("set_outliner_pie_mode", self.EncodePayloadPair("textPayload", "remote"));
+        };
+        outlinerHeader.AddItem(this._btnOutlinerPieLocal);
+        outlinerHeader.AddItem(this._btnOutlinerPieRemote);
+
+        var searchRowGrid = new Grid();
+        searchRowGrid.SetColumnDefinitions("*,Auto");
+        searchRowGrid.ColumnSpacing = 4.0f;
+        searchRowGrid.Margin = new Thickness(6.0f, 3.0f, 6.0f, 2.0f);
+        UIElement.SetGridRow(searchRowGrid, 1);
+
         this.OutlinerSearchBox = new TextBox();
-        this.OutlinerSearchBox.PlaceholderText = this.LocText("FilterHierarchyPlaceholder", "Filter hierarchy...");
-        this.OutlinerSearchBox.Height = 24.0f;
-        this.OutlinerSearchBox.Margin = new Thickness(4.0f, 2.0f, 4.0f, 2.0f);
-        this.OutlinerSearchBox.Padding = new Thickness(6.0f, 2.0f, 6.0f, 2.0f);
-        this.OutlinerSearchBox.FontSize = 11.5f;
-        UIElement.SetGridRow(this.OutlinerSearchBox, 1);
+        Border outlinerSearchWrap = this.WrapStudioSearchBox(
+            this.OutlinerSearchBox,
+            this.LocText("FilterHierarchyPlaceholder", "Filter hierarchy... (t: c: p: s:)"));
+        UIElement.SetGridColumn(outlinerSearchWrap, 0);
         this.OutlinerSearchBox.TextChanged += (object s, TextChangedEventArgs e) => {
             self._outlinerFilterText = self.OutlinerSearchBox.Text == null ? "" : self.OutlinerSearchBox.Text.Trim().ToLower();
+            self.SyncOutlinerFilterButtonVisual();
             if (self._outlinerFilterText.Length > 0 && self.MainDock != null) {
-                self.MainDock.ActivatePane("outliner");
+                self.MainDock.ActivatePane("hierarchy");
             }
             self.RebuildOutlinerTree();
         };
 
-        var outlinerScroll = new ScrollViewer();
-        UIElement.SetGridRow(outlinerScroll, 2);
+        this._btnOutlinerFilterFunnel = this.MakeTinyButton("▾", "Filter Hierarchy by Type / Component / Prefab / Script", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnOutlinerFilterFunnel.Width = 24.0f;
+        this._btnOutlinerFilterFunnel.Height = 24.0f;
+        this._btnOutlinerFilterFunnel.Padding = new Thickness(0.0f);
+        this.SetPureIconButtonContent(this._btnOutlinerFilterFunnel, "filter", "Theme.TextMuted", 11.5f);
+        this._btnOutlinerFilterFunnel.SetToolTip(this.BpLoc("TipOutlinerFilterFunnel", "Quick Hierarchy Filters (t:type, c:component, p:prefab, s:script)", "快速筛选层级（类型 t: / 组件 c: / 预制体 p: / 脚本 s:）"));
+        UIElement.SetGridColumn(this._btnOutlinerFilterFunnel, 1);
+        this._btnOutlinerFilterFunnel.Click += (object s, RoutedEventArgs e) => {
+            self.OpenOutlinerFilterMenu();
+        };
+
+        searchRowGrid.AddChild(outlinerSearchWrap);
+        searchRowGrid.AddChild(this._btnOutlinerFilterFunnel);
+
         this.OutlinerTree = new TreeView();
         this.OutlinerTree.Focusable = true;
         this.OutlinerTree.Margin = new Thickness(4.0f);
-        this.OutlinerTree.Padding = new Thickness(2.0f, 6.0f, 2.0f, 6.0f);
+        this.OutlinerTree.Padding = new Thickness(2.0f, 4.0f, 2.0f, 6.0f);
+        UIElement.SetGridRow(this.OutlinerTree, 2);
         this.OutlinerTree.PreviewMouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
-            self._lastInteractedPaneId = "outliner";
+            self._lastInteractedPaneId = "hierarchy";
+        };
+        this.OutlinerTree.SizeChanged += (object s, SizeChangedEventArgs e) => {
+            if (e != null && e.WidthChanged) {
+                self.SyncOutlinerRowHeaderWidths();
+            }
         };
         this.OutlinerList = new StackPanel();
         this.OutlinerList.Orientation = Orientation.Vertical;
         this.BuildOutlinerContextMenu();
         this.OutlinerTree.ContextMenu = this.OutlinerContextMenu;
-        outlinerScroll.Content = this.OutlinerTree;
         outlinerHost.AddChild(outlinerHeader);
-        outlinerHost.AddChild(this.OutlinerSearchBox);
-        outlinerHost.AddChild(outlinerScroll);
+        outlinerHost.AddChild(searchRowGrid);
+        outlinerHost.AddChild(this.OutlinerTree);
         return outlinerHost;
+    }
+
+    internal Button _btnOutlinerAddMenu;
+    internal Button _btnOutlinerCollapseAll;
+    internal ContextMenu _outlinerQuickAddMenu;
+    internal bool _outlinerAllCollapsedState = false;
+    internal Button _btnOutlinerFilterFunnel;
+    internal ContextMenu _outlinerFilterMenu;
+
+    internal void OpenOutlinerQuickAddMenu() {
+        if (this._outlinerQuickAddMenu != null && this._outlinerQuickAddMenu.IsOpen) {
+            this._outlinerQuickAddMenu.IsOpen = false;
+            return;
+        }
+        if (this._outlinerQuickAddMenu != null) {
+            this._outlinerQuickAddMenu.IsOpen = false;
+            this._outlinerQuickAddMenu.DisposeSubtree();
+        }
+        var cm = new ContextMenu();
+        this.PrepareCleanContextMenu(cm);
+        cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreateEmpty", "Create Empty"), "", "create_empty"));
+        if (this._capScene3D) {
+            cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCube", "Create 3D Cube"), "", "create_cube"));
+            cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSphere", "Create 3D Sphere"), "", "create_sphere"));
+            cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePlane", "Create 3D Plane"), "", "create_plane"));
+            cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreateLight", "Create Directional Light"), "", "create_light"));
+            cm.AddItem(this.MakeActorsAndLighting3DSubmenu());
+        }
+        if (this._capScene2D) {
+            cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSprite", "Create 2D Sprite"), "", "create_sprite"));
+            cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreateTilemap", "Create 2D Tilemap"), "", "create_tilemap"));
+            cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePointLight2D", "Create 2D Point Light"), "", "create_point_light_2d"));
+            cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreateParticle2D", "Create 2D Particle Emitter"), "", "create_particle_2d"));
+        }
+        if (this._capScene3D || this._capScene2D) {
+            cm.AddItem(new Separator());
+            cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCamera", "Create Camera"), "", "create_camera"));
+            cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreateAudioSource", "Create Audio Source"), "", "create_audio_source"));
+        }
+        this._outlinerQuickAddMenu = cm;
+        if (this._btnOutlinerAddMenu != null) {
+            cm.PlacementTarget = this._btnOutlinerAddMenu;
+        }
+        cm.IsOpen = true;
+    }
+
+    internal void ToggleCollapseAllOutlinerNodes() {
+        if (this._outlinerIds == null) { return; }
+        this._outlinerAllCollapsedState = !this._outlinerAllCollapsedState;
+        for (int i = 0; i < this._outlinerIds.Length; i += 1) {
+            this._outlinerCollapsed[this._outlinerIds[i]] = this._outlinerAllCollapsedState;
+        }
+        this.RebuildOutlinerTree();
+    }
+
+    internal void SyncOutlinerFilterButtonVisual() {
+        if (this._btnOutlinerFilterFunnel == null) { return; }
+        bool active = this._outlinerFilterText != null && this._outlinerFilterText.Length > 0;
+        this.BindThemeBackground(this._btnOutlinerFilterFunnel, active ? "Theme.AccentSubtle" : "Theme.BgInput");
+        this.BindThemeBorder(this._btnOutlinerFilterFunnel, active ? "Theme.BorderFocus" : "Theme.BorderSubtle");
+        this.SetPureIconButtonContent(this._btnOutlinerFilterFunnel, "search_scan", active ? "Theme.AccentHover" : "Theme.TextSecondary", 11.5f);
+    }
+
+    internal void AddOutlinerFilterMenuItem(ContextMenu cm, string iconName, string label, string query) {
+        var self = this;
+        string capQ = query;
+        bool isCur = (this._outlinerFilterText == query.ToLower());
+        MenuItem mi = this.MakeStudioMenuItem(
+            iconName,
+            label,
+            query,
+            true,
+            isCur,
+            isCur ? "Theme.AccentHover" : "Theme.TextSecondary");
+        mi.Click += (object s, RoutedEventArgs e) => {
+            self.HostSetOutlinerFilter(capQ);
+        };
+        cm.AddItem(mi);
+    }
+
+    internal void OpenOutlinerFilterMenu() {
+        if (this._outlinerFilterMenu != null && this._outlinerFilterMenu.IsOpen) {
+            this._outlinerFilterMenu.IsOpen = false;
+            return;
+        }
+        if (this._outlinerFilterMenu != null) {
+            this._outlinerFilterMenu.IsOpen = false;
+            this._outlinerFilterMenu.DisposeSubtree();
+        }
+        var cm = new ContextMenu();
+        this.PrepareCleanContextMenu(cm);
+        this.AddOutlinerFilterMenuItem(cm, "layers", this.BpLoc("OutFilterAll", "Show All Entities", "显示全部实体"), "");
+        cm.AddItem(new Separator());
+        this.AddOutlinerFilterMenuItem(cm, "mesh_3d", this.BpLoc("OutFilterMeshes", "3D Meshes", "3D 网格渲染器"), "t:mesh");
+        this.AddOutlinerFilterMenuItem(cm, "sprite", this.BpLoc("OutFilterSprites", "2D Sprites", "2D 精灵"), "t:sprite");
+        this.AddOutlinerFilterMenuItem(cm, "light", this.BpLoc("OutFilterLights", "Lights (2D & 3D)", "光源（2D / 3D）"), "t:light");
+        this.AddOutlinerFilterMenuItem(cm, "camera", this.BpLoc("OutFilterCameras", "Cameras", "摄像机"), "t:camera");
+        this.AddOutlinerFilterMenuItem(cm, "collider", this.BpLoc("OutFilterColliders", "Colliders", "碰撞体组件"), "c:collider");
+        this.AddOutlinerFilterMenuItem(cm, "ui_mount", this.BpLoc("OutFilterUi", "UI Mounts", "UI 挂载节点"), "t:ui");
+        cm.AddItem(new Separator());
+        this.AddOutlinerFilterMenuItem(cm, "prefab", this.BpLoc("OutFilterPrefabs", "Prefab Instances", "预制体实例"), "p:");
+        this.AddOutlinerFilterMenuItem(cm, "script", this.BpLoc("OutFilterScripts", "Scripted Entities", "挂载脚本的实体"), "s:");
+        this._outlinerFilterMenu = cm;
+        if (this._btnOutlinerFilterFunnel != null) {
+            cm.PlacementTarget = this._btnOutlinerFilterFunnel;
+        }
+        cm.IsOpen = true;
+    }
+
+    public void SetOutlinerSubtreeCollapsed(int rootEntityId, bool collapsed) {
+        if (rootEntityId <= 0 || this._outlinerIds == null || this._outlinerParentIds == null) { return; }
+        this._outlinerCollapsed[rootEntityId] = collapsed;
+        var visited = new Dictionary<int, bool>();
+        visited[rootEntityId] = true;
+        bool added = true;
+        int guard = 0;
+        while (added && guard < 32) {
+            added = false;
+            guard += 1;
+            for (int i = 0; i < this._outlinerIds.Length && i < this._outlinerParentIds.Length; i += 1) {
+                int eid = this._outlinerIds[i];
+                int pid = this._outlinerParentIds[i];
+                if (pid != 0 && visited.ContainsKey(pid) && !visited.ContainsKey(eid)) {
+                    visited[eid] = true;
+                    this._outlinerCollapsed[eid] = collapsed;
+                    added = true;
+                }
+            }
+        }
+    }
+
+    public void PingOutlinerEntity(int entityId) {
+        if (entityId <= 0 || this._outlinerIds == null) { return; }
+        string foundName = "";
+        int cur = entityId;
+        int guard = 0;
+        while (cur != 0 && guard < 32) {
+            guard += 1;
+            int pid = 0;
+            for (int i = 0; i < this._outlinerIds.Length; i += 1) {
+                if (this._outlinerIds[i] == cur) {
+                    if (cur == entityId) { foundName = this._outlinerNames[i]; }
+                    pid = this._outlinerParentIds[i];
+                    break;
+                }
+            }
+            if (pid != 0) {
+                this._outlinerCollapsed[pid] = false;
+            }
+            cur = pid;
+        }
+        if (foundName.Length == 0) {
+            this.HostShowViewportToast(this.BpLoc("ToastEntityMissing", "Referenced entity not found in active scene", "当前场景未找到引用的实体"));
+            return;
+        }
+        this._pingedOutlinerEntityId = entityId;
+        this.HostActivateDockPane("hierarchy");
+        this.RebuildOutlinerTree();
+        this.HostShowViewportToast(this.BpLoc("ToastPingEntity", "Located entity: #", "已定位实体: #") + EditorMath.IntToStr(entityId) + " (" + foundName + ")");
+    }
+
+    internal MenuItem MakeActorsAndLighting3DSubmenu() {
+        MenuItem actorsSub = this.MakeStudioSubmenuItem("light", this.LocText("MenuActorsAndLighting3D", "3D Actors & Lighting"), "Theme.Warning");
+        actorsSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePointLight3D", "Create Point Light 3D"), "", "create_point_light"));
+        actorsSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSpotLight3D", "Create Spot Light 3D"), "", "create_spot_light"));
+        actorsSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreateWorldEnv", "Create World Environment"), "", "create_world_env"));
+        actorsSub.AddItem(new Separator());
+        actorsSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCharacter3D", "Create 3D Character"), "", "create_character_3d"));
+        actorsSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreateNavAgent3D", "Create 3D NavAgent"), "", "create_nav_agent_3d"));
+        actorsSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreateParticle3D", "Create 3D Particle Emitter"), "", "create_particle_3d"));
+        actorsSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreateWorldSpaceUi", "Create World-Space 3D UI"), "", "create_world_space_ui"));
+        return actorsSub;
     }
 
     private void BuildOutlinerContextMenu() {
         this.OutlinerContextMenu = new ContextMenu();
         this.PrepareCleanContextMenu(this.OutlinerContextMenu);
         this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateEmpty", "Create Empty"), "", "create_empty"));
-        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCube", "Create 3D Cube"), "", "create_cube"));
-        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSphere", "Create 3D Sphere"), "", "create_sphere"));
-        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePlane", "Create 3D Plane"), "", "create_plane"));
-        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCamera", "Create Camera"), "", "create_camera"));
-        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateLight", "Create Directional Light"), "", "create_light"));
-        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSprite", "Create 2D Sprite"), "", "create_sprite"));
-        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateTilemap", "Create 2D Tilemap"), "", "create_tilemap"));
+        if (this._capScene3D) {
+            this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCube", "Create 3D Cube"), "", "create_cube"));
+            this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSphere", "Create 3D Sphere"), "", "create_sphere"));
+            this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePlane", "Create 3D Plane"), "", "create_plane"));
+            this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateLight", "Create Directional Light"), "", "create_light"));
+            this.OutlinerContextMenu.AddItem(this.MakeActorsAndLighting3DSubmenu());
+        }
+        if (this._capScene2D) {
+            this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSprite", "Create 2D Sprite"), "", "create_sprite"));
+            this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateTilemap", "Create 2D Tilemap"), "", "create_tilemap"));
+            this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePointLight2D", "Create 2D Point Light"), "", "create_point_light_2d"));
+            this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateParticle2D", "Create 2D Particle Emitter"), "", "create_particle_2d"));
+        }
+        if (this._capScene3D || this._capScene2D) {
+            this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCamera", "Create Camera"), "", "create_camera"));
+            this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateAudioSource", "Create Audio Source"), "", "create_audio_source"));
+        }
+        if (this._capScene2D && !this._capScene3D) {
+            MenuItem primSub = this.MakeStudioSubmenuItem("cube", this.LocText("MenuPrimitives3D", "3D Primitives"), "Theme.AccentHover");
+            primSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCube", "Create 3D Cube"), "", "create_cube"));
+            primSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSphere", "Create 3D Sphere"), "", "create_sphere"));
+            primSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePlane", "Create 3D Plane"), "", "create_plane"));
+            primSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreateLight", "Create Directional Light"), "", "create_light"));
+            this.OutlinerContextMenu.AddItem(primSub);
+        }
         this.OutlinerContextMenu.AddItem(new Separator());
         this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("BtnReparent", "Parent"), "", "reparent_to_primary"));
         this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuUnparentToRoot", "Unparent to Root"), "", "unparent_selected"));
-        var renameItem = new MenuItem(this.LocText("MenuRename", "Rename"));
-        renameItem.InputGestureText = "F2";
+        MenuItem renameItem = this.MakeStudioMenuItem("pen", this.LocText("MenuRename", "Rename"), "F2", false, false, "Theme.TextSecondary");
         var self = this;
         renameItem.Click += (object s, RoutedEventArgs e) => {
             self.BeginOutlinerRenameSelected();
@@ -89,22 +324,65 @@ public partial class StudioShell {
         this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuFocusSelected", "Focus Selected"), "F", "focus_selected"));
         this.OutlinerContextMenu.AddItem(new Separator());
         this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuExtractPrefab", "Extract Subtree to Prefab"), "", "extract_prefab"));
+        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuToggleShardLock", "Toggle OFPA Shard Lock"), "", "toggle_shard_lock"));
+        this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuShowSceneDiff", "Show Scene Diff Summary"), "", "show_scene_diff"));
         this.AppendPluginContextMenuItems(this.OutlinerContextMenu, "Outliner", "");
     }
 
+    internal bool IsEntitySelectedInOutliner(int entityId) {
+        if (entityId == 0 || this._outlinerIds == null || this._outlinerSelected == null) { return false; }
+        for (int i = 0; i < this._outlinerIds.Length && i < this._outlinerSelected.Length; i += 1) {
+            if (this._outlinerIds[i] == entityId) {
+                return this._outlinerSelected[i];
+            }
+        }
+        return false;
+    }
+
+    internal int SelectedOutlinerEntityCount() {
+        if (this._outlinerSelected == null) { return 0; }
+        int cnt = 0;
+        for (int i = 0; i < this._outlinerSelected.Length; i += 1) {
+            if (this._outlinerSelected[i]) { cnt += 1; }
+        }
+        return cnt;
+    }
+
     public void SelectEntityFromOutliner(int entityId) {
-        this._lastInteractedPaneId = "outliner";
+        this.SelectEntityFromOutlinerEx(entityId, false, false);
+    }
+
+    public void SelectEntityFromOutlinerEx(int entityId, bool ctrlToggle, bool shiftRange) {
+        this._lastInteractedPaneId = "hierarchy";
         if (this._renamingEntityId == 0 && this.OutlinerTree != null && !this.IsTextInputFocused()) {
             this.OutlinerTree.Focus();
         }
-        this.DispatchCommand("select_entity", this.EncodePayloadPair("entityId", EditorMath.IntToStr(entityId)));
+        if (ctrlToggle && !shiftRange) {
+            this._lastOutlinerSelectEntityId = 0;
+            this._lastOutlinerSelectTimeMs = -99999;
+            this.ToggleSelectEntityFromOutliner(entityId);
+            return;
+        }
+        if (!shiftRange) {
+            this._lastOutlinerSelectEntityId = entityId;
+            this._lastOutlinerSelectTimeMs = this.GetWallClockMs();
+        } else {
+            this._lastOutlinerSelectEntityId = 0;
+            this._lastOutlinerSelectTimeMs = -99999;
+        }
+        string enc = this.EncodePayloadPair("entityId", EditorMath.IntToStr(entityId)) +
+                     this.EncodePayloadPair("extra.shiftRange", shiftRange ? "1" : "0") +
+                     this.EncodePayloadPair("extra.ctrlToggle", ctrlToggle ? "1" : "0");
+        this.DispatchCommand("select_entity", enc);
     }
 
     public void ToggleSelectEntityFromOutliner(int entityId) {
-        this._lastInteractedPaneId = "outliner";
+        this._lastInteractedPaneId = "hierarchy";
         if (this._renamingEntityId == 0 && this.OutlinerTree != null && !this.IsTextInputFocused()) {
             this.OutlinerTree.Focus();
         }
+        this._lastOutlinerSelectEntityId = 0;
+        this._lastOutlinerSelectTimeMs = -99999;
         this.DispatchCommand("toggle_select_entity", this.EncodePayloadPair("entityId", EditorMath.IntToStr(entityId)));
     }
 
@@ -236,6 +514,21 @@ public partial class StudioShell {
         this.RebuildOutlinerTree();
     }
 
+    public void HostSetOutlinerPieMode(bool showToggle, bool remoteActive) {
+        this._outlinerPieToggleVisible = showToggle;
+        this._outlinerPieRemoteActive = remoteActive;
+        if (this._btnOutlinerPieLocal != null) {
+            this._btnOutlinerPieLocal.Visibility = showToggle ? Visibility.Visible : Visibility.Collapsed;
+            this.BindThemeBackground(this._btnOutlinerPieLocal, !remoteActive ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnOutlinerPieLocal, !remoteActive ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+        if (this._btnOutlinerPieRemote != null) {
+            this._btnOutlinerPieRemote.Visibility = showToggle ? Visibility.Visible : Visibility.Collapsed;
+            this.BindThemeBackground(this._btnOutlinerPieRemote, remoteActive ? "Theme.Accent" : "Theme.BgInput");
+            this.BindThemeForeground(this._btnOutlinerPieRemote, remoteActive ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+        }
+    }
+
     public void HostSetOutlinerFilter(string filterText) {
         this._outlinerFilterText = filterText == null ? "" : filterText.Trim().ToLower();
         if (this.OutlinerSearchBox != null) {
@@ -278,7 +571,11 @@ public partial class StudioShell {
                 if (arg.Length > 0 && !pf.Contains(arg) && !nm.Contains(arg)) { return false; }
             } else if (tok.StartsWith("s:")) {
                 string arg = tok.Substring(2);
-                if (arg.Length > 0 && !scr.Contains(arg)) { return false; }
+                if (arg.Length == 0) {
+                    if (scr.Length == 0 && !comps.Contains("script")) { return false; }
+                } else if (!scr.Contains(arg)) {
+                    return false;
+                }
             } else {
                 bool matchText = nm.Contains(tok) || uq.Contains(tok) || (isPf && "prefab".Contains(tok));
                 if (!matchText) { return false; }
@@ -287,15 +584,64 @@ public partial class StudioShell {
         return true;
     }
 
-    private Border MakeOutlinerBadge(string iconName, string bgThemeKey, string tipText) {
-        var b = new Border();
-        this.BindThemeBackground(b, bgThemeKey);
-        b.CornerRadius = new CornerRadius(3.0f);
-        b.Padding = new Thickness(3.0f, 2.0f, 3.0f, 2.0f);
-        b.VerticalAlignment = VerticalAlignment.Center;
-        b.SetToolTip(tipText);
-        b.Child = this.MakeVectorIcon(iconName, 10.0f, "Theme.TextOnAccent");
-        return b;
+    private int ComputeOutlinerEntityDepth(int entityId) {
+        if (entityId == 0 || this._outlinerIds == null || this._outlinerParentIds == null) { return 0; }
+        int depth = 0;
+        int cur = entityId;
+        int guard = 0;
+        while (cur != 0 && guard < 32) {
+            guard += 1;
+            int pid = 0;
+            for (int i = 0; i < this._outlinerIds.Length && i < this._outlinerParentIds.Length; i += 1) {
+                if (this._outlinerIds[i] == cur) {
+                    pid = this._outlinerParentIds[i];
+                    break;
+                }
+            }
+            if (pid == 0) { break; }
+            depth += 1;
+            cur = pid;
+        }
+        return depth;
+    }
+
+    internal void SyncOutlinerRowHeaderWidths() {
+        if (this.OutlinerTree == null || this._outlinerItemHeaders == null || this._outlinerItemIds == null) { return; }
+        float treeW = this.OutlinerTree.ActualWidth > 60.0f
+            ? this.OutlinerTree.ActualWidth
+            : (this.OutlinerTree.ScreenBoundsWidth > 60.0f ? this.OutlinerTree.ScreenBoundsWidth : 268.0f);
+        for (int i = 0; i < this._outlinerItemHeaders.Length && i < this._outlinerItemIds.Length; i += 1) {
+            UIElement hEl = this._outlinerItemHeaders[i];
+            if (hEl != null) {
+                int depth = this.ComputeOutlinerEntityDepth(this._outlinerItemIds[i]);
+                hEl.Width = Math.Maxf(110.0f, treeW - (float)depth * 15.0f - 46.0f);
+            }
+        }
+    }
+
+    private string ResolveOutlinerPrimaryIcon(string compTags, string kindTag, bool isPrefab) {
+        string c = compTags == null ? "" : compTags.ToLower();
+        string k = kindTag == null ? "" : kindTag.ToLower();
+        if (c.Contains("camera") || k == "camera") { return "camera"; }
+        if (c.Contains("light_dir") || c.Contains("directionallight") || k == "light_dir" || k == "directionallight") { return "light_dir"; }
+        if (c.Contains("light_point") || c.Contains("pointlight") || k == "light_point" || k == "pointlight") { return "light_point"; }
+        if (c.Contains("light_spot") || c.Contains("spotlight") || k == "light_spot" || k == "spotlight") { return "light_spot"; }
+        if (c.Contains("light") || k.Contains("light")) { return "light"; }
+        if (c.Contains("world_env") || c.Contains("worldenvironment") || k == "world_env" || k == "worldenvironment") { return "world_env"; }
+        if (c.Contains("character_3d") || c.Contains("charactercontroller") || k == "character_3d" || k == "charactercontroller") { return "character_3d"; }
+        if (c.Contains("ui_mount") || c.Contains("uidocumentmount") || c.Contains("uihost") || c.Contains("xaml") || k == "ui_mount" || k == "xaml") { return "ui_mount"; }
+        if (c.Contains("amob") || c.Contains("motionscene") || c.Contains("motioncomponent") || k == "amob" || k == "motion") { return "motion_amob"; }
+        if (c.Contains("tilemap") || k == "tilemap") { return "tilemap"; }
+        if (c.Contains("sprite") || k == "sprite") { return "sprite"; }
+        if (c.Contains("mesh") || k == "mesh" || k == "mesh_3d") { return "mesh_3d"; }
+        if (c.Contains("particle") || k.Contains("particle")) { return "particle"; }
+        if (c.Contains("nav_agent") || c.Contains("navagent") || c.Contains("nav") || k.Contains("nav")) { return "nav_agent"; }
+        if (c.Contains("audio") || k == "audio") { return "audio"; }
+        if (c.Contains("rigidbody") || k.Contains("rigidbody")) { return "rigidbody"; }
+        if (c.Contains("collider") || k.Contains("collider")) { return "collider"; }
+        if (isPrefab || c.Contains("prefab") || k == "prefab") { return "prefab"; }
+        if (c.Contains("script") || k == "script") { return "script"; }
+        return "entity_empty";
     }
 
     public void RebuildOutlinerTree() {
@@ -353,6 +699,10 @@ public partial class StudioShell {
         string tipLock = this.LocText("TipLockEntity", "Unlocked (Click to Lock)");
         string tipUnlock = this.LocText("TipUnlockEntity", "Locked (Click to Unlock)");
 
+        float treeW = this.OutlinerTree.ActualWidth > 60.0f
+            ? this.OutlinerTree.ActualWidth
+            : (this.OutlinerTree.ScreenBoundsWidth > 60.0f ? this.OutlinerTree.ScreenBoundsWidth : 268.0f);
+
         for (int i = 0; i < this._outlinerIds.Length; i += 1) {
             int eid = this._outlinerIds[i];
             if (!matchedIds.ContainsKey(eid)) { continue; }
@@ -363,71 +713,38 @@ public partial class StudioShell {
             bool sel = this._outlinerSelected[i];
             bool isPf = this._outlinerIsPrefab[i];
             string comps = i < this._outlinerCompTags.Length ? this._outlinerCompTags[i] : "";
+            string scrNames = i < this._outlinerScriptNames.Length ? this._outlinerScriptNames[i] : "";
+            string kindTag = i < this._outlinerKindTags.Length ? this._outlinerKindTags[i] : "Entity";
             int capturedId = eid;
             string capturedRawName = rawNm;
+            bool capturedSel = sel;
+            bool capturedAct = act;
+            bool capturedLck = lck;
+            int depth = this.ComputeOutlinerEntityDepth(eid);
 
             var tvi = new TreeViewItem();
-            var hdr = new StackPanel();
-            hdr.Orientation = Orientation.Horizontal;
-            hdr.Spacing = 3.0f;
-            hdr.Height = 22.0f;
+            var hdr = new Grid();
+            hdr.SetColumnDefinitions("Auto,*,Auto");
+            hdr.ColumnSpacing = 6.0f;
+            hdr.Height = 24.0f;
+            hdr.Width = Math.Maxf(110.0f, treeW - (float)depth * 15.0f - 46.0f);
 
-            var visBtn = new Button();
-            visBtn.SetToolTip(act ? tipHide : tipShow);
-            visBtn.Width = 18.0f;
-            visBtn.Height = 18.0f;
-            visBtn.Padding = new Thickness(0.0f);
-            visBtn.BorderThickness = new Thickness(0.0f);
-            visBtn.CornerRadius = new CornerRadius(3.0f);
-            visBtn.HorizontalContentAlignment = HorizontalAlignment.Center;
-            visBtn.VerticalContentAlignment = VerticalAlignment.Center;
-            this.BindThemeBackground(visBtn, "Theme.Transparent");
-            this.BindThemeBorder(visBtn, "Theme.Transparent");
-            this.MarkButtonLocalChrome(visBtn);
-            this.SetPureIconButtonContent(visBtn, act ? "eye" : "eye_off", act ? "Theme.TextMuted" : "Theme.Warning", 12.0f);
-            visBtn.Click += (object s, RoutedEventArgs e) => {
-                self.DispatchCommand("toggle_entity_active", self.EncodePayloadPair("entityId", EditorMath.IntToStr(capturedId)));
-            };
-
-            var lockBtn = new Button();
-            lockBtn.SetToolTip(lck ? tipUnlock : tipLock);
-            lockBtn.Width = 18.0f;
-            lockBtn.Height = 18.0f;
-            lockBtn.Padding = new Thickness(0.0f);
-            lockBtn.BorderThickness = new Thickness(0.0f);
-            lockBtn.CornerRadius = new CornerRadius(3.0f);
-            lockBtn.HorizontalContentAlignment = HorizontalAlignment.Center;
-            lockBtn.VerticalContentAlignment = VerticalAlignment.Center;
-            this.BindThemeBackground(lockBtn, lck ? "Theme.BgHover" : "Theme.Transparent");
-            this.BindThemeBorder(lockBtn, "Theme.Transparent");
-            if (!lck) {
-                lockBtn.Opacity = 0.65f;
-            }
-            this.MarkButtonLocalChrome(lockBtn);
-            this.SetPureIconButtonContent(lockBtn, lck ? "lock" : "unlock", lck ? "Theme.Warning" : "Theme.TextMuted", 11.0f);
-            lockBtn.Click += (object s, RoutedEventArgs e) => {
-                self.DispatchCommand("toggle_entity_locked", self.EncodePayloadPair("entityId", EditorMath.IntToStr(capturedId)));
-            };
-
-            hdr.AddChild(visBtn);
-            hdr.AddChild(lockBtn);
-
-            if (comps.Contains("camera")) { hdr.AddChild(this.MakeOutlinerBadge("camera", "Theme.Info", "CameraComponent")); }
-            if (comps.Contains("light")) { hdr.AddChild(this.MakeOutlinerBadge("light", "Theme.Warning", "Light")); }
-            if (comps.Contains("mesh")) { hdr.AddChild(this.MakeOutlinerBadge("cube", "Theme.Accent", "MeshRenderer3D")); }
-            if (comps.Contains("sprite")) { hdr.AddChild(this.MakeOutlinerBadge("sprite", "Theme.Success", "SpriteRenderer2D")); }
-            if (comps.Contains("tilemap")) { hdr.AddChild(this.MakeOutlinerBadge("tilemap", "Theme.Success", "Tilemap2D")); }
-            if (comps.Contains("collider")) { hdr.AddChild(this.MakeOutlinerBadge("collider", "Theme.Success", "Collider")); }
-            if (comps.Contains("script")) { hdr.AddChild(this.MakeOutlinerBadge("script", "Theme.Purple", "RealScript")); }
-            if (isPf || comps.Contains("prefab")) { hdr.AddChild(this.MakeOutlinerBadge("prefab", "Theme.Info", "Prefab Instance")); }
+            string primaryIconName = this.ResolveOutlinerPrimaryIcon(comps, kindTag, isPf);
+            string iconBrushKey = isPf ? "Theme.PrefabAccent" : (!act ? "Theme.TextMuted" : "Theme.TextSecondary");
+            Path primaryIcon = this.MakeVectorIcon(primaryIconName, 14.0f, iconBrushKey);
+            primaryIcon.VerticalAlignment = VerticalAlignment.Center;
+            if (!act) { primaryIcon.Opacity = 0.65f; }
+            UIElement.SetGridColumn(primaryIcon, 0);
+            hdr.AddChild(primaryIcon);
 
             if (this._renamingEntityId == eid) {
                 var box = new TextBox();
+                this.StyleStudioTextBox(box);
                 box.Text = rawNm;
-                box.Width = 150.0f;
                 box.Height = 20.0f;
-                box.FontSize = 11.5f;
-                box.Padding = new Thickness(4.0f, 1.0f, 4.0f, 1.0f);
+                box.FontSize = 12.0f;
+                box.Padding = new Thickness(4.0f, 0.0f, 4.0f, 0.0f);
+                box.VerticalAlignment = VerticalAlignment.Center;
                 box.KeyDown += (object s, KeyEventArgs ke) => {
                     if (ke.Key == KeyCode.Enter) {
                         self.CommitOutlinerRename();
@@ -442,29 +759,118 @@ public partial class StudioShell {
                         self.CommitOutlinerRename();
                     }
                 };
+                UIElement.SetGridColumn(box, 1);
                 this._outlinerRenameBox = box;
                 hdr.AddChild(box);
             } else {
-                string disp = rawNm;
-                if (uqNm.Length > 0) { disp = disp + " (%" + uqNm + ")"; }
-                if (isPf) { disp = disp + " [Prefab]"; }
-                if (lck) { disp = disp + " [Locked]"; }
+                string disp = rawNm == null ? "" : rawNm;
+                if (uqNm != null && uqNm.Length > 0 && uqNm != disp) {
+                    disp = disp + " (%" + uqNm + ")";
+                }
                 var lbl = new TextBlock(disp);
-                lbl.FontSize = 12.0f;
-                lbl.FontWeight = sel ? "Bold" : "Normal";
-                string fgKey = sel ? "Theme.TextOnAccent" : (!act ? "Theme.TextMuted" : (lck ? "Theme.Warning" : (isPf ? "Theme.AccentHover" : "Theme.TextPrimary")));
+                lbl.FontSize = 12.5f;
+                lbl.FontWeight = (this._pingedOutlinerEntityId == eid) ? "Bold" : "Medium";
+                lbl.TextTrimming = TextTrimming.CharacterEllipsis;
+                string fgKey = (this._pingedOutlinerEntityId == eid)
+                    ? "Theme.Warning"
+                    : (!act
+                        ? (isPf ? "Theme.PrefabAccent" : "Theme.TextMuted")
+                        : (isPf ? "Theme.PrefabAccent" : (sel ? "Theme.TextOnAccent" : "Theme.TextPrimary")));
                 this.BindThemeForeground(lbl, fgKey);
+                if (!act) { lbl.Opacity = 0.65f; }
                 lbl.VerticalAlignment = VerticalAlignment.Center;
+                UIElement.SetGridColumn(lbl, 1);
                 hdr.AddChild(lbl);
             }
+
+            var rightGutter = new StackPanel();
+            rightGutter.Orientation = Orientation.Horizontal;
+            rightGutter.Spacing = 2.0f;
+            rightGutter.VerticalAlignment = VerticalAlignment.Center;
+            UIElement.SetGridColumn(rightGutter, 2);
+
+            bool hasScript = (scrNames != null && scrNames.Length > 0) || comps.ToLower().Contains("script");
+            if (hasScript && primaryIconName != "script") {
+                var scrWrap = new Border();
+                scrWrap.Width = 14.0f;
+                scrWrap.Height = 18.0f;
+                scrWrap.VerticalAlignment = VerticalAlignment.Center;
+                scrWrap.Child = this.MakeVectorIcon("script", 11.0f, "Theme.TextMuted");
+                if (scrNames != null && scrNames.Length > 0) {
+                    scrWrap.SetToolTip(scrNames);
+                }
+                rightGutter.AddChild(scrWrap);
+            }
+
+            var lockBtn = new Button();
+            lockBtn.Width = 18.0f;
+            lockBtn.Height = 18.0f;
+            lockBtn.Padding = new Thickness(0.0f);
+            lockBtn.BorderThickness = new Thickness(0.0f);
+            lockBtn.CornerRadius = new CornerRadius(3.0f);
+            lockBtn.HorizontalContentAlignment = HorizontalAlignment.Center;
+            lockBtn.VerticalContentAlignment = VerticalAlignment.Center;
+            this.BindThemeBackground(lockBtn, "Theme.Transparent");
+            this.BindThemeBorder(lockBtn, "Theme.Transparent");
+            lockBtn.Opacity = lck ? 1.0f : 0.0f;
+            lockBtn.SetToolTip(lck ? tipUnlock : tipLock);
+            this.MarkButtonLocalChrome(lockBtn);
+            this.SetPureIconButtonContent(lockBtn, lck ? "lock" : "unlock", lck ? "Theme.Warning" : "Theme.TextMuted", 11.0f);
+            lockBtn.Click += (object s, RoutedEventArgs e) => {
+                self.DispatchCommand("toggle_entity_locked", self.EncodePayloadPair("entityId", EditorMath.IntToStr(capturedId)));
+            };
+
+            var visBtn = new Button();
+            visBtn.Width = 18.0f;
+            visBtn.Height = 18.0f;
+            visBtn.Padding = new Thickness(0.0f);
+            visBtn.BorderThickness = new Thickness(0.0f);
+            visBtn.CornerRadius = new CornerRadius(3.0f);
+            visBtn.HorizontalContentAlignment = HorizontalAlignment.Center;
+            visBtn.VerticalContentAlignment = VerticalAlignment.Center;
+            this.BindThemeBackground(visBtn, "Theme.Transparent");
+            this.BindThemeBorder(visBtn, "Theme.Transparent");
+            visBtn.Opacity = !act ? 1.0f : 0.0f;
+            visBtn.SetToolTip(act ? tipHide : tipShow);
+            this.MarkButtonLocalChrome(visBtn);
+            this.SetPureIconButtonContent(visBtn, act ? "eye" : "eye_off", act ? "Theme.TextMuted" : "Theme.Warning", 12.0f);
+            visBtn.Click += (object s, RoutedEventArgs e) => {
+                self.DispatchCommand("toggle_entity_active", self.EncodePayloadPair("entityId", EditorMath.IntToStr(capturedId)));
+            };
+
+            rightGutter.AddChild(lockBtn);
+            rightGutter.AddChild(visBtn);
+            hdr.AddChild(rightGutter);
+
+            Button capLockBtn = lockBtn;
+            Button capVisBtn = visBtn;
+            TreeViewItem capTvi = tvi;
+            Grid capHdr = hdr;
+            tvi.MouseEnter += (object s, MouseEventArgs e) => {
+                capLockBtn.Opacity = capturedLck ? 1.0f : 0.85f;
+                capVisBtn.Opacity = !capturedAct ? 1.0f : 0.85f;
+            };
+            tvi.MouseLeave += (object s, MouseEventArgs e) => {
+                if (!capTvi.IsMouseOver && !capHdr.IsMouseOver) {
+                    capLockBtn.Opacity = capturedLck ? 1.0f : 0.0f;
+                    capVisBtn.Opacity = !capturedAct ? 1.0f : 0.0f;
+                }
+            };
+            hdr.MouseEnter += (object s, MouseEventArgs e) => {
+                capLockBtn.Opacity = capturedLck ? 1.0f : 0.85f;
+                capVisBtn.Opacity = !capturedAct ? 1.0f : 0.85f;
+            };
+            hdr.MouseLeave += (object s, MouseEventArgs e) => {
+                if (!capHdr.IsMouseOver) {
+                    capLockBtn.Opacity = capturedLck ? 1.0f : 0.0f;
+                    capVisBtn.Opacity = !capturedAct ? 1.0f : 0.0f;
+                }
+            };
 
             this._outlinerItemHeaders.Push(hdr);
             this._outlinerItemIds.Push(eid);
             tvi.SetHeader(hdr);
 
-            if (sel) {
-                this.BindThemeBackground(tvi, "Theme.BgSelected");
-            }
             bool collapsed = this._outlinerCollapsed.ContainsKey(eid) && this._outlinerCollapsed[eid];
             tvi.IsExpanded = !collapsed;
             tvi.IsSelected = sel;
@@ -479,14 +885,50 @@ public partial class StudioShell {
                 if (self._renamingEntityId == capturedId || self.IsInsideButtonOrTextBox(e.OriginalSource)) {
                     return;
                 }
-                self._lastInteractedPaneId = "outliner";
+                self._pingedOutlinerEntityId = 0;
+                if (self._entityEyedropperPropPath != null && self._entityEyedropperPropPath.Length > 0) {
+                    self._pendingOutlinerClickId = 0;
+                    self.CompleteEntityEyedropperPick(capturedId, capturedRawName);
+                    e.Handled = true;
+                    return;
+                }
+                self._lastInteractedPaneId = "hierarchy";
+                bool shiftMod = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
+                bool ctrlMod = KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl());
+                bool altMod = KeyModifiers.Has(e.Modifiers, KeyModifiers.Alt());
+                if (altMod && !ctrlMod && !shiftMod) {
+                    bool curCollapsed = self._outlinerCollapsed.ContainsKey(capturedId) && self._outlinerCollapsed[capturedId];
+                    self.SetOutlinerSubtreeCollapsed(capturedId, !curCollapsed);
+                    self._pendingOutlinerClickId = 0;
+                    self.RebuildOutlinerTree();
+                    e.Handled = true;
+                    return;
+                }
+                if (e.ClickCount >= 2) {
+                    self._pendingOutlinerClickId = 0;
+                    self._pendingOutlinerSlowRename = false;
+                    self.DispatchCommand("focus_or_open_entity", self.EncodePayloadPair("entityId", EditorMath.IntToStr(capturedId)));
+                    e.Handled = true;
+                    return;
+                }
+                bool slowRename = false;
+                if (e.ClickCount == 1 && !ctrlMod && !shiftMod && capturedSel && self.SelectedOutlinerEntityCount() == 1) {
+                    int elapsedMs = self.ElapsedSinceMs(self._lastOutlinerSelectTimeMs);
+                    if (self._lastOutlinerSelectEntityId == capturedId && elapsedMs >= 400 && elapsedMs <= 950) {
+                        slowRename = true;
+                    }
+                }
                 self._pendingOutlinerClickId = capturedId;
-                self._pendingOutlinerClickCtrl = KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl());
-                self.BeginDragCandidate("entity", "outliner", capturedId, "", "", capturedRawName, e.X, e.Y);
+                self._pendingOutlinerClickCtrl = ctrlMod;
+                self._pendingOutlinerClickShift = shiftMod;
+                self._pendingOutlinerSlowRename = slowRename;
+                self.BeginDragCandidate("entity", "hierarchy", capturedId, "", "", capturedRawName, e.X, e.Y);
             };
             tvi.MouseRightButtonDown += (object s, MouseButtonEventArgs e) => {
                 self._lastInteractedPaneId = "outliner";
-                self.SelectEntityFromOutliner(capturedId);
+                if (!capTvi.IsSelected && !self.IsEntitySelectedInOutliner(capturedId)) {
+                    self.SelectEntityFromOutliner(capturedId);
+                }
             };
 
             idToItem[eid] = tvi;
@@ -503,6 +945,7 @@ public partial class StudioShell {
                 this.OutlinerTree.AddItem(node);
             }
         }
+        this.PolishStudioTreeView(this.OutlinerTree, 1.0f, 15.0f, 1.0f);
 
         if (this._renamingEntityId == 0 && !this.IsTextInputFocused() &&
             (hadTreeFocus || (this._lastInteractedPaneId == "outliner" && InputDispatcher.FocusedElement() == null))) {

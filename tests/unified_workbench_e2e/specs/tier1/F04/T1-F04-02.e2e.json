@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "T1-F04-02",
+  "title": "Unified Hierarchy switches to XAML DOM visual tree when .xaml is active",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F04",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "verify_hierarchy_xaml_mode_and_tree_switch",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "read_member", "member": "_hierarchyMode", "save_as": "hmode" },
+        { "action": "read_member", "member": "_xamlStatusElemCount", "save_as": "elem_count" },
+        { "action": "execute_command", "command": "xaml_select_element", "payload": { "entityId": 6 } },
+        { "action": "execute_command", "command": "xaml_toggle_element_visibility", "payload": { "entityId": 6 } },
+        { "action": "execute_command", "command": "xaml_toggle_element_locked", "payload": { "entityId": 6 } },
+        { "action": "read_member", "target": "StatusText", "member": "Text", "save_as": "xaml_status" },
+        { "action": "query_ui_layout", "save_as": "layout" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.hmode", "expected": "xaml" },
+        { "type": "state_equals", "json_path": "variables.elem_count", "expected": 23 },
+        { "type": "state_contains", "json_path": "variables.xaml_status", "expected": "HudWorkbench.xaml" },
+        { "type": "state_equals", "json_path": "state.ui_layout.legacy_panes.xaml_objects.visible", "expected": true },
+        { "type": "state_equals", "json_path": "state.ui_layout.legacy_panes.outliner.visible", "expected": false },
+        { "type": "layout_bounds", "target": "hierarchy", "found": true, "visible": true, "within_window": true }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

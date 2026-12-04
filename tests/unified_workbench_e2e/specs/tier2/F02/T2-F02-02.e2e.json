@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "id": "T2-F02-02",
+  "title": "High-DPI scaling at 1.5x and 2.0x maintains valid 5-slot proportions and non-blank rendering",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F02",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "verify_dpi_scale_1_5",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "dpi_scale": 1.5,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "dpi15" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.ui_layout.window.dpi_scale", "expected": 1.5 },
+        { "type": "ui_tree", "required_visible": ["hierarchy", "project", "document_stage", "inspector", "diagnostics"] },
+        { "type": "layout_bounds", "target": "document_stage", "found": true, "visible": true, "no_overlap_with": ["hierarchy", "project", "inspector", "diagnostics"] }
+      ]
+    },
+    {
+      "name": "verify_dpi_scale_2_0_and_capture",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "dpi_scale": 2.0,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "dpi20" },
+        { "action": "capture_bmp", "out_path": "dpi20.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.ui_layout.window.dpi_scale", "expected": 2.0 },
+        { "type": "ui_tree", "required_visible": ["hierarchy", "project", "document_stage", "inspector", "diagnostics"] },
+        {
+          "type": "bmp_visual_check",
+          "path": "dpi20.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "T1-F08-04",
+  "title": ".amob IK mode target override updates bone pose and clears cleanly",
+  "tier": 1,
+  "milestone": "M2",
+  "feature": "F08",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "ik_target_override_and_clear",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "animations/BoostOrb.amob" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "motion_toggle_ik_mode" },
+        { "action": "execute_command", "command": "motion_set_ik_target", "payload": { "extras": { "nodeIndex": 5, "x": 64.0, "y": -24.0 } } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_motion_state", "save_as": "ik_state" },
+        { "action": "capture_bmp", "out_path": "ik_on.bmp", "width": 1440, "height": 860 },
+        { "action": "execute_command", "command": "motion_clear_ik_overrides" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "ik_off.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_contains", "json_path": "variables.ik_state.ik_target_indices", "expected": 5 },
+        { "type": "bmp_diff", "path_a": "ik_on.bmp", "path_b": "ik_off.bmp", "min_changed_ratio": 0.001 }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "id": "T2-F18-05",
+  "title": "CLI --open-asset with nonexistent path exits non-zero or reports error cleanly without hanging",
+  "tier": 2,
+  "milestone": "M4",
+  "feature": "F18",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "cli_open_asset_invalid_path_fails_cleanly",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/aero_studio.exe",
+      "args": ["--headless-smoke", "--project", "${WORKSPACE}", "--open-asset", "scenes/DoesNotExist.ascene", "--lang", "en"],
+      "expected_exit_codes": [1, 2],
+      "assert_stderr_not_contains": ["Assertion failed"]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "id": "T1-F12-05",
+  "title": "Animation REC mode records XAML Storyboard and .amob keyframes and reverts cleanly via undo",
+  "tier": 1,
+  "milestone": "M2",
+  "feature": "F12",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "record_xaml_storyboard_keyframe",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 41, "codeCol": 18 } },
+        {
+          "action": "execute_command",
+          "command": "xaml_set_attr",
+          "payload": {
+            "propPath": "Opacity",
+            "textPayload": "0.72",
+            "extras": { "sbRecording": true, "sbName": "BoostPulse", "sbTime": "0.5" }
+          }
+        },
+        { "action": "execute_command", "command": "save_xaml" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "xml_utf8_valid", "path": "ui/HudWorkbench.xaml" },
+        { "type": "text_contains", "path": "ui/HudWorkbench.xaml", "value": "BoostPulse" }
+      ]
+    },
+    {
+      "name": "record_amob_rec_keyframe_and_undo",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "animations/BoostOrb.amob" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_motion_state", "save_as": "m0" },
+        { "action": "execute_command", "command": "animation_toggle_rec", "bool_val": true },
+        { "action": "execute_command", "command": "motion_scrub", "payload": { "sequencerTime": 0.4 } },
+        { "action": "execute_command", "command": "motion_patch_node", "payload": { "extras": { "nodeIndex": 1, "rotationDeg": 30.0 } } },
+        { "action": "query_motion_state", "save_as": "m1" },
+        { "action": "execute_command", "command": "undo" },
+        { "action": "query_motion_state", "save_as": "m2" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true }
+      ]
+    },
+    {
+      "name": "verify_amob_rec_keyframe_increment_and_undo",
+      "type": "python_check",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_1_state.json').read_text(encoding='utf-8'))\nv = s['variables']\nk0 = v['m0']['summary']['keyframe_count']\nk1 = v['m1']['summary']['keyframe_count']\nk2 = v['m2']['summary']['keyframe_count']\nassert k1 > k0, f'Expected REC patch to add keyframe: {k0} -> {k1}'\nassert k2 == k0, f'Expected undo to restore keyframe_count {k0}, got {k2}'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

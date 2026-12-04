@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "id": "T1-F07-04",
+  "title": "XAML code cursor sync selects BoostOrb, refreshes adorner bounds, and renders cleanly",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F07",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "select_boost_orb_and_refresh_bounds",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 39, "codeCol": 18 } },
+        { "action": "execute_command", "command": "xaml_refresh_bounds" },
+        { "action": "read_member", "member": "_xamlCtxSelectedId", "save_as": "sel_id" },
+        { "action": "read_member", "member": "_xamlStatusPrimarySel", "save_as": "sel_lbl" },
+        { "action": "capture_bmp", "out_path": "adorner.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_contains", "json_path": "variables.sel_lbl", "expected": "BoostOrb" },
+        { "type": "state_equals", "json_path": "state.diagnostics.validation.error_count", "expected": 0 },
+        {
+          "type": "bmp_visual_check",
+          "path": "adorner.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "verify_selected_element_id_non_negative",
+      "type": "python_check",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nsel_id = s['variables']['sel_id']\nassert isinstance(sel_id, int) and sel_id >= 0, f'Expected sel_id >= 0, got {sel_id}'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

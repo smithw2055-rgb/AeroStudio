@@ -1,0 +1,23 @@
+{
+  "format": "aeroproj-v2",
+  "projectName": "UiMotionComposition",
+  "engineVersion": "0.2.0",
+  "capabilities": ["ui", "motion", "script"],
+  "startupXamlPath": "ui/Hud.xaml",
+  "startupScenePath": "",
+  "runtimeExecutable": "",
+  "runtimeArgs": "",
+  "useTextOfpaShards": false,
+  "defaultRenderMode": "UI",
+  "targetWidth": 1280,
+  "targetHeight": 720,
+  "inputActions": [
+    {
+      "actionName": "Confirm",
+      "keys": ["Enter", "Space"],
+      "mouseButtons": ["Left"],
+      "axisName": "",
+      "axisScale": 1.0
+    }
+  ]
+}

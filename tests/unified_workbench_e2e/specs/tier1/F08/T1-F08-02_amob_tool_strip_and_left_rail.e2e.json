@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "id": "T1-F08-02",
+  "title": ".amob stage renders MotionToolStrip and MotionLeftToolRail inside Document Stage",
+  "tier": 1,
+  "milestone": "M2",
+  "feature": "F08",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "verify_motion_chrome_in_stage",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "animations/BoostOrb.amob" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "lay_rig" },
+        { "action": "execute_command", "command": "motion_set_stage_mode", "text": "Animate" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_ui_layout" },
+        { "action": "query_motion_state" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.motion_state.summary.artboard_count", "expected": 1 },
+        { "type": "layout_bounds", "target": "MotionToolStrip", "found": true, "visible": true, "within_window": true },
+        { "type": "layout_bounds", "target": "MotionLeftToolRail", "found": true, "visible": true, "within_window": true }
+      ]
+    },
+    {
+      "name": "verify_motion_chrome_contained_in_document_stage",
+      "type": "python_check",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nlay = s['state']['ui_layout']\nstage = lay['slots']['document_stage']\nfor cname in ('MotionToolStrip', 'MotionLeftToolRail'):\n    c = lay['chrome'][cname]\n    assert c['visible'], f'{cname} not visible'\n    assert c['x'] >= stage['x'] - 2 and c['y'] >= stage['y'] - 2, f'{cname} outside stage top-left: {c} vs {stage}'\n    assert c['x'] + c['width'] <= stage['x'] + stage['width'] + 2, f'{cname} exceeds stage right'\n    assert c['y'] + c['height'] <= stage['y'] + stage['height'] + 2, f'{cname} exceeds stage bottom'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

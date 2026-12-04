@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "id": "T1-F06-05",
+  "title": "Cycling shading mode and toggling world grid updates rendered .ascene viewport pixels",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F06",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "switch_shading_wireframe_and_toggle_grid_with_bmp_diff",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "capture_bmp", "out_path": "lit.bmp", "width": 1440, "height": 860 },
+        { "action": "execute_command", "command": "shading_wireframe" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "wire.bmp", "width": 1440, "height": 860 },
+        { "action": "execute_command", "command": "toggle_grid" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "nogrid.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "bmp_diff", "path_a": "lit.bmp", "path_b": "wire.bmp", "region": { "nx": 0.21, "ny": 0.12, "nw": 0.56, "nh": 0.54 }, "min_changed_ratio": 0.001 },
+        { "type": "bmp_diff", "path_a": "wire.bmp", "path_b": "nogrid.bmp", "region": { "nx": 0.21, "ny": 0.12, "nw": 0.56, "nh": 0.54 }, "min_changed_ratio": 0.0005 }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

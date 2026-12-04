@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "id": "T2-F13-05",
+  "title": "Unfixable AssetParseError reports fixable=false and validator_quick_fix_all skips safely",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F13",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "ui/UnfixableBroken.xaml": "<Window xmlns=\"http://schemas.aeroengine.dev/xaml\"><Grid"
+    }
+  },
+  "steps": [
+    {
+      "name": "verify_unfixable_issue_is_not_mutated_by_quick_fix_all",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "validate_project" },
+        { "action": "query_diagnostics", "save_as": "diag_before" },
+        { "action": "execute_command", "command": "validator_quick_fix_all" }
+      ],
+      "expected_exit_code": 1,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": false },
+        { "type": "state_equals", "json_path": "variables.diag_before.validation.error_count", "expected": 1 },
+        { "type": "state_equals", "json_path": "variables.diag_before.validation.fixable_count", "expected": 0 },
+        { "type": "state_equals", "json_path": "variables.diag_before.validation.issues[0].fixable", "expected": false },
+        { "type": "state_equals", "json_path": "actions[3].ok", "expected": false },
+        { "type": "state_equals", "json_path": "state.diagnostics.validation.error_count", "expected": 1 }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

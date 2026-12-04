@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "id": "T2-F15-03",
+  "title": "Corrupt sampledata JSON falls back to synthesized defaults and logs warning without crash",
+  "tier": 2,
+  "milestone": "M3",
+  "feature": "F15",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {
+      "sampledata/Legendary.json": "{ invalid json ::: truncated"
+    }
+  },
+  "steps": [
+    {
+      "name": "apply_corrupt_sampledata_preset",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "query_diagnostics", "save_as": "diag_before" },
+        { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "Legendary", "extras": { "preset": "Legendary" } } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_diagnostics", "save_as": "diag" },
+        { "action": "capture_bmp", "out_path": "corrupt_sampledata_fallback.bmp" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        {
+          "type": "bmp_visual_check",
+          "path": "corrupt_sampledata_fallback.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "verify_corrupt_sampledata_logged_warning",
+      "type": "python_check",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nw_before = s['variables']['diag_before']['console']['warn_count']\nw_after = s['variables']['diag']['console']['warn_count']\nassert w_after >= w_before + 1, f'Expected warning logged for corrupt sampledata JSON: before={w_before}, after={w_after}'\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

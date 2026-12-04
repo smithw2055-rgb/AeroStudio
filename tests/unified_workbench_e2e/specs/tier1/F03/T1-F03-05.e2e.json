@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "id": "T1-F03-05",
+  "title": "Cycling language en -> zh -> jp -> ar -> en updates FlowDirection cleanly",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F03",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "cycle_all_four_languages_and_verify_flow_direction",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "set_language", "lang": "zh" },
+        { "action": "query_ui_layout", "save_as": "zh_layout" },
+        { "action": "set_language", "lang": "jp" },
+        { "action": "query_ui_layout", "save_as": "jp_layout" },
+        { "action": "set_language", "lang": "ar" },
+        { "action": "query_ui_layout", "save_as": "ar_layout" },
+        { "action": "set_language", "lang": "en" },
+        { "action": "query_ui_layout", "save_as": "en_layout" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.zh_layout.flow_direction", "expected": "LeftToRight" },
+        { "type": "state_equals", "json_path": "variables.jp_layout.flow_direction", "expected": "LeftToRight" },
+        { "type": "state_equals", "json_path": "variables.ar_layout.flow_direction", "expected": "RightToLeft" },
+        { "type": "state_equals", "json_path": "variables.en_layout.flow_direction", "expected": "LeftToRight" },
+        { "type": "state_equals", "json_path": "state.language", "expected": "en" }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

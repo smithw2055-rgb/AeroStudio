@@ -5,8 +5,71 @@ import Aero.UI.Workbench;
 import Aero.Native;
 
 public partial class StudioShell {
+    private Button _btnVpMode2D;
+    private Button _btnVpMode3D;
+    private Button _btnVpGizmoSelect;
+    private Button _btnVpGizmoMove;
+    private Button _btnVpGizmoRotate;
+    private Button _btnVpGizmoScale;
+    private Button _btnVpGizmoSnap;
+    internal Button _btnVpCamMenu;
+    internal Button _btnVpGizmosMenu;
+    internal ContextMenu _vpCamContextMenu;
+    internal ContextMenu _vpGizmosContextMenu;
+    internal ContextMenu _vpShadingContextMenu;
+    internal ContextMenu _vpSnapContextMenu;
+    private Border _vpLeftFloatingRail;
+    private Button _btnRailSelect;
+    private Button _btnRailMove;
+    private Button _btnRailRotate;
+    private Button _btnRailScale;
+    private Button _btnRailRect2D;
+    private Button _btnRailSnap;
+    private Button _btnRailFrame;
+    private Button _btnRailGrid;
+    internal Button _btnRailTilemapPaint;
+    internal bool _vpRect2DToolActive = false;
+    internal bool _vpTilemapPaintActive = false;
+    public bool _vpGizmoDragActive = false;
+    private bool _vpColliders2DOn = false;
+    private bool _vpCollidersAllOn = false;
+    private bool _vpCamGizmosOn = false;
+    private bool _vpLightGizmosOn = false;
+    internal bool _vpNavMeshGizmosOn = false;
+    internal int _vpNavMeshCells = 0;
+    public Border TilemapBrushesDrawer;
+    private Border _tilemapDrawerBody;
+    private Button _btnTilemapDrawerCollapse;
+    private TextBlock _tilemapDrawerTitleText;
+    internal bool _tilemapDrawerCollapsed = false;
+    internal bool _tilemapDrawerUserClosed = false;
+    private Border _vpToastBanner;
+    private TextBlock _vpToastText;
+    private int _vpToastExpireMs = -1;
+    public bool _vpIs2DMode = false;
+    internal bool _vpGridOn = true;
+    internal Button _btnVpSplitScript;
+    private Button _btnGameSplitView;
+    private Button _btnGamePopOut;
+    public TextBlock CameraPipSubtitleText;
+    internal string _cameraPipSubtitle = "";
+    internal string _lastOriSnapCmd = "";
+
     private Grid BuildSceneViewportPane() {
         var self = this;
+        this._vpGridOn = true;
+        this._vpRect2DToolActive = false;
+        this._vpTilemapPaintActive = false;
+        this._vpIs2DMode = false;
+        this._tilemapDrawerCollapsed = false;
+        this._tilemapDrawerUserClosed = false;
+        this._vpToastExpireMs = -1;
+        this._vpColliders2DOn = false;
+        this._vpCollidersAllOn = false;
+        this._vpCamGizmosOn = false;
+        this._vpLightGizmosOn = false;
+        this._vpNavMeshGizmosOn = false;
+        this._vpNavMeshCells = 0;
         this.SceneViewport = new ViewportSurface();
         this.SceneViewport.TextureUri = "viewport://scene_main";
         this.SceneViewport.OverlayBadgeText = "3D Perspective | Lit | Edit Mode";
@@ -34,9 +97,136 @@ public partial class StudioShell {
         this.BuildViewportContextMenu();
 
         var outerVpHost = new Grid();
-        outerVpHost.SetRowDefinitions("34,*");
+        outerVpHost.SetRowDefinitions("32,*");
 
+        // Left Floating Vertical Tool Rail (36px — sole pointer/creation tool strip)
+        this._vpLeftFloatingRail = new Border();
+        this.BindThemeBackground(this._vpLeftFloatingRail, "Theme.OverlayBg");
+        this.BindThemeBorder(this._vpLeftFloatingRail, "Theme.BorderPopup");
+        this._vpLeftFloatingRail.BorderThickness = new Thickness(1.0f);
+        this._vpLeftFloatingRail.CornerRadius = new CornerRadius(6.0f);
+        this._vpLeftFloatingRail.Padding = new Thickness(3.0f);
+        this._vpLeftFloatingRail.Margin = new Thickness(10.0f);
+        this._vpLeftFloatingRail.Width = 36.0f;
+        this._vpLeftFloatingRail.HorizontalAlignment = HorizontalAlignment.Left;
+        this._vpLeftFloatingRail.VerticalAlignment = VerticalAlignment.Top;
+        var railStack = new StackPanel();
+        railStack.Orientation = Orientation.Vertical;
+        railStack.Spacing = 3.0f;
+        railStack.HorizontalAlignment = HorizontalAlignment.Center;
+
+        this._btnRailSelect = this.MakeCompactIconButton("cursor_select", this.LocText("TipGizmoSelect", "Select Tool (Q)"), "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnRailSelect.Width = 28.0f;
+        this._btnRailSelect.Height = 28.0f;
+        this._btnRailSelect.Click += (object s, RoutedEventArgs e) => {
+            self._vpRect2DToolActive = false;
+            self._vpTilemapPaintActive = false;
+            self.DispatchCommand("gizmo_select", "");
+            self.SyncViewportContextBarAndRail();
+        };
+
+        this._btnRailMove = this.MakeCompactIconButton("move", this.LocText("TipGizmoMove", "Move Gizmo (W)"), "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnRailMove.Width = 28.0f;
+        this._btnRailMove.Height = 28.0f;
+        this._btnRailMove.Click += (object s, RoutedEventArgs e) => {
+            self._vpRect2DToolActive = false;
+            self._vpTilemapPaintActive = false;
+            self.DispatchCommand("gizmo_translate", "");
+            self.SyncViewportContextBarAndRail();
+        };
+
+        this._btnRailRotate = this.MakeCompactIconButton("rotate", this.LocText("TipGizmoRotate", "Rotate Gizmo (E)"), "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnRailRotate.Width = 28.0f;
+        this._btnRailRotate.Height = 28.0f;
+        this._btnRailRotate.Click += (object s, RoutedEventArgs e) => {
+            self._vpRect2DToolActive = false;
+            self._vpTilemapPaintActive = false;
+            self.DispatchCommand("gizmo_rotate", "");
+            self.SyncViewportContextBarAndRail();
+        };
+
+        this._btnRailScale = this.MakeCompactIconButton("scale", this.LocText("TipGizmoScale", "Scale Gizmo (R)"), "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnRailScale.Width = 28.0f;
+        this._btnRailScale.Height = 28.0f;
+        this._btnRailScale.Click += (object s, RoutedEventArgs e) => {
+            self._vpRect2DToolActive = false;
+            self._vpTilemapPaintActive = false;
+            self.DispatchCommand("gizmo_scale", "");
+            self.SyncViewportContextBarAndRail();
+        };
+
+        this._btnRailRect2D = this.MakeCompactIconButton("gizmo_rect", this.LocText("TipGizmoRect", "Rect Transform 2D (T)"), "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnRailRect2D.Width = 28.0f;
+        this._btnRailRect2D.Height = 28.0f;
+        this._btnRailRect2D.Click += (object s, RoutedEventArgs e) => {
+            self._vpRect2DToolActive = true;
+            self._vpTilemapPaintActive = false;
+            self._selectToolOnly = false;
+            self.DispatchCommand("gizmo_rect2d", "");
+            self.SyncViewportContextBarAndRail();
+        };
+
+        var railSep = new Border();
+        railSep.Height = 1.0f;
+        railSep.Width = 22.0f;
+        railSep.Margin = new Thickness(0.0f, 2.0f, 0.0f, 2.0f);
+        railSep.HorizontalAlignment = HorizontalAlignment.Center;
+        this.BindThemeBackground(railSep, "Theme.Border");
+
+        this._btnRailFrame = this.MakeCompactIconButton("fit_view", this.LocText("MenuFocusSelected", "Focus Selected (F)"), "Theme.BgInput", "Theme.TextSecondary", "focus_selected");
+        this._btnRailFrame.Width = 28.0f;
+        this._btnRailFrame.Height = 28.0f;
+
+        this._btnRailTilemapPaint = this.MakeCompactIconButton("brush", this.LocText("TipTmBrush", "Tilemap Paint & Brushes"), "Theme.BgInput", "Theme.Success", "");
+        this._btnRailTilemapPaint.Width = 28.0f;
+        this._btnRailTilemapPaint.Height = 28.0f;
+        this._btnRailTilemapPaint.Visibility = Visibility.Collapsed;
+        this._btnRailTilemapPaint.Click += (object s, RoutedEventArgs e) => {
+            if (self._vpTilemapPaintActive) {
+                self._vpTilemapPaintActive = false;
+                self._tmEnabled = false;
+                self.DispatchCommand("tilemap_mode_off", "");
+            } else {
+                self._tilemapDrawerUserClosed = false;
+                self._tilemapDrawerCollapsed = false;
+                if (self._tilemapDrawerBody != null) {
+                    self._tilemapDrawerBody.Visibility = Visibility.Visible;
+                }
+                if (self._btnTilemapDrawerCollapse != null) {
+                    self.SetPureIconButtonContent(self._btnTilemapDrawerCollapse, "chevron_up", "Theme.TextMuted", 9.0f);
+                }
+                if (self.TilemapBrushesDrawer != null && self._tmHasTilemap) {
+                    self.TilemapBrushesDrawer.Visibility = Visibility.Visible;
+                }
+                self._vpTilemapPaintActive = true;
+                self._tmEnabled = true;
+                self.DispatchCommand("tilemap_mode_brush", "");
+            }
+            self.SyncTilemapPaletteToolbarBrushes();
+            self.SyncViewportContextBarAndRail();
+        };
+
+        railStack.AddChild(this._btnRailSelect);
+        railStack.AddChild(this._btnRailMove);
+        railStack.AddChild(this._btnRailRotate);
+        railStack.AddChild(this._btnRailScale);
+        railStack.AddChild(this._btnRailRect2D);
+        railStack.AddChild(railSep);
+        railStack.AddChild(this._btnRailFrame);
+        railStack.AddChild(this._btnRailTilemapPaint);
+        this._vpLeftFloatingRail.Child = railStack;
+
+        // Bind legacy gizmo button references to left floating rail buttons so StudioShell.rs localization & E2E tooltip probes work seamlessly
+        this._btnVpGizmoSelect = this._btnRailSelect;
+        this._btnVpGizmoMove = this._btnRailMove;
+        this._btnVpGizmoRotate = this._btnRailRotate;
+        this._btnVpGizmoScale = this._btnRailScale;
+
+        // SceneContextBar (32px — strictly view & stage state, zero duplicate gizmo buttons)
         var vpHeaderBar = new Border();
+        vpHeaderBar.Name = "SceneContextBar";
+        vpHeaderBar.Height = 32.0f;
+        vpHeaderBar.Padding = new Thickness(6.0f, 2.0f, 6.0f, 2.0f);
         this.BindThemeBackground(vpHeaderBar, "Theme.BgHeader");
         this.BindThemeBorder(vpHeaderBar, "Theme.Border");
         vpHeaderBar.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 1.0f);
@@ -46,56 +236,126 @@ public partial class StudioShell {
         vpHeaderGrid.SetColumnDefinitions("*,Auto");
         vpHeaderGrid.ColumnSpacing = 6.0f;
 
-        var vpLeftBar = this.MakeStandardToolBar();
-        vpLeftBar.BorderThickness = new Thickness(0.0f);
-        UIElement.SetGridColumn(vpLeftBar, 0);
+        var vpLeftScroll = new ScrollViewer();
+        vpLeftScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden;
+        vpLeftScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
+        UIElement.SetGridColumn(vpLeftScroll, 0);
 
+        var vpLeftBar = new StackPanel();
+        vpLeftBar.Orientation = Orientation.Horizontal;
+        vpLeftBar.Spacing = 5.0f;
+        vpLeftBar.VerticalAlignment = VerticalAlignment.Center;
+        vpLeftScroll.Content = vpLeftBar;
+
+        // Group 1: [2D | 3D] Segmented Capsule
+        var seg2D3DRow = new StackPanel();
+        this._btnVpMode2D = this.MakeTinyButton("2D", "Switch Scene Viewport to 2D Orthographic Mode", "Theme.Transparent", "Theme.TextSecondary", "");
+        this._btnVpMode2D.Height = 20.0f;
+        this.StyleRestrainedTogglePill(this._btnVpMode2D, false, true);
+        this._btnVpMode2D.Click += (object s, RoutedEventArgs e) => {
+            if (!self._vpIs2DMode) { self.DispatchCommand("toggle_2d_3d", ""); }
+        };
+        this._btnVpMode3D = this.MakeTinyButton("3D", "Switch Scene Viewport to 3D Perspective Mode", "Theme.BgToggleActive", "Theme.TextPrimary", "");
+        this._btnVpMode3D.Height = 20.0f;
+        this.StyleRestrainedTogglePill(this._btnVpMode3D, true, true);
+        this._btnVpMode3D.Click += (object s, RoutedEventArgs e) => {
+            if (self._vpIs2DMode) { self.DispatchCommand("toggle_2d_3d", ""); }
+        };
+        seg2D3DRow.AddChild(this._btnVpMode2D);
+        seg2D3DRow.AddChild(this._btnVpMode3D);
+        Border seg2D3D = this.MakeSegmentedCapsuleHost(seg2D3DRow);
+
+        // Group 2: [World/Local] [Pivot/Center]
         this._btnVpSpace = this.MakeTinyButton("World", "Toggle World / Local Transform Gizmo Space (X)", "Theme.BgInput", "Theme.TextSecondary", "toggle_gizmo_space");
+        this._btnVpSpace.Height = 22.0f;
         this.SetDualIconButtonContent(this._btnVpSpace, "world", "BtnSpaceWorld", "World", "Theme.TextSecondary", "Theme.TextSecondary", 11.5f);
         this._btnVpPivot = this.MakeTinyButton("Pivot", "Toggle Pivot / Center Gizmo Origin (Z)", "Theme.BgInput", "Theme.TextSecondary", "toggle_gizmo_pivot_mode");
+        this._btnVpPivot.Height = 22.0f;
         this.SetDualIconButtonContent(this._btnVpPivot, "pivot", "BtnPivotModePivot", "Pivot", "Theme.TextSecondary", "Theme.TextSecondary", 11.5f);
+
+        // Group 3: [Snap · 0.5 ▾] Combined Snap Toggle + Step/Surface-Snap Dropdown Capsule
+        var snapCapsule = new Border();
+        this.BindThemeBackground(snapCapsule, "Theme.BgInput");
+        this.BindThemeBorder(snapCapsule, "Theme.Border");
+        snapCapsule.BorderThickness = new Thickness(1.0f);
+        snapCapsule.CornerRadius = new CornerRadius(4.0f);
+        snapCapsule.Padding = new Thickness(1.0f);
+        var snapRow = new StackPanel();
+        snapRow.Orientation = Orientation.Horizontal;
+        snapRow.Spacing = 1.0f;
+
+        this._btnVpGizmoSnap = this.MakeTinyButton("Snap · 0.5", "Toggle Transform Snap (G)", "Theme.Transparent", "Theme.TextSecondary", "gizmo_toggle_snap");
+        this._btnVpGizmoSnap.Height = 20.0f;
+        this._btnVpGizmoSnap.BorderThickness = new Thickness(0.0f);
+        this.SetIconChipContent(this._btnVpGizmoSnap, "snap", "Snap · 0.5", "Theme.TextMuted", "Theme.TextSecondary", 11.0f);
+        this._btnRailSnap = this._btnVpGizmoSnap;
+
+        this._btnVpSnapStep = this.MakeCompactIconButton("chevron_down", "Snap Steps & Surface Snap Options", "Theme.Transparent", "Theme.TextMuted", "");
+        this._btnVpSnapStep.Width = 18.0f;
+        this._btnVpSnapStep.Height = 20.0f;
+        this._btnVpSnapStep.BorderThickness = new Thickness(0.0f);
+        this._btnVpSnapStep.Click += (object s, RoutedEventArgs e) => {
+            self.OpenViewportSnapMenu();
+        };
+        snapRow.AddChild(this._btnVpGizmoSnap);
+        snapRow.AddChild(this._btnVpSnapStep);
+        snapCapsule.Child = snapRow;
+
+        // Non-visual compatibility button fields referenced by StudioShell.rs localization/overlay sync
         this._btnVpSurfaceSnap = this.MakeCompactIconButton("surface_snap", "Toggle Surface Snap (V)", "Theme.BgInput", "Theme.TextSecondary", "gizmo_toggle_surface_snap");
-        this._btnVpSnapStep = this.MakeTinyButton("0.5", "Cycle Translate / Rotate / Scale Snap Steps", "Theme.BgInput", "Theme.TextSecondary", "cycle_snap_step");
-        this.SetIconChipContent(this._btnVpSnapStep, "snap", "0.5", "Theme.TextMuted", "Theme.TextSecondary", 11.0f);
-        this._btnVpGrid = this.MakeCompactIconButton("grid", "Toggle Scene Viewport World Grid", "Theme.Accent", "Theme.TextOnAccent", "toggle_grid");
+        this._btnVpGrid = this.MakeTinyButton("Grid: ON", "Toggle Scene Viewport World Grid", "Theme.Accent", "Theme.TextOnAccent", "toggle_grid");
+        this._btnRailGrid = this._btnVpGrid;
         this._btnVpColliders2D = this.MakeCompactIconButton("collider_2d", "Toggle 2D Collider Gizmo Overlays", "Theme.BgInput", "Theme.TextSecondary", "toggle_2d_colliders");
         this._btnVpCollidersAll = this.MakeCompactIconButton("collider", "Toggle 2D & 3D Collider Wireframes", "Theme.BgInput", "Theme.TextSecondary", "toggle_collider_gizmos");
         this._btnVpCamGizmos = this.MakeCompactIconButton("camera", "Toggle Camera Frustum Gizmos", "Theme.BgInput", "Theme.TextSecondary", "toggle_camera_gizmos");
         this._btnVpLightGizmos = this.MakeCompactIconButton("light", "Toggle Light Gizmos", "Theme.BgInput", "Theme.TextSecondary", "toggle_light_gizmos");
+        this._btnVpFlySpeed = this.MakeTinyButton("8.0", "Viewport Fly Speed", "Theme.BgInput", "Theme.TextSecondary", "set_fly_speed");
+        this._btnVpKeymap = this.MakeTinyButton("Unity", "Cycle Keybinding Preset", "Theme.BgInput", "Theme.TextSecondary", "");
 
-        vpLeftBar.AddItem(this._btnVpSpace);
-        vpLeftBar.AddItem(this._btnVpPivot);
-        vpLeftBar.AddItem(this._btnVpSurfaceSnap);
-        vpLeftBar.AddItem(this._btnVpSnapStep);
-        vpLeftBar.AddItem(this.MakeToolbarSeparator());
-        vpLeftBar.AddItem(this._btnVpGrid);
-        vpLeftBar.AddItem(this._btnVpColliders2D);
-        vpLeftBar.AddItem(this._btnVpCollidersAll);
-        vpLeftBar.AddItem(this._btnVpCamGizmos);
-        vpLeftBar.AddItem(this._btnVpLightGizmos);
+        vpLeftBar.AddChild(seg2D3D);
+        vpLeftBar.AddChild(this.MakeToolbarSeparator());
+        vpLeftBar.AddChild(this._btnVpSpace);
+        vpLeftBar.AddChild(this._btnVpPivot);
+        vpLeftBar.AddChild(this.MakeToolbarSeparator());
+        vpLeftBar.AddChild(snapCapsule);
 
-        var vpRightBar = this.MakeStandardToolBar();
-        vpRightBar.BorderThickness = new Thickness(0.0f);
+        // Right Group: [Lit ▾] | [Gizmos ▾] | [Cam ▾] | [Split .rs]
+        var vpRightBar = new StackPanel();
+        vpRightBar.Orientation = Orientation.Horizontal;
+        vpRightBar.Spacing = 5.0f;
+        vpRightBar.VerticalAlignment = VerticalAlignment.Center;
         vpRightBar.HorizontalAlignment = HorizontalAlignment.Right;
         UIElement.SetGridColumn(vpRightBar, 1);
 
-        this._btnVpShading = this.MakeTinyButton("Lit", "Cycle Viewport Shading Mode (Lit/Unlit/Wire/Normals/ID)", "Theme.BgInput", "Theme.TextSecondary", "shading_cycle");
-        this.SetDualIconButtonContent(this._btnVpShading, "shading", "ShadeLit", "Lit", "Theme.AccentHover", "Theme.TextPrimary", 11.5f);
-        this._btnVpFlySpeed = this.MakeTinyButton("8.0", "Viewport Fly Speed (RMB + Wheel to Adjust, Click to Reset)", "Theme.BgInput", "Theme.TextSecondary", "set_fly_speed");
-        this.SetIconChipContent(this._btnVpFlySpeed, "speed", "8.0", "Theme.TextMuted", "Theme.TextSecondary", 11.0f);
-        this._btnVpKeymap = this.MakeTinyButton("Unity", "Cycle Keybinding Preset (Unity/UE, Godot, Blender)", "Theme.BgInput", "Theme.TextSecondary", "");
-        this.SetIconChipContent(this._btnVpKeymap, "keyboard", "Unity", "Theme.TextMuted", "Theme.TextSecondary", 11.5f);
-        this._btnVpKeymap.Click += (object s, RoutedEventArgs e) => {
-            string nextP = "Godot";
-            if (self._activeKeybindingPreset == "Godot") { nextP = "Blender"; }
-            else if (self._activeKeybindingPreset == "Blender") { nextP = "UnityUe"; }
-            self.HostSelectKeybindingPreset(nextP);
+        this._btnVpShading = this.MakeIconDropdownButton("shading", this.LocText("ShadeLit", "Lit"), this.LocText("TipVpShading", "Select Viewport Shading Mode (Lit / Unlit / Wireframe / Normals / Entity ID)"), "Theme.BgInput", "Theme.AccentHover", "Theme.TextPrimary");
+        this._btnVpShading.Height = 22.0f;
+        this._btnVpShading.Click += (object s, RoutedEventArgs e) => {
+            self.OpenViewportShadingMenu();
         };
-        vpRightBar.AddItem(this._btnVpShading);
-        vpRightBar.AddItem(this._btnVpFlySpeed);
-        vpRightBar.AddItem(this._btnVpKeymap);
 
-        vpHeaderGrid.AddChild(vpLeftBar);
+        this._btnVpGizmosMenu = this.MakeIconDropdownButton("grid", this.LocText("BtnGizmos", "Gizmos"), this.LocText("TipVpGizmosMenu", "Scene Viewport Overlays & Gizmos (Grid, Colliders, Cameras, Lights, NavMesh)"), "Theme.BgInput", "Theme.AccentHover", "Theme.TextSecondary");
+        this._btnVpGizmosMenu.Height = 22.0f;
+        this._btnVpGizmosMenu.Click += (object s, RoutedEventArgs e) => {
+            self.OpenViewportGizmosMenu();
+        };
+
+        this._btnVpCamMenu = this.MakeIconDropdownButton("camera", this.LocText("BtnCam3D", "Cam: 3D"), this.LocText("TipVpCamMenu", "Camera Projection, Align to View, Framing, Fly Speed & Keymap"), "Theme.BgInput", "Theme.TextSecondary", "Theme.TextSecondary");
+        this._btnVpCamMenu.Height = 22.0f;
+        this._btnVpCamMenu.Click += (object s, RoutedEventArgs e) => {
+            self.OpenViewportCameraMenu();
+        };
+
+        this._btnVpSplitScript = this.MakeTinyButton(this.LocText("BtnSplitRs", "Split .rs"), this.LocText("TipVpSplitScript", "Toggle Companion .rs Script Split"), "Theme.BgInput", "Theme.TextSecondary", "toggle_split_rs");
+        this._btnVpSplitScript.Height = 22.0f;
+        this.SetDualIconButtonContent(this._btnVpSplitScript, "script_rs", "BtnSplitRs", "Split .rs", "Theme.AccentHover", "Theme.TextSecondary", 11.5f);
+
+        vpRightBar.AddChild(this._btnVpShading);
+        vpRightBar.AddChild(this._btnVpGizmosMenu);
+        vpRightBar.AddChild(this._btnVpCamMenu);
+        vpRightBar.AddChild(this.MakeToolbarSeparator());
+        vpRightBar.AddChild(this._btnVpSplitScript);
+
+        vpHeaderGrid.AddChild(vpLeftScroll);
         vpHeaderGrid.AddChild(vpRightBar);
         vpHeaderBar.Child = vpHeaderGrid;
         outerVpHost.AddChild(vpHeaderBar);
@@ -104,20 +364,91 @@ public partial class StudioShell {
         UIElement.SetGridRow(sceneVpHost, 1);
         sceneVpHost.AddChild(this.SceneViewport);
         this.RestyleViewportOverlayBadge(this.SceneViewport, true);
+        sceneVpHost.AddChild(this._vpLeftFloatingRail);
 
+        // Floating Compact Tilemap Brushes Drawer (216px, visible when a Tilemap entity is selected)
+        this.TilemapBrushesDrawer = new Border();
+        this.TilemapBrushesDrawer.Name = "TilemapBrushesDrawer";
+        this.BindThemeBackground(this.TilemapBrushesDrawer, "Theme.OverlayBg");
+        this.BindThemeBorder(this.TilemapBrushesDrawer, "Theme.BorderStrong");
+        this.TilemapBrushesDrawer.BorderThickness = new Thickness(1.0f);
+        this.TilemapBrushesDrawer.CornerRadius = new CornerRadius(6.0f);
+        this.TilemapBrushesDrawer.Width = 248.0f;
+        this.TilemapBrushesDrawer.MaxHeight = 412.0f;
+        this.TilemapBrushesDrawer.Margin = new Thickness(54.0f, 10.0f, 10.0f, 10.0f);
+        this.TilemapBrushesDrawer.HorizontalAlignment = HorizontalAlignment.Left;
+        this.TilemapBrushesDrawer.VerticalAlignment = VerticalAlignment.Top;
+        this.TilemapBrushesDrawer.Visibility = Visibility.Collapsed;
+
+        var drawerGrid = new Grid();
+        drawerGrid.SetRowDefinitions("28,Auto");
+        var drawerHdr = new Border();
+        this.BindThemeBackground(drawerHdr, "Theme.BgHeader");
+        this.BindThemeBorder(drawerHdr, "Theme.Border");
+        drawerHdr.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 1.0f);
+        drawerHdr.Padding = new Thickness(8.0f, 2.0f, 4.0f, 2.0f);
+        UIElement.SetGridRow(drawerHdr, 0);
+        var drawerHdrGrid = new Grid();
+        drawerHdrGrid.SetColumnDefinitions("*,Auto,Auto");
+        drawerHdrGrid.ColumnSpacing = 2.0f;
+        var drawerTitle = new TextBlock(this.LocText("TilemapBrushesTitle", "Tilemap Brushes"));
+        this._tilemapDrawerTitleText = drawerTitle;
+        drawerTitle.FontSize = 11.5f;
+        drawerTitle.FontWeight = "SemiBold";
+        drawerTitle.TextTrimming = TextTrimming.CharacterEllipsis;
+        drawerTitle.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(drawerTitle, "Theme.TextPrimary");
+        UIElement.SetGridColumn(drawerTitle, 0);
+
+        this._btnTilemapDrawerCollapse = this.MakeCompactIconButton("chevron_up", "Collapse / Expand Tilemap Brushes", "Theme.Transparent", "Theme.TextMuted", "");
+        this._btnTilemapDrawerCollapse.Width = 20.0f;
+        this._btnTilemapDrawerCollapse.Height = 20.0f;
+        this._btnTilemapDrawerCollapse.BorderThickness = new Thickness(0.0f);
+        this.SetPureIconButtonContent(this._btnTilemapDrawerCollapse, "chevron_up", "Theme.TextMuted", 9.0f);
+        this._btnTilemapDrawerCollapse.Click += (object s, RoutedEventArgs e) => {
+            self._tilemapDrawerCollapsed = !self._tilemapDrawerCollapsed;
+            if (self._tilemapDrawerBody != null) {
+                self._tilemapDrawerBody.Visibility = self._tilemapDrawerCollapsed ? Visibility.Collapsed : Visibility.Visible;
+            }
+            self.SetPureIconButtonContent(
+                self._btnTilemapDrawerCollapse,
+                self._tilemapDrawerCollapsed ? "chevron_down" : "chevron_up",
+                "Theme.TextMuted",
+                9.0f);
+        };
+        UIElement.SetGridColumn(this._btnTilemapDrawerCollapse, 1);
+
+        var drawerCloseBtn = this.MakeIconCloseButton("Close Tilemap Brushes");
+        drawerCloseBtn.Click += (object s, RoutedEventArgs e) => {
+            self._tilemapDrawerUserClosed = true;
+            self._vpTilemapPaintActive = false;
+            self._tmEnabled = false;
+            self.TilemapBrushesDrawer.Visibility = Visibility.Collapsed;
+            self.DispatchCommand("tilemap_mode_off", "");
+            self.DispatchCommand("close_tilemap_brushes", "");
+            self.SyncTilemapPaletteToolbarBrushes();
+            self.SyncViewportContextBarAndRail();
+        };
+        UIElement.SetGridColumn(drawerCloseBtn, 2);
+        drawerHdrGrid.AddChild(drawerTitle);
+        drawerHdrGrid.AddChild(this._btnTilemapDrawerCollapse);
+        drawerHdrGrid.AddChild(drawerCloseBtn);
+        drawerHdr.Child = drawerHdrGrid;
+        drawerGrid.AddChild(drawerHdr);
+
+        this._tilemapDrawerBody = new Border();
+        this._tilemapDrawerBody.MaxHeight = 354.0f;
+        UIElement.SetGridRow(this._tilemapDrawerBody, 1);
+        drawerGrid.AddChild(this._tilemapDrawerBody);
+        this.TilemapBrushesDrawer.Child = drawerGrid;
+        sceneVpHost.AddChild(this.TilemapBrushesDrawer);
+
+        // Permanently retired duplicate bottom strip (kept non-null & Collapsed for E2E compatibility)
         this.TilemapToolStrip = new Border();
-        this.BindThemeBackground(this.TilemapToolStrip, "Theme.OverlayBg");
-        this.BindThemeBorder(this.TilemapToolStrip, "Theme.Border");
-        this.TilemapToolStrip.BorderThickness = new Thickness(1.0f);
-        this.TilemapToolStrip.CornerRadius = new CornerRadius(5.0f);
-        this.TilemapToolStrip.Padding = new Thickness(4.0f, 3.0f, 4.0f, 3.0f);
-        this.TilemapToolStrip.Margin = new Thickness(8.0f);
-        this.TilemapToolStrip.HorizontalAlignment = HorizontalAlignment.Left;
-        this.TilemapToolStrip.VerticalAlignment = VerticalAlignment.Top;
+        this.TilemapToolStrip.Name = "TilemapToolStrip";
         this.TilemapToolStrip.Visibility = Visibility.Collapsed;
         var tmStack = new StackPanel();
         tmStack.Orientation = Orientation.Horizontal;
-        tmStack.Spacing = 2.0f;
         this._btnTmOff = this.MakeCompactIconButton("close", "Disable 2D Tilemap Paint Tool", "Theme.BgHover", "Theme.TextSecondary", "tilemap_mode_off");
         this._btnTmBrush = this.MakeCompactIconButton("brush", "2D Tilemap Brush Paint Mode", "Theme.BgInput", "Theme.TextSecondary", "tilemap_mode_brush");
         this._btnTmEraser = this.MakeCompactIconButton("eraser", "2D Tilemap Eraser Mode", "Theme.BgInput", "Theme.TextSecondary", "tilemap_mode_eraser");
@@ -127,14 +458,12 @@ public partial class StudioShell {
         this._btnTmTile1 = this.MakeTinyButton("T1", "Select Tile ID 1", "Theme.Accent", "Theme.TextOnAccent", "tilemap_tile_1");
         this._btnTmTile2 = this.MakeTinyButton("T2", "Select Tile ID 2", "Theme.BgInput", "Theme.TextSecondary", "tilemap_tile_2");
         this._btnTmPalette = this.MakeTinyButton("Palette", "Open Tilemap Palette Pane", "Theme.BgInput", "Theme.TextSecondary", "focus_pane_tilemap_palette");
-        this.SetDualIconButtonContent(this._btnTmPalette, "tilemap", "PaneTilemapPalette", "Palette", "Theme.AccentHover", "Theme.TextSecondary", 11.0f);
         tmStack.AddChild(this._btnTmOff);
         tmStack.AddChild(this._btnTmBrush);
         tmStack.AddChild(this._btnTmEraser);
         tmStack.AddChild(this._btnTmRect);
         tmStack.AddChild(this._btnTmFlood);
         tmStack.AddChild(this._btnTmEyedropper);
-        tmStack.AddChild(this.MakeToolbarSeparator());
         tmStack.AddChild(this._btnTmTile1);
         tmStack.AddChild(this._btnTmTile2);
         tmStack.AddChild(this._btnTmPalette);
@@ -143,12 +472,12 @@ public partial class StudioShell {
 
         this.CameraPipOverlay = new Border();
         this.BindThemeBackground(this.CameraPipOverlay, "Theme.OverlayBg");
-        this.BindThemeBorder(this.CameraPipOverlay, "Theme.BorderStrong");
+        this.BindThemeBorder(this.CameraPipOverlay, "Theme.BorderPopup");
         this.CameraPipOverlay.BorderThickness = new Thickness(1.0f);
         this.CameraPipOverlay.CornerRadius = new CornerRadius(6.0f);
-        this.CameraPipOverlay.Padding = new Thickness(5.0f);
+        this.CameraPipOverlay.Padding = new Thickness(6.0f, 5.0f, 6.0f, 5.0f);
         this.CameraPipOverlay.Margin = new Thickness(10.0f);
-        this.CameraPipOverlay.Width = 192.0f;
+        this.CameraPipOverlay.Width = 208.0f;
         this.CameraPipOverlay.HorizontalAlignment = HorizontalAlignment.Right;
         this.CameraPipOverlay.VerticalAlignment = VerticalAlignment.Bottom;
         this.CameraPipOverlay.IsHitTestVisible = false;
@@ -158,31 +487,89 @@ public partial class StudioShell {
         pipStack.Spacing = 3.0f;
         var pipHdrGrid = new Grid();
         pipHdrGrid.SetColumnDefinitions("*,Auto");
+        pipHdrGrid.ColumnSpacing = 6.0f;
         this.CameraPipTitleText = new TextBlock("Camera Preview");
         this.CameraPipTitleText.FontSize = 10.5f;
-        this.CameraPipTitleText.FontWeight = "Bold";
-        this.BindThemeForeground(this.CameraPipTitleText, "Theme.AccentHover");
+        this.CameraPipTitleText.FontWeight = "SemiBold";
+        this.CameraPipTitleText.TextTrimming = TextTrimming.CharacterEllipsis;
+        this.BindThemeForeground(this.CameraPipTitleText, "Theme.TextPrimary");
         UIElement.SetGridColumn(this.CameraPipTitleText, 0);
-        var pipMetaBadge = new TextBlock("FOV 55° · 16:9");
-        pipMetaBadge.FontSize = 9.5f;
-        pipMetaBadge.FontFamily = "JetBrains Mono, Cascadia Code, Consolas";
-        this.BindThemeForeground(pipMetaBadge, "Theme.TextMuted");
-        pipMetaBadge.VerticalAlignment = VerticalAlignment.Center;
-        UIElement.SetGridColumn(pipMetaBadge, 1);
+        this.CameraPipSubtitleText = new TextBlock("16:9");
+        this.CameraPipSubtitleText.FontSize = 9.5f;
+        this.CameraPipSubtitleText.FontFamily = "JetBrains Mono, Cascadia Code, Consolas, Microsoft YaHei UI, Segoe UI";
+        this.BindThemeForeground(this.CameraPipSubtitleText, "Theme.TextMuted");
+        this.CameraPipSubtitleText.VerticalAlignment = VerticalAlignment.Center;
+        UIElement.SetGridColumn(this.CameraPipSubtitleText, 1);
         pipHdrGrid.AddChild(this.CameraPipTitleText);
-        pipHdrGrid.AddChild(pipMetaBadge);
+        pipHdrGrid.AddChild(this.CameraPipSubtitleText);
         this.CameraPipImage = new Image();
         this.CameraPipImage.FlowDirection = "LeftToRight";
         this.CameraPipImage.Source = "viewport://game_main";
         this.CameraPipImage.Stretch = Stretch.Fill;
-        this.CameraPipImage.Width = 180.0f;
-        this.CameraPipImage.Height = 101.0f;
+        this.CameraPipImage.Width = 194.0f;
+        this.CameraPipImage.Height = 109.0f;
         pipStack.AddChild(pipHdrGrid);
         pipStack.AddChild(this.CameraPipImage);
         this.CameraPipOverlay.Child = pipStack;
         sceneVpHost.AddChild(this.CameraPipOverlay);
+
+        // Top-Right Viewport HUD Toast Pill (e.g. "Fly Speed: 12.4 m/s")
+        this._vpToastBanner = new Border();
+        this.BindThemeBackground(this._vpToastBanner, "Theme.OverlayBg");
+        this.BindThemeBorder(this._vpToastBanner, "Theme.BorderPopup");
+        this._vpToastBanner.BorderThickness = new Thickness(1.0f);
+        this._vpToastBanner.CornerRadius = new CornerRadius(12.0f);
+        this._vpToastBanner.Padding = new Thickness(10.0f, 4.0f, 10.0f, 4.0f);
+        this._vpToastBanner.Margin = new Thickness(12.0f, 12.0f, 98.0f, 12.0f);
+        this._vpToastBanner.HorizontalAlignment = HorizontalAlignment.Right;
+        this._vpToastBanner.VerticalAlignment = VerticalAlignment.Top;
+        this._vpToastBanner.FlowDirection = "LeftToRight";
+        this._vpToastBanner.IsHitTestVisible = false;
+        this._vpToastBanner.Visibility = Visibility.Collapsed;
+        var toastRow = new StackPanel();
+        toastRow.Orientation = Orientation.Horizontal;
+        toastRow.Spacing = 6.0f;
+        toastRow.VerticalAlignment = VerticalAlignment.Center;
+        toastRow.AddChild(this.MakeVectorIcon("speed", 12.0f, "Theme.AccentHover"));
+        this._vpToastText = new TextBlock("");
+        this._vpToastText.FontSize = 11.5f;
+        this._vpToastText.FontWeight = "SemiBold";
+        this._vpToastText.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(this._vpToastText, "Theme.TextPrimary");
+        toastRow.AddChild(this._vpToastText);
+        this._vpToastBanner.Child = toastRow;
+        sceneVpHost.AddChild(this._vpToastBanner);
+
         outerVpHost.AddChild(sceneVpHost);
         return outerVpHost;
+    }
+
+    public void HostShowViewportToast(string msg) {
+        if (this._vpToastBanner == null || this._vpToastText == null) { return; }
+        string clean = msg == null ? "" : msg.Trim();
+        if (clean.Length == 0) {
+            this._vpToastBanner.Visibility = Visibility.Collapsed;
+            this._vpToastExpireMs = -1;
+            return;
+        }
+        this._vpToastText.Text = clean;
+        this._vpToastBanner.Visibility = Visibility.Visible;
+        this._vpToastExpireMs = (this.GetWallClockMs() + 1800) % 86400000;
+        Host_RequestWakeAfterMs(1850);
+    }
+
+    internal void TickViewportToastTimer(float dt) {
+        if (this._vpToastExpireMs < 0 || this._vpToastBanner == null ||
+            this._vpToastBanner.Visibility != Visibility.Visible) {
+            return;
+        }
+        int diff = this._vpToastExpireMs - this.GetWallClockMs();
+        if (diff < -43200000) { diff = diff + 86400000; }
+        else if (diff > 43200000) { diff = diff - 86400000; }
+        if (diff <= 0) {
+            this._vpToastBanner.Visibility = Visibility.Collapsed;
+            this._vpToastExpireMs = -1;
+        }
     }
 
     private Grid BuildGameViewportPane() {
@@ -207,7 +594,9 @@ public partial class StudioShell {
 
         this._btnGameMute = this.MakeTinyButton(this.LocText("BtnMuteAudio", "Mute"), this.LocText("TipMuteAudio", "Mute / Unmute Play Audio"), "Theme.BgInput", "Theme.TextSecondary", "toggle_game_mute");
         this._btnGameStats = this.MakeTinyButton(this.LocText("BtnStatsHud", "Stats"), this.LocText("TipStatsHud", "Toggle Live Game Viewport Stats HUD"), "Theme.BgInput", "Theme.TextSecondary", "toggle_game_stats_hud");
-        this._btnGameMaxOnPlay = this.MakeTinyButton(this.LocText("BtnMaximizeOnPlay", "Max on Play"), this.LocText("TipMaximizeOnPlay", "Maximize Game Viewport on Play"), "Theme.BgInput", "Theme.TextSecondary", "toggle_game_maximize_on_play");
+        this._btnGameMaxOnPlay = this.MakeTinyButton(this.LocText("BtnMaximizeOnPlay", "Max on Play"), this.LocText("TipMaximizeOnPlay", "Maximize Document Stage on Play"), "Theme.BgInput", "Theme.TextSecondary", "toggle_game_maximize_on_play");
+        this._btnGameSplitView = this.MakeTinyButton(this.LocText("BtnSplitGameView", "Split Game View"), "Split Scene + Game View Side-by-Side", "Theme.BgInput", "Theme.TextSecondary", "toggle_split_game_view");
+        this._btnGamePopOut = this.MakeTinyButton(this.LocText("BtnPopOutGameView", "Pop Out"), "Pop Out Game View to Floating Window", "Theme.BgInput", "Theme.TextSecondary", "popout_game_view");
 
         this.GamePresetResolutionText = new TextBlock("");
         this.GamePresetResolutionText.FontSize = 10.5f;
@@ -220,6 +609,9 @@ public partial class StudioShell {
         gameBar.AddItem(this._btnGameMute);
         gameBar.AddItem(this._btnGameStats);
         gameBar.AddItem(this._btnGameMaxOnPlay);
+        gameBar.AddItem(this.MakeToolbarSeparator());
+        gameBar.AddItem(this._btnGameSplitView);
+        gameBar.AddItem(this._btnGamePopOut);
         gameBar.AddItem(this.GamePresetResolutionText);
         outer.AddChild(gameBar);
 
@@ -304,7 +696,87 @@ public partial class StudioShell {
         return outer;
     }
 
+    private string HitTestOrientationCubeAxis(float normX, float normY) {
+        if (!this._oriCubeVisible || this.SceneViewport == null) { return ""; }
+        float vw = this.SceneViewport.ActualWidth > 120.0f ? this.SceneViewport.ActualWidth : 640.0f;
+        float vh = this.SceneViewport.ActualHeight > 80.0f ? this.SceneViewport.ActualHeight : 400.0f;
+        float px = normX * vw;
+        float py = normY * vh;
+        float size = 76.0f;
+        float margin = 14.0f;
+        float left = vw - margin - size;
+        float top = margin;
+        if (px < left - 4.0f || px > left + size + 4.0f || py < top - 4.0f || py > top + size + 4.0f) {
+            return "";
+        }
+        float cx = left + size * 0.5f;
+        float cy = top + size * 0.5f;
+        float half = size * 0.34f;
+
+        float[] axX = new float[6];
+        float[] axY = new float[6];
+        float[] axZ = new float[6];
+        string[] posCmds = new string[6];
+        string[] oppCmds = new string[6];
+
+        axX[0] = cx + this._oriR0 * half; axY[0] = cy - this._oriU0 * half; axZ[0] = this._oriF0;
+        posCmds[0] = "snap_camera_right"; oppCmds[0] = "snap_camera_left";
+        axX[1] = cx + this._oriR1 * half; axY[1] = cy - this._oriU1 * half; axZ[1] = this._oriF1;
+        posCmds[1] = "snap_camera_top"; oppCmds[1] = "snap_camera_bottom";
+        axX[2] = cx + this._oriR2 * half; axY[2] = cy - this._oriU2 * half; axZ[2] = this._oriF2;
+        posCmds[2] = "snap_camera_front"; oppCmds[2] = "snap_camera_back";
+
+        axX[3] = cx - this._oriR0 * half; axY[3] = cy + this._oriU0 * half; axZ[3] = -this._oriF0;
+        posCmds[3] = "snap_camera_left"; oppCmds[3] = "snap_camera_right";
+        axX[4] = cx - this._oriR1 * half; axY[4] = cy + this._oriU1 * half; axZ[4] = -this._oriF1;
+        posCmds[4] = "snap_camera_bottom"; oppCmds[4] = "snap_camera_top";
+        axX[5] = cx - this._oriR2 * half; axY[5] = cy + this._oriU2 * half; axZ[5] = -this._oriF2;
+        posCmds[5] = "snap_camera_back"; oppCmds[5] = "snap_camera_front";
+
+        int bestIdx = -1;
+        float bestScore = 999999.0f;
+        float hitRadSq = 11.5f * 11.5f;
+        for (int i = 0; i < 6; i += 1) {
+            float dx = px - axX[i];
+            float dy = py - axY[i];
+            float d2 = dx * dx + dy * dy;
+            if (d2 <= hitRadSq) {
+                float score = d2 - axZ[i] * 8.0f;
+                if (score < bestScore) {
+                    bestScore = score;
+                    bestIdx = i;
+                }
+            }
+        }
+        if (bestIdx < 0) { return ""; }
+        string chosen = posCmds[bestIdx];
+        float cdx = axX[bestIdx] - cx;
+        float cdy = axY[bestIdx] - cy;
+        if (cdx * cdx + cdy * cdy < 9.0f && this._lastOriSnapCmd == chosen) {
+            chosen = oppCmds[bestIdx];
+        }
+        this._lastOriSnapCmd = chosen;
+        return chosen;
+    }
+
     public void OnViewportPointerDown(ViewportInputEventArgs e) {
+        if (e.Button == 0 && this._entityEyedropperPropPath != null && this._entityEyedropperPropPath.Length > 0) {
+            string pickProp = this._entityEyedropperPropPath;
+            this._entityEyedropperPropPath = "";
+            string pickPayload = this.EncodePayloadPair("pointerX", this.FloatToStr(e.NormalizedX))
+                + this.EncodePayloadPair("pointerY", this.FloatToStr(e.NormalizedY))
+                + this.EncodePayloadPair("propPath", pickProp)
+                + this.EncodePayloadPair("extra.hasPointer", "1");
+            this.DispatchCommand("viewport_eyedropper_pick", pickPayload);
+            return;
+        }
+        if (e.Button == 0) {
+            string snapCmd = this.HitTestOrientationCubeAxis(e.NormalizedX, e.NormalizedY);
+            if (snapCmd.Length > 0) {
+                this.DispatchCommand(snapCmd, "");
+                return;
+            }
+        }
         if (e.Button == 1) {
             this._viewportRightDown = true;
         }
@@ -312,6 +784,7 @@ public partial class StudioShell {
             + this.EncodePayloadPair("pointerY", this.FloatToStr(e.NormalizedY))
             + this.EncodePayloadPair("button", EditorMath.IntToStr(e.Button))
             + this.EncodePayloadPair("modifiers", EditorMath.IntToStr(e.Modifiers))
+            + this.EncodePayloadPair("extra.clickCount", EditorMath.IntToStr(e.ClickCount))
             + this.EncodePayloadPair("extra.hasPointer", "1");
         this.DispatchCommand("viewport_pointer_down", payload);
     }
@@ -341,15 +814,20 @@ public partial class StudioShell {
     }
 
     public void OnViewportWheel(ViewportInputEventArgs e) {
+        if (e == null) { return; }
+        float d = e.WheelDelta;
+        if (Math.Absf(d) >= 20.0f) {
+            d = d / 120.0f;
+        }
         string payload = this.EncodePayloadPair("pointerX", this.FloatToStr(e.NormalizedX))
             + this.EncodePayloadPair("pointerY", this.FloatToStr(e.NormalizedY))
-            + this.EncodePayloadPair("wheelDelta", this.FloatToStr(e.WheelDelta))
+            + this.EncodePayloadPair("wheelDelta", this.FloatToStr(d))
             + this.EncodePayloadPair("modifiers", EditorMath.IntToStr(e.Modifiers))
             + this.EncodePayloadPair("extra.hasPointer", "1");
         this.DispatchCommand("viewport_wheel", payload);
     }
 
-    private int KeyCodeToAeroInt(KeyCode key) {
+    internal int KeyCodeToAeroInt(KeyCode key) {
         if (key == KeyCode.Tab) { return 1; }
         if (key == KeyCode.Enter) { return 2; }
         if (key == KeyCode.Space) { return 3; }
@@ -425,6 +903,11 @@ public partial class StudioShell {
     }
 
     public void OnGameViewportKey(KeyEventArgs e, bool isDown) {
+        if (e.Key == KeyCode.F8 && isDown) {
+            this.DispatchCommand("eject_camera", "");
+            e.Handled = true;
+            return;
+        }
         int kc = this.KeyCodeToAeroInt(e.Key);
         string act = this.MapKeyToGameAction(e.Key);
         if (kc == 0 && act.Length == 0) { return; }
@@ -465,6 +948,28 @@ public partial class StudioShell {
             e.Handled = true;
             return;
         }
+        if (e.Key == KeyCode.T && e.Modifiers == 0) {
+            this._vpRect2DToolActive = true;
+            this._vpTilemapPaintActive = false;
+            this._selectToolOnly = false;
+            this.DispatchCommand("gizmo_rect2d", "");
+            this.SyncViewportContextBarAndRail();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == KeyCode.B && e.Modifiers == 0 && this._tmHasTilemap && !this._viewportRightDown) {
+            this._vpTilemapPaintActive = true;
+            this._tmEnabled = true;
+            this._tilemapDrawerUserClosed = false;
+            this._tilemapDrawerCollapsed = false;
+            if (this._tilemapDrawerBody != null) { this._tilemapDrawerBody.Visibility = Visibility.Visible; }
+            if (this.TilemapBrushesDrawer != null) { this.TilemapBrushesDrawer.Visibility = Visibility.Visible; }
+            this.DispatchCommand("tilemap_mode_brush", "");
+            this.SyncTilemapPaletteToolbarBrushes();
+            this.SyncViewportContextBarAndRail();
+            e.Handled = true;
+            return;
+        }
         if (e.Key == KeyCode.Up) { this.DispatchCommand("cam_fly_fwd", ""); e.Handled = true; return; }
         if (e.Key == KeyCode.Down) { this.DispatchCommand("cam_fly_back", ""); e.Handled = true; return; }
         if (e.Key == KeyCode.Left) { this.DispatchCommand("cam_fly_left", ""); e.Handled = true; return; }
@@ -493,22 +998,323 @@ public partial class StudioShell {
     }
 
     public void HostSetGizmoToolbarState(int mode, bool snapEnabled) {
-        if (this._gizmoToolbarSynced && mode == this._activeToolbarGizmoMode && snapEnabled == this._activeToolbarSnap) {
+        bool nextRect2D = (mode == 3);
+        if (this._gizmoToolbarSynced && mode == this._activeToolbarGizmoMode &&
+            snapEnabled == this._activeToolbarSnap && nextRect2D == this._vpRect2DToolActive) {
             return;
         }
         this._gizmoToolbarSynced = true;
         this._activeToolbarGizmoMode = mode;
         this._activeToolbarSnap = snapEnabled;
+        this._vpRect2DToolActive = nextRect2D;
         this.SyncToolbarDynamicThemeBrushes();
     }
 
-    private void UpdateViewportToolbarDynamicText() {
+    private string FormatSnapStepSummary() {
+        int sTenths = EditorMath.RoundToInt(this._snapTranslateStep * 100.0f);
+        string sLbl = EditorMath.IntToStr(sTenths / 100) + "." + EditorMath.IntToStr((sTenths % 100) / 10);
+        if (sTenths % 10 != 0) { sLbl = sLbl + EditorMath.IntToStr(sTenths % 10); }
+        return sLbl;
+    }
+
+    internal void OpenViewportSnapMenu() {
+        var self = this;
+        if (this._vpSnapContextMenu != null && this._vpSnapContextMenu.IsOpen) {
+            this._vpSnapContextMenu.IsOpen = false;
+            return;
+        }
+        if (this._vpSnapContextMenu != null) {
+            this._vpSnapContextMenu.IsOpen = false;
+            this._vpSnapContextMenu.DisposeSubtree();
+            this._vpSnapContextMenu = null;
+        }
+        var cm = new ContextMenu();
+        this.PrepareCleanContextMenu(cm);
+
+        var miGridSnap = this.MakeStudioMenuItem("snap", this.LocText("MenuToggleSnap", "Grid Snap"), this.FormatKeybindingGesture("viewport.toggle_snap", "G"), true, this._activeToolbarSnap, this._activeToolbarSnap ? "Theme.AccentHover" : "Theme.TextMuted");
+        miGridSnap.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("gizmo_toggle_snap", ""); };
+        cm.AddItem(miGridSnap);
+
+        var miSurfSnap = this.MakeStudioMenuItem("surface_snap", this.LocText("TipSurfaceSnap", "Surface Snap"), "V", true, this._surfaceSnapEnabled, this._surfaceSnapEnabled ? "Theme.AccentHover" : "Theme.TextMuted");
+        miSurfSnap.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("gizmo_toggle_surface_snap", ""); };
+        cm.AddItem(miSurfSnap);
+
+        var miSnapDown = this.MakeStudioMenuItem("arrow_down", this.LocText("MenuSnapToSurface", "Snap to Surface Below"), "", false, false, "Theme.TextSecondary");
+        miSnapDown.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("snap_selected_to_surface", ""); };
+        cm.AddItem(miSnapDown);
+
+        cm.AddItem(this.MakeStudioMenuSeparator());
+
+        float[] trSteps = new float[4];
+        trSteps[0] = 0.25f; trSteps[1] = 0.5f; trSteps[2] = 1.0f; trSteps[3] = 2.0f;
+        float[] rotSteps = new float[4];
+        rotSteps[0] = 5.0f; rotSteps[1] = 15.0f; rotSteps[2] = 30.0f; rotSteps[3] = 45.0f;
+        float[] scSteps = new float[4];
+        scSteps[0] = 0.1f; scSteps[1] = 0.25f; scSteps[2] = 0.5f; scSteps[3] = 1.0f;
+        string[] stepLabels = new string[4];
+        stepLabels[0] = "Fine (0.25m · 5° · 0.1x)";
+        stepLabels[1] = "Default (0.5m · 15° · 0.25x)";
+        stepLabels[2] = "Grid 1m (1.0m · 30° · 0.5x)";
+        stepLabels[3] = "Coarse (2.0m · 45° · 1.0x)";
+
+        for (int si = 0; si < 4; si += 1) {
+            float capTr = trSteps[si];
+            float capRot = rotSteps[si];
+            float capSc = scSteps[si];
+            bool stepActive = Math.Absf(this._snapTranslateStep - capTr) < 0.05f;
+            var miStep = this.MakeStudioMenuItem("sliders", stepLabels[si], "", true, stepActive, stepActive ? "Theme.AccentHover" : "Theme.TextMuted");
+            miStep.Click += (object s, RoutedEventArgs e) => {
+                string enc = self.EncodePayloadPair("extra.snapTranslateStep", self.FloatToStr(capTr)) +
+                             self.EncodePayloadPair("extra.snapRotateStep", self.FloatToStr(capRot)) +
+                             self.EncodePayloadPair("extra.snapScaleStep", self.FloatToStr(capSc));
+                self.DispatchCommand("set_snap_steps", enc);
+            };
+            cm.AddItem(miStep);
+        }
+
+        this._vpSnapContextMenu = cm;
+        cm.PlacementTarget = this._btnVpGizmoSnap != null ? this._btnVpGizmoSnap : this._btnVpSnapStep;
+        cm.IsOpen = true;
+    }
+
+    internal void OpenViewportShadingMenu() {
+        var self = this;
+        if (this._vpShadingContextMenu != null && this._vpShadingContextMenu.IsOpen) {
+            this._vpShadingContextMenu.IsOpen = false;
+            return;
+        }
+        if (this._vpShadingContextMenu != null) {
+            this._vpShadingContextMenu.IsOpen = false;
+            this._vpShadingContextMenu.DisposeSubtree();
+            this._vpShadingContextMenu = null;
+        }
+        var cm = new ContextMenu();
+        this.PrepareCleanContextMenu(cm);
+
+        string[] labels = new string[5];
+        labels[0] = this.LocText("ShadeLit", "Lit");
+        labels[1] = this.LocText("ShadeUnlit", "Unlit");
+        labels[2] = this.LocText("ShadeWireframe", "Wireframe");
+        labels[3] = this.LocText("ShadeNormals", "Normals");
+        labels[4] = this.LocText("ShadeEntityId", "Entity ID");
+        string[] cmds = new string[5];
+        cmds[0] = "shading_lit";
+        cmds[1] = "shading_unlit";
+        cmds[2] = "shading_wireframe";
+        cmds[3] = "shading_normals";
+        cmds[4] = "shading_entity_id";
+
+        for (int mi = 0; mi < 5; mi += 1) {
+            string capCmd = cmds[mi];
+            bool act = (this._shadingMode == mi);
+            var item = this.MakeStudioMenuItem("shading", labels[mi], "", true, act, act ? "Theme.AccentHover" : "Theme.TextMuted");
+            item.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand(capCmd, ""); };
+            cm.AddItem(item);
+        }
+
+        this._vpShadingContextMenu = cm;
+        cm.PlacementTarget = this._btnVpShading;
+        cm.IsOpen = true;
+    }
+
+    internal void OpenViewportGizmosMenu() {
+        var self = this;
+        if (this._vpGizmosContextMenu != null && this._vpGizmosContextMenu.IsOpen) {
+            this._vpGizmosContextMenu.IsOpen = false;
+            return;
+        }
+        if (this._vpGizmosContextMenu != null) {
+            this._vpGizmosContextMenu.IsOpen = false;
+            this._vpGizmosContextMenu.DisposeSubtree();
+            this._vpGizmosContextMenu = null;
+        }
+        var cm = new ContextMenu();
+        this.PrepareCleanContextMenu(cm);
+
+        var miGrid = this.MakeStudioMenuItem("grid", this.LocText("MenuToggleGrid", "World Grid"), this.FormatKeybindingGesture("viewport.toggle_grid", "Ctrl+G"), true, this._vpGridOn, this._vpGridOn ? "Theme.AccentHover" : "Theme.TextMuted");
+        miGrid.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("toggle_grid", ""); };
+        cm.AddItem(miGrid);
+
+        cm.AddItem(this.MakeStudioMenuSeparator());
+
+        var miCol2d = this.MakeStudioMenuItem("collider_2d", this.LocText("TipColliders2D", "2D Colliders"), "", true, this._vpColliders2DOn, this._vpColliders2DOn ? "Theme.Success" : "Theme.TextMuted");
+        miCol2d.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("toggle_2d_colliders", ""); };
+        cm.AddItem(miCol2d);
+
+        var miColAll = this.MakeStudioMenuItem("collider", this.LocText("TipCollidersAll", "3D & 2D Collider Wireframes"), "", true, this._vpCollidersAllOn, this._vpCollidersAllOn ? "Theme.Success" : "Theme.TextMuted");
+        miColAll.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("toggle_collider_gizmos", ""); };
+        cm.AddItem(miColAll);
+
+        var miCam = this.MakeStudioMenuItem("camera", this.LocText("TipCamGizmos", "Camera Gizmos"), "", true, this._vpCamGizmosOn, this._vpCamGizmosOn ? "Theme.Info" : "Theme.TextMuted");
+        miCam.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("toggle_camera_gizmos", ""); };
+        cm.AddItem(miCam);
+
+        var miLight = this.MakeStudioMenuItem("light", this.LocText("TipLightGizmos", "Light Gizmos"), "", true, this._vpLightGizmosOn, this._vpLightGizmosOn ? "Theme.Warning" : "Theme.TextMuted");
+        miLight.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("toggle_light_gizmos", ""); };
+        cm.AddItem(miLight);
+
+        string navLbl = this.LocText("MenuToggleNavMeshGizmos", "NavMesh Wireframe");
+        if (this._vpNavMeshCells > 0) {
+            navLbl = navLbl + " (" + EditorMath.IntToStr(this._vpNavMeshCells) + ")";
+        }
+        var miNav = this.MakeStudioMenuItem("mesh", navLbl, "", true, this._vpNavMeshGizmosOn, this._vpNavMeshGizmosOn ? "Theme.AccentHover" : "Theme.TextMuted");
+        miNav.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("toggle_navmesh_gizmos", ""); };
+        cm.AddItem(miNav);
+
+        cm.AddItem(this.MakeStudioMenuSeparator());
+
+        var miBakeNav = this.MakeStudioMenuItem("bolt", this.LocText("MenuBakeNavMesh3D", "Bake 3D NavMesh"), "", false, false, "Theme.Success");
+        miBakeNav.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("bake_navmesh_3d", ""); };
+        cm.AddItem(miBakeNav);
+
+        this._vpGizmosContextMenu = cm;
+        cm.PlacementTarget = this._btnVpGizmosMenu;
+        cm.IsOpen = true;
+    }
+
+    internal void OpenViewportCameraMenu() {
+        var self = this;
+        if (this._vpCamContextMenu != null && this._vpCamContextMenu.IsOpen) {
+            this._vpCamContextMenu.IsOpen = false;
+            return;
+        }
+        if (this._vpCamContextMenu != null) {
+            this._vpCamContextMenu.IsOpen = false;
+            this._vpCamContextMenu.DisposeSubtree();
+            this._vpCamContextMenu = null;
+        }
+        var cm = new ContextMenu();
+        this.PrepareCleanContextMenu(cm);
+
+        string projLbl = this._vpIs2DMode
+            ? this.LocText("MenuSwitchTo3DPersp", "Switch to 3D Perspective")
+            : this.LocText("MenuSwitchTo2DOrtho", "Switch to 2D Orthographic");
+        var miProj = this.MakeStudioMenuItem("scene", projLbl, "", false, false, "Theme.AccentHover");
+        miProj.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("toggle_2d_3d", ""); };
+        cm.AddItem(miProj);
+
+        var miAlignCam = this.MakeStudioMenuItem("camera", this.LocText("MenuAlignCameraToView", "Align Selected Camera to View"), "", false, false, "Theme.Info");
+        miAlignCam.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("align_camera_with_view", ""); };
+        cm.AddItem(miAlignCam);
+
+        var miFocus = this.MakeStudioMenuItem("fit_view", this.LocText("MenuFocusSelected", "Focus Selected"), this.FormatKeybindingGesture("viewport.focus", "F"), false, false, "Theme.TextSecondary");
+        miFocus.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("focus_selected", ""); };
+        cm.AddItem(miFocus);
+
+        var miFrame = this.MakeStudioMenuItem("zoom_fit", this.LocText("MenuFrameAll", "Frame All"), "", false, false, "Theme.TextSecondary");
+        miFrame.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("frame_all", ""); };
+        cm.AddItem(miFrame);
+
+        cm.AddItem(this.MakeStudioMenuSeparator());
+
+        float[] speeds = new float[4];
+        speeds[0] = 4.0f; speeds[1] = 8.0f; speeds[2] = 16.0f; speeds[3] = 32.0f;
+        string[] speedLabels = new string[4];
+        speedLabels[0] = this.LocText("MenuFlySpeedSlow", "Fly Speed: Slow (4.0)");
+        speedLabels[1] = this.LocText("MenuFlySpeedNormal", "Fly Speed: Normal (8.0)");
+        speedLabels[2] = this.LocText("MenuFlySpeedFast", "Fly Speed: Fast (16.0)");
+        speedLabels[3] = this.LocText("MenuFlySpeedTurbo", "Fly Speed: Turbo (32.0)");
+        for (int fi = 0; fi < 4; fi += 1) {
+            float capSpd = speeds[fi];
+            bool spdAct = Math.Absf(this._flySpeed - capSpd) < 0.5f;
+            var miSpd = this.MakeStudioMenuItem("speed", speedLabels[fi], "", true, spdAct, spdAct ? "Theme.AccentHover" : "Theme.TextMuted");
+            miSpd.Click += (object s, RoutedEventArgs e) => {
+                self.DispatchCommand("set_fly_speed", self.EncodePayloadPair("floatVal", self.FloatToStr(capSpd)));
+            };
+            cm.AddItem(miSpd);
+        }
+        var miResetSpd = this.MakeStudioMenuItem("reset", this.LocText("MenuResetFlySpeed", "Reset Fly Speed (8 m/s)"), "", false, false, "Theme.AccentHover");
+        miResetSpd.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("reset_fly_speed", self.EncodePayloadPair("floatVal", "8.0"));
+        };
+        cm.AddItem(miResetSpd);
+
+        cm.AddItem(this.MakeStudioMenuSeparator());
+
+        string[] presets = new string[3];
+        presets[0] = "UnityUe"; presets[1] = "Godot"; presets[2] = "Blender";
+        string[] presetLabels = new string[3];
+        presetLabels[0] = this.LocText("MenuKeymapUnityUe", "Keymap: Unity / Unreal");
+        presetLabels[1] = this.LocText("MenuKeymapGodot", "Keymap: Godot");
+        presetLabels[2] = this.LocText("MenuKeymapBlender", "Keymap: Blender");
+        for (int ki = 0; ki < 3; ki += 1) {
+            string capP = presets[ki];
+            bool pAct = (this._activeKeybindingPreset == capP);
+            var miKb = this.MakeStudioMenuItem("keyboard", presetLabels[ki], "", true, pAct, pAct ? "Theme.AccentHover" : "Theme.TextMuted");
+            miKb.Click += (object s, RoutedEventArgs e) => { self.HostSelectKeybindingPreset(capP); };
+            cm.AddItem(miKb);
+        }
+
+        this._vpCamContextMenu = cm;
+        cm.PlacementTarget = this._btnVpCamMenu;
+        cm.IsOpen = true;
+    }
+
+    public void SyncViewportContextBarAndRail() {
+        bool selOn = this._selectToolOnly && !this._vpRect2DToolActive;
+        bool moveOn = !this._selectToolOnly && !this._vpRect2DToolActive && this._activeToolbarGizmoMode == 0;
+        bool rotOn = !this._selectToolOnly && !this._vpRect2DToolActive && this._activeToolbarGizmoMode == 1;
+        bool scaleOn = !this._selectToolOnly && !this._vpRect2DToolActive && this._activeToolbarGizmoMode == 2;
+        bool rectOn = this._vpRect2DToolActive;
+        bool snapOn = this._activeToolbarSnap;
+
+        if (this._btnVpMode2D != null) {
+            this.StyleRestrainedTogglePill(this._btnVpMode2D, this._vpIs2DMode, true);
+        }
+        if (this._btnVpMode3D != null) {
+            this.StyleRestrainedTogglePill(this._btnVpMode3D, !this._vpIs2DMode, true);
+        }
+        if (this._btnVpCamMenu != null) {
+            this.SetIconDropdownButtonContent(this._btnVpCamMenu, "camera", this._vpIs2DMode ? "Cam: 2D" : "Cam: 3D", "Theme.TextSecondary", "Theme.TextSecondary");
+        }
+
+        if (this._btnRailSelect != null) { this.ApplyFlatIconToggleVisual(this._btnRailSelect, "cursor_select", selOn, 13.0f); }
+        if (this._btnRailMove != null) { this.ApplyFlatIconToggleVisual(this._btnRailMove, "move", moveOn, 13.0f); }
+        if (this._btnRailRotate != null) { this.ApplyFlatIconToggleVisual(this._btnRailRotate, "rotate", rotOn, 13.0f); }
+        if (this._btnRailScale != null) { this.ApplyFlatIconToggleVisual(this._btnRailScale, "scale", scaleOn, 13.0f); }
+        if (this._btnRailRect2D != null) {
+            this._btnRailRect2D.Visibility = (this._vpIs2DMode || this._capScene2D) ? Visibility.Visible : Visibility.Collapsed;
+            this.ApplyFlatIconToggleVisual(this._btnRailRect2D, "gizmo_rect", rectOn, 13.0f);
+        }
+
+        if (this._btnRailTilemapPaint != null) {
+            this._btnRailTilemapPaint.Visibility = this._tmHasTilemap ? Visibility.Visible : Visibility.Collapsed;
+            bool tmAct = this._tmHasTilemap && this._vpTilemapPaintActive;
+            this.ApplyFlatIconToggleVisualWithColor(this._btnRailTilemapPaint, "brush", tmAct, "Theme.TextOnAccent", "Theme.Success", 13.0f);
+        }
+
+        if (this._btnVpGizmoSnap != null) {
+            string snapLbl = this.LocText("BtnSnapShort", "Snap") + " · " + this.FormatSnapStepSummary();
+            this.BindThemeBackground(this._btnVpGizmoSnap, snapOn ? "Theme.Accent" : "Theme.Transparent");
+            string sFg = snapOn ? "Theme.TextOnAccent" : "Theme.TextSecondary";
+            string sIc = snapOn ? "Theme.TextOnAccent" : (this._surfaceSnapEnabled ? "Theme.AccentHover" : "Theme.TextMuted");
+            this.SetIconChipContent(this._btnVpGizmoSnap, this._surfaceSnapEnabled ? "surface_snap" : "snap", snapLbl, sIc, sFg, 11.0f);
+        }
         if (this._btnVpSnapStep != null) {
-            int sTenths = EditorMath.RoundToInt(this._snapTranslateStep * 100.0f);
-            string sLbl = EditorMath.IntToStr(sTenths / 100) + "." + EditorMath.IntToStr((sTenths % 100) / 10);
-            if (sTenths % 10 != 0) { sLbl = sLbl + EditorMath.IntToStr(sTenths % 10); }
-            this.SetIconChipContent(this._btnVpSnapStep, "snap", sLbl, "Theme.TextMuted", "Theme.TextSecondary", 11.0f);
-            this._btnVpSnapStep.SetToolTip(this.LocText("TipSnapStep", "Cycle Translate / Rotate / Scale Snap Steps"));
+            this.SetPureIconButtonContent(this._btnVpSnapStep, "chevron_down", "Theme.TextMuted", 8.5f);
+        }
+        if (this._btnVpGizmosMenu != null) {
+            bool anyGizmo = this._vpGridOn || this._vpColliders2DOn || this._vpCollidersAllOn || this._vpCamGizmosOn || this._vpLightGizmosOn || this._vpNavMeshGizmosOn;
+            this.SetIconDropdownButtonContent(
+                this._btnVpGizmosMenu,
+                "grid",
+                this.LocText("BtnGizmos", "Gizmos"),
+                anyGizmo ? "Theme.AccentHover" : "Theme.TextMuted",
+                anyGizmo ? "Theme.TextPrimary" : "Theme.TextSecondary");
+        }
+    }
+
+    private void UpdateViewportToolbarDynamicText() {
+        if (this._btnVpGizmoSnap != null) {
+            string snapLbl = this.LocText("BtnSnapShort", "Snap") + " · " + this.FormatSnapStepSummary();
+            bool snapOn = this._activeToolbarSnap;
+            string sFg = snapOn ? "Theme.TextOnAccent" : "Theme.TextSecondary";
+            string sIc = snapOn ? "Theme.TextOnAccent" : (this._surfaceSnapEnabled ? "Theme.AccentHover" : "Theme.TextMuted");
+            this.SetIconChipContent(this._btnVpGizmoSnap, this._surfaceSnapEnabled ? "surface_snap" : "snap", snapLbl, sIc, sFg, 11.0f);
+        }
+        if (this._btnVpSnapStep != null) {
+            this.SetPureIconButtonContent(this._btnVpSnapStep, "chevron_down", "Theme.TextMuted", 8.5f);
+            this._btnVpSnapStep.SetToolTip(this.LocText("TipSnapStep", "Snap Step & Surface Snap Options"));
         }
         if (this._btnVpFlySpeed != null) {
             int fTenths = EditorMath.RoundToInt(this._flySpeed * 10.0f);
@@ -523,6 +1329,78 @@ public partial class StudioShell {
             this.SetIconChipContent(this._btnVpKeymap, "keyboard", pShort, "Theme.TextMuted", "Theme.TextSecondary", 11.5f);
             this._btnVpKeymap.SetToolTip(this.LocText("TipKeymap", "Cycle Keybinding Preset (Unity/UE, Godot, Blender)"));
         }
+        if (this._btnVpCamMenu != null) {
+            string camLbl = this._vpIs2DMode
+                ? this.LocText("BtnCam2D", "Cam: 2D")
+                : this.LocText("BtnCam3D", "Cam: 3D");
+            this.SetIconDropdownButtonContent(this._btnVpCamMenu, "camera", camLbl, "Theme.TextSecondary", "Theme.TextSecondary");
+        }
+        if (this._btnVpGizmosMenu != null) {
+            bool anyGizmo = this._vpGridOn || this._vpColliders2DOn || this._vpCollidersAllOn || this._vpCamGizmosOn || this._vpLightGizmosOn || this._vpNavMeshGizmosOn;
+            this.SetIconDropdownButtonContent(
+                this._btnVpGizmosMenu,
+                "grid",
+                this.LocText("BtnGizmos", "Gizmos"),
+                anyGizmo ? "Theme.AccentHover" : "Theme.TextMuted",
+                anyGizmo ? "Theme.TextPrimary" : "Theme.TextSecondary");
+        }
+    }
+
+    public void HostSetNavMeshGizmoState(bool enabled, int walkableCells) {
+        this._vpNavMeshGizmosOn = enabled;
+        this._vpNavMeshCells = walkableCells >= 0 ? walkableCells : 0;
+        this.SyncViewportContextBarAndRail();
+        if (this.SceneViewport != null) {
+            this.SceneViewport.InvalidateGizmos();
+        }
+    }
+
+    internal void ApplyLocalizedViewportUi() {
+        if (this._vpGizmosContextMenu != null) {
+            this._vpGizmosContextMenu.IsOpen = false;
+            this._vpGizmosContextMenu.DisposeSubtree();
+            this._vpGizmosContextMenu = null;
+        }
+        if (this._vpCamContextMenu != null) {
+            this._vpCamContextMenu.IsOpen = false;
+            this._vpCamContextMenu.DisposeSubtree();
+            this._vpCamContextMenu = null;
+        }
+        if (this._vpShadingContextMenu != null) {
+            this._vpShadingContextMenu.IsOpen = false;
+            this._vpShadingContextMenu.DisposeSubtree();
+            this._vpShadingContextMenu = null;
+        }
+        if (this._vpSnapContextMenu != null) {
+            this._vpSnapContextMenu.IsOpen = false;
+            this._vpSnapContextMenu.DisposeSubtree();
+            this._vpSnapContextMenu = null;
+        }
+        if (this._btnVpShading != null) {
+            string sKey = "ShadeLit";
+            string sFb = "Lit";
+            string iconTok = "Theme.AccentHover";
+            if (this._shadingMode == 1) { sKey = "ShadeUnlit"; sFb = "Unlit"; iconTok = "Theme.TextSecondary"; }
+            else if (this._shadingMode == 2) { sKey = "ShadeWireframe"; sFb = "Wireframe"; iconTok = "Theme.Purple"; }
+            else if (this._shadingMode == 3) { sKey = "ShadeNormals"; sFb = "Normals"; iconTok = "Theme.Success"; }
+            else if (this._shadingMode == 4) { sKey = "ShadeEntityId"; sFb = "Entity ID"; iconTok = "Theme.Warning"; }
+            this.SetIconDropdownButtonContent(this._btnVpShading, "shading", this.LocText(sKey, sFb), iconTok, "Theme.TextPrimary");
+            this._btnVpShading.SetToolTip(this.LocText("TipVpShading", "Select Viewport Shading Mode (Lit / Unlit / Wireframe / Normals / Entity ID)"));
+        }
+        if (this._btnVpGizmosMenu != null) {
+            this._btnVpGizmosMenu.SetToolTip(this.LocText("TipVpGizmosMenu", "Scene Viewport Overlays & Gizmos (Grid, Colliders, Cameras, Lights, NavMesh)"));
+        }
+        if (this._btnVpCamMenu != null) {
+            this._btnVpCamMenu.SetToolTip(this.LocText("TipVpCamMenu", "Camera Projection, Align to View, Framing, Fly Speed & Keymap"));
+        }
+        if (this._btnVpSplitScript != null) {
+            this.SetDualIconButtonContent(this._btnVpSplitScript, "script_rs", "BtnSplitRs", "Split .rs", "Theme.AccentHover", "Theme.TextSecondary", 11.5f);
+            this._btnVpSplitScript.SetToolTip(this.LocText("TipVpSplitScript", "Toggle Companion .rs Script Split"));
+        }
+        if (this._tilemapDrawerTitleText != null) {
+            this._tilemapDrawerTitleText.Text = this.LocText("TilemapBrushesTitle", "Tilemap Brushes");
+        }
+        this.UpdateViewportToolbarDynamicText();
     }
 
     public void HostSetViewportToolOptions(
@@ -533,6 +1411,7 @@ public partial class StudioShell {
         float snapScale,
         float flySpeed,
         bool selectOnly) {
+        bool flyChangedWhileRmb = this._viewportRightDown && Math.Absf(flySpeed - this._flySpeed) > 0.02f;
         this._gizmoPivotMode = pivotMode;
         this._surfaceSnapEnabled = surfaceSnap;
         this._snapTranslateStep = snapTrans;
@@ -540,6 +1419,13 @@ public partial class StudioShell {
         this._snapScaleStep = snapScale;
         this._flySpeed = flySpeed;
         this._selectToolOnly = selectOnly;
+        if (flyChangedWhileRmb) {
+            int fTenths = EditorMath.RoundToInt(flySpeed * 10.0f);
+            string fStr = EditorMath.IntToStr(fTenths / 10) + "." + EditorMath.IntToStr(fTenths % 10);
+            string fmt = this.LocText("LocFlySpeedFmt", "Fly Speed: {0} m/s");
+            string toastTxt = fmt.Contains("{0}") ? fmt.Replace("{0}", fStr) : (fmt + " " + fStr + " m/s");
+            this.HostShowViewportToast(toastTxt);
+        }
         if (this._btnVpPivot != null) {
             bool isCenter = (pivotMode == 1);
             this.BindThemeBackground(this._btnVpPivot, isCenter ? "Theme.Accent" : "Theme.BgInput");
@@ -558,6 +1444,7 @@ public partial class StudioShell {
             this.SetPureIconButtonContent(this._btnVpSurfaceSnap, "surface_snap", surfaceSnap ? "Theme.TextOnAccent" : "Theme.TextSecondary", 12.0f);
         }
         this.UpdateViewportToolbarDynamicText();
+        this.SyncViewportContextBarAndRail();
     }
 
     public void HostSetViewportMarqueeRect(bool visible, float x0, float y0, float x1, float y1) {
@@ -575,7 +1462,7 @@ public partial class StudioShell {
         return this._marqueeVisible;
     }
 
-    private string AeroKeyIntToDisplayName(int code) {
+    internal string AeroKeyIntToDisplayName(int code) {
         if (code == 1) { return "Tab"; }
         if (code == 2) { return "Enter"; }
         if (code == 3) { return "Space"; }
@@ -604,18 +1491,23 @@ public partial class StudioShell {
         return "";
     }
 
-    private string FormatKeybindingGesture(string actionId, string fallback) {
+    internal string FormatChordDisplay(int keyCode, int modifiers) {
+        string keyName = this.AeroKeyIntToDisplayName(keyCode);
+        if (keyName.Length == 0) { return ""; }
+        string prefix = "";
+        if ((modifiers / 2) % 2 == 1) { prefix = prefix + "Ctrl+"; }
+        if ((modifiers / 4) % 2 == 1) { prefix = prefix + "Alt+"; }
+        if (modifiers % 2 == 1) { prefix = prefix + "Shift+"; }
+        return prefix + keyName;
+    }
+
+    internal string FormatKeybindingGesture(string actionId, string fallback) {
         if (this._kbActionIds != null && actionId != null && actionId.Length > 0) {
             for (int i = 0; i < this._kbActionIds.Length; i += 1) {
                 if (this._kbActionIds[i] == actionId) {
-                    string keyName = this.AeroKeyIntToDisplayName(this._kbKeyCodes[i]);
-                    if (keyName.Length > 0) {
-                        int m = this._kbModifiers[i];
-                        string prefix = "";
-                        if ((m / 2) % 2 == 1) { prefix = prefix + "Ctrl+"; }
-                        if ((m / 4) % 2 == 1) { prefix = prefix + "Alt+"; }
-                        if (m % 2 == 1) { prefix = prefix + "Shift+"; }
-                        return prefix + keyName;
+                    string chordStr = this.FormatChordDisplay(this._kbKeyCodes[i], this._kbModifiers[i]);
+                    if (chordStr.Length > 0) {
+                        return chordStr;
                     }
                 }
             }
@@ -642,12 +1534,31 @@ public partial class StudioShell {
         }
         this.PrepareCleanContextMenu(this.ViewportContextMenu);
         this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateEmpty", "Create Empty"), "", "create_empty"));
-        this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCube", "Create 3D Cube"), "", "create_cube"));
-        this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSphere", "Create 3D Sphere"), "", "create_sphere"));
-        this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePlane", "Create 3D Plane"), "", "create_plane"));
-        this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCamera", "Create Camera"), "", "create_camera"));
-        this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateLight", "Create Directional Light"), "", "create_light"));
-        this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSprite", "Create 2D Sprite"), "", "create_sprite"));
+        if (this._capScene3D) {
+            this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCube", "Create 3D Cube"), "", "create_cube"));
+            this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSphere", "Create 3D Sphere"), "", "create_sphere"));
+            this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePlane", "Create 3D Plane"), "", "create_plane"));
+            this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateLight", "Create Directional Light"), "", "create_light"));
+            this.ViewportContextMenu.AddItem(this.MakeActorsAndLighting3DSubmenu());
+        }
+        if (this._capScene2D) {
+            this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSprite", "Create 2D Sprite"), "", "create_sprite"));
+            this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateTilemap", "Create 2D Tilemap"), "", "create_tilemap"));
+            this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePointLight2D", "Create 2D Point Light"), "", "create_point_light_2d"));
+            this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateParticle2D", "Create 2D Particle Emitter"), "", "create_particle_2d"));
+        }
+        if (this._capScene3D || this._capScene2D) {
+            this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCamera", "Create Camera"), "", "create_camera"));
+            this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateAudioSource", "Create Audio Source"), "", "create_audio_source"));
+        }
+        if (this._capScene2D && !this._capScene3D) {
+            MenuItem primSub = this.MakeStudioSubmenuItem("mesh", this.LocText("MenuPrimitives3D", "3D Primitives"), "Theme.AccentHover");
+            primSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCube", "Create 3D Cube"), "", "create_cube"));
+            primSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSphere", "Create 3D Sphere"), "", "create_sphere"));
+            primSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePlane", "Create 3D Plane"), "", "create_plane"));
+            primSub.AddItem(this.MakeMenuAction(this.LocText("MenuCreateLight", "Create Directional Light"), "", "create_light"));
+            this.ViewportContextMenu.AddItem(primSub);
+        }
         this.ViewportContextMenu.AddItem(new Separator());
         this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuFocusSelected", "Focus Selected"), this.FormatKeybindingGesture("viewport.focus", "F"), "focus_selected"));
         this.ViewportContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuFrameAll", "Frame All"), "", "frame_all"));
@@ -677,10 +1588,14 @@ public partial class StudioShell {
 
     public void HostSetSceneViewportOverlayState(bool gridOn, bool colliders2DOn, bool localSpace, bool showCameraPip, string camName) {
         this._localGizmoSpace = localSpace;
+        this._vpGridOn = gridOn;
+        this._vpColliders2DOn = colliders2DOn;
         if (this._btnVpGrid != null) {
             this.BindThemeBackground(this._btnVpGrid, gridOn ? "Theme.Accent" : "Theme.BgInput");
-            this.SetPureIconButtonContent(this._btnVpGrid, "grid", gridOn ? "Theme.TextOnAccent" : "Theme.TextSecondary", 12.0f);
+            string fgTok = gridOn ? "Theme.TextOnAccent" : "Theme.TextSecondary";
+            this.SetIconChipContent(this._btnVpGrid, "grid", gridOn ? "Grid: ON" : "Grid: OFF", fgTok, fgTok, 11.5f);
         }
+        this.SyncViewportContextBarAndRail();
         if (this._btnVpColliders2D != null) {
             this.BindThemeBackground(this._btnVpColliders2D, colliders2DOn ? "Theme.Accent" : "Theme.BgInput");
             this.SetPureIconButtonContent(this._btnVpColliders2D, "collider_2d", colliders2DOn ? "Theme.TextOnAccent" : "Theme.TextSecondary", 12.0f);
@@ -700,15 +1615,31 @@ public partial class StudioShell {
         if (this.CameraPipOverlay != null) {
             this.CameraPipOverlay.Visibility = showCameraPip ? Visibility.Visible : Visibility.Collapsed;
             if (showCameraPip && this.CameraPipTitleText != null) {
-                string baseLbl = this.LocText("CameraPipTitle", "Camera Preview");
-                this.CameraPipTitleText.Text = (camName != null && camName.Length > 0) ? (baseLbl + ": " + camName) : baseLbl;
+                string baseLbl = this.LocText("CameraPipTitle", "Camera");
+                this.CameraPipTitleText.Text = (camName != null && camName.Length > 0) ? camName : baseLbl;
             }
+            if (showCameraPip && this.CameraPipSubtitleText != null && (this._cameraPipSubtitle == null || this._cameraPipSubtitle.Length == 0)) {
+                this.CameraPipSubtitleText.Text = this._vpIs2DMode ? "Ortho · 16:9" : "Persp · 16:9";
+            }
+        }
+    }
+
+    public void HostSetCameraPipSubtitle(string text) {
+        string clean = text == null ? "" : text.Trim();
+        this._cameraPipSubtitle = clean;
+        if (this.CameraPipSubtitleText != null) {
+            this.CameraPipSubtitleText.Text = clean.Length > 0
+                ? clean
+                : (this._vpIs2DMode ? "Ortho · 16:9" : "Persp · 16:9");
         }
     }
 
     public void HostSetSceneViewportExtendedOverlays(int shadingMode, bool collidersAll, bool cameraGizmos, bool lightGizmos, bool showOriCube) {
         this._shadingMode = shadingMode;
         this._oriCubeVisible = showOriCube;
+        this._vpCollidersAllOn = collidersAll;
+        this._vpCamGizmosOn = cameraGizmos;
+        this._vpLightGizmosOn = lightGizmos;
         if (this._btnVpShading != null) {
             string sKey = "ShadeLit";
             string sFb = "Lit";
@@ -718,7 +1649,7 @@ public partial class StudioShell {
             else if (shadingMode == 3) { sKey = "ShadeNormals"; sFb = "Normals"; iconTok = "Theme.Success"; }
             else if (shadingMode == 4) { sKey = "ShadeEntityId"; sFb = "Entity ID"; iconTok = "Theme.Warning"; }
             this.BindThemeBackground(this._btnVpShading, "Theme.BgInput");
-            this.SetDualIconButtonContent(this._btnVpShading, "shading", sKey, sFb, iconTok, "Theme.TextPrimary", 11.5f);
+            this.SetIconDropdownButtonContent(this._btnVpShading, "shading", this.LocText(sKey, sFb), iconTok, "Theme.TextPrimary");
         }
         if (this._btnVpCollidersAll != null) {
             this.BindThemeBackground(this._btnVpCollidersAll, collidersAll ? "Theme.Accent" : "Theme.BgInput");
@@ -732,6 +1663,7 @@ public partial class StudioShell {
             this.BindThemeBackground(this._btnVpLightGizmos, lightGizmos ? "Theme.Accent" : "Theme.BgInput");
             this.SetPureIconButtonContent(this._btnVpLightGizmos, "light", lightGizmos ? "Theme.TextOnAccent" : "Theme.TextSecondary", 12.0f);
         }
+        this.SyncViewportContextBarAndRail();
         if (this.SceneViewport != null) {
             this.SceneViewport.InvalidateGizmos();
         }
@@ -751,11 +1683,134 @@ public partial class StudioShell {
         }
     }
 
+    public void HostBeginHardwareGizmos() {
+        this._hwGizmoKinds = new int[0];
+        this._hwGizmoX0 = new float[0];
+        this._hwGizmoY0 = new float[0];
+        this._hwGizmoX1 = new float[0];
+        this._hwGizmoY1 = new float[0];
+        this._hwGizmoA = new int[0];
+        this._hwGizmoR = new int[0];
+        this._hwGizmoG = new int[0];
+        this._hwGizmoB = new int[0];
+        this._hwGizmoThick = new float[0];
+    }
+
+    public void HostAddHardwareGizmoPrim(
+        int kind,
+        float nx0,
+        float ny0,
+        float nx1,
+        float ny1,
+        int a,
+        int r,
+        int g,
+        int b,
+        float thickness) {
+        this._hwGizmoKinds.Push(kind);
+        this._hwGizmoX0.Push(nx0);
+        this._hwGizmoY0.Push(ny0);
+        this._hwGizmoX1.Push(nx1);
+        this._hwGizmoY1.Push(ny1);
+        this._hwGizmoA.Push(a);
+        this._hwGizmoR.Push(r);
+        this._hwGizmoG.Push(g);
+        this._hwGizmoB.Push(b);
+        this._hwGizmoThick.Push(thickness);
+    }
+
+    public void HostCommitHardwareGizmos(string readoutText, float readoutNx, float readoutNy) {
+        this._hwGizmoReadout = readoutText == null ? "" : readoutText;
+        this._hwGizmoReadoutX = readoutNx;
+        this._hwGizmoReadoutY = readoutNy;
+        if (this.SceneViewport != null) {
+            this.SceneViewport.InvalidateGizmos();
+        }
+    }
+
+    public int HardwareGizmoPrimCount() {
+        return this._hwGizmoKinds != null ? this._hwGizmoKinds.Length : 0;
+    }
+
+    public void HostSetGizmoDragActive(bool active) {
+        this._vpGizmoDragActive = active;
+    }
+
     public void RenderOrientationCubeOverlay(DrawingContext dc) {
         if (this.SceneViewport == null) { return; }
+        float mvw = this.SceneViewport.ActualWidth > 1.0f ? this.SceneViewport.ActualWidth : 640.0f;
+        float mvh = this.SceneViewport.ActualHeight > 1.0f ? this.SceneViewport.ActualHeight : 400.0f;
+
+        if (this._hwGizmoKinds != null && this._hwGizmoKinds.Length > 0) {
+            for (int gi = 0; gi < this._hwGizmoKinds.Length; gi += 1) {
+                int gk = this._hwGizmoKinds[gi];
+                float x0 = this._hwGizmoX0[gi] * mvw;
+                float y0 = this._hwGizmoY0[gi] * mvh;
+                float x1 = this._hwGizmoX1[gi] * mvw;
+                float y1 = this._hwGizmoY1[gi] * mvh;
+                uint gCol = ParseUtil.PackArgb(
+                    (uint)this._hwGizmoA[gi],
+                    (uint)this._hwGizmoR[gi],
+                    (uint)this._hwGizmoG[gi],
+                    (uint)this._hwGizmoB[gi]);
+                float th = this._hwGizmoThick[gi];
+                if (gk == 0) {
+                    dc.DrawLine(x0, y0, x1, y1, gCol, th);
+                } else if (gk == 1) {
+                    dc.DrawLine(x0, y0, x1, y1, gCol, th);
+                    float dx = x1 - x0;
+                    float dy = y1 - y0;
+                    float dLen = Math.Sqrtf(dx * dx + dy * dy);
+                    if (dLen > 6.0f) {
+                        float ux = dx / dLen;
+                        float uy = dy / dLen;
+                        float headLen = 9.0f;
+                        float headW = 4.5f;
+                        float bx = x1 - ux * headLen;
+                        float by = y1 - uy * headLen;
+                        dc.DrawLine(x1, y1, bx - uy * headW, by + ux * headW, gCol, th + 0.6f);
+                        dc.DrawLine(x1, y1, bx + uy * headW, by - ux * headW, gCol, th + 0.6f);
+                    }
+                    dc.FillEllipse(x1, y1, 3.2f, 3.2f, gCol);
+                } else if (gk == 2) {
+                    float rx = Math.Minf(x0, x1);
+                    float ry = Math.Minf(y0, y1);
+                    float rw = Math.Maxf(4.0f, Math.Absf(x1 - x0));
+                    float rh = Math.Maxf(4.0f, Math.Absf(y1 - y0));
+                    dc.FillRect(rx, ry, rw, rh, gCol);
+                    uint bdr = ParseUtil.PackArgb(235u, 255u, 255u, 255u);
+                    dc.StrokeRect(rx, ry, rw, rh, bdr, 1.0f);
+                } else if (gk == 3) {
+                    float rad = Math.Maxf(2.5f, th);
+                    dc.FillEllipse(x0, y0, rad, rad, gCol);
+                }
+            }
+        }
+
+        if (this._hwGizmoReadout != null && this._hwGizmoReadout.Length > 0) {
+            float rpx = Math.Clampf(this._hwGizmoReadoutX * mvw - 68.0f, 8.0f, Math.Maxf(8.0f, mvw - 168.0f));
+            float rpy = Math.Clampf(this._hwGizmoReadoutY * mvh - 34.0f, 8.0f, Math.Maxf(8.0f, mvh - 28.0f));
+            float rpw = 160.0f;
+            float rph = 22.0f;
+            uint badgeBg = this.ThemeRgba("Theme.OverlayBg", 230u);
+            uint badgeBdr = this.ThemeRgba("Theme.AccentHover", 235u);
+            uint badgeTxt = this.ThemeRgba("Theme.TextPrimary", 255u);
+            dc.FillRoundedRect(rpx, rpy, rpw, rph, 5.0f, 5.0f, badgeBg);
+            dc.StrokeRoundedRect(rpx, rpy, rpw, rph, 5.0f, 5.0f, badgeBdr, 1.2f);
+            dc.DrawText(
+                this._hwGizmoReadout,
+                rpx + 6.0f,
+                rpy + 3.0f,
+                rpw - 12.0f,
+                rph - 4.0f,
+                "",
+                10.5f,
+                badgeTxt,
+                HorizontalAlignment.Center,
+                VerticalAlignment.Center);
+        }
+
         if (this._marqueeVisible) {
-            float mvw = this.SceneViewport.ActualWidth > 1.0f ? this.SceneViewport.ActualWidth : 640.0f;
-            float mvh = this.SceneViewport.ActualHeight > 1.0f ? this.SceneViewport.ActualHeight : 400.0f;
             float rx = this._marqueeX0 * mvw;
             float ry = this._marqueeY0 * mvh;
             float rw = Math.Maxf(2.0f, (this._marqueeX1 - this._marqueeX0) * mvw);
@@ -791,6 +1846,21 @@ public partial class StudioShell {
         float yy = cy - this._oriU1 * half;
         float zx = cx + this._oriR2 * half;
         float zy = cy - this._oriU2 * half;
+
+        float nxx = cx - this._oriR0 * half;
+        float nxy = cy + this._oriU0 * half;
+        float nyx = cx - this._oriR1 * half;
+        float nyy = cy + this._oriU1 * half;
+        float nzx = cx - this._oriR2 * half;
+        float nzy = cy + this._oriU2 * half;
+
+        uint colXDim = ParseUtil.PackArgb(120u, 244u, 63u, 94u);
+        uint colYDim = ParseUtil.PackArgb(120u, 34u, 197u, 94u);
+        uint colZDim = ParseUtil.PackArgb(120u, 59u, 130u, 246u);
+
+        dc.FillEllipse(nxx, nxy, 4.8f, 4.8f, colXDim);
+        dc.FillEllipse(nyx, nyy, 4.8f, 4.8f, colYDim);
+        dc.FillEllipse(nzx, nzy, 4.8f, 4.8f, colZDim);
 
         dc.DrawLine(cx, cy, xx, xy, colX, 2.2f);
         dc.DrawLine(cx, cy, yx, yy, colY, 2.2f);
@@ -901,17 +1971,17 @@ public partial class StudioShell {
     public void HostOnPlayStartedMaximize() {
         if (this.MainDock == null) { return; }
         this._prePlayMaximizedPaneId = this.MainDock.IsPaneMaximized ? this.MainDock.MaximizedPaneId : "";
-        if (this._prePlayMaximizedPaneId == "game_viewport") {
+        if (this._prePlayMaximizedPaneId == "document_stage") {
             this._maximizedByPlay = false;
-            this._lastInteractedPaneId = "game_viewport";
+            this._lastInteractedPaneId = "document_stage";
             if (this.GameViewport != null && this.IsElementAttachedToWindow(this.GameViewport)) {
                 this.GameViewport.Focus();
             }
             return;
         }
-        if (this.MainDock.MaximizePane("game_viewport")) {
+        if (this.MainDock.MaximizePane("document_stage")) {
             this._maximizedByPlay = true;
-            this._lastInteractedPaneId = "game_viewport";
+            this._lastInteractedPaneId = "document_stage";
             if (this.GameViewport != null && this.IsElementAttachedToWindow(this.GameViewport)) {
                 this.GameViewport.Focus();
             }
@@ -921,9 +1991,9 @@ public partial class StudioShell {
     public void HostOnPlayStoppedRestore() {
         if (this.MainDock == null || !this._maximizedByPlay) { return; }
         this._maximizedByPlay = false;
-        if (this.MainDock.IsPaneMaximized && this.MainDock.MaximizedPaneId == "game_viewport") {
+        if (this.MainDock.IsPaneMaximized && this.MainDock.MaximizedPaneId == "document_stage") {
             if (this._prePlayMaximizedPaneId != null && this._prePlayMaximizedPaneId.Length > 0 &&
-                this._prePlayMaximizedPaneId != "game_viewport") {
+                this._prePlayMaximizedPaneId != "document_stage") {
                 this.MainDock.MaximizePane(this._prePlayMaximizedPaneId);
             } else {
                 this.MainDock.RestoreMaximizedPane();
@@ -970,10 +2040,12 @@ public partial class StudioShell {
 
     public void HostSetTilemapToolbarState(bool enabled, int mode, int activeTileId, bool showStrip) {
         this._tmEnabled = enabled;
+        this._vpTilemapPaintActive = enabled;
         this._tmMode = mode;
         this._tmActiveTileId = activeTileId > 0 ? activeTileId : 1;
+        // Duplicate bottom TilemapToolStrip is permanently retired; all tilemap tools live in TilemapBrushesDrawer + left rail
         if (this.TilemapToolStrip != null) {
-            this.TilemapToolStrip.Visibility = showStrip ? Visibility.Visible : Visibility.Collapsed;
+            this.TilemapToolStrip.Visibility = Visibility.Collapsed;
         }
         this.BindThemeBackground(this._btnTmOff, !enabled ? "Theme.Accent" : "Theme.BgInput");
         this.SetPureIconButtonContent(this._btnTmOff, "close", !enabled ? "Theme.TextOnAccent" : "Theme.TextSecondary", 11.5f);
@@ -994,6 +2066,24 @@ public partial class StudioShell {
         this.BindThemeBackground(this._btnTmTile2, activeTileId == 2 ? "Theme.Accent" : "Theme.BgInput");
         this.BindThemeForeground(this._btnTmTile2, activeTileId == 2 ? "Theme.TextOnAccent" : "Theme.TextSecondary");
         this.SyncTilemapPaletteToolbarBrushes();
+        this.SyncViewportContextBarAndRail();
+    }
+
+    public void AttachTilemapDrawerBody(UIElement content) {
+        if (this._tilemapDrawerBody != null && content != null) {
+            this._tilemapDrawerBody.Child = content;
+        }
+    }
+
+    public void HostSetTilemapDrawerOpen(bool open) {
+        this._tilemapDrawerUserClosed = this._tmHasTilemap && !open;
+        if (this.TilemapBrushesDrawer != null) {
+            this.TilemapBrushesDrawer.Visibility = (open && this._tmHasTilemap) ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    public bool IsTilemapDrawerVisible() {
+        return this.TilemapBrushesDrawer != null && this.TilemapBrushesDrawer.Visibility == Visibility.Visible;
     }
 
     public bool IsTilemapStripVisible() {

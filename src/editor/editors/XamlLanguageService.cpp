@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 
 namespace aero_studio {
@@ -122,16 +123,100 @@ namespace {
 [[nodiscard]] aero::XamlSemanticPropKind InferFallbackPropKind(
     std::string_view targetType,
     std::string_view propName) {
-    if (aero::IsXamlBrushPropertyFor(targetType, propName)) return aero::XamlSemanticPropKind::Brush;
-    if (aero::IsXamlThicknessPropertyFor(targetType, propName)) return aero::XamlSemanticPropKind::Thickness;
+    if (aero::IsXamlBrushPropertyFor(targetType, propName) ||
+        propName == "CaretBrush" || propName == "SelectionBrush" || propName == "ShadowColor") {
+        return aero::XamlSemanticPropKind::Brush;
+    }
+    if (aero::IsXamlThicknessPropertyFor(targetType, propName) || propName == "NineSlice") {
+        return aero::XamlSemanticPropKind::Thickness;
+    }
     if (aero::IsXamlCornerRadiusPropertyFor(targetType, propName)) return aero::XamlSemanticPropKind::CornerRadius;
-    if (!aero::LookupXamlEnumTypeFor(targetType, propName).empty() || propName == "FontWeight" || propName == "FontStyle") {
+    if (!aero::LookupXamlEnumTypeFor(targetType, propName).empty() ||
+        propName == "FontWeight" || propName == "FontStyle" ||
+        propName == "FlowDirection" || propName == "BlendMode" ||
+        propName == "Cursor" || propName == "HorizontalScrollBarVisibility" ||
+        propName == "VerticalScrollBarVisibility" || propName == "StrokeStartLineCap" ||
+        propName == "StrokeEndLineCap" || propName == "StrokeDashCap") {
         return aero::XamlSemanticPropKind::Enum;
     }
-    if (aero::IsXamlBoolPropertyFor(targetType, propName)) return aero::XamlSemanticPropKind::Bool;
-    if (aero::IsXamlIntPropertyFor(targetType, propName)) return aero::XamlSemanticPropKind::Int;
-    if (aero::IsXamlFloatPropertyFor(targetType, propName)) return aero::XamlSemanticPropKind::Float;
-    return aero::XamlSemanticPropKind::String;
+    if (aero::IsXamlBoolPropertyFor(targetType, propName) ||
+        propName == "LastChildFill" || propName == "ShowGridLines" ||
+        propName == "CanContentScroll" || propName == "IsIndeterminate" ||
+        propName == "AcceptsReturn" || propName == "IsSnapToTickEnabled" ||
+        propName == "IsEditable" || propName == "Inside") {
+        return aero::XamlSemanticPropKind::Bool;
+    }
+    if (aero::IsXamlIntPropertyFor(targetType, propName) ||
+        propName == "Rows" || propName == "Columns" || propName == "FirstColumn" ||
+        propName == "MaxLines" || propName == "MaxLength") {
+        return aero::XamlSemanticPropKind::Int;
+    }
+    if (aero::IsXamlFloatPropertyFor(targetType, propName) ||
+        propName == "RowSpacing" || propName == "ColumnSpacing" ||
+        propName == "ItemWidth" || propName == "ItemHeight" ||
+        propName == "LineHeight" || propName == "CharacterSpacing" ||
+        propName == "RadiusX" || propName == "RadiusY" ||
+        propName == "X1" || propName == "Y1" || propName == "X2" || propName == "Y2" ||
+        propName == "TrimStart" || propName == "TrimEnd" ||
+        propName == "TickFrequency" || propName == "Glow" ||
+        propName == "BlurRadius" || propName == "OffsetX" || propName == "OffsetY" ||
+        propName == "Spread" || propName == "ShadowOpacity") {
+        return aero::XamlSemanticPropKind::Float;
+    }
+    return aero::XamlSemanticPropKind::Unknown;
+}
+
+[[nodiscard]] bool EndsWithSv(std::string_view s, std::string_view suffix) noexcept {
+    return s.size() >= suffix.size() &&
+           s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+[[nodiscard]] bool IsInternalOrRuntimeOnlyProp(
+    std::string_view propName,
+    std::string_view typeName) noexcept {
+    if (propName.empty() || propName.front() == '_') return true;
+    if (EndsWithSv(propName, "Box") || EndsWithSv(propName, "Epoch")) return true;
+    if (typeName == "handle" || EndsWithSv(typeName, "[]") ||
+        typeName.find('<') != std::string_view::npos) {
+        return true;
+    }
+    static const std::unordered_set<std::string_view> kRuntimeOnly = {
+        "ActualWidth", "ActualHeight", "DesiredWidth", "DesiredHeight",
+        "LayoutX", "LayoutY", "ScrollExtentWidth", "ScrollExtentHeight",
+        "ViewportX", "ViewportY", "ViewportWidth", "ViewportHeight",
+        "ScreenBoundsWidth", "ScreenBoundsHeight", "ExtentWidth", "ExtentHeight",
+        "ScrollableWidth", "ScrollableHeight",
+        "ComputedVerticalScrollBarVisibility", "ComputedHorizontalScrollBarVisibility",
+        "HorizontalOffset", "VerticalOffset",
+        "ContentHorizontalOffset", "ContentVerticalOffset",
+        "IsDisposed", "IsFocused", "IsKeyboardFocused", "IsKeyboardFocusWithin",
+        "IsMouseOver", "IsPressed", "IsDragging", "IsLoaded",
+        "HasContent", "HasHeader", "HasItems", "HasToolTip", "IsSelectionActive",
+        "Parent", "TemplatedParent", "VisualParent", "OwnerSelector",
+        "ItemsHostPanel", "ItemsPanel",
+        "CaretIndex", "SelectionStart", "SelectionLength", "SelectedText",
+        "ItemIndex", "AlternationIndex", "IsItemsHost", "LineCount",
+        "AmbDepth", "AmbTop", "NextSlot", "K0", "K1", "K2", "K3",
+        "V0", "V1", "V2", "V3", "OverflowIdx", "OverflowVals",
+        "AmbientResources", "Resources", "VisualStateGroups", "Triggers",
+        "Syncing"
+    };
+    return kRuntimeOnly.count(propName) > 0u;
+}
+
+[[nodiscard]] bool IsKnownStringFriendlyObjectProp(std::string_view propName) noexcept {
+    return propName == "Content" || propName == "Header" ||
+           propName == "ToolTip" || propName == "Tag" ||
+           propName == "ItemsSource" || propName == "SelectedItem" ||
+           propName == "SelectedValue" || propName == "CommandParameter";
+}
+
+[[nodiscard]] bool IsKnownPointProp(
+    std::string_view propName,
+    std::string_view typeName) noexcept {
+    return typeName == "Point" || propName == "RenderTransformOrigin" ||
+           propName == "StartPoint" || propName == "EndPoint" ||
+           propName == "Center" || propName == "GradientOrigin";
 }
 
 [[nodiscard]] bool IsStructuralXamlTag(std::string_view localTag) noexcept {
@@ -312,18 +397,21 @@ void XamlLanguageService::SeedBuiltinEnumsAndTags() {
     enumMembersByType_["TabStripPlacement"] = {"Top", "Bottom", "Left", "Right"};
     enumMembersByType_["ExpandDirection"] = {"Down", "Up", "Left", "Right"};
     enumMembersByType_["FlowDirection"] = {"LeftToRight", "RightToLeft"};
+    enumMembersByType_["BlendingMode"] = {"Normal", "Multiply", "Screen", "Additive"};
     enumMembersByType_["CursorKind"] = {"Arrow", "Hand", "IBeam", "Cross", "SizeWE", "SizeNS", "SizeNWSE", "SizeNESW", "SizeAll", "Wait", "No"};
+    enumMembersByType_["PenLineCap"] = {"Flat", "Round", "Square", "Triangle"};
 
     static const char* const kCoreTags[] = {
         "Window", "Page", "UserControl", "ResourceDictionary",
         "Grid", "StackPanel", "DockPanel", "WrapPanel", "UniformGrid", "Canvas",
-        "Border", "ScrollViewer", "Viewbox", "Popup",
+        "Border", "BoxShadow", "ScrollViewer", "Viewbox", "Popup",
         "TextBlock", "Label", "Button", "RepeatButton", "ToggleButton", "CheckBox", "RadioButton",
-        "TextBox", "PasswordBox", "Slider", "ProgressBar", "ScrollBar", "Track", "Thumb",
+        "TextBox", "PasswordBox", "Slider", "ProgressBar", "ScrollBar", "NumericScrubber", "Track", "Thumb",
         "ComboBox", "ComboBoxItem", "ListBox", "ListBoxItem", "ListView", "ListViewItem",
         "TabControl", "TabItem", "TreeView", "TreeViewItem", "Menu", "MenuItem", "ContextMenu",
         "ToolBar", "StatusBar", "StatusBarItem", "Expander", "GroupBox", "Separator", "GridSplitter",
-        "Image", "Path", "Rectangle", "Ellipse", "Line", "ContentPresenter", "ItemsPresenter",
+        "Image", "RenderTargetView", "Path", "Rectangle", "Ellipse", "Line", "Polygon", "Polyline",
+        "MotionView", "ContentPresenter", "ItemsPresenter",
         "ScrollContentPresenter", "CustomDrawElement",
         "Style", "Setter", "ControlTemplate", "DataTemplate",
         "SolidColorBrush", "LinearGradientBrush", "RadialGradientBrush", "GradientStop",
@@ -423,11 +511,122 @@ void XamlLanguageService::IngestClassNamesFromSource(std::string_view content) {
     }
 }
 
+void XamlLanguageService::IngestReadOnlyPropsFromSource(std::string_view content) {
+    std::string currentClass;
+    int braceDepth = 0;
+    int classBraceDepth = -1;
+
+    std::string pendingProp;
+    int pendingPropDepth = -1;
+    bool pendingSawGet = false;
+    bool pendingSawSet = false;
+
+    auto containsWord = [](std::string_view hay, std::string_view word) -> bool {
+        std::size_t pos = 0u;
+        while ((pos = hay.find(word, pos)) != std::string_view::npos) {
+            const bool leftOk = (pos == 0u) ||
+                (!std::isalnum(static_cast<unsigned char>(hay[pos - 1u])) && hay[pos - 1u] != '_');
+            const std::size_t after = pos + word.size();
+            const bool rightOk = (after >= hay.size()) ||
+                (!std::isalnum(static_cast<unsigned char>(hay[after])) && hay[after] != '_');
+            if (leftOk && rightOk) return true;
+            pos = after;
+        }
+        return false;
+    };
+
+    std::istringstream iss{std::string(content)};
+    std::string line;
+    while (std::getline(iss, line)) {
+        std::string_view t = TrimSv(line);
+        if (const std::size_t cmt = t.find("//"); cmt != std::string_view::npos) {
+            t = TrimSv(t.substr(0u, cmt));
+        }
+        if (t.empty()) continue;
+
+        if (currentClass.empty()) {
+            if (t.find("class ") != std::string_view::npos &&
+                (StartsWithIgnoreCase(t, "public ") || StartsWithIgnoreCase(t, "internal "))) {
+                const std::size_t clsKw = t.find("class ");
+                std::string_view rest = TrimSv(t.substr(clsKw + 6u));
+                std::size_t nameEnd = 0u;
+                while (nameEnd < rest.size() &&
+                       (std::isalnum(static_cast<unsigned char>(rest[nameEnd])) || rest[nameEnd] == '_')) {
+                    ++nameEnd;
+                }
+                if (nameEnd > 0u) {
+                    currentClass = std::string(rest.substr(0u, nameEnd));
+                    classBraceDepth = braceDepth + 1;
+                }
+            }
+        } else if (!pendingProp.empty()) {
+            if (containsWord(t, "get")) pendingSawGet = true;
+            if (containsWord(t, "set")) pendingSawSet = true;
+        } else if (braceDepth == classBraceDepth && StartsWithIgnoreCase(t, "public ")) {
+            std::string_view rest = TrimSv(t.substr(7u));
+            const bool isReadonlyField = StartsWithIgnoreCase(rest, "readonly ");
+            if (isReadonlyField) {
+                rest = TrimSv(rest.substr(9u));
+            }
+            if (!StartsWithIgnoreCase(rest, "static ") &&
+                !StartsWithIgnoreCase(rest, "const ") &&
+                !StartsWithIgnoreCase(rest, "event ") &&
+                !StartsWithIgnoreCase(rest, "override ") &&
+                !StartsWithIgnoreCase(rest, "virtual ")) {
+                const std::size_t sp = rest.find(' ');
+                if (sp != std::string_view::npos) {
+                    std::string_view afterType = TrimSv(rest.substr(sp + 1u));
+                    std::size_t nEnd = 0u;
+                    while (nEnd < afterType.size() &&
+                           (std::isalnum(static_cast<unsigned char>(afterType[nEnd])) || afterType[nEnd] == '_')) {
+                        ++nEnd;
+                    }
+                    if (nEnd > 0u) {
+                        const std::string pName(afterType.substr(0u, nEnd));
+                        std::string_view tail = TrimSv(afterType.substr(nEnd));
+                        if (isReadonlyField && (tail.empty() || tail.front() == ';' || tail.front() == '=')) {
+                            readOnlyPropsByType_[currentClass].insert(pName);
+                        } else if (!tail.empty() && tail.front() == '{') {
+                            // Property declaration block
+                            pendingProp = pName;
+                            pendingPropDepth = braceDepth;
+                            pendingSawGet = containsWord(tail, "get");
+                            pendingSawSet = containsWord(tail, "set");
+                        }
+                    }
+                }
+            }
+        }
+
+        for (char c : t) {
+            if (c == '{') {
+                ++braceDepth;
+            } else if (c == '}') {
+                --braceDepth;
+                if (!pendingProp.empty() && braceDepth <= pendingPropDepth) {
+                    if (pendingSawGet && !pendingSawSet && !currentClass.empty()) {
+                        readOnlyPropsByType_[currentClass].insert(pendingProp);
+                    }
+                    pendingProp.clear();
+                    pendingPropDepth = -1;
+                    pendingSawGet = false;
+                    pendingSawSet = false;
+                }
+                if (!currentClass.empty() && braceDepth < classBraceDepth) {
+                    currentClass.clear();
+                    classBraceDepth = -1;
+                }
+            }
+        }
+    }
+}
+
 void XamlLanguageService::IngestRawScriptSource(std::string_view rsContent) {
     if (rsContent.empty()) return;
     schema_.IngestRawScriptSource(rsContent);
     IngestEnumMembersFromSource(rsContent);
     IngestClassNamesFromSource(rsContent);
+    IngestReadOnlyPropsFromSource(rsContent);
 }
 
 void XamlLanguageService::FinalizeSchema() {
@@ -456,11 +655,6 @@ void XamlLanguageService::RebuildSchema(
     const std::filesystem::path& studioRootDir,
     const std::filesystem::path& projectRootDir,
     const std::vector<XamlScriptSourceRef>& extraScripts) {
-    schema_ = aero::XamlSemanticSchema{};
-    enumMembersByType_.clear();
-    discoveredTypes_.clear();
-    SeedBuiltinEnumsAndTags();
-
     if (!stdlibDir.empty()) cachedStdlibDir_ = stdlibDir;
     if (!studioRootDir.empty()) cachedStudioRootDir_ = studioRootDir;
 
@@ -471,6 +665,13 @@ void XamlLanguageService::RebuildSchema(
                  root, std::filesystem::directory_options::skip_permission_denied, ec);
              !ec && it != std::filesystem::recursive_directory_iterator();
              it.increment(ec)) {
+            if (it->is_directory(ec)) {
+                const std::string dirName = it->path().filename().string();
+                if (dirName == ".aerocache" || dirName == ".git" || dirName == "build" || dirName == "entities") {
+                    it.disable_recursion_pending();
+                }
+                continue;
+            }
             if (!it->is_regular_file(ec)) continue;
             const auto ext = it->path().extension().string();
             if (ext == ".rs" || ext == ".rscript") {
@@ -482,24 +683,67 @@ void XamlLanguageService::RebuildSchema(
         }
     };
 
-    ingestDirRecursive(cachedStdlibDir_);
+    struct BaseSchemaCacheEntry {
+        aero::XamlSemanticSchema schema;
+        std::unordered_map<std::string, std::vector<std::string>> enumMembersByType;
+        std::unordered_map<std::string, std::unordered_set<std::string>> readOnlyPropsByType;
+        std::unordered_set<std::string> discoveredTypes;
+        std::vector<std::string> knownTagNames;
+    };
+    static std::mutex s_baseCacheMutex;
+    static std::unordered_map<std::string, BaseSchemaCacheEntry> s_baseCache;
 
-    if (!cachedStudioRootDir_.empty()) {
-        const auto wbFile = cachedStudioRootDir_ / "packages" / "Aero.UI.Workbench" / "src" / "WorkbenchAndEditors.rs";
-        const std::string wbSrc = ReadUtf8File(wbFile);
-        if (!wbSrc.empty()) {
-            IngestRawScriptSource(wbSrc);
+    const std::string baseKey = cachedStdlibDir_.generic_string() + "|" + cachedStudioRootDir_.generic_string();
+    bool loadedFromBaseCache = false;
+    {
+        std::lock_guard<std::mutex> lock(s_baseCacheMutex);
+        if (const auto it = s_baseCache.find(baseKey); it != s_baseCache.end()) {
+            schema_ = it->second.schema;
+            enumMembersByType_ = it->second.enumMembersByType;
+            readOnlyPropsByType_ = it->second.readOnlyPropsByType;
+            discoveredTypes_ = it->second.discoveredTypes;
+            knownTagNames_ = it->second.knownTagNames;
+            loadedFromBaseCache = true;
         }
     }
 
-    if (!projectRootDir.empty()) {
-        ingestDirRecursive(projectRootDir);
-    }
-    for (const auto& sc : extraScripts) {
-        IngestRawScriptSource(sc.content);
+    if (!loadedFromBaseCache) {
+        schema_ = aero::XamlSemanticSchema{};
+        enumMembersByType_.clear();
+        readOnlyPropsByType_.clear();
+        discoveredTypes_.clear();
+        SeedBuiltinEnumsAndTags();
+
+        ingestDirRecursive(cachedStdlibDir_);
+
+        if (!cachedStudioRootDir_.empty()) {
+            ingestDirRecursive(cachedStudioRootDir_ / "packages" / "Aero.UI.Workbench" / "src");
+        }
+
+        FinalizeSchema();
+
+        std::lock_guard<std::mutex> lock(s_baseCacheMutex);
+        if (s_baseCache.size() >= 8u && s_baseCache.find(baseKey) == s_baseCache.end()) {
+            s_baseCache.clear();
+        }
+        s_baseCache[baseKey] = BaseSchemaCacheEntry{
+            schema_,
+            enumMembersByType_,
+            readOnlyPropsByType_,
+            discoveredTypes_,
+            knownTagNames_,
+        };
     }
 
-    FinalizeSchema();
+    if (!projectRootDir.empty() || !extraScripts.empty()) {
+        if (!projectRootDir.empty()) {
+            ingestDirRecursive(projectRootDir);
+        }
+        for (const auto& sc : extraScripts) {
+            IngestRawScriptSource(sc.content);
+        }
+        FinalizeSchema();
+    }
 }
 
 void XamlLanguageService::IngestProjectScripts(const std::vector<XamlScriptSourceRef>& scripts) {
@@ -525,6 +769,11 @@ std::string XamlLanguageService::GetEnumOptionsCsv(
     std::string enumType;
     if (propName == "FontWeight") enumType = "FontWeight";
     else if (propName == "FontStyle") enumType = "FontStyle";
+    else if (propName == "FlowDirection") enumType = "FlowDirection";
+    else if (propName == "BlendMode") enumType = "BlendingMode";
+    else if (propName == "Cursor") enumType = "CursorKind";
+    else if (propName == "HorizontalScrollBarVisibility" || propName == "VerticalScrollBarVisibility") enumType = "ScrollBarVisibility";
+    else if (propName == "StrokeStartLineCap" || propName == "StrokeEndLineCap" || propName == "StrokeDashCap") enumType = "PenLineCap";
     else if (propName == "DockPanel.Dock" || propName == "Dock") enumType = "Dock";
     else {
         enumType = aero::LookupXamlEnumTypeFor(targetType, propName);
@@ -546,6 +795,34 @@ std::string XamlLanguageService::GetEnumOptionsCsv(
     return csv;
 }
 
+bool XamlLanguageService::IsInspectorEditableProperty(
+    std::string_view propName,
+    std::string_view kindStr,
+    std::string_view typeName) noexcept {
+    if (IsInternalOrRuntimeOnlyProp(propName, typeName)) {
+        return false;
+    }
+    // Non-scalar / complex object types cannot be meaningfully edited in a plain text input
+    // (templates, visual children, collections, effects, 3D projections, focus links, etc.).
+    if (kindStr == "Object" || kindStr == "Unknown") {
+        return false;
+    }
+    // Exclude redundant aliases, code-only / binding-only / rarely-used 3D noise from default Inspector list
+    static const std::unordered_set<std::string_view> kInspectorExcluded = {
+        "Name", "Uid", "ZIndex", "Placeholder",
+        "Rotation3DX", "Rotation3DY", "Rotation3DZ",
+        "Translation3DX", "Translation3DY", "Translation3DZ", "CameraDistance",
+        "IsTabStop", "ContentSource",
+        "EstimatedItemWidth", "EstimatedItemHeight", "AlternationCount",
+        "IsVirtualizing", "TargetName", "WindowTitle", "TextDecorations",
+        "Decorations"
+    };
+    if (kInspectorExcluded.count(propName) > 0u) {
+        return false;
+    }
+    return true;
+}
+
 XamlReflectedTypeSchema XamlLanguageService::InspectTypeSchema(std::string_view tagName) const {
     aero::ScopedXamlSemanticSchema guard(&schema_);
     XamlReflectedTypeSchema out;
@@ -553,6 +830,7 @@ XamlReflectedTypeSchema XamlLanguageService::InspectTypeSchema(std::string_view 
 
     std::unordered_map<std::string, XamlReflectedProperty> propMap;
     std::unordered_set<std::string> eventSet;
+    std::unordered_set<std::string> inheritedReadOnly;
 
     if (const auto* ti = schema_.FindType(out.tagName)) {
         out.contentProperty = ti->contentProperty;
@@ -561,28 +839,48 @@ XamlReflectedTypeSchema XamlLanguageService::InspectTypeSchema(std::string_view 
         while (!cur.empty() && visited.insert(cur).second) {
             if (!out.baseChain.empty()) out.baseChain += " : ";
             out.baseChain += cur;
+            if (const auto roIt = readOnlyPropsByType_.find(cur); roIt != readOnlyPropsByType_.end()) {
+                inheritedReadOnly.insert(roIt->second.begin(), roIt->second.end());
+            }
             const auto* curInfo = schema_.FindType(cur);
             if (!curInfo) break;
             cur = curInfo->baseTypeName;
         }
         for (const auto& [pName, pInfo] : ti->properties) {
             if (!pInfo.writable) continue;
+            if (inheritedReadOnly.count(pName) > 0u) continue;
+            if (IsInternalOrRuntimeOnlyProp(pName, pInfo.typeName)) continue;
+
             XamlReflectedProperty rp;
             rp.name = pName;
-            aero::XamlSemanticPropKind effectiveKind = pInfo.kind;
-            if (effectiveKind == aero::XamlSemanticPropKind::Object || effectiveKind == aero::XamlSemanticPropKind::Unknown) {
-                effectiveKind = InferFallbackPropKind(out.tagName, pName);
-            }
-            if (pName == "FontWeight" || pName == "FontStyle") {
-                effectiveKind = aero::XamlSemanticPropKind::Enum;
-            }
-            rp.kindStr = PropKindToString(effectiveKind);
             rp.typeName = pInfo.typeName;
             rp.writable = pInfo.writable;
             rp.defaultBindingMode = aero::ResolveDefaultBindingMode(out.tagName, pName);
-            if (effectiveKind == aero::XamlSemanticPropKind::Enum) {
-                rp.enumOptionsCsv = GetEnumOptionsCsv(out.tagName, pName);
+
+            if (IsKnownPointProp(pName, pInfo.typeName)) {
+                rp.kindStr = "Point";
+            } else {
+                aero::XamlSemanticPropKind effectiveKind = pInfo.kind;
+                if (pName == "FontWeight" || pName == "FontStyle" ||
+                    pName == "FlowDirection" || pName == "BlendMode") {
+                    effectiveKind = aero::XamlSemanticPropKind::Enum;
+                } else if (effectiveKind == aero::XamlSemanticPropKind::Object ||
+                           effectiveKind == aero::XamlSemanticPropKind::Unknown) {
+                    const auto inferred = InferFallbackPropKind(out.tagName, pName);
+                    if (inferred != aero::XamlSemanticPropKind::Unknown) {
+                        effectiveKind = inferred;
+                    } else if (IsKnownStringFriendlyObjectProp(pName)) {
+                        effectiveKind = aero::XamlSemanticPropKind::String;
+                    } else {
+                        effectiveKind = aero::XamlSemanticPropKind::Object;
+                    }
+                }
+                rp.kindStr = PropKindToString(effectiveKind);
+                if (effectiveKind == aero::XamlSemanticPropKind::Enum) {
+                    rp.enumOptionsCsv = GetEnumOptionsCsv(out.tagName, pName);
+                }
             }
+            rp.inspectorVisible = IsInspectorEditableProperty(rp.name, rp.kindStr, rp.typeName);
             propMap[rp.name] = std::move(rp);
         }
         for (const auto& ev : ti->events) {
@@ -599,12 +897,23 @@ XamlReflectedTypeSchema XamlLanguageService::InspectTypeSchema(std::string_view 
         "HorizontalContentAlignment", "VerticalContentAlignment",
         "Visibility", "Opacity", "IsEnabled", "IsHitTestVisible", "ClipToBounds",
         "Background", "Foreground", "BorderBrush", "BorderThickness", "CornerRadius",
-        "Text", "Content", "Header", "Placeholder", "FontSize", "FontWeight", "FontStyle",
-        "TextAlignment", "TextWrapping", "TextTrimming", "Orientation", "Spacing",
-        "Stretch", "Source", "Data", "Fill", "Stroke", "StrokeThickness",
+        "Text", "Content", "Header", "PlaceholderText", "FontFamily", "FontSize", "FontWeight", "FontStyle",
+        "TextAlignment", "TextWrapping", "TextTrimming", "LineHeight", "CharacterSpacing", "MaxLines",
+        "Orientation", "Spacing", "RowSpacing", "ColumnSpacing", "ShowGridLines",
+        "ItemWidth", "ItemHeight", "Rows", "Columns", "FirstColumn", "LastChildFill",
+        "Stretch", "StretchDirection", "Source", "NineSlice",
+        "Data", "Points", "Fill", "Stroke", "StrokeThickness", "StrokeDashArray",
+        "StrokeStartLineCap", "StrokeEndLineCap", "TrimStart", "TrimEnd",
+        "RadiusX", "RadiusY", "X1", "Y1", "X2", "Y2",
         "Minimum", "Maximum", "Value", "SmallChange", "LargeChange",
-        "IsChecked", "IsExpanded", "IsSelected", "IsReadOnly", "SelectedIndex", "SelectionMode",
-        "RenderTransform", "RenderTransformOrigin", "Style", "Command"
+        "IsIndeterminate", "TickFrequency", "IsSnapToTickEnabled",
+        "IsChecked", "GroupName", "IsExpanded", "ExpandDirection", "IsSelected",
+        "IsReadOnly", "AcceptsReturn", "MaxLength", "PasswordChar",
+        "ItemsSource", "SelectedIndex", "SelectedItem", "DisplayMemberPath", "SelectedValuePath",
+        "SelectionMode", "IsEditable", "TabStripPlacement",
+        "HorizontalScrollBarVisibility", "VerticalScrollBarVisibility", "CanContentScroll",
+        "ToolTip", "Cursor", "BlendMode", "Glow", "Tag", "FlowDirection", "Title",
+        "RenderTransform", "RenderTransformOrigin", "Style", "Command", "CommandParameter"
     };
     for (const char* cand : kCommonCandidates) {
         if (propMap.count(cand) > 0u) continue;
@@ -613,14 +922,28 @@ XamlReflectedTypeSchema XamlLanguageService::InspectTypeSchema(std::string_view 
         if (!valid) continue;
         XamlReflectedProperty rp;
         rp.name = cand;
-        const auto kind = InferFallbackPropKind(out.tagName, cand);
-        rp.kindStr = PropKindToString(kind);
-        rp.typeName = rp.kindStr;
+        if (IsKnownPointProp(cand, {})) {
+            rp.kindStr = "Point";
+            rp.typeName = "Point";
+        } else if (std::string_view(cand) == "RenderTransform" ||
+                   std::string_view(cand) == "Style" ||
+                   std::string_view(cand) == "Command") {
+            rp.kindStr = "Object";
+            rp.typeName = cand;
+        } else {
+            auto kind = InferFallbackPropKind(out.tagName, cand);
+            if (kind == aero::XamlSemanticPropKind::Unknown) {
+                kind = aero::XamlSemanticPropKind::String;
+            }
+            rp.kindStr = PropKindToString(kind);
+            rp.typeName = rp.kindStr;
+            if (kind == aero::XamlSemanticPropKind::Enum) {
+                rp.enumOptionsCsv = GetEnumOptionsCsv(out.tagName, cand);
+            }
+        }
         rp.writable = true;
         rp.defaultBindingMode = aero::ResolveDefaultBindingMode(out.tagName, cand);
-        if (kind == aero::XamlSemanticPropKind::Enum) {
-            rp.enumOptionsCsv = GetEnumOptionsCsv(out.tagName, cand);
-        }
+        rp.inspectorVisible = IsInspectorEditableProperty(rp.name, rp.kindStr, rp.typeName);
         propMap[rp.name] = std::move(rp);
     }
 
@@ -644,6 +967,117 @@ XamlReflectedTypeSchema XamlLanguageService::InspectTypeSchema(std::string_view 
     }
     if (aero::IsXamlSelectorType(out.tagName) || out.tagName == "TreeView") {
         eventSet.insert("SelectionChanged");
+    }
+    auto addTagProp = [&](const char* name, const char* kindStr, const char* typeName, const char* enumCsv) {
+        if (propMap.count(name) > 0u) return;
+        XamlReflectedProperty rp;
+        rp.name = name;
+        rp.kindStr = kindStr;
+        rp.typeName = typeName;
+        rp.enumOptionsCsv = enumCsv;
+        rp.writable = true;
+        rp.inspectorVisible = true;
+        rp.defaultBindingMode = aero::ResolveDefaultBindingMode(out.tagName, name);
+        propMap[name] = std::move(rp);
+    };
+    addTagProp("ToolTip", "String", "string", "");
+    addTagProp("Cursor", "Enum", "CursorKind", "Arrow,Hand,IBeam,Cross,SizeWE,SizeNS,SizeNWSE,SizeNESW,SizeAll,Wait,No");
+    addTagProp("BlendMode", "Enum", "BlendingMode", "Normal,Multiply,Screen,Additive");
+    addTagProp("Glow", "Float", "float", "");
+    addTagProp("Tag", "String", "string", "");
+
+    if (out.tagName == "Grid") {
+        addTagProp("RowSpacing", "Float", "float", "");
+        addTagProp("ColumnSpacing", "Float", "float", "");
+        addTagProp("ShowGridLines", "Bool", "bool", "");
+    } else if (out.tagName == "WrapPanel") {
+        addTagProp("Orientation", "Enum", "Orientation", "Horizontal,Vertical");
+        addTagProp("Spacing", "Float", "float", "");
+        addTagProp("ItemWidth", "Float", "float", "");
+        addTagProp("ItemHeight", "Float", "float", "");
+    } else if (out.tagName == "DockPanel") {
+        addTagProp("LastChildFill", "Bool", "bool", "");
+    } else if (out.tagName == "UniformGrid") {
+        addTagProp("Rows", "Int", "int", "");
+        addTagProp("Columns", "Int", "int", "");
+        addTagProp("FirstColumn", "Int", "int", "");
+        addTagProp("Spacing", "Float", "float", "");
+    } else if (out.tagName == "ScrollViewer") {
+        addTagProp("VerticalScrollBarVisibility", "Enum", "ScrollBarVisibility", "Disabled,Auto,Hidden,Visible");
+        addTagProp("HorizontalScrollBarVisibility", "Enum", "ScrollBarVisibility", "Disabled,Auto,Hidden,Visible");
+        addTagProp("CanContentScroll", "Bool", "bool", "");
+    } else if (out.tagName == "Viewbox") {
+        addTagProp("Stretch", "Enum", "Stretch", "None,Fill,Uniform,UniformToFill");
+        addTagProp("StretchDirection", "Enum", "StretchDirection", "UpOnly,DownOnly,Both");
+    } else if (out.tagName == "Image") {
+        addTagProp("Source", "String", "string", "");
+        addTagProp("Stretch", "Enum", "Stretch", "None,Fill,Uniform,UniformToFill");
+        addTagProp("StretchDirection", "Enum", "StretchDirection", "UpOnly,DownOnly,Both");
+        addTagProp("NineSlice", "Thickness", "Thickness", "");
+    } else if (out.tagName == "Border") {
+        addTagProp("NineSlice", "Thickness", "Thickness", "");
+    } else if (out.tagName == "TextBlock") {
+        addTagProp("FontFamily", "String", "string", "");
+        addTagProp("LineHeight", "Float", "float", "");
+        addTagProp("CharacterSpacing", "Float", "float", "");
+        addTagProp("MaxLines", "Int", "int", "");
+        addTagProp("TextTrimming", "Enum", "TextTrimming", "None,CharacterEllipsis,WordEllipsis");
+    } else if (out.tagName == "TextBox" || out.tagName == "PasswordBox") {
+        addTagProp("FontFamily", "String", "string", "");
+        addTagProp("PlaceholderText", "String", "string", "");
+        addTagProp("MaxLength", "Int", "int", "");
+        if (out.tagName == "TextBox") {
+            addTagProp("AcceptsReturn", "Bool", "bool", "");
+            addTagProp("IsReadOnly", "Bool", "bool", "");
+        } else {
+            addTagProp("PasswordChar", "String", "string", "");
+        }
+    } else if (out.tagName == "Path" || out.tagName == "Rectangle" || out.tagName == "Ellipse" ||
+               out.tagName == "Line" || out.tagName == "Polygon" || out.tagName == "Polyline") {
+        addTagProp("Stretch", "Enum", "Stretch", "None,Fill,Uniform,UniformToFill");
+        addTagProp("StrokeDashArray", "String", "string", "");
+        addTagProp("StrokeStartLineCap", "Enum", "PenLineCap", "Flat,Round,Square,Triangle");
+        addTagProp("StrokeEndLineCap", "Enum", "PenLineCap", "Flat,Round,Square,Triangle");
+        addTagProp("TrimStart", "Float", "float", "");
+        addTagProp("TrimEnd", "Float", "float", "");
+        if (out.tagName == "Rectangle") {
+            addTagProp("RadiusX", "Float", "float", "");
+            addTagProp("RadiusY", "Float", "float", "");
+        } else if (out.tagName == "Line") {
+            addTagProp("X1", "Float", "float", "");
+            addTagProp("Y1", "Float", "float", "");
+            addTagProp("X2", "Float", "float", "");
+            addTagProp("Y2", "Float", "float", "");
+        } else if (out.tagName == "Polygon" || out.tagName == "Polyline") {
+            addTagProp("Points", "String", "string", "");
+        }
+    } else if (out.tagName == "BoxShadow") {
+        addTagProp("Color", "Brush", "Brush", "");
+        addTagProp("BlurRadius", "Float", "float", "");
+        addTagProp("OffsetX", "Float", "float", "");
+        addTagProp("OffsetY", "Float", "float", "");
+        addTagProp("Spread", "Float", "float", "");
+        addTagProp("ShadowOpacity", "Float", "float", "");
+        addTagProp("Inside", "Bool", "bool", "");
+    }
+    if (aero::IsXamlItemsControlType(out.tagName)) {
+        addTagProp("ItemsSource", "String", "string", "");
+        addTagProp("DisplayMemberPath", "String", "string", "");
+    }
+    if (aero::IsXamlSelectorType(out.tagName)) {
+        addTagProp("SelectedIndex", "Int", "int", "");
+        addTagProp("SelectedItem", "String", "string", "");
+        addTagProp("SelectedValuePath", "String", "string", "");
+    }
+    if (out.tagName == "MotionView") {
+        addTagProp("Source", "String", "string", "");
+        addTagProp("Artboard", "String", "string", "");
+        addTagProp("StateMachine", "String", "string", "");
+        addTagProp("Stretch", "Enum", "Stretch", "None,Fill,Uniform,UniformToFill");
+        addTagProp("StretchDirection", "Enum", "StretchDirection", "UpOnly,DownOnly,Both");
+        addTagProp("IsPaused", "Bool", "bool", "");
+        addTagProp("Speed", "Float", "float", "");
+        eventSet.insert("MotionEvent");
     }
 
     out.properties.reserve(propMap.size());

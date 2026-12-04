@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "T1-F14-01",
+  "title": "Debugger and Profiler tabs are hidden by default on initial project open before Play",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F14",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "verify_on_demand_tabs_hidden_on_startup",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "startup_layout" },
+        { "action": "query_play_state", "save_as": "play_state" },
+        { "action": "capture_bmp", "out_path": "startup_bottom_deck.bmp" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.play_state.is_running", "expected": false },
+        { "type": "state_equals", "json_path": "variables.startup_layout.slots.debugger.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.startup_layout.slots.debugger.in_dock_spec", "expected": false },
+        { "type": "state_equals", "json_path": "variables.startup_layout.slots.profiler.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.startup_layout.slots.profiler.in_dock_spec", "expected": false },
+        {
+          "type": "ui_tree",
+          "dock_contains": ["hierarchy", "project", "document_stage", "inspector", "animation", "diagnostics"],
+          "dock_not_contains": [",debugger,", ",debugger)", ",profiler,", ",profiler)"]
+        },
+        {
+          "type": "bmp_visual_check",
+          "path": "startup_bottom_deck.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

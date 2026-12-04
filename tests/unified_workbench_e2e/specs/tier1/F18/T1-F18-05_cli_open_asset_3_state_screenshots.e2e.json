@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "id": "T1-F18-05",
+  "title": "CLI --headless-smoke --open-asset --screenshot captures distinct States 1, 2, 3 cleanly with exit code 0",
+  "tier": 1,
+  "milestone": "M4",
+  "feature": "F18",
+  "timeout_sec": 90,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "cli_capture_state1_scene",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/aero_studio.exe",
+      "args": ["--headless-smoke", "--project", "${WORKSPACE}", "--open-asset", "scenes/MainWorld.ascene", "--screenshot", "${WORKSPACE}/state1_scene.bmp", "--lang", "en"],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["Headless smoke OK"],
+      "assert_stderr_not_contains": ["FATAL", "Assertion failed"]
+    },
+    {
+      "name": "cli_capture_state2_xaml",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/aero_studio.exe",
+      "args": ["--headless-smoke", "--project", "${WORKSPACE}", "--open-asset", "ui/HudWorkbench.xaml", "--screenshot", "${WORKSPACE}/state2_xaml.bmp", "--lang", "en"],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["Headless smoke OK"],
+      "assert_stderr_not_contains": ["FATAL", "Assertion failed"]
+    },
+    {
+      "name": "cli_capture_state3_amob",
+      "type": "exec",
+      "executable": "${BUILD_DIR}/aero_studio.exe",
+      "args": ["--headless-smoke", "--project", "${WORKSPACE}", "--open-asset", "animations/BoostOrb.amob", "--screenshot", "${WORKSPACE}/state3_amob.bmp", "--lang", "en"],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["Headless smoke OK"],
+      "assert_stderr_not_contains": ["FATAL", "Assertion failed"]
+    },
+    {
+      "name": "verify_three_state_bmps_distinct_and_non_blank",
+      "type": "file_assert",
+      "assertions": [
+        { "type": "file_exists", "paths": ["state1_scene.bmp", "state2_xaml.bmp", "state3_amob.bmp"] },
+        {
+          "type": "bmp_visual_check",
+          "path": "state1_scene.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 100000, "min_width": 640, "min_height": 360 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        },
+        {
+          "type": "bmp_visual_check",
+          "path": "state2_xaml.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 100000, "min_width": 640, "min_height": 360 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        },
+        {
+          "type": "bmp_visual_check",
+          "path": "state3_amob.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 100000, "min_width": 640, "min_height": 360 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        },
+        { "type": "bmp_diff", "path_a": "state1_scene.bmp", "path_b": "state2_xaml.bmp", "min_changed_ratio": 0.01 },
+        { "type": "bmp_diff", "path_a": "state2_xaml.bmp", "path_b": "state3_amob.bmp", "min_changed_ratio": 0.01 }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

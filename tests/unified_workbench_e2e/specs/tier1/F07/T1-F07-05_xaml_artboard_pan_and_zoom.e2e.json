@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "id": "T1-F07-05",
+  "title": "XAML artboard wheel pan and Ctrl+wheel zoom operate in-place without leaving XAML mode",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F07",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "pan_and_zoom_xaml_artboard",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "inject_key", "key": "1", "alt": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "member": "_xamlPanY", "save_as": "py0" },
+        { "action": "read_member", "member": "_xamlArtboardZoom", "save_as": "z0" },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": -1.0 },
+        { "action": "read_member", "member": "_xamlPanY", "save_as": "py1" },
+        { "action": "inject_wheel", "x": 580, "y": 360, "delta_x": 0.0, "delta_y": 1.0, "ctrl": true },
+        { "action": "read_member", "member": "_xamlArtboardZoom", "save_as": "z1" },
+        { "action": "query_document_tabs" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "state.document_tabs.active_editor_mode", "expected": "Xaml" }
+      ]
+    },
+    {
+      "name": "verify_pan_and_zoom_deltas",
+      "type": "python_check",
+      "code": "import json, math, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nv = s['variables']\npy0, py1, z0, z1 = float(v['py0']), float(v['py1']), float(v['z0']), float(v['z1'])\nassert math.isfinite(py1) and py1 != py0, f'Expected pan Y change: {py0} -> {py1}'\nassert math.isfinite(z1) and z1 > z0, f'Expected zoom increase: {z0} -> {z1}'\nprint(f'Pan Y: {py0} -> {py1}, Zoom: {z0} -> {z1}')\n",
+      "expected_exit_code": 0
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "id": "T3-PAIR-20",
+  "title": "F8xF10: Drilled-down .amob preserves Live Backdrop HUD across Animate/Design mode and IK/Hitbox toggles",
+  "tier": 3,
+  "milestone": "M3",
+  "feature": "PAIR",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "amob_drill_down_live_backdrop_and_mode_switch",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "select_entity", "entity_id": 6 },
+        { "action": "execute_command", "command": "drill_down", "asset_path": "ui/HudWorkbench.xaml", "entity_id": 6 },
+        { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 39, "codeCol": 18 } },
+        { "action": "execute_command", "command": "drill_down", "asset_path": "animations/BoostOrb.amob" },
+        { "action": "execute_command", "command": "toggle_live_backdrop", "bool_val": true, "payload": { "extras": { "enabled": true } } },
+        { "action": "execute_command", "command": "motion_set_stage_mode", "text": "Animate" },
+        { "action": "execute_command", "command": "motion_toggle_ik_mode" },
+        { "action": "execute_command", "command": "motion_toggle_hitbox_overlay", "bool_val": true },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_breadcrumbs", "save_as": "bc" },
+        { "action": "capture_bmp", "out_path": "amob_animate_lb.bmp", "width": 1440, "height": 860 },
+        { "action": "execute_command", "command": "motion_set_stage_mode", "text": "Design" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "capture_bmp", "out_path": "amob_design_lb.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.bc.depth", "expected": 3 },
+        { "type": "state_equals", "json_path": "variables.bc.live_backdrop_enabled", "expected": true },
+        {
+          "type": "bmp_visual_check",
+          "path": "amob_animate_lb.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        },
+        { "type": "bmp_diff", "path_a": "amob_animate_lb.bmp", "path_b": "amob_design_lb.bmp", "min_changed_ratio": 0.001 }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

@@ -1,0 +1,23 @@
+@aero-seq guid=d3b43000-0001-4000-8000-000000000021 name="IntroFlyover" duration=5.0000 loop=true
+
+[float_track entity=5 path="Transform/Position.X"]
+key t=0.0000 v=-3.8000 in=0.0000 out=2.4000 mode=2
+key t=2.5000 v=3.8000 in=0.0000 out=0.0000 mode=2
+key t=5.0000 v=-3.8000 in=-2.4000 out=0.0000 mode=2
+
+[float_track entity=5 path="Transform/Position.Y"]
+key t=0.0000 v=3.2000 in=0.0000 out=0.9000 mode=2
+key t=2.5000 v=4.7500 in=0.0000 out=0.0000 mode=2
+key t=5.0000 v=3.2000 in=-0.9000 out=0.0000 mode=2
+
+[float_track entity=5 path="Transform/Position.Z"]
+key t=0.0000 v=6.0000 in=0.0000 out=-3.2000 mode=2
+key t=2.5000 v=-4.5000 in=0.0000 out=0.0000 mode=2
+key t=5.0000 v=6.0000 in=3.2000 out=0.0000 mode=2
+
+[float_track entity=5 path="PointLight3D/Intensity"]
+key t=0.0000 v=1.5000 in=0.0000 out=1.1000 mode=2
+key t=1.2500 v=2.6500 in=0.0000 out=0.0000 mode=2
+key t=2.5000 v=1.6000 in=0.0000 out=0.0000 mode=2
+key t=3.7500 v=2.6500 in=0.0000 out=0.0000 mode=2
+key t=5.0000 v=1.5000 in=-1.1000 out=0.0000 mode=2

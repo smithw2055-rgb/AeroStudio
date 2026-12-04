@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "T1-F17-03",
+  "title": "Play, Pause, Step, and Stop transition runtime state deterministically and exit in-place Play",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F17",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "play_pause_step_stop_transitions",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "play" },
+        { "action": "query_play_state", "save_as": "ps_play" },
+        { "action": "execute_command", "command": "pause" },
+        { "action": "query_play_state", "save_as": "ps_pause" },
+        { "action": "execute_command", "command": "step" },
+        { "action": "query_play_state", "save_as": "ps_step" },
+        { "action": "execute_command", "command": "stop" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_play_state", "save_as": "ps_stop" },
+        { "action": "read_member", "member": "_inPlacePlayActive", "save_as": "in_place_after_stop" },
+        { "action": "query_ui_layout", "save_as": "layout_after_stop" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ps_play.is_running", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ps_play.is_paused", "expected": false },
+        { "type": "state_equals", "json_path": "variables.ps_pause.is_running", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ps_pause.is_paused", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ps_step.is_running", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ps_stop.is_running", "expected": false },
+        { "type": "state_equals", "json_path": "variables.ps_stop.is_paused", "expected": false },
+        { "type": "state_equals", "json_path": "variables.in_place_after_stop", "expected": false },
+        { "type": "state_equals", "json_path": "variables.layout_after_stop.legacy_panes.game_viewport.visible", "expected": false }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

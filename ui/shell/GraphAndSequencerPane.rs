@@ -49,6 +49,19 @@ public class StudioNodeGraphCanvas : NodeGraphCanvas {
         }
     }
 
+    public override void OnMouseMiddleButtonDown(MouseButtonEventArgs e) {
+        this.Focus();
+        if (this._shell != null) {
+            this._shell.OnGraphCanvasMiddleDown(e);
+        }
+    }
+
+    public override void OnMouseMiddleButtonUp(MouseButtonEventArgs e) {
+        if (this._shell != null) {
+            this._shell.OnGraphCanvasMiddleUp(e);
+        }
+    }
+
     public override void OnMouseWheel(MouseWheelEventArgs e) {
         if (this._shell != null) {
             this._shell.OnGraphCanvasWheel(e);
@@ -58,6 +71,70 @@ public class StudioNodeGraphCanvas : NodeGraphCanvas {
     public override void OnKeyDown(KeyEventArgs e) {
         if (this._shell != null && e != null && !e.Handled) {
             this._shell.OnGraphCanvasKeyDown(e);
+        }
+    }
+}
+
+public class StudioMotionSmCanvas : NodeGraphCanvas {
+    private StudioShell _shell;
+
+    public StudioMotionSmCanvas(StudioShell shell) : base() {
+        this._shell = shell;
+        this.Focusable = true;
+    }
+
+    public override string GetTypeName() {
+        return "NodeGraphCanvas";
+    }
+
+    public override void OnMouseLeftButtonDown(MouseButtonEventArgs e) {
+        this.Focus();
+        if (this._shell != null) {
+            this._shell.OnMotionSmCanvasLeftDown(e);
+        }
+    }
+
+    public override void OnMouseRightButtonDown(MouseButtonEventArgs e) {
+        this.Focus();
+        if (this._shell != null) {
+            this._shell.OnMotionSmCanvasRightDown(e);
+        }
+    }
+
+    public override void OnMouseMove(MouseEventArgs e) {
+        if (this._shell != null) {
+            this._shell.OnMotionSmCanvasMouseMove(e);
+        }
+    }
+
+    public override void OnMouseLeftButtonUp(MouseButtonEventArgs e) {
+        if (this._shell != null) {
+            this._shell.OnMotionSmCanvasLeftUp(e);
+        }
+    }
+
+    public override void OnMouseRightButtonUp(MouseButtonEventArgs e) {
+        if (this._shell != null) {
+            this._shell.OnMotionSmCanvasRightUp(e);
+        }
+    }
+
+    public override void OnMouseMiddleButtonDown(MouseButtonEventArgs e) {
+        this.Focus();
+        if (this._shell != null) {
+            this._shell.OnMotionSmCanvasMiddleDown(e);
+        }
+    }
+
+    public override void OnMouseMiddleButtonUp(MouseButtonEventArgs e) {
+        if (this._shell != null) {
+            this._shell.OnMotionSmCanvasMiddleUp(e);
+        }
+    }
+
+    public override void OnMouseWheel(MouseWheelEventArgs e) {
+        if (this._shell != null) {
+            this._shell.OnMotionSmCanvasWheel(e);
         }
     }
 }
@@ -97,6 +174,10 @@ public partial class StudioShell {
     private bool _gPinDragActive = false;
     private string _gPinDragNodeId = "";
     private string _gPinDragPinName = "";
+    internal bool _gPendingWireActive = false;
+    internal string _gPendingWireNodeId = "";
+    internal string _gPendingWirePinName = "";
+    internal bool _gPendingWireIsOut = true;
     private int _gPinDragPinIdx = 0;
     private bool _gPinDragIsOut = true;
     private float _gPinDragStartWX = 0.0f;
@@ -162,6 +243,8 @@ public partial class StudioShell {
     private float _seqMarqueeY0 = 0.0f;
     private float _seqMarqueeX1 = 0.0f;
     private float _seqMarqueeY1 = 0.0f;
+    internal Button _btnGraphSplitScript;
+    internal Button _btnGraphPalette;
 
     private void InitGraphAndSequencerArrays() {
         this._gNodeIds = new string[0];
@@ -210,10 +293,25 @@ public partial class StudioShell {
         this.InitGraphAndSequencerArrays();
         var self = this;
         var graphHost = new Grid();
-        graphHost.SetRowDefinitions("34,*");
+        graphHost.SetRowDefinitions("32,*");
 
-        var graphHeader = this.MakeStandardToolBar();
-        UIElement.SetGridRow(graphHeader, 0);
+        var graphHeaderBorder = new Border();
+        graphHeaderBorder.Height = 32.0f;
+        graphHeaderBorder.Padding = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
+        graphHeaderBorder.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 1.0f);
+        this.BindThemeBackground(graphHeaderBorder, "Theme.BgHeader");
+        this.BindThemeBorder(graphHeaderBorder, "Theme.Border");
+        UIElement.SetGridRow(graphHeaderBorder, 0);
+
+        var graphHdrGrid = new Grid();
+        graphHdrGrid.SetColumnDefinitions("*,Auto");
+        graphHdrGrid.ColumnSpacing = 6.0f;
+
+        var graphLeftRow = new StackPanel();
+        graphLeftRow.Orientation = Orientation.Horizontal;
+        graphLeftRow.Spacing = 5.0f;
+        graphLeftRow.VerticalAlignment = VerticalAlignment.Center;
+        UIElement.SetGridColumn(graphLeftRow, 0);
 
         this.GraphDomainBadgeBorder = new Border();
         this.BindThemeBackground(this.GraphDomainBadgeBorder, "Theme.BgToolbarGroup");
@@ -222,26 +320,46 @@ public partial class StudioShell {
         this.GraphDomainBadgeBorder.CornerRadius = new CornerRadius(4.0f);
         this.GraphDomainBadgeBorder.Padding = new Thickness(7.0f, 2.0f, 7.0f, 2.0f);
         this.GraphDomainBadgeText = new TextBlock("FSM");
-        this.GraphDomainBadgeText.FontSize = 11.0f;
+        this.GraphDomainBadgeText.FontSize = 11.5f;
         this.GraphDomainBadgeText.FontWeight = "Bold";
         this.BindThemeForeground(this.GraphDomainBadgeText, "Theme.AccentHover");
         this.GraphDomainBadgeText.VerticalAlignment = VerticalAlignment.Center;
         this.GraphDomainBadgeBorder.Child = this.GraphDomainBadgeText;
 
         this._btnGraphAddNode = this.MakeTinyButton("+Node", "Add Visual Graph Node", "Theme.BgInput", "Theme.TextSecondary", "graph_add_node");
+        this._btnGraphAddNode.Height = 22.0f;
         this.SetDualIconButtonContent(this._btnGraphAddNode, "node_add", "BtnGraphAddNode", "+Node", "Theme.AccentHover", "Theme.TextSecondary", 11.5f);
+        this._btnGraphPalette = this.MakeDropdownButton(this.BpLoc("BtnGraphPalette", "Palette", "节点库"), "Browse & Search Visual Graph Node Palette (Space / Right-Click)", "Theme.BgInput", "Theme.TextSecondary");
+        this._btnGraphPalette.Height = 22.0f;
+        this._btnGraphPalette.Click += (object s, RoutedEventArgs e) => {
+            self.OpenGraphNodePaletteCentered(true);
+        };
         this._btnGraphConnect = this.MakeIconButton("connect", "Connect Selected/Recent Nodes", "Theme.BgInput", "Theme.TextSecondary", "graph_connect");
+        this._btnGraphConnect.Height = 22.0f;
         this._btnGraphDelNode = this.MakeIconButton("trash", "Remove Selected Graph Node", "Theme.BgInput", "Theme.Danger", "graph_remove_nodes");
+        this._btnGraphDelNode.Height = 22.0f;
         this._btnGraphSaveCompile = this.MakeTinyButton("Save & Compile", "Save .agraph & Compile (.g.rs / GLSL)", "Theme.BgInput", "Theme.TextSecondary", "graph_save_compile");
+        this._btnGraphSaveCompile.Height = 22.0f;
         this.SetDualIconButtonContent(this._btnGraphSaveCompile, "compile", "BtnGraphSaveCompile", "Save & Compile", "Theme.Success", "Theme.TextSecondary", 11.5f);
 
-        graphHeader.AddItem(this.GraphDomainBadgeBorder);
-        graphHeader.AddItem(this.MakeToolbarSeparator());
-        graphHeader.AddItem(this._btnGraphAddNode);
-        graphHeader.AddItem(this._btnGraphConnect);
-        graphHeader.AddItem(this._btnGraphDelNode);
-        graphHeader.AddItem(this.MakeToolbarSeparator());
-        graphHeader.AddItem(this._btnGraphSaveCompile);
+        graphLeftRow.AddChild(this.GraphDomainBadgeBorder);
+        graphLeftRow.AddChild(this.MakeToolbarSeparator());
+        graphLeftRow.AddChild(this._btnGraphAddNode);
+        graphLeftRow.AddChild(this._btnGraphPalette);
+        graphLeftRow.AddChild(this._btnGraphConnect);
+        graphLeftRow.AddChild(this._btnGraphDelNode);
+        graphLeftRow.AddChild(this.MakeToolbarSeparator());
+        graphLeftRow.AddChild(this._btnGraphSaveCompile);
+
+        this._btnGraphSplitScript = this.MakeTinyButton(this.LocText("BtnSplitRs", "Split .rs"), "Toggle Companion .rs Script Split", "Theme.BgInput", "Theme.TextSecondary", "toggle_split_rs");
+        this._btnGraphSplitScript.Height = 22.0f;
+        this._btnGraphSplitScript.VerticalAlignment = VerticalAlignment.Center;
+        this.SetDualIconButtonContent(this._btnGraphSplitScript, "script_rs", "BtnSplitRs", "Split .rs", "Theme.AccentHover", "Theme.TextSecondary", 11.5f);
+        UIElement.SetGridColumn(this._btnGraphSplitScript, 1);
+
+        graphHdrGrid.AddChild(graphLeftRow);
+        graphHdrGrid.AddChild(this._btnGraphSplitScript);
+        graphHeaderBorder.Child = graphHdrGrid;
 
         var bodyGrid = new Grid();
         UIElement.SetGridRow(bodyGrid, 1);
@@ -282,7 +400,7 @@ public partial class StudioShell {
         this.GraphShaderPreviewBox.Child = this.GraphShaderPreviewImage;
         bodyGrid.AddChild(this.GraphShaderPreviewBox);
 
-        graphHost.AddChild(graphHeader);
+        graphHost.AddChild(graphHeaderBorder);
         graphHost.AddChild(bodyGrid);
         return graphHost;
     }
@@ -307,11 +425,10 @@ public partial class StudioShell {
         col.Spacing = 4.0f;
 
         this._graphSearchBox = new TextBox();
+        this.StyleStudioTextBox(this._graphSearchBox);
         this._graphSearchBox.PlaceholderText = this.LocText("GraphSearchPlaceholder", "Search node type...");
-        this._graphSearchBox.FontSize = 11.5f;
-        this.BindThemeBackground(this._graphSearchBox, "Theme.BgInput");
-        this.BindThemeForeground(this._graphSearchBox, "Theme.TextPrimary");
-        this.BindThemeBorder(this._graphSearchBox, "Theme.Border");
+        this._graphSearchBox.Height = 24.0f;
+        this._graphSearchBox.FontSize = 12.0f;
         this._graphSearchBox.TextChanged += (object s, TextChangedEventArgs e) => {
             self.RebuildGraphSearchCatalogList();
         };
@@ -359,7 +476,8 @@ public partial class StudioShell {
             string capturedKind = kind;
             var btn = new Button();
             btn.SetContent(dname + "  [" + cat + "]");
-            btn.FontSize = 11.0f;
+            btn.FontSize = 12.0f;
+            btn.Height = 24.0f;
             btn.HorizontalContentAlignment = HorizontalAlignment.Left;
             btn.Padding = new Thickness(6.0f, 3.0f, 6.0f, 3.0f);
             btn.CornerRadius = new CornerRadius(4.0f);
@@ -376,7 +494,7 @@ public partial class StudioShell {
         }
         if (shown == 0) {
             var empty = new TextBlock(this.LocText("GraphNoNodesFound", "No matching node types"));
-            empty.FontSize = 11.0f;
+            empty.FontSize = 12.0f;
             this.BindThemeForeground(empty, "Theme.TextMuted");
             empty.Margin = new Thickness(4.0f);
             this._graphSearchList.AddChild(empty);
@@ -401,12 +519,26 @@ public partial class StudioShell {
         if (this.GraphSearchPopup != null) {
             this.GraphSearchPopup.IsOpen = false;
         }
+        bool wireConn = this._gPendingWireActive && this._gPendingWireNodeId != null && this._gPendingWireNodeId.Length > 0;
+        string wireNode = this._gPendingWireNodeId;
+        string wirePin = this._gPendingWirePinName;
+        bool wireOut = this._gPendingWireIsOut;
+        this._gPendingWireActive = false;
+        this._gPendingWireNodeId = "";
+        this._gPendingWirePinName = "";
+
         string enc = this.EncodePayloadPair("graphNodeKind", kind) +
                      this.EncodePayloadPair("extra.hasCanvasPos", "1") +
                      this.EncodePayloadPair("extra.canvasX", this.FloatToStr(this._gPopupWorldX)) +
                      this.EncodePayloadPair("extra.canvasY", this.FloatToStr(this._gPopupWorldY)) +
                      this.EncodePayloadPair("pointerX", this.FloatToStr(this._gPopupWorldX)) +
                      this.EncodePayloadPair("pointerY", this.FloatToStr(this._gPopupWorldY));
+        if (wireConn) {
+            enc = enc + this.EncodePayloadPair("extra.autoConnect", "1")
+                      + this.EncodePayloadPair("graphFromNode", wireNode)
+                      + this.EncodePayloadPair("graphFromPin", wirePin == null ? "" : wirePin)
+                      + this.EncodePayloadPair("extra.dragIsOut", wireOut ? "1" : "0");
+        }
         this.DispatchCommand("graph_add_node", enc);
     }
 
@@ -503,6 +635,22 @@ public partial class StudioShell {
         this.GraphLocalToWorld(lx, ly, ref wx, ref wy);
 
         bool alt = KeyModifiers.Has(e.Modifiers, KeyModifiers.Alt());
+
+        string pinNodeId = "";
+        string pinName = "";
+        int pinIdx = 0;
+        bool isOut = true;
+        float pwx = 0.0f;
+        float pwy = 0.0f;
+        bool hitPin = this.HitTestGraphPin(wx, wy, false, ref pinNodeId, ref pinName, ref pinIdx, ref isOut, ref pwx, ref pwy);
+        if (alt && hitPin) {
+            string discEnc = this.EncodePayloadPair("graphNodeId", pinNodeId) +
+                             this.EncodePayloadPair("textPayload", pinName) +
+                             this.EncodePayloadPair("extra.isOutput", isOut ? "1" : "0");
+            this.DispatchCommand("graph_disconnect_pin", discEnc);
+            e.Handled = true;
+            return;
+        }
         if (alt) {
             this._gPanActive = true;
             this._gPanLastSX = e.X;
@@ -511,14 +659,7 @@ public partial class StudioShell {
             e.Handled = true;
             return;
         }
-
-        string pinNodeId = "";
-        string pinName = "";
-        int pinIdx = 0;
-        bool isOut = true;
-        float pwx = 0.0f;
-        float pwy = 0.0f;
-        if (this.HitTestGraphPin(wx, wy, false, ref pinNodeId, ref pinName, ref pinIdx, ref isOut, ref pwx, ref pwy)) {
+        if (hitPin) {
             this._gPinDragActive = true;
             this._gPinDragNodeId = pinNodeId;
             this._gPinDragPinName = pinName;
@@ -576,6 +717,23 @@ public partial class StudioShell {
         this.StateMachineGraph.CaptureMouse();
         if (this.GraphOverlayCanvas != null) { this.GraphOverlayCanvas.InvalidateDraw(); }
         e.Handled = true;
+    }
+
+    public void OnGraphCanvasMiddleDown(MouseButtonEventArgs e) {
+        if (e == null || this.StateMachineGraph == null) { return; }
+        this._gPanActive = true;
+        this._gPanLastSX = e.X;
+        this._gPanLastSY = e.Y;
+        this.StateMachineGraph.CaptureMouse();
+        e.Handled = true;
+    }
+
+    public void OnGraphCanvasMiddleUp(MouseButtonEventArgs e) {
+        if (this.StateMachineGraph != null) {
+            this.StateMachineGraph.ReleaseMouseCapture();
+        }
+        this._gPanActive = false;
+        if (e != null) { e.Handled = true; }
     }
 
     public void OnGraphCanvasRightDown(MouseButtonEventArgs e) {
@@ -671,6 +829,7 @@ public partial class StudioShell {
             float twx = 0.0f;
             float twy = 0.0f;
             if (this.HitTestGraphPin(wx, wy, true, ref tNodeId, ref tPinName, ref tPinIdx, ref tIsOut, ref twx, ref twy)) {
+                this._gPendingWireActive = false;
                 string fromN = this._gPinDragIsOut ? this._gPinDragNodeId : tNodeId;
                 string fromP = this._gPinDragIsOut ? this._gPinDragPinName : tPinName;
                 string toN = this._gPinDragIsOut ? tNodeId : this._gPinDragNodeId;
@@ -680,6 +839,25 @@ public partial class StudioShell {
                              this.EncodePayloadPair("graphToNode", toN) +
                              this.EncodePayloadPair("graphToPin", toP);
                 this.DispatchCommand("graph_connect", enc);
+            } else {
+                float dragDx = wx - this._gPinDragStartWX;
+                float dragDy = wy - this._gPinDragStartWY;
+                if ((dragDx * dragDx + dragDy * dragDy) >= 144.0f && this.GraphSearchPopup != null) {
+                    this._gPendingWireActive = true;
+                    this._gPendingWireNodeId = this._gPinDragNodeId;
+                    this._gPendingWirePinName = this._gPinDragPinName;
+                    this._gPendingWireIsOut = this._gPinDragIsOut;
+                    this._gPopupWorldX = this._gPinDragIsOut ? wx : (wx - 150.0f);
+                    this._gPopupWorldY = wy - 28.0f;
+                    if (this._graphSearchBox != null) { this._graphSearchBox.Text = ""; }
+                    this.RebuildGraphSearchCatalogList();
+                    float gw = this.StateMachineGraph.ActualWidth > 40.0f ? this.StateMachineGraph.ActualWidth : 640.0f;
+                    float gh = this.StateMachineGraph.ActualHeight > 40.0f ? this.StateMachineGraph.ActualHeight : 320.0f;
+                    this.GraphSearchPopup.HorizontalOffset = Math.Clampf(lx, 4.0f, Math.Maxf(4.0f, gw - 250.0f));
+                    this.GraphSearchPopup.VerticalOffset = Math.Clampf(ly - gh, -gh + 4.0f, -20.0f);
+                    this.GraphSearchPopup.IsOpen = true;
+                    if (this._graphSearchBox != null) { this._graphSearchBox.Focus(); }
+                }
             }
             if (this.GraphOverlayCanvas != null) { this.GraphOverlayCanvas.InvalidateDraw(); }
             if (e != null) { e.Handled = true; }
@@ -755,6 +933,7 @@ public partial class StudioShell {
         float distSq = (e.X - this._gRmbDownSX) * (e.X - this._gRmbDownSX) +
                        (e.Y - this._gRmbDownSY) * (e.Y - this._gRmbDownSY);
         if (!didPan && distSq <= 16.0f) {
+            this._gPendingWireActive = false;
             float lx = 0.0f;
             float ly = 0.0f;
             this.GraphScreenToLocal(e.X, e.Y, ref lx, ref ly);
@@ -775,23 +954,109 @@ public partial class StudioShell {
 
     public void OnGraphCanvasWheel(MouseWheelEventArgs e) {
         if (e == null || this.StateMachineGraph == null) { return; }
-        float lx = 0.0f;
-        float ly = 0.0f;
-        this.GraphScreenToLocal(e.X, e.Y, ref lx, ref ly);
-        float oldZoom = this.StateMachineGraph.Zoom > 0.05f ? this.StateMachineGraph.Zoom : 1.0f;
-        float wx = (lx - this.StateMachineGraph.PanX) / oldZoom;
-        float wy = (ly - this.StateMachineGraph.PanY) / oldZoom;
-        float factor = e.Delta > 0.0f ? 1.12f : 0.89f;
-        float newZoom = Math.Clampf(oldZoom * factor, 0.25f, 2.5f);
-        this.StateMachineGraph.Zoom = newZoom;
-        this.StateMachineGraph.PanX = lx - wx * newZoom;
-        this.StateMachineGraph.PanY = ly - wy * newZoom;
+        float dy = Math.Absf(e.DeltaY) >= 20.0f ? (e.DeltaY / 120.0f) : e.DeltaY;
+        float dx = Math.Absf(e.DeltaX) >= 20.0f ? (e.DeltaX / 120.0f) : e.DeltaX;
+        bool ctrl = KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl());
+        bool shift = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
+
+        if (!ctrl && (shift || (Math.Absf(dx) > 0.0001f && Math.Absf(dy) < 0.0001f))) {
+            float panStep = 48.0f;
+            float panDx = (Math.Absf(dx) > 0.0001f ? dx : dy) * panStep;
+            if (Math.Absf(panDx) > 0.0001f) {
+                this.StateMachineGraph.PanX = this.StateMachineGraph.PanX + panDx;
+                if (this.GraphOverlayCanvas != null) { this.GraphOverlayCanvas.InvalidateDraw(); }
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (Math.Absf(dy) > 0.0001f) {
+            float lx = 0.0f;
+            float ly = 0.0f;
+            this.GraphScreenToLocal(e.X, e.Y, ref lx, ref ly);
+            float oldZoom = this.StateMachineGraph.Zoom > 0.05f ? this.StateMachineGraph.Zoom : 1.0f;
+            float wx = (lx - this.StateMachineGraph.PanX) / oldZoom;
+            float wy = (ly - this.StateMachineGraph.PanY) / oldZoom;
+            float clampedDy = Math.Clampf(dy, -3.0f, 3.0f);
+            float factor = clampedDy >= 0.0f
+                ? (1.0f + 0.12f * clampedDy)
+                : (1.0f / (1.0f - 0.12f * clampedDy));
+            float newZoom = Math.Clampf(oldZoom * factor, 0.25f, 2.5f);
+            this.StateMachineGraph.Zoom = newZoom;
+            this.StateMachineGraph.PanX = lx - wx * newZoom;
+            this.StateMachineGraph.PanY = ly - wy * newZoom;
+            if (this.GraphOverlayCanvas != null) { this.GraphOverlayCanvas.InvalidateDraw(); }
+            e.Handled = true;
+        }
+    }
+
+    public void OpenGraphNodePaletteCentered(bool nearTopLeft) {
+        if (this.StateMachineGraph == null || this.GraphSearchPopup == null) { return; }
+        this._gPendingWireActive = false;
+        float gw = this.StateMachineGraph.ActualWidth > 40.0f ? this.StateMachineGraph.ActualWidth : 640.0f;
+        float gh = this.StateMachineGraph.ActualHeight > 40.0f ? this.StateMachineGraph.ActualHeight : 320.0f;
+        float lx = nearTopLeft ? 20.0f : Math.Maxf(12.0f, gw * 0.5f - 120.0f);
+        float ly = nearTopLeft ? 8.0f : Math.Maxf(12.0f, gh * 0.25f);
+        this.GraphLocalToWorld(gw * 0.5f - 70.0f, gh * 0.45f - 40.0f, ref this._gPopupWorldX, ref this._gPopupWorldY);
+        if (this._graphSearchBox != null) { this._graphSearchBox.Text = ""; }
+        this.RebuildGraphSearchCatalogList();
+        this.GraphSearchPopup.HorizontalOffset = Math.Clampf(lx, 4.0f, Math.Maxf(4.0f, gw - 250.0f));
+        this.GraphSearchPopup.VerticalOffset = Math.Clampf(ly - gh, -gh + 4.0f, -20.0f);
+        this.GraphSearchPopup.IsOpen = true;
+        if (this._graphSearchBox != null) { this._graphSearchBox.Focus(); }
+    }
+
+    public void FrameSelectedOrAllGraphNodes() {
+        if (this.StateMachineGraph == null || this._gNodeIds == null || this._gNodeIds.Length == 0) { return; }
+        bool anySel = false;
+        for (int i = 0; i < this._gNodeSelected.Length; i += 1) {
+            if (this._gNodeSelected[i]) { anySel = true; break; }
+        }
+        float minX = 1000000000.0f;
+        float minY = 1000000000.0f;
+        float maxX = -1000000000.0f;
+        float maxY = -1000000000.0f;
+        for (int i = 0; i < this._gNodeIds.Length; i += 1) {
+            if (anySel && !this._gNodeSelected[i]) { continue; }
+            minX = Math.Minf(minX, this._gNodeXs[i]);
+            minY = Math.Minf(minY, this._gNodeYs[i]);
+            maxX = Math.Maxf(maxX, this._gNodeXs[i] + this._gNodeWs[i]);
+            maxY = Math.Maxf(maxY, this._gNodeYs[i] + this._gNodeHs[i]);
+        }
+        if (minX > maxX) { return; }
+        float gw = this.StateMachineGraph.ActualWidth > 60.0f ? this.StateMachineGraph.ActualWidth : 640.0f;
+        float gh = this.StateMachineGraph.ActualHeight > 60.0f ? this.StateMachineGraph.ActualHeight : 340.0f;
+        float bw = Math.Maxf(140.0f, (maxX - minX) + 80.0f);
+        float bh = Math.Maxf(100.0f, (maxY - minY) + 80.0f);
+        float fitZoom = Math.Clampf(Math.Minf(gw / bw, gh / bh), 0.35f, 1.35f);
+        float cx = (minX + maxX) * 0.5f;
+        float cy = (minY + maxY) * 0.5f;
+        this.StateMachineGraph.Zoom = fitZoom;
+        this.StateMachineGraph.PanX = gw * 0.5f - cx * fitZoom;
+        this.StateMachineGraph.PanY = gh * 0.5f - cy * fitZoom;
         if (this.GraphOverlayCanvas != null) { this.GraphOverlayCanvas.InvalidateDraw(); }
-        e.Handled = true;
     }
 
     public void OnGraphCanvasKeyDown(KeyEventArgs e) {
         if (e == null) { return; }
+        bool ctrl = KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl());
+        bool shift = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
+        bool alt = KeyModifiers.Has(e.Modifiers, KeyModifiers.Alt());
+        if (ctrl && !shift && !alt && e.Key == KeyCode.D) {
+            this.DispatchCommand("graph_duplicate_nodes", "");
+            e.Handled = true;
+            return;
+        }
+        if (!ctrl && !shift && !alt && e.Key == KeyCode.F) {
+            this.FrameSelectedOrAllGraphNodes();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == KeyCode.Space) {
+            this.OpenGraphNodePaletteCentered(false);
+            e.Handled = true;
+            return;
+        }
         if (e.Key == KeyCode.Delete || e.Key == KeyCode.Backspace) {
             string csv = "";
             for (int i = 0; i < this._gNodeSelected.Length; i += 1) {
@@ -952,7 +1217,7 @@ public partial class StudioShell {
             float vw = Math.Clampf(camWW * sc, 8.0f, mmX + mmW - vx - 2.0f);
             float vh = Math.Clampf(camWH * sc, 6.0f, mmY + mmH - vy - 2.0f);
             dc.StrokeRect(vx, vy, vw, vh, selStroke, 1.0f);
-            dc.DrawText("MINI-MAP", mmX + 6.0f, mmY + 2.0f, 80.0f, 11.0f, "", 8.5f, this.ThemeRgba("Theme.TextMuted", 220u), HorizontalAlignment.Left, VerticalAlignment.Center);
+            dc.DrawText("MINI-MAP", mmX + 6.0f, mmY + 2.0f, 80.0f, 12.0f, "", 10.5f, this.ThemeRgba("Theme.TextMuted", 220u), HorizontalAlignment.Left, VerticalAlignment.Center);
         }
     }
 
@@ -1006,10 +1271,18 @@ public partial class StudioShell {
         this.GraphDomainName = domainLabel == null ? "FSM" : domainLabel;
         if (this.GraphDomainBadgeText != null) {
             this.GraphDomainBadgeText.Text = this.GraphDomainName;
+            this.BindThemeForeground(this.GraphDomainBadgeText, "Theme.TextOnAccent");
         }
         if (this.GraphDomainBadgeBorder != null) {
-            string tok = domainKind == 1 ? "Theme.Purple" : (domainKind == 2 ? "Theme.Warning" : "Theme.BgSelected");
+            string tok = domainKind == 1 ? "Theme.Purple" : (domainKind == 2 ? "Theme.Info" : "Theme.Accent");
             this.BindThemeBackground(this.GraphDomainBadgeBorder, tok);
+            this.BindThemeBorder(this.GraphDomainBadgeBorder, tok);
+        }
+        if (this._btnGraphSplitScript != null) {
+            this._btnGraphSplitScript.Visibility = domainKind == 2 ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (this._btnGraphPalette != null) {
+            this.SetDropdownButtonLabel(this._btnGraphPalette, this.BpLoc("BtnGraphPalette", "Palette", "节点库"), "Theme.TextSecondary");
         }
         if (this.GraphShaderPreviewBox != null) {
             this.GraphShaderPreviewBox.Visibility = showShaderPreview ? Visibility.Visible : Visibility.Collapsed;
@@ -1195,7 +1468,7 @@ public partial class StudioShell {
         this._btnSeqSave = this.MakeCompactIconButton("save", "Save Sequencer Clip (.aseq)", "Theme.BgInput", "Theme.Success", "seq_save");
 
         this.SequencerStatsText = new TextBlock("Sequencer Idle");
-        this.SequencerStatsText.FontSize = 11.0f;
+        this.SequencerStatsText.FontSize = 11.5f;
         this.BindThemeForeground(this.SequencerStatsText, "Theme.TextMuted");
         this.SequencerStatsText.VerticalAlignment = VerticalAlignment.Center;
         this.SequencerStatsText.Margin = new Thickness(4.0f, 0.0f, 0.0f, 0.0f);
@@ -1255,6 +1528,12 @@ public partial class StudioShell {
             self.OnSequencerCanvasLeftUp(e);
         };
         this.SequencerCurveCanvas.MouseRightButtonUp += (object s, MouseButtonEventArgs e) => {
+            self.OnSequencerCanvasRightUp(e);
+        };
+        this.SequencerCurveCanvas.MouseMiddleButtonDown += (object s, MouseButtonEventArgs e) => {
+            self.OnSequencerCanvasRightDown(e);
+        };
+        this.SequencerCurveCanvas.MouseMiddleButtonUp += (object s, MouseButtonEventArgs e) => {
             self.OnSequencerCanvasRightUp(e);
         };
         this.SequencerCurveCanvas.MouseWheel += (object s, MouseWheelEventArgs e) => {
@@ -1641,6 +1920,25 @@ public partial class StudioShell {
 
     public void OnSequencerCanvasWheel(MouseWheelEventArgs e) {
         if (e == null || this.SequencerCurveCanvas == null) { return; }
+        float dy = Math.Absf(e.DeltaY) >= 20.0f ? (e.DeltaY / 120.0f) : e.DeltaY;
+        float dx = Math.Absf(e.DeltaX) >= 20.0f ? (e.DeltaX / 120.0f) : e.DeltaX;
+        bool ctrl = KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl());
+        bool shift = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
+        float oldSpan = Math.Maxf(0.05f, this._seqViewEnd - this._seqViewStart);
+
+        if (!ctrl && (Math.Absf(dx) > 0.0001f || shift)) {
+            float panDir = Math.Absf(dx) > 0.0001f ? dx : dy;
+            float shiftSec = -panDir * oldSpan * 0.12f;
+            float maxStart = Math.Maxf(0.0f, Math.Maxf(this._seqDuration * 2.5f, 10.0f) - oldSpan);
+            float nextStart = Math.Clampf(this._seqViewStart + shiftSec, 0.0f, maxStart);
+            this._seqViewStart = nextStart;
+            this._seqViewEnd = nextStart + oldSpan;
+            this._seqViewInitialized = true;
+            this.SequencerCurveCanvas.InvalidateDraw();
+            e.Handled = true;
+            return;
+        }
+
         Point pt = e.GetPosition(this.SequencerCurveCanvas);
         float padL = 18.0f;
         float padT = 22.0f;
@@ -1651,9 +1949,11 @@ public partial class StudioShell {
         this.SeqGetPlotMetrics(ref padL, ref padT, ref plotW, ref plotH, ref minV, ref maxV);
 
         float u = Math.Clampf((pt.X - padL) / plotW, 0.0f, 1.0f);
-        float oldSpan = Math.Maxf(0.05f, this._seqViewEnd - this._seqViewStart);
         float tCursor = this._seqViewStart + u * oldSpan;
-        float factor = e.Delta > 0.0f ? 0.85f : 1.18f;
+        float clampedDy = Math.Clampf(dy, -3.0f, 3.0f);
+        float factor = clampedDy >= 0.0f
+            ? (1.0f / (1.0f + 0.15f * clampedDy))
+            : (1.0f - 0.15f * clampedDy);
         float maxSpan = Math.Maxf(this._seqDuration * 2.5f, 10.0f);
         float newSpan = Math.Clampf(oldSpan * factor, 0.1f, maxSpan);
         float newStart = Math.Maxf(0.0f, tCursor - u * newSpan);
@@ -1807,8 +2107,8 @@ public partial class StudioShell {
                 int capturedIdx = ti;
                 var tb = new Button();
                 tb.SetContent(this._seqTrackLabels[i]);
-                tb.FontSize = 10.5f;
-                tb.Height = 20.0f;
+                tb.FontSize = 11.5f;
+                tb.Height = 22.0f;
                 tb.Padding = new Thickness(6.0f, 0.0f, 6.0f, 0.0f);
                 tb.CornerRadius = new CornerRadius(4.0f);
                 tb.BorderThickness = new Thickness(1.0f);
@@ -1825,6 +2125,10 @@ public partial class StudioShell {
         if (this.SequencerCurveCanvas != null) {
             this.SequencerCurveCanvas.InvalidateDraw();
         }
+    }
+
+    public void HostSetMotionToolbarState(bool isMotionMode, string clipName, string layerName, bool ikModeOn) {
+        // Legacy compatibility shim: .amob now renders in dedicated MotionStage + unified Animation Deck.
     }
 
     public void RenderSequencerCurveCanvas(DrawingContext dc) {
@@ -1865,7 +2169,7 @@ public partial class StudioShell {
             float tx = padL + frac * plotW;
             dc.DrawLine(tx, padT - 4.0f, tx, padT + plotH, gridRgba, 1.0f);
             float tVal = this._seqViewStart + frac * span;
-            dc.DrawText(this.FloatToStr(tVal), tx + 2.0f, 2.0f, 64.0f, 16.0f, "", 9.5f, textRgba, HorizontalAlignment.Left, VerticalAlignment.Center);
+            dc.DrawText(this.FloatToStr(tVal), tx + 2.0f, 2.0f, 64.0f, 16.0f, "", 10.5f, textRgba, HorizontalAlignment.Left, VerticalAlignment.Center);
         }
 
         dc.PushClip(padL - 4.0f, padT - 4.0f, plotW + 8.0f, plotH + 8.0f);

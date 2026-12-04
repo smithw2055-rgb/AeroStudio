@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "id": "T1-F13-03",
+  "title": "Diagnostics Filter logs input filters visible rows by substring across console entries",
+  "tier": 1,
+  "milestone": "M1",
+  "feature": "F13",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "filter_diagnostics_logs_via_search_box",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "console_clear" },
+        { "action": "execute_command", "command": "show_about" },
+        { "action": "execute_command", "command": "validate_project" },
+        { "action": "execute_command", "command": "focus_pane_console" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "member": "ConsoleSearchBox.PlaceholderText", "save_as": "placeholder" },
+        { "action": "query_ui_layout", "save_as": "layout_before" },
+        { "action": "capture_bmp", "out_path": "before_filter.bmp" },
+        { "action": "inject_click", "x": 775, "y": 675, "button": "left" },
+        { "action": "inject_key", "text": "Dual-Domain" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "member": "_consoleSearchText", "save_as": "search_text" },
+        { "action": "capture_bmp", "out_path": "after_filter.bmp" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.placeholder", "expected": "Filter logs..." },
+        { "type": "state_equals", "json_path": "variables.search_text", "expected": "dual-domain" },
+        {
+          "type": "layout_bounds",
+          "target": "diagnostics",
+          "found": true,
+          "visible": true,
+          "within_window": true
+        },
+        {
+          "type": "bmp_visual_check",
+          "path": "after_filter.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "format": "aeroproj-v1",
+  "projectName": "LegacyV1Migrated",
+  "engineVersion": "0.1.0",
+  "startupScenePath": "scenes/LegacyMain.ascene",
+  "startupXamlPath": "ui/LegacyHud.xaml",
+  "useTextOfpaShards": false,
+  "defaultRenderMode": "3D",
+  "targetWidth": 1280,
+  "targetHeight": 720
+}

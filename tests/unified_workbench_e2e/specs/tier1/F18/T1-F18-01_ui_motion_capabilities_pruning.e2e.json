@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "id": "T1-F18-01",
+  "title": "Explicit UI+Motion+Script capabilities prune 3D/2D menus and route Play through StandaloneUiPreviewRunner",
+  "tier": 1,
+  "milestone": "M4",
+  "feature": "F18",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/ui_motion_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "verify_ui_motion_capability_pruning_and_play",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_capabilities", "save_as": "caps" },
+        { "action": "execute_command", "command": "play" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_play_state", "save_as": "ps" },
+        { "action": "capture_bmp", "out_path": "ui_only_play.bmp" },
+        { "action": "execute_command", "command": "stop" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.caps.effective_capabilities", "expected": ["ui", "motion", "script"] },
+        { "type": "state_contains", "json_path": "variables.caps.host_capabilities_summary", "expected": "ui" },
+        { "type": "state_contains", "json_path": "variables.caps.host_capabilities_summary", "expected": "motion" },
+        { "type": "state_equals", "json_path": "variables.ps.run_mode", "expected": "StandaloneUiRunner" },
+        { "type": "state_equals", "json_path": "variables.ps.is_running", "expected": true },
+        {
+          "type": "bmp_visual_check",
+          "path": "ui_only_play.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "min_non_black_ratio": 0.15, "min_unique_colors": 4 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

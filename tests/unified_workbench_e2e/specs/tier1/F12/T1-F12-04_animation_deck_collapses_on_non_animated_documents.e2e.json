@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "id": "T1-F12-04",
+  "title": "Animation timeline collapses automatically when switching to .agraph, .rs, or plain .ascene",
+  "tier": 1,
+  "milestone": "M2",
+  "feature": "F12",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "verify_animation_deck_collapses_on_non_animated_docs",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "animations/BoostOrb.amob" },
+        { "action": "execute_command", "command": "focus_pane_animation" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "graphs/EnemyAI.agraph" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "lay_graph" },
+        { "action": "open_asset", "path": "scripts/Beacon.rs" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "lay_rs" },
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "lay_scene" }
+      ],
+      "expected_exit_code": 0,
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.lay_graph.slots.animation.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.lay_rs.slots.animation.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.lay_scene.slots.animation.visible", "expected": false }
+      ]
+    }
+  ],
+  "assertions": [
+    {
+      "type": "file_not_modified_in_repo",
+      "paths": ["examples/3d_physics_playground", "src", "include", "ui", "packages", "apps"]
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "id": "T2-F06-04",
+  "title": "Repeatedly toggling 2D and 3D viewport mode keeps camera and rendering valid with zero console errors",
+  "tier": 2,
+  "milestone": "M1",
+  "feature": "F06",
+  "timeout_sec": 60,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "repeatedly_toggle_2d_3d_and_capture_bmp",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "execute_command", "command": "toggle_2d_3d" },
+        { "action": "execute_command", "command": "toggle_2d_3d" },
+        { "action": "execute_command", "command": "toggle_2d_3d" },
+        { "action": "execute_command", "command": "toggle_2d_3d" },
+        { "action": "execute_command", "command": "toggle_2d_3d" },
+        { "action": "execute_command", "command": "toggle_2d_3d" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_diagnostics", "save_as": "diag" },
+        { "action": "capture_bmp", "out_path": "after_toggle.bmp", "width": 1440, "height": 860 }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.diag.console.error_count", "expected": 0 },
+        {
+          "type": "bmp_visual_check",
+          "path": "after_toggle.bmp",
+          "checks": [
+            { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
+            { "kind": "bmp_non_blank", "region": { "nx": 0.21, "ny": 0.12, "nw": 0.56, "nh": 0.54 }, "min_non_black_ratio": 0.15, "min_unique_colors": 8 }
+          ]
+        }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

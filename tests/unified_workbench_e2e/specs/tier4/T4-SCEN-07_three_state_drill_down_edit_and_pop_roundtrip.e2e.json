@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "id": "T4-SCEN-07",
+  "title": "Full 3-state breadcrumb drill-down (MainWorld -> HudWorkbench -> BoostOrb), Bone_OuterRing edit, PopToBreadcrumb(0), and Esc pop roundtrip",
+  "tier": 4,
+  "milestone": "M3",
+  "feature": "SCEN",
+  "timeout_sec": 90,
+  "workspace": {
+    "clone_from": "fixtures/game_3d_composition",
+    "overlay_dir": null,
+    "extra_files": {}
+  },
+  "steps": [
+    {
+      "name": "full_three_state_drill_down_edit_and_pop_roundtrip",
+      "type": "driver_session",
+      "lang": "en",
+      "theme": "DarkSlate",
+      "rhi_backend": "sw",
+      "width": 1440,
+      "height": 860,
+      "actions": [
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "select_entity", "entity_id": 6 },
+        { "action": "execute_command", "command": "drill_down", "asset_path": "ui/HudWorkbench.xaml", "entity_id": 6 },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 39, "codeCol": 18 } },
+        { "action": "execute_command", "command": "drill_down", "asset_path": "animations/BoostOrb.amob" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "motion_select_node", "payload": { "extras": { "nodeIndex": 1 } } },
+        { "action": "execute_command", "command": "commit_prop", "payload": { "propPath": "MotionSpring/0/Stiffness", "valueKind": "float", "floatVal": 180.0 } },
+        { "action": "execute_command", "command": "animation_toggle_rec", "bool_val": true },
+        { "action": "execute_command", "command": "motion_scrub", "payload": { "sequencerTime": 0.3 } },
+        { "action": "execute_command", "command": "motion_patch_node", "payload": { "extras": { "nodeIndex": 1, "rotationDeg": 42.5 } } },
+        { "action": "query_breadcrumbs", "save_as": "b3" },
+        { "action": "query_motion_state", "save_as": "m3" },
+        { "action": "execute_command", "command": "breadcrumb_pop_to", "payload": { "extras": { "index": 0 } } },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_breadcrumbs", "save_as": "b0" },
+        { "action": "query_document_tabs", "save_as": "t0" },
+        { "action": "select_entity", "entity_id": 6 },
+        { "action": "execute_command", "command": "drill_down", "asset_path": "ui/HudWorkbench.xaml", "entity_id": 6 },
+        { "action": "query_breadcrumbs", "save_as": "b2_again" },
+        { "action": "inject_key", "key": "esc" },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "query_breadcrumbs", "save_as": "b_esc" }
+      ],
+      "expected_exit_code": 0,
+      "assert_stdout_contains": ["[unified_e2e_driver] OK"],
+      "assertions": [
+        { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.b3.depth", "expected": 3 },
+        { "type": "state_equals", "json_path": "variables.b3.segments", "expected": ["MainWorld.ascene", "HudWorkbench.xaml", "BoostOrb.amob"] },
+        { "type": "state_equals", "json_path": "variables.b3.live_backdrop_enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.m3.nodes[1].name", "expected": "Bone_OuterRing" },
+        { "type": "state_equals", "json_path": "variables.b0.depth", "expected": 1 },
+        { "type": "state_equals", "json_path": "variables.b0.segments", "expected": ["MainWorld.ascene"] },
+        { "type": "state_equals", "json_path": "variables.t0.active_editor_mode", "expected": "Scene" },
+        { "type": "state_equals", "json_path": "variables.b2_again.depth", "expected": 2 },
+        { "type": "state_equals", "json_path": "variables.b_esc.depth", "expected": 1 },
+        { "type": "text_not_contains", "path": "scenes/MainWorld.ascene", "value": "MotionPhysics" }
+      ]
+    }
+  ],
+  "assertions": [
+    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+  ]
+}

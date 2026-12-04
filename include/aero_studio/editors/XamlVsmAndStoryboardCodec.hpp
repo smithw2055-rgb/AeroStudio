@@ -106,6 +106,40 @@ public:
         const std::vector<XamlStoryboardTrack>& tracks,
         std::string* outError = nullptr);
 
+    // Single-keyframe Storyboard Recorder & Removal (never mutates base Local attributes)
+    static bool RecordStoryboardKeyframe(
+        aero::XamlDomDocument& dom,
+        std::string_view storyboardName,
+        std::int32_t targetElemId,
+        std::string_view propName,
+        float timeSec,
+        std::string_view newValue,
+        float epsilonSec = 0.015f,
+        std::string* outError = nullptr);
+
+    static bool RemoveStoryboardKeyframe(
+        aero::XamlDomDocument& dom,
+        std::string_view storyboardName,
+        std::int32_t targetElemId,
+        std::string_view propName,
+        float timeSec,
+        float epsilonSec = 0.015f,
+        std::string* outError = nullptr);
+
+    // Accurate VSM + Storyboard Animated Property Detection (Inspector sourceKind == 5)
+    [[nodiscard]] static bool DoesTargetPropertyMatchAttr(
+        std::string_view targetProperty,
+        std::string_view attrName) noexcept;
+
+    [[nodiscard]] static std::vector<std::string> CollectAnimatedPropertyPathsForElement(
+        const aero::XamlDomDocument& dom,
+        std::int32_t elemId);
+
+    [[nodiscard]] static bool IsElementPropertyAnimated(
+        const aero::XamlDomDocument& dom,
+        std::int32_t elemId,
+        std::string_view attrName) noexcept;
+
     // Semicolon/pipe wire encoding for UI round-trip (`EncodeTracksSpec` / `DecodeTracksSpec`)
     [[nodiscard]] static std::string EncodeTracksSpec(const std::vector<XamlStoryboardTrack>& tracks);
     [[nodiscard]] static std::vector<XamlStoryboardTrack> DecodeTracksSpec(
@@ -156,7 +190,11 @@ public:
         std::string_view groupName,
         std::string_view stateName);
 
-    // 3. Real DOM Triggers (<Style.Triggers> / <ControlTemplate.Triggers>) CRUD
+    [[nodiscard]] static std::string BuildPreviewXamlForVisualStates(
+        const aero::XamlDomDocument& dom,
+        const std::vector<std::pair<std::string, std::string>>& groupStates);
+
+    // 3. Real DOM Triggers & No-Code Interaction Actions (<Style.Triggers> / <ControlTemplate.Triggers>) CRUD
     [[nodiscard]] static std::vector<XamlTriggerInfo> ListTriggers(
         const aero::XamlDomDocument& dom,
         std::int32_t elemId = -1);
@@ -169,6 +207,16 @@ public:
         std::string_view matchValue,
         std::string_view setterProp,
         std::string_view setterValue,
+        std::string* outError = nullptr);
+
+    static bool UpsertTriggerAction(
+        aero::XamlDomDocument& dom,
+        std::int32_t elemId,
+        bool isDataTrigger,
+        std::string_view propOrBinding,
+        std::string_view matchValue,
+        std::string_view actionKind,
+        std::string_view actionTarget,
         std::string* outError = nullptr);
 
     static bool RemoveTrigger(

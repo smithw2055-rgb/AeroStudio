@@ -14,6 +14,10 @@ public partial class StudioShell {
     public StackPanel _bottomProblemsList;
     public string _scrDiagFilePath = "";
     internal ToolBar _conInnerToolbar;
+    private int _consoleRowsProcessed = 0;
+    private string _consoleLastRowKey = "";
+    private TextBlock _consoleLastRepeatBadge;
+    private int _consoleLastRepeatCount = 1;
 
     private Grid BuildConsolePane() {
         var self = this;
@@ -94,6 +98,7 @@ public partial class StudioShell {
         this.ConsoleOutput.Visibility = Visibility.Collapsed;
         this.BindThemeForeground(this.ConsoleOutput, "Theme.TextMuted");
         this.ConsoleLogList = new StackPanel();
+        this._consoleRowsProcessed = 0;
         this.ConsoleLogList.Orientation = Orientation.Vertical;
         this.ConsoleLogList.Spacing = 2.0f;
         conInner.AddChild(this.ConsoleOutput);
@@ -438,13 +443,14 @@ public partial class StudioShell {
             this._consoleSevs = nSev;
             this._consoleSources = nSrc;
             this._consoleMsgs = nMsg;
+            this._consoleRowsProcessed = 0;
         }
     }
 
     public void HostAddConsoleEntry(int severity, string source, string message) {
         this.AppendConsoleInternal(severity, source, message);
         this.HostSetConsoleText("[" + (source == null ? "Studio" : source) + "] " + (message == null ? "" : message));
-        this.RebuildConsoleRows();
+        this.UpdateConsoleRows();
     }
 
     public void HostAppendConsoleEntry(int severity, string source, string message) {
@@ -456,8 +462,8 @@ public partial class StudioShell {
         this._consoleSources = new string[0];
         this._consoleMsgs = new string[0];
         if (this.ConsoleOutput != null) { this.ConsoleOutput.Text = "Console cleared"; }
-        if (this.ConsoleLogList != null) { this.ClearPanelChildrenSafely(this.ConsoleLogList); }
-        this.UpdateConsoleFilterCounts(0, 0, 0);
+        this.RebuildConsoleRows();
+        if (this.ConsoleLogList == null) { this.UpdateConsoleFilterCounts(0, 0, 0); }
     }
 
     private void UpdateConsoleFilterCounts(int infoCount, int warnCount, int errCount) {
@@ -532,12 +538,19 @@ public partial class StudioShell {
     }
 
     public void RebuildConsoleRows() {
+        this._consoleRowsProcessed = 0;
+        this.UpdateConsoleRows();
+    }
+
+    private void UpdateConsoleRows() {
         if (this.ConsoleLogList == null) { return; }
-        this.ClearPanelChildrenSafely(this.ConsoleLogList);
+        if (this._consoleRowsProcessed == 0) {
+            this.ClearPanelChildrenSafely(this.ConsoleLogList);
+            this._consoleLastRowKey = "";
+            this._consoleLastRepeatBadge = null;
+            this._consoleLastRepeatCount = 1;
+        }
         string q = this._consoleSearchText == null ? "" : this._consoleSearchText;
-        string prevKey = "";
-        TextBlock prevRepeatBadge = null;
-        int repeatCount = 1;
         int infoCount = 0;
         int warnCount = 0;
         int errCount = 0;
@@ -547,22 +560,23 @@ public partial class StudioShell {
             if (sev == 2) { errCount += 1; }
             else if (sev == 1) { warnCount += 1; }
             else { infoCount += 1; }
+            if (i < this._consoleRowsProcessed) { continue; }
             if (this._consoleSeverityFilter >= 0 && sev != this._consoleSeverityFilter) { continue; }
             string src = this._consoleSources[i] == null ? "" : this._consoleSources[i];
             string msg = this._consoleMsgs[i] == null ? "" : this._consoleMsgs[i];
             if (q.Length > 0 && !src.ToLower().Contains(q) && !msg.ToLower().Contains(q)) { continue; }
 
             string key = EditorMath.IntToStr(sev) + "|" + src + "|" + msg;
-            if (this._consoleCollapse && key == prevKey) {
-                repeatCount += 1;
-                if (prevRepeatBadge != null) {
-                    prevRepeatBadge.Text = "×" + EditorMath.IntToStr(repeatCount);
-                    prevRepeatBadge.Visibility = Visibility.Visible;
+            if (this._consoleCollapse && key == this._consoleLastRowKey) {
+                this._consoleLastRepeatCount += 1;
+                if (this._consoleLastRepeatBadge != null) {
+                    this._consoleLastRepeatBadge.Text = "×" + EditorMath.IntToStr(this._consoleLastRepeatCount);
+                    this._consoleLastRepeatBadge.Visibility = Visibility.Visible;
                 }
                 continue;
             }
-            prevKey = key;
-            repeatCount = 1;
+            this._consoleLastRowKey = key;
+            this._consoleLastRepeatCount = 1;
 
             string tag = sev == 2 ? "ERR" : (sev == 1 ? "WARN" : "INF");
             string pillBg = sev == 2 ? "Theme.Danger" : (sev == 1 ? "Theme.Warning" : "Theme.BgInput");
@@ -600,7 +614,7 @@ public partial class StudioShell {
             repTxt.VerticalAlignment = VerticalAlignment.Center;
             repTxt.Visibility = Visibility.Collapsed;
             this.BindThemeForeground(repTxt, "Theme.AccentHover");
-            prevRepeatBadge = repTxt;
+            this._consoleLastRepeatBadge = repTxt;
             rowStack.AddChild(repTxt);
 
             var row = new TextBlock("[" + capSrc + "] " + capMsg);
@@ -624,6 +638,7 @@ public partial class StudioShell {
             rowBorder.Child = rowStack;
             this.ConsoleLogList.AddChild(rowBorder);
         }
+        this._consoleRowsProcessed = this._consoleSevs.Length;
         this.UpdateConsoleFilterCounts(infoCount, warnCount, errCount);
     }
 
@@ -674,15 +689,21 @@ public partial class StudioShell {
     }
 
     public void HostBeginProfilerChart() {
-        this._profSimMs = new float[0];
-        this._profWorldMs = new float[0];
-        this._profUiMs = new float[0];
+        this._profSampleCount = 0;
     }
 
     public void HostAddProfilerSample(float simMs, float worldMs, float uiMs) {
-        this._profSimMs.Push(simMs);
-        this._profWorldMs.Push(worldMs);
-        this._profUiMs.Push(uiMs);
+        int i = this._profSampleCount;
+        if (i == this._profSimMs.Length) {
+            this._profSimMs.Push(simMs);
+            this._profWorldMs.Push(worldMs);
+            this._profUiMs.Push(uiMs);
+        } else {
+            this._profSimMs[i] = simMs;
+            this._profWorldMs[i] = worldMs;
+            this._profUiMs[i] = uiMs;
+        }
+        this._profSampleCount = i + 1;
     }
 
     public void HostCommitProfilerChart() {
@@ -703,7 +724,7 @@ public partial class StudioShell {
         uint uiRgba = this.ThemeRgba("Theme.Warning", 255u);
         dc.FillRect(0.0f, 0.0f, w, h, bgRgba, -1);
 
-        int n = this._profSimMs != null ? this._profSimMs.Length : 0;
+        int n = this._profSampleCount;
         if (n <= 0) { return; }
         float maxTotal = 16.67f;
         for (int i = 0; i < n; i += 1) {

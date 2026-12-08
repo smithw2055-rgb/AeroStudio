@@ -85,6 +85,10 @@ public partial class StudioShell {
     public Button _btnTexSliceNine;
     public TextBlock _texSliceSummaryText;
     public Button _btnTexSaveImport;
+    public TextBox _texToMotionPrefixBox;
+    public TextBox _texToMotionClipBox;
+    public TextBox _texToMotionFpsBox;
+    public Button _btnTexToMotion;
     public bool _texSrgbVal = true;
     public int _texWVal = 0;
     public int _texHVal = 0;
@@ -92,8 +96,42 @@ public partial class StudioShell {
     public float[] _texSliceV0;
     public float[] _texSliceU1;
     public float[] _texSliceV1;
+    public float[] _texSlicePivX;
+    public float[] _texSlicePivY;
     public string[] _texSliceNames;
+    public int _texSelectedSliceIdx = -1;
     public int TextureSliceOverlayDrawCount = 0;
+
+    // Extended Slicer & Selected-Slice Inspector controls
+    public TextBox _texAlphaThreshBox;
+    public Button _btnTexAutoSlice;
+    public Button _btnTexAddSlice;
+    public Button _btnTexClearSlices;
+    public TextBox _texCellWBox;
+    public TextBox _texCellHBox;
+    public Button _btnTexSliceCellSize;
+    public Border _texSelSliceCard;
+    public TextBlock _texSelHeaderText;
+    public Button _btnTexSelPrev;
+    public Button _btnTexSelNext;
+    public Button _btnTexSelDel;
+    public TextBox _texSelNameBox;
+    public TextBox _texSelXBox;
+    public TextBox _texSelYBox;
+    public TextBox _texSelWBox;
+    public TextBox _texSelHBox;
+    public TextBox _texSelPivXBox;
+    public TextBox _texSelPivYBox;
+    public Button _btnTexPivCenter;
+    public Button _btnTexPivBottom;
+    public Button _btnTexPivApplyAll;
+    public string _texSelNameVal = "";
+    public int _texSelPxXVal = 0;
+    public int _texSelPxYVal = 0;
+    public int _texSelPxWVal = 0;
+    public int _texSelPxHVal = 0;
+    public float _texSelPivXVal = 0.5f;
+    public float _texSelPivYVal = 0.5f;
 
     // Audio waveform controls & state
     public TextBlock _audioMetaText;
@@ -166,7 +204,10 @@ public partial class StudioShell {
         this._texSliceV0 = new float[0];
         this._texSliceU1 = new float[0];
         this._texSliceV1 = new float[0];
+        this._texSlicePivX = new float[0];
+        this._texSlicePivY = new float[0];
         this._texSliceNames = new string[0];
+        this._texSelectedSliceIdx = -1;
         this._audioPeaks = new float[0];
 
         this.AssetInspectorHost = new ScrollViewer();
@@ -187,9 +228,9 @@ public partial class StudioShell {
         this._assetInspHeader.CornerRadius = new CornerRadius(4.0f);
         this._assetInspHeader.Padding = new Thickness(6.0f, 5.0f, 6.0f, 5.0f);
 
-        var hdrRow = new StackPanel();
-        hdrRow.Orientation = Orientation.Horizontal;
-        hdrRow.Spacing = 6.0f;
+        var hdrRow = new Grid();
+        hdrRow.SetColumnDefinitions("Auto,Auto,*");
+        hdrRow.ColumnSpacing = 6.0f;
 
         this._assetInspKindBadge = new TextBlock("Asset");
         this._assetInspKindBadge.FontSize = 10.5f;
@@ -199,6 +240,8 @@ public partial class StudioShell {
 
         this._assetInspPathText = new TextBlock("");
         this._assetInspPathText.FontSize = 11.0f;
+        this._assetInspPathText.MinWidth = 0.0f;
+        this._assetInspPathText.TextWrapping = TextWrapping.Wrap;
         this.BindThemeForeground(this._assetInspPathText, "Theme.TextPrimary");
         this._assetInspPathText.VerticalAlignment = VerticalAlignment.Center;
 
@@ -207,6 +250,9 @@ public partial class StudioShell {
             this.LocText("TipBackToEntity", "Switch Inspector Back to Selected Entity"),
             "Theme.BgInput", "Theme.AccentHover", "show_entity_inspector");
 
+        UIElement.SetGridColumn(this._btnAssetInspBack, 0);
+        UIElement.SetGridColumn(this._assetInspKindBadge, 1);
+        UIElement.SetGridColumn(this._assetInspPathText, 2);
         hdrRow.AddChild(this._btnAssetInspBack);
         hdrRow.AddChild(this._assetInspKindBadge);
         hdrRow.AddChild(this._assetInspPathText);
@@ -233,20 +279,23 @@ public partial class StudioShell {
         sl.Minimum = minV;
         sl.Maximum = maxV;
         sl.Value = initV;
-        sl.Width = 130.0f;
+        sl.MinWidth = 60.0f;
+        sl.HorizontalAlignment = HorizontalAlignment.Stretch;
         sl.VerticalAlignment = VerticalAlignment.Center;
         return sl;
     }
 
-    private StackPanel MakeLabeledSliderRow(string labelText, Slider sl) {
-        var row = new StackPanel();
-        row.Orientation = Orientation.Horizontal;
-        row.Spacing = 6.0f;
+    private Grid MakeLabeledSliderRow(string labelText, Slider sl) {
+        var row = new Grid();
+        row.SetColumnDefinitions("82,*");
+        row.ColumnSpacing = 6.0f;
         var lbl = new TextBlock(labelText);
         lbl.FontSize = 10.5f;
-        lbl.Width = 86.0f;
+        lbl.TextTrimming = TextTrimming.CharacterEllipsis;
         lbl.VerticalAlignment = VerticalAlignment.Center;
         this.BindThemeForeground(lbl, "Theme.TextSecondary");
+        UIElement.SetGridColumn(lbl, 0);
+        UIElement.SetGridColumn(sl, 1);
         row.AddChild(lbl);
         row.AddChild(sl);
         return row;
@@ -369,6 +418,7 @@ public partial class StudioShell {
         previewBox.Width = 224.0f;
         previewBox.Height = 224.0f;
         previewBox.HorizontalAlignment = HorizontalAlignment.Center;
+        previewBox.ClipToBounds = true;
         this.BindThemeBackground(previewBox, "Theme.BgCanvas");
         this.BindThemeBorder(previewBox, "Theme.BorderStrong");
         previewBox.BorderThickness = new Thickness(1.0f);
@@ -379,12 +429,14 @@ public partial class StudioShell {
         this.AssetPreviewImage.Source = "viewport://asset_preview";
         this.AssetPreviewImage.Width = 218.0f;
         this.AssetPreviewImage.Height = 218.0f;
+        this.AssetPreviewImage.HorizontalAlignment = HorizontalAlignment.Center;
+        this.AssetPreviewImage.VerticalAlignment = VerticalAlignment.Center;
         this.AssetPreviewImage.Stretch = Stretch.Uniform;
         previewBox.Child = this.AssetPreviewImage;
         this.WirePreviewOrbitHandlers(previewBox, "mat_preview_orbit");
         this._matInspPanel.AddChild(previewBox);
 
-        var shapeRow = new StackPanel();
+        var shapeRow = new WrapPanel();
         shapeRow.Orientation = Orientation.Horizontal;
         shapeRow.Spacing = 4.0f;
         shapeRow.HorizontalAlignment = HorizontalAlignment.Center;
@@ -399,17 +451,17 @@ public partial class StudioShell {
         shapeRow.AddChild(this._btnMatShapePlane);
         this._matInspPanel.AddChild(shapeRow);
 
-        var nameRow = new StackPanel();
-        nameRow.Orientation = Orientation.Horizontal;
-        nameRow.Spacing = 6.0f;
+        var nameRow = new Grid();
+        nameRow.SetColumnDefinitions("60,*");
+        nameRow.ColumnSpacing = 6.0f;
         var nameLbl = new TextBlock(this.LocText("LblMaterialName", "Name"));
         nameLbl.FontSize = 10.5f;
-        nameLbl.Width = 60.0f;
         nameLbl.VerticalAlignment = VerticalAlignment.Center;
         this.BindThemeForeground(nameLbl, "Theme.TextSecondary");
         this._matNameBox = new TextBox();
         this.StyleStudioTextBox(this._matNameBox);
-        this._matNameBox.Width = 170.0f;
+        this._matNameBox.MinWidth = 0.0f;
+        this._matNameBox.HorizontalAlignment = HorizontalAlignment.Stretch;
         this._matNameBox.Height = 22.0f;
         this._matNameBox.FontSize = 11.0f;
         this._matNameBox.KeyDown += (object s, KeyEventArgs ke) => {
@@ -423,6 +475,8 @@ public partial class StudioShell {
                 self.DispatchCommand("mat_set_name", self.EncodePayloadPair("textPayload", self._matNameBox.Text));
             }
         };
+        UIElement.SetGridColumn(nameLbl, 0);
+        UIElement.SetGridColumn(this._matNameBox, 1);
         nameRow.AddChild(nameLbl);
         nameRow.AddChild(this._matNameBox);
         this._matInspPanel.AddChild(nameRow);
@@ -468,7 +522,7 @@ public partial class StudioShell {
         this._matInspPanel.AddChild(this.MakeLabeledSliderRow(this.LocText("LblEmissiveG", "Emissive G"), this._matEmissiveG));
         this._matInspPanel.AddChild(this.MakeLabeledSliderRow(this.LocText("LblEmissiveB", "Emissive B"), this._matEmissiveB));
 
-        var flagRow = new StackPanel();
+        var flagRow = new WrapPanel();
         flagRow.Orientation = Orientation.Horizontal;
         flagRow.Spacing = 4.0f;
         this._btnMatDoubleSided = this.MakeTinyButton(this.LocText("FlagDoubleSided", "2-Sided"), this.LocText("TipDoubleSided", "Toggle Double-Sided Rendering"), "Theme.BgInput", "Theme.TextSecondary", "");
@@ -557,9 +611,10 @@ public partial class StudioShell {
         this._texInspPanel.Visibility = Visibility.Collapsed;
 
         var stageBorder = new Border();
-        stageBorder.Width = 224.0f;
-        stageBorder.Height = 224.0f;
+        stageBorder.Width = 206.0f;
+        stageBorder.Height = 160.0f;
         stageBorder.HorizontalAlignment = HorizontalAlignment.Center;
+        stageBorder.ClipToBounds = true;
         this.BindThemeBackground(stageBorder, "Theme.BgCanvas");
         this.BindThemeBorder(stageBorder, "Theme.BorderStrong");
         stageBorder.BorderThickness = new Thickness(1.0f);
@@ -567,20 +622,35 @@ public partial class StudioShell {
         stageBorder.Padding = new Thickness(2.0f);
 
         var stageGrid = new Grid();
+        stageGrid.Width = 200.0f;
+        stageGrid.Height = 154.0f;
+        stageGrid.HorizontalAlignment = HorizontalAlignment.Center;
+        stageGrid.VerticalAlignment = VerticalAlignment.Center;
         this.TexturePreviewImage = new Image();
         this.TexturePreviewImage.FlowDirection = "LeftToRight";
         this.TexturePreviewImage.Source = "viewport://asset_preview";
-        this.TexturePreviewImage.Width = 218.0f;
-        this.TexturePreviewImage.Height = 218.0f;
+        this.TexturePreviewImage.Width = 200.0f;
+        this.TexturePreviewImage.Height = 154.0f;
+        this.TexturePreviewImage.HorizontalAlignment = HorizontalAlignment.Center;
+        this.TexturePreviewImage.VerticalAlignment = VerticalAlignment.Center;
         this.TexturePreviewImage.Stretch = Stretch.Uniform;
 
         this.TextureSliceOverlayCanvas = new CustomDrawElement((DrawingContext dc) => {
             self.RenderTextureSliceOverlay(dc);
         });
         this.TextureSliceOverlayCanvas.FlowDirection = "LeftToRight";
-        this.TextureSliceOverlayCanvas.Width = 218.0f;
-        this.TextureSliceOverlayCanvas.Height = 218.0f;
-        this.TextureSliceOverlayCanvas.IsHitTestVisible = false;
+        this.TextureSliceOverlayCanvas.Width = 200.0f;
+        this.TextureSliceOverlayCanvas.Height = 154.0f;
+        this.TextureSliceOverlayCanvas.HorizontalAlignment = HorizontalAlignment.Center;
+        this.TextureSliceOverlayCanvas.VerticalAlignment = VerticalAlignment.Center;
+        this.TextureSliceOverlayCanvas.IsHitTestVisible = true;
+        this.TextureSliceOverlayCanvas.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
+            float cw = self.TextureSliceOverlayCanvas.ActualWidth > 20.0f ? self.TextureSliceOverlayCanvas.ActualWidth : 200.0f;
+            float ch = self.TextureSliceOverlayCanvas.ActualHeight > 20.0f ? self.TextureSliceOverlayCanvas.ActualHeight : 154.0f;
+            Point pt = e.GetPosition(self.TextureSliceOverlayCanvas);
+            self.SelectTextureSliceAtPoint(pt.X, pt.Y, cw, ch);
+            e.Handled = true;
+        };
 
         stageGrid.AddChild(this.TexturePreviewImage);
         stageGrid.AddChild(this.TextureSliceOverlayCanvas);
@@ -592,7 +662,7 @@ public partial class StudioShell {
         this.BindThemeForeground(this._texMetaText, "Theme.TextSecondary");
         this._texInspPanel.AddChild(this._texMetaText);
 
-        var fltRow = new StackPanel();
+        var fltRow = new WrapPanel();
         fltRow.Orientation = Orientation.Horizontal;
         fltRow.Spacing = 4.0f;
         this._btnTexFilterLinear = this.MakeTinyButton("Linear", "Linear Texture Filtering", "Theme.Accent", "Theme.TextOnAccent", "");
@@ -641,7 +711,7 @@ public partial class StudioShell {
         this._texInspPanel.AddChild(ppuRow);
 
         // Grid Slicer Row (Cols, Rows, Pad, Margin)
-        var gridRow = new StackPanel();
+        var gridRow = new WrapPanel();
         gridRow.Orientation = Orientation.Horizontal;
         gridRow.Spacing = 2.5f;
         var lblC = new TextBlock("C"); lblC.FontSize = 9.5f; lblC.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lblC, "Theme.TextMuted");
@@ -665,7 +735,7 @@ public partial class StudioShell {
         this._texInspPanel.AddChild(gridRow);
 
         // 9-Patch Row (L, R, T, B)
-        var nineRow = new StackPanel();
+        var nineRow = new WrapPanel();
         nineRow.Orientation = Orientation.Horizontal;
         nineRow.Spacing = 2.5f;
         var lbl9L = new TextBlock("L"); lbl9L.FontSize = 9.5f; lbl9L.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lbl9L, "Theme.TextMuted");
@@ -693,9 +763,215 @@ public partial class StudioShell {
         this.BindThemeForeground(this._texSliceSummaryText, "Theme.TextMuted");
         this._texInspPanel.AddChild(this._texSliceSummaryText);
 
+        // Auto-Slice (Alpha Islands) + Add / Clear Row
+        var autoRow = new WrapPanel();
+        autoRow.Orientation = Orientation.Horizontal;
+        autoRow.Spacing = 2.5f;
+        var lblAlpha = new TextBlock("A"); lblAlpha.FontSize = 9.5f; lblAlpha.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lblAlpha, "Theme.TextMuted");
+        this._texAlphaThreshBox = new TextBox(); this.StyleStudioTextBox(this._texAlphaThreshBox); this._texAlphaThreshBox.Text = "10"; this._texAlphaThreshBox.Width = 28.0f; this._texAlphaThreshBox.Height = 22.0f; this._texAlphaThreshBox.SetToolTip("Alpha Threshold (0-254)");
+        this._btnTexAutoSlice = this.MakeTinyButton(this.LocText("BtnAutoSlice", "Auto Slice"), this.LocText("TipAutoSlice", "Automatically detect sprite islands by alpha channel"), "Theme.BgInput", "Theme.AccentHover", "");
+        this._btnTexAutoSlice.Click += (object s, RoutedEventArgs e) => {
+            string ath = self._texAlphaThreshBox != null ? self._texAlphaThreshBox.Text : "10";
+            self.DispatchCommand("tex_slice_auto", self.EncodePayloadPair("textPayload", ath + ",4,1"));
+        };
+        this._btnTexAddSlice = this.MakeTinyButton("+", this.LocText("TipAddSlice", "Add New Sprite Slice"), "Theme.BgInput", "Theme.Success", "");
+        this._btnTexAddSlice.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("tex_slice_add", "");
+        };
+        this._btnTexClearSlices = this.MakeTinyButton(this.LocText("BtnClearSlices", "Clear"), this.LocText("TipClearSlices", "Clear All Slices"), "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnTexClearSlices.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("tex_slice_clear", "");
+        };
+        autoRow.AddChild(lblAlpha);
+        autoRow.AddChild(this._texAlphaThreshBox);
+        autoRow.AddChild(this._btnTexAutoSlice);
+        autoRow.AddChild(this._btnTexAddSlice);
+        autoRow.AddChild(this._btnTexClearSlices);
+        this._texInspPanel.AddChild(autoRow);
+
+        // Grid By Cell Size Row (W, H, By Size)
+        var cellRow = new WrapPanel();
+        cellRow.Orientation = Orientation.Horizontal;
+        cellRow.Spacing = 2.5f;
+        var lblCW = new TextBlock("W"); lblCW.FontSize = 9.5f; lblCW.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lblCW, "Theme.TextMuted");
+        this._texCellWBox = new TextBox(); this.StyleStudioTextBox(this._texCellWBox); this._texCellWBox.Text = "64"; this._texCellWBox.Width = 40.0f; this._texCellWBox.Height = 22.0f; this._texCellWBox.SetToolTip("Cell Width (px)");
+        var lblCH = new TextBlock("H"); lblCH.FontSize = 9.5f; lblCH.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lblCH, "Theme.TextMuted");
+        this._texCellHBox = new TextBox(); this.StyleStudioTextBox(this._texCellHBox); this._texCellHBox.Text = "64"; this._texCellHBox.Width = 40.0f; this._texCellHBox.Height = 22.0f; this._texCellHBox.SetToolTip("Cell Height (px)");
+        this._btnTexSliceCellSize = this.MakeTinyButton(this.LocText("BtnSliceBySize", "By Size"), this.LocText("TipSliceBySize", "Slice Sprite Sheet by Fixed Pixel Cell Size (skips empty cells)"), "Theme.BgInput", "Theme.TextPrimary", "");
+        this._btnTexSliceCellSize.Click += (object s, RoutedEventArgs e) => {
+            string pad = self._texPadBox != null ? self._texPadBox.Text : "0";
+            string mrg = self._texMarginBox != null ? self._texMarginBox.Text : "0";
+            string spec = self._texCellWBox.Text + "," + self._texCellHBox.Text + "," + pad + "," + mrg + ",1";
+            self.DispatchCommand("tex_slice_cellsize", self.EncodePayloadPair("textPayload", spec));
+        };
+        cellRow.AddChild(lblCW); cellRow.AddChild(this._texCellWBox);
+        cellRow.AddChild(lblCH); cellRow.AddChild(this._texCellHBox);
+        cellRow.AddChild(this._btnTexSliceCellSize);
+        this._texInspPanel.AddChild(cellRow);
+
+        // Selected Slice Inspector Card
+        this._texSelSliceCard = new Border();
+        this.BindThemeBackground(this._texSelSliceCard, "Theme.BgPanel");
+        this.BindThemeBorder(this._texSelSliceCard, "Theme.Border");
+        this._texSelSliceCard.BorderThickness = new Thickness(1.0f);
+        this._texSelSliceCard.CornerRadius = new CornerRadius(4.0f);
+        this._texSelSliceCard.Padding = new Thickness(5.0f, 4.0f, 5.0f, 4.0f);
+        this._texSelSliceCard.Visibility = Visibility.Collapsed;
+
+        var selCol = new StackPanel();
+        selCol.Orientation = Orientation.Vertical;
+        selCol.Spacing = 3.5f;
+
+        var selHdrRow = new WrapPanel();
+        selHdrRow.Orientation = Orientation.Horizontal;
+        selHdrRow.Spacing = 4.0f;
+        this._btnTexSelPrev = this.MakeTinyButton("<", "Previous Slice", "Theme.BgInput", "Theme.TextPrimary", "");
+        this._btnTexSelPrev.Click += (object s, RoutedEventArgs e) => {
+            if (self._texSliceNames != null && self._texSliceNames.Length > 0) {
+                int nextIdx = self._texSelectedSliceIdx > 0 ? (self._texSelectedSliceIdx - 1) : (self._texSliceNames.Length - 1);
+                self.DispatchCommand("tex_slice_select", self.EncodePayloadPair("extra.index", EditorMath.IntToStr(nextIdx)));
+            }
+        };
+        this._texSelHeaderText = new TextBlock("Slice 0 / 0");
+        this._texSelHeaderText.FontSize = 10.0f;
+        this._texSelHeaderText.FontWeight = "SemiBold";
+        this._texSelHeaderText.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(this._texSelHeaderText, "Theme.AccentHover");
+        this._btnTexSelNext = this.MakeTinyButton(">", "Next Slice", "Theme.BgInput", "Theme.TextPrimary", "");
+        this._btnTexSelNext.Click += (object s, RoutedEventArgs e) => {
+            if (self._texSliceNames != null && self._texSliceNames.Length > 0) {
+                int nextIdx = (self._texSelectedSliceIdx + 1) % self._texSliceNames.Length;
+                self.DispatchCommand("tex_slice_select", self.EncodePayloadPair("extra.index", EditorMath.IntToStr(nextIdx)));
+            }
+        };
+        this._btnTexSelDel = this.MakeTinyButton(this.LocText("BtnDelSlice", "Del"), this.LocText("TipDelSlice", "Delete Selected Slice"), "Theme.BgInput", "Theme.Danger", "");
+        this._btnTexSelDel.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("tex_slice_delete", self.EncodePayloadPair("extra.index", EditorMath.IntToStr(self._texSelectedSliceIdx)));
+        };
+        selHdrRow.AddChild(this._btnTexSelPrev);
+        selHdrRow.AddChild(this._texSelHeaderText);
+        selHdrRow.AddChild(this._btnTexSelNext);
+        selHdrRow.AddChild(this._btnTexSelDel);
+        selCol.AddChild(selHdrRow);
+
+        var selNameRow = new Grid();
+        selNameRow.SetColumnDefinitions("34,*");
+        selNameRow.ColumnSpacing = 4.0f;
+        var lblSN = new TextBlock("Name"); lblSN.FontSize = 9.5f; lblSN.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lblSN, "Theme.TextMuted");
+        this._texSelNameBox = new TextBox(); this.StyleStudioTextBox(this._texSelNameBox); this._texSelNameBox.MinWidth = 0.0f; this._texSelNameBox.HorizontalAlignment = HorizontalAlignment.Stretch; this._texSelNameBox.Height = 21.0f;
+        this.WireSliceEditBox(this._texSelNameBox);
+        UIElement.SetGridColumn(lblSN, 0);
+        UIElement.SetGridColumn(this._texSelNameBox, 1);
+        selNameRow.AddChild(lblSN); selNameRow.AddChild(this._texSelNameBox);
+        selCol.AddChild(selNameRow);
+
+        var selRectRow = new WrapPanel();
+        selRectRow.Orientation = Orientation.Horizontal;
+        selRectRow.Spacing = 2.0f;
+        var lblSX = new TextBlock("X"); lblSX.FontSize = 9.0f; lblSX.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lblSX, "Theme.TextMuted");
+        this._texSelXBox = new TextBox(); this.StyleStudioTextBox(this._texSelXBox); this._texSelXBox.Width = 38.0f; this._texSelXBox.Height = 21.0f;
+        var lblSY = new TextBlock("Y"); lblSY.FontSize = 9.0f; lblSY.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lblSY, "Theme.TextMuted");
+        this._texSelYBox = new TextBox(); this.StyleStudioTextBox(this._texSelYBox); this._texSelYBox.Width = 38.0f; this._texSelYBox.Height = 21.0f;
+        var lblSW = new TextBlock("W"); lblSW.FontSize = 9.0f; lblSW.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lblSW, "Theme.TextMuted");
+        this._texSelWBox = new TextBox(); this.StyleStudioTextBox(this._texSelWBox); this._texSelWBox.Width = 38.0f; this._texSelWBox.Height = 21.0f;
+        var lblSH = new TextBlock("H"); lblSH.FontSize = 9.0f; lblSH.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lblSH, "Theme.TextMuted");
+        this._texSelHBox = new TextBox(); this.StyleStudioTextBox(this._texSelHBox); this._texSelHBox.Width = 38.0f; this._texSelHBox.Height = 21.0f;
+        this.WireSliceEditBox(this._texSelXBox);
+        this.WireSliceEditBox(this._texSelYBox);
+        this.WireSliceEditBox(this._texSelWBox);
+        this.WireSliceEditBox(this._texSelHBox);
+        selRectRow.AddChild(lblSX); selRectRow.AddChild(this._texSelXBox);
+        selRectRow.AddChild(lblSY); selRectRow.AddChild(this._texSelYBox);
+        selRectRow.AddChild(lblSW); selRectRow.AddChild(this._texSelWBox);
+        selRectRow.AddChild(lblSH); selRectRow.AddChild(this._texSelHBox);
+        selCol.AddChild(selRectRow);
+
+        var selPivRow = new WrapPanel();
+        selPivRow.Orientation = Orientation.Horizontal;
+        selPivRow.Spacing = 2.5f;
+        var lblSP = new TextBlock("Piv"); lblSP.FontSize = 9.0f; lblSP.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lblSP, "Theme.TextMuted");
+        this._texSelPivXBox = new TextBox(); this.StyleStudioTextBox(this._texSelPivXBox); this._texSelPivXBox.Width = 38.0f; this._texSelPivXBox.Height = 21.0f;
+        this._texSelPivYBox = new TextBox(); this.StyleStudioTextBox(this._texSelPivYBox); this._texSelPivYBox.Width = 38.0f; this._texSelPivYBox.Height = 21.0f;
+        this.WireSliceEditBox(this._texSelPivXBox);
+        this.WireSliceEditBox(this._texSelPivYBox);
+        this._btnTexPivCenter = this.MakeTinyButton("Ctr", "Set Pivot to Center (0.5, 0.5)", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnTexPivCenter.Click += (object s, RoutedEventArgs e) => {
+            if (self._texSelPivXBox != null) { self._texSelPivXBox.Text = "0.50"; }
+            if (self._texSelPivYBox != null) { self._texSelPivYBox.Text = "0.50"; }
+            self.DispatchSelectedSliceEdits();
+        };
+        this._btnTexPivBottom = this.MakeTinyButton("Bot", "Set Pivot to Bottom-Center (0.5, 1.0)", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnTexPivBottom.Click += (object s, RoutedEventArgs e) => {
+            if (self._texSelPivXBox != null) { self._texSelPivXBox.Text = "0.50"; }
+            if (self._texSelPivYBox != null) { self._texSelPivYBox.Text = "1.00"; }
+            self.DispatchSelectedSliceEdits();
+        };
+        this._btnTexPivApplyAll = this.MakeTinyButton("All", "Apply current Pivot to ALL slices", "Theme.BgInput", "Theme.AccentHover", "");
+        this._btnTexPivApplyAll.Click += (object s, RoutedEventArgs e) => {
+            float px = self._texSelPivXBox != null ? Math.Clampf(ParseUtil.ParseFloat(self._texSelPivXBox.Text, 0.5f), 0.0f, 1.0f) : 0.5f;
+            float py = self._texSelPivYBox != null ? Math.Clampf(ParseUtil.ParseFloat(self._texSelPivYBox.Text, 0.5f), 0.0f, 1.0f) : 0.5f;
+            string enc = self.EncodePayloadPair("extra.pivotX", self.FloatToStr(px))
+                       + self.EncodePayloadPair("extra.pivotY", self.FloatToStr(py));
+            self.DispatchCommand("tex_slice_set_all_pivots", enc);
+        };
+        selPivRow.AddChild(lblSP); selPivRow.AddChild(this._texSelPivXBox); selPivRow.AddChild(this._texSelPivYBox);
+        selPivRow.AddChild(this._btnTexPivCenter); selPivRow.AddChild(this._btnTexPivBottom); selPivRow.AddChild(this._btnTexPivApplyAll);
+        selCol.AddChild(selPivRow);
+
+        this._texSelSliceCard.Child = selCol;
+        this._texInspPanel.AddChild(this._texSelSliceCard);
+
         this._btnTexSaveImport = this.MakeTinyButton(this.LocText("BtnSaveImport", "Write .import"), this.LocText("TipSaveImport", "Save Texture Import Settings & Sprite Slices to .import"), "Theme.BgInput", "Theme.TextSecondary", "tex_save_import");
         this.SetDualIconButtonContent(this._btnTexSaveImport, "save", "BtnSaveImport", "Write .import", "Theme.Success", "Theme.TextSecondary", 11.5f);
         this._texInspPanel.AddChild(this._btnTexSaveImport);
+
+        var motRow = new WrapPanel();
+        motRow.Orientation = Orientation.Horizontal;
+        motRow.Spacing = 2.5f;
+        this._texToMotionPrefixBox = new TextBox();
+        this.StyleStudioTextBox(this._texToMotionPrefixBox);
+        this._texToMotionPrefixBox.Width = 76.0f;
+        this._texToMotionPrefixBox.Height = 22.0f;
+        this._texToMotionPrefixBox.PlaceholderText = "Slice filter";
+        this._texToMotionPrefixBox.SetToolTip(this.BpLoc("TipTexMotionFilter", "Optional slice name prefix/filter (blank = all slices)", "可选切片名称前缀/过滤（留空导入全部切片）"));
+
+        this._texToMotionClipBox = new TextBox();
+        this.StyleStudioTextBox(this._texToMotionClipBox);
+        this._texToMotionClipBox.Width = 72.0f;
+        this._texToMotionClipBox.Height = 22.0f;
+        this._texToMotionClipBox.PlaceholderText = "Clip/State";
+        this._texToMotionClipBox.SetToolTip(this.BpLoc("TipTexMotionClip", "Target Clip & State name", "目标片段与状态名称"));
+
+        this._texToMotionFpsBox = new TextBox();
+        this.StyleStudioTextBox(this._texToMotionFpsBox);
+        this._texToMotionFpsBox.Width = 34.0f;
+        this._texToMotionFpsBox.Height = 22.0f;
+        this._texToMotionFpsBox.Text = "12";
+        this._texToMotionFpsBox.SetToolTip("FPS");
+
+        motRow.AddChild(this._texToMotionPrefixBox);
+        motRow.AddChild(this._texToMotionClipBox);
+        motRow.AddChild(this._texToMotionFpsBox);
+        this._texInspPanel.AddChild(motRow);
+
+        this._btnTexToMotion = this.MakeTinyButton(this.LocText("BtnTexToMotion", "To .anim2d"), this.LocText("TipTexToMotion", "Generate Sprite Frame Animation Clip (.anim2d)"), "Theme.BgInput", "Theme.TextSecondary", "");
+        this.SetDualIconButtonContent(this._btnTexToMotion, "autokey", "BtnTexToMotion", "To .anim2d", "Theme.AccentHover", "Theme.TextSecondary", 11.5f);
+        this._btnTexToMotion.Click += (object s, RoutedEventArgs e) => {
+            string pfx = self._texToMotionPrefixBox != null ? self._texToMotionPrefixBox.Text : "";
+            string cname = self._texToMotionClipBox != null ? self._texToMotionClipBox.Text : "";
+            float fps = self._texToMotionFpsBox != null ? ParseUtil.ParseFloat(self._texToMotionFpsBox.Text, 12.0f) : 12.0f;
+            if (fps < 1.0f) { fps = 12.0f; }
+            string enc = self.EncodePayloadPair("extra.fps", self.FloatToStr(fps))
+                       + self.EncodePayloadPair("extra.addState", "1");
+            if (pfx != null && pfx.Length > 0) {
+                enc = enc + self.EncodePayloadPair("extra.prefix", pfx);
+            }
+            if (cname != null && cname.Length > 0) {
+                enc = enc + self.EncodePayloadPair("extra.clipName", cname);
+            }
+            self.DispatchCommand("motion_import_atlas_slices", enc);
+        };
+        this._texInspPanel.AddChild(this._btnTexToMotion);
     }
 
     private void BuildAudioInspectorPanel() {
@@ -781,6 +1057,7 @@ public partial class StudioShell {
         previewBox.Width = 224.0f;
         previewBox.Height = 224.0f;
         previewBox.HorizontalAlignment = HorizontalAlignment.Center;
+        previewBox.ClipToBounds = true;
         this.BindThemeBackground(previewBox, "Theme.BgCanvas");
         this.BindThemeBorder(previewBox, "Theme.BorderStrong");
         previewBox.BorderThickness = new Thickness(1.0f);
@@ -791,6 +1068,8 @@ public partial class StudioShell {
         this.GltfPreviewImage.Source = "viewport://asset_preview";
         this.GltfPreviewImage.Width = 218.0f;
         this.GltfPreviewImage.Height = 218.0f;
+        this.GltfPreviewImage.HorizontalAlignment = HorizontalAlignment.Center;
+        this.GltfPreviewImage.VerticalAlignment = VerticalAlignment.Center;
         this.GltfPreviewImage.Stretch = Stretch.Uniform;
         previewBox.Child = this.GltfPreviewImage;
         this.WirePreviewOrbitHandlers(previewBox, "gltf_preview_orbit");
@@ -889,7 +1168,7 @@ public partial class StudioShell {
         scaleCard.CornerRadius = new CornerRadius(4.0f);
         scaleCard.Padding = new Thickness(6.0f, 5.0f, 6.0f, 5.0f);
 
-        var scaleRow = new StackPanel();
+        var scaleRow = new WrapPanel();
         scaleRow.Orientation = Orientation.Horizontal;
         scaleRow.Spacing = 6.0f;
 
@@ -941,9 +1220,73 @@ public partial class StudioShell {
         this._gltfInspPanel.AddChild(this._btnGltfInstantiate);
     }
 
+    private void WireSliceEditBox(TextBox box) {
+        if (box == null) { return; }
+        var self = this;
+        box.KeyDown += (object s, KeyEventArgs ke) => {
+            if (ke.Key == KeyCode.Enter && !self._suppressAssetInspEvents) {
+                self.DispatchSelectedSliceEdits();
+                ke.Handled = true;
+            }
+        };
+        box.LostFocus += (object s, RoutedEventArgs re) => {
+            if (!self._suppressAssetInspEvents && self._inspectedAssetKindUi == "Texture") {
+                self.DispatchSelectedSliceEdits();
+            }
+        };
+    }
+
+    internal void ComputeTextureUniformFit(float w, float h, ref float outOx, ref float outOy, ref float outDw, ref float outDh) {
+        outOx = 0.0f;
+        outOy = 0.0f;
+        outDw = w;
+        outDh = h;
+        if (this._texWVal > 0 && this._texHVal > 0 && w > 1.0f && h > 1.0f) {
+            float sx = w / (float)this._texWVal;
+            float sy = h / (float)this._texHVal;
+            float sc = sx < sy ? sx : sy;
+            outDw = Math.Maxf(1.0f, (float)this._texWVal * sc);
+            outDh = Math.Maxf(1.0f, (float)this._texHVal * sc);
+            outOx = (w - outDw) * 0.5f;
+            outOy = (h - outDh) * 0.5f;
+        }
+    }
+
+    internal void SelectTextureSliceAtPoint(float lx, float ly, float w, float h) {
+        float ox = 0.0f; float oy = 0.0f; float dw = w; float dh = h;
+        this.ComputeTextureUniformFit(w, h, ref ox, ref oy, ref dw, ref dh);
+        float u = Math.Clampf((lx - ox) / Math.Maxf(1.0f, dw), 0.0f, 1.0f);
+        float v = Math.Clampf((ly - oy) / Math.Maxf(1.0f, dh), 0.0f, 1.0f);
+        string enc = this.EncodePayloadPair("extra.u", this.FloatToStr(u))
+                   + this.EncodePayloadPair("extra.v", this.FloatToStr(v));
+        this.DispatchCommand("tex_slice_select", enc);
+    }
+
+    internal void DispatchSelectedSliceEdits() {
+        if (this._texSelectedSliceIdx < 0) { return; }
+        int pxX = this._texSelXBox != null ? (int)ParseUtil.ParseFloat(this._texSelXBox.Text, (float)this._texSelPxXVal) : this._texSelPxXVal;
+        int pxY = this._texSelYBox != null ? (int)ParseUtil.ParseFloat(this._texSelYBox.Text, (float)this._texSelPxYVal) : this._texSelPxYVal;
+        int pxW = this._texSelWBox != null ? (int)ParseUtil.ParseFloat(this._texSelWBox.Text, (float)this._texSelPxWVal) : this._texSelPxWVal;
+        int pxH = this._texSelHBox != null ? (int)ParseUtil.ParseFloat(this._texSelHBox.Text, (float)this._texSelPxHVal) : this._texSelPxHVal;
+        float pivX = this._texSelPivXBox != null ? Math.Clampf(ParseUtil.ParseFloat(this._texSelPivXBox.Text, this._texSelPivXVal), 0.0f, 1.0f) : this._texSelPivXVal;
+        float pivY = this._texSelPivYBox != null ? Math.Clampf(ParseUtil.ParseFloat(this._texSelPivYBox.Text, this._texSelPivYVal), 0.0f, 1.0f) : this._texSelPivYVal;
+        string nm = this._texSelNameBox != null ? this._texSelNameBox.Text.Trim() : this._texSelNameVal;
+        string enc = this.EncodePayloadPair("extra.index", EditorMath.IntToStr(this._texSelectedSliceIdx))
+                   + this.EncodePayloadPair("extra.pxX", EditorMath.IntToStr(pxX))
+                   + this.EncodePayloadPair("extra.pxY", EditorMath.IntToStr(pxY))
+                   + this.EncodePayloadPair("extra.pxW", EditorMath.IntToStr(pxW))
+                   + this.EncodePayloadPair("extra.pxH", EditorMath.IntToStr(pxH))
+                   + this.EncodePayloadPair("extra.pivotX", this.FloatToStr(pivX))
+                   + this.EncodePayloadPair("extra.pivotY", this.FloatToStr(pivY));
+        if (nm != null && nm.Length > 0) {
+            enc = enc + this.EncodePayloadPair("extra.name", nm);
+        }
+        this.DispatchCommand("tex_slice_update", enc);
+    }
+
     public void RenderTextureSliceOverlay(DrawingContext dc) {
-        float w = this.TextureSliceOverlayCanvas != null && this.TextureSliceOverlayCanvas.ActualWidth > 20.0f ? this.TextureSliceOverlayCanvas.ActualWidth : 218.0f;
-        float h = this.TextureSliceOverlayCanvas != null && this.TextureSliceOverlayCanvas.ActualHeight > 20.0f ? this.TextureSliceOverlayCanvas.ActualHeight : 218.0f;
+        float w = this.TextureSliceOverlayCanvas != null && this.TextureSliceOverlayCanvas.ActualWidth > 20.0f ? this.TextureSliceOverlayCanvas.ActualWidth : 200.0f;
+        float h = this.TextureSliceOverlayCanvas != null && this.TextureSliceOverlayCanvas.ActualHeight > 20.0f ? this.TextureSliceOverlayCanvas.ActualHeight : 154.0f;
         this.RenderTextureSliceOverlayWithBounds(dc, w, h, true);
     }
 
@@ -956,20 +1299,66 @@ public partial class StudioShell {
     internal void RenderTextureSliceOverlayWithBounds(DrawingContext dc, float w, float h, bool countInsp) {
         if (dc == null) { return; }
         if (countInsp) { this.TextureSliceOverlayDrawCount += 1; }
-        uint boxRgba = this.ThemeRgba("Theme.AccentHover", 220u);
-        uint warnRgba = this.ThemeRgba("Theme.Warning", 220u);
-        uint fillRgba = this.ThemeRgba("Theme.AccentSubtle", 60u);
+        uint boxRgba = this.ThemeRgba("Theme.AccentHover", 210u);
+        uint warnRgba = this.ThemeRgba("Theme.Warning", 210u);
+        uint fillRgba = this.ThemeRgba("Theme.AccentSubtle", 50u);
+        uint selStrokeRgba = this.ThemeRgba("Theme.Success", 255u);
+        uint selFillRgba = this.ThemeRgba("Theme.Accent", 68u);
+        uint boundsRgba = this.ThemeRgba("Theme.BorderStrong", 160u);
+        uint pivRgba = ParseUtil.PackArgb(245u, 250u, 204u, 21u);
+
+        float ox = 0.0f; float oy = 0.0f; float dw = w; float dh = h;
+        this.ComputeTextureUniformFit(w, h, ref ox, ref oy, ref dw, ref dh);
+
+        if (this._texWVal > 0 && this._texHVal > 0) {
+            dc.StrokeRect(ox, oy, dw, dh, boundsRgba, 1.0f);
+        }
 
         if (this._texSliceU0 == null) { return; }
         for (int i = 0; i < this._texSliceU0.Length; i += 1) {
-            float x0 = Math.Clampf(this._texSliceU0[i], 0.0f, 1.0f) * w;
-            float y0 = Math.Clampf(this._texSliceV0[i], 0.0f, 1.0f) * h;
-            float x1 = Math.Clampf(this._texSliceU1[i], 0.0f, 1.0f) * w;
-            float y1 = Math.Clampf(this._texSliceV1[i], 0.0f, 1.0f) * h;
+            float x0 = ox + Math.Clampf(this._texSliceU0[i], 0.0f, 1.0f) * dw;
+            float y0 = oy + Math.Clampf(this._texSliceV0[i], 0.0f, 1.0f) * dh;
+            float x1 = ox + Math.Clampf(this._texSliceU1[i], 0.0f, 1.0f) * dw;
+            float y1 = oy + Math.Clampf(this._texSliceV1[i], 0.0f, 1.0f) * dh;
             float rw = Math.Maxf(1.0f, x1 - x0);
             float rh = Math.Maxf(1.0f, y1 - y0);
+            if (i == this._texSelectedSliceIdx) {
+                continue;
+            }
             dc.FillRect(x0, y0, rw, rh, fillRgba, -1);
             dc.StrokeRect(x0, y0, rw, rh, (i % 2 == 0) ? boxRgba : warnRgba, 1.0f);
+        }
+
+        if (this._texSelectedSliceIdx >= 0 && this._texSelectedSliceIdx < this._texSliceU0.Length) {
+            int si = this._texSelectedSliceIdx;
+            float x0 = ox + Math.Clampf(this._texSliceU0[si], 0.0f, 1.0f) * dw;
+            float y0 = oy + Math.Clampf(this._texSliceV0[si], 0.0f, 1.0f) * dh;
+            float x1 = ox + Math.Clampf(this._texSliceU1[si], 0.0f, 1.0f) * dw;
+            float y1 = oy + Math.Clampf(this._texSliceV1[si], 0.0f, 1.0f) * dh;
+            float rw = Math.Maxf(2.0f, x1 - x0);
+            float rh = Math.Maxf(2.0f, y1 - y0);
+            dc.FillRect(x0, y0, rw, rh, selFillRgba, -1);
+            dc.StrokeRect(x0, y0, rw, rh, selStrokeRgba, countInsp ? 1.5f : 2.0f);
+
+            float hs = countInsp ? 3.5f : 5.5f;
+            float hh = hs * 0.5f;
+            dc.FillRect(x0 - hh, y0 - hh, hs, hs, selStrokeRgba, -1);
+            dc.FillRect(x1 - hh, y0 - hh, hs, hs, selStrokeRgba, -1);
+            dc.FillRect(x0 - hh, y1 - hh, hs, hs, selStrokeRgba, -1);
+            dc.FillRect(x1 - hh, y1 - hh, hs, hs, selStrokeRgba, -1);
+
+            float px = (this._texSlicePivX != null && si < this._texSlicePivX.Length) ? this._texSlicePivX[si] : 0.5f;
+            float py = (this._texSlicePivY != null && si < this._texSlicePivY.Length) ? this._texSlicePivY[si] : 0.5f;
+            float cx = x0 + Math.Clampf(px, 0.0f, 1.0f) * rw;
+            float cy = y0 + Math.Clampf(py, 0.0f, 1.0f) * rh;
+            float cr = countInsp ? 3.0f : 5.0f;
+            dc.DrawLine(cx - cr, cy, cx + cr, cy, pivRgba, 1.4f);
+            dc.DrawLine(cx, cy - cr, cx, cy + cr, pivRgba, 1.4f);
+
+            if (!countInsp && this._texSliceNames != null && si < this._texSliceNames.Length && rw > 28.0f && rh > 16.0f) {
+                string lbl = this._texSliceNames[si];
+                dc.DrawText(lbl, x0 + 3.0f, y0 + 2.0f, Math.Maxf(24.0f, rw - 6.0f), 14.0f, "", 9.5f, selStrokeRgba, HorizontalAlignment.Left, VerticalAlignment.Top);
+            }
         }
     }
 
@@ -1025,12 +1414,66 @@ public partial class StudioShell {
     public int GetTextureSliceOverlayDrawCount() { return this.TextureSliceOverlayDrawCount; }
     public int GetAudioWaveformDrawCount() { return this.AudioWaveformDrawCount; }
 
+    internal void ApplyInspectorMotionRowDefinitions() {
+        if (this.EntityInspectorPanel == null) { return; }
+        if (this._anim2dInspSlicesVisible) {
+            int rowH = this._anim2dSlicesDrawerExpanded ? EditorMath.RoundToInt(this._anim2dInspSlicesH) : 26;
+            this.EntityInspectorPanel.SetRowDefinitions("Auto,Auto,*,Auto,Auto," + (this._anim2dSlicesDrawerExpanded ? "4," : "0,") + EditorMath.IntToStr(rowH));
+        } else if (this._smInspParamsVisible) {
+            this.EntityInspectorPanel.SetRowDefinitions("Auto,Auto,*,Auto,Auto,4," + EditorMath.IntToStr(EditorMath.RoundToInt(this._smInspParamsH)));
+        } else {
+            this.EntityInspectorPanel.SetRowDefinitions("Auto,Auto,*,Auto,Auto,0,0");
+        }
+        if (this._anim2dSlicesSplitter != null) {
+            bool anyBottom = (this._anim2dInspSlicesVisible && this._anim2dSlicesDrawerExpanded) || this._smInspParamsVisible;
+            this._anim2dSlicesSplitter.Visibility = anyBottom ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    public void HostSetAnim2dInspectorSlicesVisible(bool visible) {
+        if (!visible) { this.CancelAnim2dAtlasSelection(); }
+        this._anim2dInspSlicesVisible = visible;
+        if (this._anim2dInspectorSlicesHost != null) {
+            this._anim2dInspectorSlicesHost.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        }
+        this.ApplyInspectorMotionRowDefinitions();
+        if (visible) {
+            this._anim2dSlicesDrawerExpanded = true;
+            this.ApplyInspectorMotionRowDefinitions();
+            this.RebuildFilteredAnim2dSlices();
+            this.RefreshAnim2dDrawerChrome();
+        }
+    }
+
+    public void HostSetMotionSmParamsInspectorVisible(bool visible) {
+        this._smInspParamsVisible = visible;
+        if (this._smInspectorParamsHost != null) {
+            this._smInspectorParamsHost.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        }
+        this.ApplyInspectorMotionRowDefinitions();
+    }
+
     public void HostShowEntityInspector() {
+        this.HostShowMotionInspector(false, false);
+    }
+
+    public void HostShowMotionInspector(bool showSmInspector, bool showAtlasSlices) {
         this._inspectedAssetKindUi = "None";
-        this._rightContextModeUi = "Entity";
+        this._rightContextModeUi = showSmInspector ? "MotionStateMachine" : "Entity";
         if (this.EntityInspectorPanel != null) { this.EntityInspectorPanel.Visibility = Visibility.Visible; }
         if (this.AssetInspectorHost != null) { this.AssetInspectorHost.Visibility = Visibility.Collapsed; }
         if (this.ContextInspectorHost != null) { this.ContextInspectorHost.Visibility = Visibility.Collapsed; }
+        if (this._smInspectorHost != null) {
+            this._smInspectorHost.Visibility = showSmInspector ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (this.EntityInspector != null) {
+            this.EntityInspector.Visibility = showSmInspector ? Visibility.Collapsed : Visibility.Visible;
+        }
+        this.HostSetAnim2dInspectorSlicesVisible(showAtlasSlices);
+        this.HostSetMotionSmParamsInspectorVisible(showSmInspector && !this._motionAnim2dActive);
+        if (showSmInspector) {
+            this.RebuildSmStageSidebars();
+        }
     }
 
     public void HostShowAssetInspector(string kind) {
@@ -1061,7 +1504,10 @@ public partial class StudioShell {
         this._suppressAssetInspEvents = true;
         this._inspectedAssetPathUi = relPath == null ? "" : relPath;
         if (this._assetInspKindBadge != null) { this._assetInspKindBadge.Text = isDirty ? "[MAT*]" : "[MAT]"; }
-        if (this._assetInspPathText != null) { this._assetInspPathText.Text = this._inspectedAssetPathUi; }
+        if (this._assetInspPathText != null) {
+            this._assetInspPathText.Text = this._inspectedAssetPathUi;
+            this._assetInspPathText.SetToolTip(this._inspectedAssetPathUi);
+        }
         if (this._matNameBox != null) { this._matNameBox.Text = matName == null ? "" : matName; }
         this._matAlbR = albR; this._matAlbG = albG; this._matAlbB = albB; this._matAlbA = albA;
         this._matEmR = emR; this._matEmG = emG; this._matEmB = emB;
@@ -1190,7 +1636,10 @@ public partial class StudioShell {
         this._texHVal = texH;
         this._texSrgbVal = srgb;
         if (this._assetInspKindBadge != null) { this._assetInspKindBadge.Text = "[TEX]"; }
-        if (this._assetInspPathText != null) { this._assetInspPathText.Text = this._inspectedAssetPathUi; }
+        if (this._assetInspPathText != null) {
+            this._assetInspPathText.Text = this._inspectedAssetPathUi;
+            this._assetInspPathText.SetToolTip(this._inspectedAssetPathUi);
+        }
         if (this._texMetaText != null) {
             this._texMetaText.Text = EditorMath.IntToStr(texW) + " x " + EditorMath.IntToStr(texH) + " (" + (fmt == null ? "RGBA8" : fmt) + ")";
         }
@@ -1239,9 +1688,14 @@ public partial class StudioShell {
         this._texSliceV0 = new float[0];
         this._texSliceU1 = new float[0];
         this._texSliceV1 = new float[0];
+        this._texSlicePivX = new float[0];
+        this._texSlicePivY = new float[0];
         this._texSliceNames = new string[0];
+        this._texSelectedSliceIdx = -1;
         if (this._texSliceSummaryText != null) { this._texSliceSummaryText.Text = "Slices: 0"; }
+        if (this._texSelSliceCard != null) { this._texSelSliceCard.Visibility = Visibility.Collapsed; }
         if (this.TextureSliceOverlayCanvas != null) { this.TextureSliceOverlayCanvas.InvalidateDraw(); }
+        if (this._assetStageSliceCanvas != null) { this._assetStageSliceCanvas.InvalidateDraw(); }
     }
 
     public void HostAddTextureSlice(string name, int pxX, int pxY, int pxW, int pxH, float u0, float v0, float u1, float v1) {
@@ -1250,6 +1704,8 @@ public partial class StudioShell {
         this._texSliceV0.Push(v0);
         this._texSliceU1.Push(u1);
         this._texSliceV1.Push(v1);
+        this._texSlicePivX.Push(0.5f);
+        this._texSlicePivY.Push(0.5f);
         if (this._texSliceSummaryText != null) {
             this._texSliceSummaryText.Text = "Slices: " + EditorMath.IntToStr(this._texSliceNames.Length);
         }
@@ -1257,11 +1713,56 @@ public partial class StudioShell {
         if (this._assetStageSliceCanvas != null) { this._assetStageSliceCanvas.InvalidateDraw(); }
     }
 
+    public void HostSetTextureSlicePivot(int idx, float pivX, float pivY) {
+        if (this._texSlicePivX == null || idx < 0 || idx >= this._texSlicePivX.Length) { return; }
+        this._texSlicePivX[idx] = Math.Clampf(pivX, 0.0f, 1.0f);
+        this._texSlicePivY[idx] = Math.Clampf(pivY, 0.0f, 1.0f);
+    }
+
+    public void HostSetSelectedTextureSlice(int idx, string name, int pxX, int pxY, int pxW, int pxH, float pivX, float pivY, int cellW, int cellH, int alphaThresh) {
+        this._suppressAssetInspEvents = true;
+        this._texSelectedSliceIdx = idx;
+        this._texSelNameVal = name == null ? "" : name;
+        this._texSelPxXVal = pxX;
+        this._texSelPxYVal = pxY;
+        this._texSelPxWVal = pxW;
+        this._texSelPxHVal = pxH;
+        this._texSelPivXVal = pivX;
+        this._texSelPivYVal = pivY;
+        if (this._texCellWBox != null && cellW > 0) { this._texCellWBox.Text = EditorMath.IntToStr(cellW); }
+        if (this._texCellHBox != null && cellH > 0) { this._texCellHBox.Text = EditorMath.IntToStr(cellH); }
+        if (this._texAlphaThreshBox != null && alphaThresh >= 0) { this._texAlphaThreshBox.Text = EditorMath.IntToStr(alphaThresh); }
+
+        bool hasSel = idx >= 0 && this._texSliceNames != null && idx < this._texSliceNames.Length;
+        if (this._texSelSliceCard != null) {
+            this._texSelSliceCard.Visibility = hasSel ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (hasSel) {
+            if (this._texSelHeaderText != null) {
+                this._texSelHeaderText.Text = "Slice " + EditorMath.IntToStr(idx + 1) + " / " + EditorMath.IntToStr(this._texSliceNames.Length);
+            }
+            if (this._texSelNameBox != null) { this._texSelNameBox.Text = this._texSelNameVal; }
+            if (this._texSelXBox != null) { this._texSelXBox.Text = EditorMath.IntToStr(pxX); }
+            if (this._texSelYBox != null) { this._texSelYBox.Text = EditorMath.IntToStr(pxY); }
+            if (this._texSelWBox != null) { this._texSelWBox.Text = EditorMath.IntToStr(pxW); }
+            if (this._texSelHBox != null) { this._texSelHBox.Text = EditorMath.IntToStr(pxH); }
+            if (this._texSelPivXBox != null) { this._texSelPivXBox.Text = this.FloatToStr(pivX); }
+            if (this._texSelPivYBox != null) { this._texSelPivYBox.Text = this.FloatToStr(pivY); }
+        }
+        this.SyncAssetStagePaneVisuals();
+        if (this.TextureSliceOverlayCanvas != null) { this.TextureSliceOverlayCanvas.InvalidateDraw(); }
+        if (this._assetStageSliceCanvas != null) { this._assetStageSliceCanvas.InvalidateDraw(); }
+        this._suppressAssetInspEvents = false;
+    }
+
     public void HostSetAudioInspector(string relPath, int sampleRate, int channels, int frameCount, float durationSec, bool isPlaying) {
         this._inspectedAssetPathUi = relPath == null ? "" : relPath;
         this._audioPlayingUi = isPlaying;
         if (this._assetInspKindBadge != null) { this._assetInspKindBadge.Text = "[AUDIO]"; }
-        if (this._assetInspPathText != null) { this._assetInspPathText.Text = this._inspectedAssetPathUi; }
+        if (this._assetInspPathText != null) {
+            this._assetInspPathText.Text = this._inspectedAssetPathUi;
+            this._assetInspPathText.SetToolTip(this._inspectedAssetPathUi);
+        }
         if (this._audioMetaText != null) {
             this._audioMetaText.Text = EditorMath.IntToStr(sampleRate) + " Hz | " +
                                        EditorMath.IntToStr(channels) + " ch | " +
@@ -1406,7 +1907,10 @@ public partial class StudioShell {
         this._gltfBoundsStrUi = boundsStr == null ? "" : boundsStr;
         this._gltfMeshNamesCsvUi = meshNamesStr == null ? "" : meshNamesStr;
         if (this._assetInspKindBadge != null) { this._assetInspKindBadge.Text = "[glTF]"; }
-        if (this._assetInspPathText != null) { this._assetInspPathText.Text = this._inspectedAssetPathUi; }
+        if (this._assetInspPathText != null) {
+            this._assetInspPathText.Text = this._inspectedAssetPathUi;
+            this._assetInspPathText.SetToolTip(this._inspectedAssetPathUi);
+        }
         this.RefreshGltfInspectorTextsAndVisuals();
         if (!this._gltfHasExtendedUi) {
             this.RebuildGltfClipButtons();
@@ -1436,7 +1940,10 @@ public partial class StudioShell {
         float safeScale = importScale > 0.0001f ? importScale : 1.0f;
         this._gltfImportScaleUi = safeScale;
         if (this._assetInspKindBadge != null) { this._assetInspKindBadge.Text = "[glTF]"; }
-        if (this._assetInspPathText != null) { this._assetInspPathText.Text = this._inspectedAssetPathUi; }
+        if (this._assetInspPathText != null) {
+            this._assetInspPathText.Text = this._inspectedAssetPathUi;
+            this._assetInspPathText.SetToolTip(this._inspectedAssetPathUi);
+        }
         if (this._gltfScaleBox != null) {
             this._gltfScaleBox.Text = this.FloatToStr(safeScale);
         }
@@ -1492,6 +1999,14 @@ public partial class StudioShell {
         if (this._btnTexSaveImport != null) {
             this.SetDualIconButtonContent(this._btnTexSaveImport, "save", "BtnSaveImport", "Write .import", "Theme.Success", "Theme.TextSecondary", 11.5f);
         }
+        if (this._btnTexToMotion != null) {
+            this.SetDualIconButtonContent(this._btnTexToMotion, "autokey", "BtnTexToMotion", "To .anim2d", "Theme.AccentHover", "Theme.TextSecondary", 11.5f);
+            this._btnTexToMotion.SetToolTip(this.LocText("TipTexToMotion", "Generate Sprite Frame Animation Clip (.anim2d)"));
+        }
+        if (this._btnTexAutoSlice != null) { this._btnTexAutoSlice.SetContent(this.LocText("BtnAutoSlice", "Auto Slice")); }
+        if (this._btnTexClearSlices != null) { this._btnTexClearSlices.SetContent(this.LocText("BtnClearSlices", "Clear")); }
+        if (this._btnTexSliceCellSize != null) { this._btnTexSliceCellSize.SetContent(this.LocText("BtnSliceBySize", "By Size")); }
+        if (this._btnTexSelDel != null) { this._btnTexSelDel.SetContent(this.LocText("BtnDelSlice", "Del")); }
         if (this._btnAudioPlay != null) {
             this.SetDualIconButtonContent(this._btnAudioPlay, "play", "BtnAudioPlay", "Play", "Theme.Success", "Theme.TextSecondary", 11.5f);
         }

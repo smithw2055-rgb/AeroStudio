@@ -32,7 +32,7 @@
       "assertions": [
         { "type": "state_equals", "json_path": "ok", "expected": true },
         { "type": "state_equals", "json_path": "state.ui_layout.legacy_panes_absent_in_dock", "expected": true },
-        { "type": "state_equals", "json_path": "state.ui_layout.legacy_panes.tilemap_palette.in_dock_spec", "expected": false },
+        { "type": "state_equals", "json_path": "state.ui_layout.slots.tilemap_palette.in_dock_spec", "expected": false },
         { "type": "state_equals", "json_path": "state.ui_layout.chrome.TilemapBrushesDrawer.visible", "expected": false }
       ]
     }

@@ -8,6 +8,9 @@ public partial class StudioShell {
     public Button _btnAssetCategoryDrop;
     public ContextMenu _assetCategoryMenu;
     public ContextMenu _activeAssetDynamicMenu;
+    private string _assetContextMenuKind = "";
+    internal string _assetContextPath = "";
+    internal string _assetContextParentFolder = "";
     public Border _prefabIsolationBar;
     internal string _projectBrowserMode = "assets";
     internal string _projectViewMode = "tree";
@@ -27,12 +30,19 @@ public partial class StudioShell {
     internal StackPanel _assetTileFooterHost;
     internal float _projectFolderPaneW = 166.0f;
     internal string _selectedFolderCardPath = "";
+    private Dictionary<string, Action<bool>> _assetSelectionVisuals;
+    private Dictionary<string, Action<bool>> _folderSelectionVisuals;
+    private bool _projectViewVisualsInitialized;
+    private string _appliedProjectBrowserMode;
+    private string _appliedProjectViewMode;
+    private bool _appliedProjectTwoColumn;
+    private bool _appliedProjectTileSlider;
+    private int _appliedProjectFolderPaneWidth;
     private string _lastLocalizedAssetsReady = "Assets Ready";
     internal Dictionary<string, string> _assetSubLabelsMap;
     internal Dictionary<string, string> _assetSubKindsMap;
     internal Dictionary<string, bool> _assetSubExpanded;
     internal bool _assetsBatchInProgress = false;
-    internal TreeViewItem[] _treeModeFileItems;
     internal Grid _assetRootHost;
     internal ScrollViewer _projectResourcesScroll;
     internal StackPanel _projectResourcesList;
@@ -82,15 +92,42 @@ public partial class StudioShell {
         this.RebuildAssetTree();
     }
 
-    public void OpenLazyAssetContextMenu(UIElement target, ContextMenu nextMenu, float x, float y) {
-        if (nextMenu == null) { return; }
-        if (this._activeAssetDynamicMenu != null && !this.IsSameElement(this._activeAssetDynamicMenu, nextMenu)) {
+    private void InvalidateAssetContextMenu() {
+        if (this._activeAssetDynamicMenu == null) { return; }
+        this.CloseContextMenuSubmenus(this._activeAssetDynamicMenu);
+        this._activeAssetDynamicMenu.IsOpen = false;
+        this._activeAssetDynamicMenu.DisposeSubtree();
+        this._activeAssetDynamicMenu = null;
+    }
+
+    internal void OpenAssetContextMenu(string path, bool isFolder, bool isPrefab, float x, float y) {
+        bool hasImportInspector = false;
+        bool isSpriteTex = false;
+        string menuKind = "folder";
+        if (isFolder) {
+            // Folder commands capture their path and the current favorite label.
+            menuKind += "|" + path + (this.IsFavoriteAssetFolder(path) ? "|favorite" : "");
+        } else {
+            hasImportInspector = this.AssetHasImportInspector(path);
+            string lowP = path.ToLower();
+            isSpriteTex = lowP.EndsWith(".png") || lowP.EndsWith(".jpg") || lowP.EndsWith(".jpeg");
+            menuKind = (isPrefab ? "prefab" : "asset") + (hasImportInspector ? "|import" : "") + (isSpriteTex ? "|tex" : "");
+        }
+
+        if (this._assetContextMenuKind != menuKind) { this.InvalidateAssetContextMenu(); }
+        if (this._activeAssetDynamicMenu != null && this._activeAssetDynamicMenu.IsOpen) {
             this.CloseContextMenuSubmenus(this._activeAssetDynamicMenu);
             this._activeAssetDynamicMenu.IsOpen = false;
-            this._activeAssetDynamicMenu.DisposeSubtree();
         }
-        this._activeAssetDynamicMenu = nextMenu;
-        nextMenu.Open(this, x, y);
+        this._assetContextPath = path;
+        int slash = path.LastIndexOf("/");
+        this._assetContextParentFolder = slash > 0 ? path.Substring(0, slash) : this._currentAssetFolder;
+        if (this._activeAssetDynamicMenu == null) {
+            this._activeAssetDynamicMenu = isFolder ? this.BuildFolderItemContextMenu(path) :
+                this.BuildAssetTileContextMenu(isPrefab, hasImportInspector, isSpriteTex);
+            this._assetContextMenuKind = menuKind;
+        }
+        this._activeAssetDynamicMenu.Open(this, x, y);
     }
 
     internal Grid BuildContentDrawerPane() {
@@ -104,18 +141,13 @@ public partial class StudioShell {
         this._assetSubLabelsMap = new Dictionary<string, string>();
         this._assetSubKindsMap = new Dictionary<string, string>();
         this._assetSubExpanded = new Dictionary<string, bool>();
-        this._treeModeFileItems = new TreeViewItem[0];
 
         var assetHost = new Grid();
         this._assetRootHost = assetHost;
         assetHost.SetRowDefinitions("Auto,28,30,*,Auto");
-        assetHost.MouseMove += (object s, MouseEventArgs e) => {
-            self.SyncProjectResponsiveViewMode();
-        };
         assetHost.SizeChanged += (object s, SizeChangedEventArgs e) => {
             if (e != null && e.WidthChanged) {
                 self.SyncProjectResponsiveViewMode();
-                self.ApplyProjectViewModeVisuals();
             }
         };
         assetHost.KeyDown += (object s, KeyEventArgs e) => {
@@ -254,7 +286,9 @@ public partial class StudioShell {
         this.AssetSearchBox.FontSize = 11.0f;
         UIElement.SetGridColumn(this.AssetSearchBox, 0);
         this.AssetSearchBox.TextChanged += (object s, TextChangedEventArgs e) => {
-            self._assetFilterText = self.AssetSearchBox.Text == null ? "" : self.AssetSearchBox.Text.Trim().ToLower();
+            string filter = self.AssetSearchBox.Text == null ? "" : self.AssetSearchBox.Text.Trim().ToLower();
+            if (self._assetFilterText == filter) { return; }
+            self._assetFilterText = filter;
             if (self._assetFilterText.Length > 0 && self.MainDock != null) {
                 self.MainDock.ActivatePane("project");
             }
@@ -334,7 +368,6 @@ public partial class StudioShell {
         this.AssetFolderTree.ContextMenu = this.BuildFolderBackgroundContextMenu("");
         this.AssetFolderTree.PreviewMouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
             self._lastInteractedPaneId = "project";
-            self.SyncProjectResponsiveViewMode();
         };
         UIElement.SetGridColumn(this.AssetFolderTree, 0);
 
@@ -545,7 +578,6 @@ public partial class StudioShell {
             string autoMode = (w >= 420.0f) ? "grid" : "tree";
             if (this._projectViewMode != autoMode) {
                 this._projectViewMode = autoMode;
-                this.ApplyProjectViewModeVisuals();
                 this.RebuildAssetTree();
                 return;
             }
@@ -560,6 +592,22 @@ public partial class StudioShell {
         bool isRightView = (isGrid || isList);
         float w = this.CurrentProjectPaneWidth();
         bool showTwoColumn = isRightView && (w >= 420.0f);
+        bool showTileSlider = isGrid && w >= 340.0f;
+        int folderPaneWidth = showTwoColumn ? EditorMath.RoundToInt(this._projectFolderPaneW) : 0;
+        if (this._projectViewVisualsInitialized &&
+            this._appliedProjectBrowserMode == this._projectBrowserMode &&
+            this._appliedProjectViewMode == this._projectViewMode &&
+            this._appliedProjectTwoColumn == showTwoColumn &&
+            this._appliedProjectTileSlider == showTileSlider &&
+            this._appliedProjectFolderPaneWidth == folderPaneWidth) {
+            return;
+        }
+        this._projectViewVisualsInitialized = true;
+        this._appliedProjectBrowserMode = this._projectBrowserMode;
+        this._appliedProjectViewMode = this._projectViewMode;
+        this._appliedProjectTwoColumn = showTwoColumn;
+        this._appliedProjectTileSlider = showTileSlider;
+        this._appliedProjectFolderPaneWidth = folderPaneWidth;
 
         if (this._projViewModeGroup != null) {
             this._projViewModeGroup.Visibility = isRes ? Visibility.Collapsed : Visibility.Visible;
@@ -582,7 +630,7 @@ public partial class StudioShell {
             if (isRightView) {
                 if (showTwoColumn) {
                     this._projectSplitGrid.SetColumnDefinitions(
-                        EditorMath.IntToStr(EditorMath.RoundToInt(this._projectFolderPaneW)) + ",4,*");
+                        EditorMath.IntToStr(folderPaneWidth) + ",4,*");
                 } else {
                     this._projectSplitGrid.SetColumnDefinitions("0,0,*");
                 }
@@ -615,14 +663,7 @@ public partial class StudioShell {
             this._assetTileFooterHost.Visibility = isGrid ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this.AssetTileSizeSlider != null) {
-            this.AssetTileSizeSlider.Visibility = (isGrid && w >= 340.0f) ? Visibility.Visible : Visibility.Collapsed;
-        }
-        if (this._treeModeFileItems != null) {
-            for (int i = 0; i < this._treeModeFileItems.Length; i += 1) {
-                if (this._treeModeFileItems[i] != null) {
-                    this._treeModeFileItems[i].Visibility = isRightView ? Visibility.Collapsed : Visibility.Visible;
-                }
-            }
+            this.AssetTileSizeSlider.Visibility = showTileSlider ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 
@@ -847,48 +888,51 @@ public partial class StudioShell {
         return this.BuildFolderBackgroundContextMenu(this._currentAssetFolder);
     }
 
-    private void PopulateCreateAssetSubmenu(MenuItem createMenu, string targetFolder) {
+    private void PopulateCreateAssetSubmenu(MenuItem createMenu, string targetFolder, bool useAssetMenuFolder = false) {
         var self = this;
         string capFolder = targetFolder == null ? "" : targetFolder;
         bool hasScene = this._capScene3D || this._capScene2D;
 
         var miFolder = this.MakeStudioMenuItem("folder_add", this.LocText("MenuCreateFolder", "Folder"), "", false, false, "Theme.TextSecondary");
-        miFolder.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("create_folder", self.EncodePayloadPair("assetPath", capFolder)); };
+        miFolder.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("create_folder", self.EncodePayloadPair("assetPath", useAssetMenuFolder ? self._assetContextParentFolder : capFolder)); };
         createMenu.AddItem(miFolder);
         createMenu.AddItem(this.MakeStudioMenuSeparator());
 
         if (this._capUi) {
             var miXaml = this.MakeStudioMenuItem("xaml", this.LocText("MenuCreateXaml", "XAML View (.xaml)"), "", false, false, "Theme.BadgeXaml");
-            miXaml.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_xaml", self.EncodePayloadPair("assetPath", capFolder)); };
+            miXaml.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_xaml", self.EncodePayloadPair("assetPath", useAssetMenuFolder ? self._assetContextParentFolder : capFolder)); };
             createMenu.AddItem(miXaml);
         }
         if (this._capMotion) {
-            var miMot = this.MakeStudioMenuItem("motion_amob", this.LocText("MenuCreateMotion", "Motion (.amob)"), "", false, false, "Theme.BadgeMotion");
-            miMot.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_motion", self.EncodePayloadPair("assetPath", capFolder)); };
+            var miA2 = this.MakeStudioMenuItem("autokey", this.LocText("MenuCreateAnim2D", "2D Sprite Animation (.anim2d)"), "", false, false, "Theme.BadgeMotion");
+            miA2.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_anim2d", self.EncodePayloadPair("assetPath", useAssetMenuFolder ? self._assetContextParentFolder : capFolder)); };
+            createMenu.AddItem(miA2);
+            var miMot = this.MakeStudioMenuItem("motion_amob", this.LocText("MenuCreateMotion", "Vector & Rig Motion (.amob)"), "", false, false, "Theme.BadgeMotion");
+            miMot.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_motion", self.EncodePayloadPair("assetPath", useAssetMenuFolder ? self._assetContextParentFolder : capFolder)); };
             createMenu.AddItem(miMot);
         }
         if (this._capScript) {
             var miScr = this.MakeStudioMenuItem("script", this.LocText("MenuCreateScript", "Script (.rs)"), "", false, false, "Theme.BadgeScript");
-            miScr.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_script", self.EncodePayloadPair("assetPath", capFolder)); };
+            miScr.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_script", self.EncodePayloadPair("assetPath", useAssetMenuFolder ? self._assetContextParentFolder : capFolder)); };
             createMenu.AddItem(miScr);
             var miGrp = this.MakeStudioMenuItem("graph", this.BpLoc("MenuCreateGraph", "Visual Graph (.agraph)", "可视化节点图 (.agraph)"), "", false, false, "Theme.Warning");
-            miGrp.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_graph", self.EncodePayloadPair("assetPath", capFolder)); };
+            miGrp.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_graph", self.EncodePayloadPair("assetPath", useAssetMenuFolder ? self._assetContextParentFolder : capFolder)); };
             createMenu.AddItem(miGrp);
         }
         if (this._capScene3D) {
             var miMat = this.MakeStudioMenuItem("material", this.LocText("MenuCreateMaterial", "Material (.amat)"), "", false, false, "Theme.Info");
-            miMat.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_material", self.EncodePayloadPair("assetPath", capFolder)); };
+            miMat.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_material", self.EncodePayloadPair("assetPath", useAssetMenuFolder ? self._assetContextParentFolder : capFolder)); };
             createMenu.AddItem(miMat);
         }
         if (hasScene) {
             var miScn = this.MakeStudioMenuItem("scene", this.LocText("MenuCreateScene", "Scene (.ascene)"), "", false, false, "Theme.BadgeScene");
-            miScn.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_scene", self.EncodePayloadPair("assetPath", capFolder)); };
+            miScn.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_scene", self.EncodePayloadPair("assetPath", useAssetMenuFolder ? self._assetContextParentFolder : capFolder)); };
             createMenu.AddItem(miScn);
             var miPref = this.MakeStudioMenuItem("prefab", this.LocText("MenuCreatePrefab", "Prefab (.aprefab)"), "", false, false, "Theme.PrefabAccent");
-            miPref.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_prefab", self.EncodePayloadPair("assetPath", capFolder)); };
+            miPref.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_prefab", self.EncodePayloadPair("assetPath", useAssetMenuFolder ? self._assetContextParentFolder : capFolder)); };
             createMenu.AddItem(miPref);
-            var miSeq = this.MakeStudioMenuItem("seq", this.LocText("MenuCreateSequencer", "Sequencer (.aseq)"), "", false, false, "Theme.Danger");
-            miSeq.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_sequencer", self.EncodePayloadPair("assetPath", capFolder)); };
+            var miSeq = this.MakeStudioMenuItem("seq", this.LocText("MenuCreateSequencer", "Scene Sequencer (.aseq)"), "", false, false, "Theme.Danger");
+            miSeq.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_sequencer", self.EncodePayloadPair("assetPath", useAssetMenuFolder ? self._assetContextParentFolder : capFolder)); };
             createMenu.AddItem(miSeq);
         }
     }
@@ -974,71 +1018,83 @@ public partial class StudioShell {
         return cm;
     }
 
-    public ContextMenu BuildAssetTileContextMenu(string assetPath, bool isPrefab) {
+    private bool AssetHasImportInspector(string assetPath) {
+        string lowPath = assetPath.ToLower();
+        return lowPath.EndsWith(".png") || lowPath.EndsWith(".jpg") || lowPath.EndsWith(".jpeg") ||
+                                  lowPath.EndsWith(".glb") || lowPath.EndsWith(".gltf") || lowPath.EndsWith(".amat") ||
+                                  lowPath.EndsWith(".wav") || lowPath.EndsWith(".ogg") || lowPath.EndsWith(".ascene");
+    }
+
+    private ContextMenu BuildAssetTileContextMenu(bool isPrefab, bool hasImportInspector, bool isSpriteTex) {
         var self = this;
-        string capPath = assetPath;
-        int slash = capPath.LastIndexOf("/");
-        string parentFolder = slash > 0 ? capPath.Substring(0, slash) : this._currentAssetFolder;
         var cm = new ContextMenu();
         this.PrepareCleanContextMenu(cm);
         var miOpen = this.MakeStudioMenuItem("file", this.LocText("BtnOpen", "Open"), "Enter", false, false, "Theme.AccentHover");
-        miOpen.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("open_asset", self.EncodePayloadPair("assetPath", capPath)); };
+        miOpen.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("open_asset", self.EncodePayloadPair("assetPath", self._assetContextPath)); };
         cm.AddItem(miOpen);
 
-        string lowPath = capPath == null ? "" : capPath.ToLower();
-        bool hasImportInspector = lowPath.EndsWith(".png") || lowPath.EndsWith(".jpg") || lowPath.EndsWith(".jpeg") ||
-                                  lowPath.EndsWith(".glb") || lowPath.EndsWith(".gltf") || lowPath.EndsWith(".amat") ||
-                                  lowPath.EndsWith(".wav") || lowPath.EndsWith(".ogg") || lowPath.EndsWith(".ascene");
         if (hasImportInspector) {
             var miInspect = this.MakeStudioMenuItem("sliders", this.LocText("MenuInspectAsset", "Inspect Import Settings"), "", false, false, "Theme.Info");
-            miInspect.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("inspect_asset", self.EncodePayloadPair("assetPath", capPath)); };
+            miInspect.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("inspect_asset", self.EncodePayloadPair("assetPath", self._assetContextPath)); };
             cm.AddItem(miInspect);
+        }
+        if (isSpriteTex && this._capMotion) {
+            var miToAnim2d = this.MakeStudioMenuItem("autokey", this.LocText("MenuCreateAnim2dFromSlices", "Create 2D Animation (.anim2d)"), "", false, false, "Theme.BadgeMotion");
+            miToAnim2d.Click += (object s, RoutedEventArgs e) => {
+                string enc = self.EncodePayloadPair("textPayload", self._assetContextPath)
+                    + self.EncodePayloadPair("extra.texturePath", self._assetContextPath)
+                    + self.EncodePayloadPair("extra.format", "anim2d")
+                    + self.EncodePayloadPair("extra.createNew", "1")
+                    + self.EncodePayloadPair("extra.addState", "1");
+                self.DispatchCommand("motion_import_atlas_slices", enc);
+            };
+            cm.AddItem(miToAnim2d);
         }
 
         if (isPrefab) {
             var miSpawn = this.MakeStudioMenuItem("prefab", this.LocText("BtnSpawn", "Spawn in Scene"), "", false, false, "Theme.PrefabAccent");
-            miSpawn.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("instantiate_prefab", self.EncodePayloadPair("assetPath", capPath)); };
+            miSpawn.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("instantiate_prefab", self.EncodePayloadPair("assetPath", self._assetContextPath)); };
             cm.AddItem(miSpawn);
             var miIso = this.MakeStudioMenuItem("layers", this.LocText("BtnIsolate", "Isolate Prefab"), "", false, false, "Theme.Purple");
-            miIso.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("enter_prefab_isolation", self.EncodePayloadPair("assetPath", capPath)); };
+            miIso.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("enter_prefab_isolation", self.EncodePayloadPair("assetPath", self._assetContextPath)); };
             cm.AddItem(miIso);
         }
 
         var createMenu = this.MakeStudioSubmenuItem("add", this.LocText("MenuCreate", "Create"), "Theme.AccentHover");
-        this.PopulateCreateAssetSubmenu(createMenu, parentFolder);
+        this.PopulateCreateAssetSubmenu(createMenu, "", true);
         cm.AddItem(createMenu);
         cm.AddItem(this.MakeStudioMenuSeparator());
 
         var miRename = this.MakeStudioMenuItem("pen", this.LocText("MenuRename", "Rename"), "F2", false, false, "Theme.TextSecondary");
-        miRename.Click += (object s, RoutedEventArgs e) => { self.BeginAssetRename(capPath); };
+        miRename.Click += (object s, RoutedEventArgs e) => { self.BeginAssetRename(self._assetContextPath); };
         cm.AddItem(miRename);
 
         var miDup = this.MakeStudioMenuItem("duplicate", this.LocText("MenuDuplicate", "Duplicate"), "Ctrl+D", false, false, "Theme.TextSecondary");
-        miDup.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("duplicate_asset", self.EncodePayloadPair("assetPath", capPath)); };
+        miDup.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("duplicate_asset", self.EncodePayloadPair("assetPath", self._assetContextPath)); };
         cm.AddItem(miDup);
 
         var miCopy = this.MakeStudioMenuItem("copy", this.LocText("MenuCopyPath", "Copy Path"), "", false, false, "Theme.TextSecondary");
         miCopy.Click += (object s, RoutedEventArgs e) => {
-            Host_SetClipboardText(capPath);
-            self.HostSetAssetImpactText("Copied path: " + capPath, false);
+            Host_SetClipboardText(self._assetContextPath);
+            self.HostSetAssetImpactText("Copied path: " + self._assetContextPath, false);
         };
         cm.AddItem(miCopy);
 
         var miRevealA = this.MakeStudioMenuItem("open_external", this.BpLoc("MenuShowInExplorer", "Show in Explorer", "在资源管理器中显示"), "", false, false, "Theme.TextSecondary");
         miRevealA.Click += (object s, RoutedEventArgs e) => {
-            self.DispatchCommand("show_in_explorer", self.EncodePayloadPair("assetPath", capPath));
+            self.DispatchCommand("show_in_explorer", self.EncodePayloadPair("assetPath", self._assetContextPath));
         };
         cm.AddItem(miRevealA);
 
         var miRefs = this.MakeStudioMenuItem("search_scan", this.LocText("MenuFindReferences", "Find References"), "", false, false, "Theme.TextSecondary");
-        miRefs.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("inspect_asset_refs", self.EncodePayloadPair("assetPath", capPath)); };
+        miRefs.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("inspect_asset_refs", self.EncodePayloadPair("assetPath", self._assetContextPath)); };
         cm.AddItem(miRefs);
 
         cm.AddItem(this.MakeStudioMenuSeparator());
         var miDel = this.MakeStudioMenuItem("trash", this.LocText("MenuDelete", "Delete"), "Del", false, false, "Theme.Danger");
-        miDel.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("request_delete_asset", self.EncodePayloadPair("assetPath", capPath)); };
+        miDel.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("request_delete_asset", self.EncodePayloadPair("assetPath", self._assetContextPath)); };
         cm.AddItem(miDel);
-        this.AppendPluginContextMenuItems(cm, "ContentDrawer", capPath);
+        this.AppendPluginContextMenuItems(cm, "ContentDrawer", "", true);
         return cm;
     }
 
@@ -1285,11 +1341,40 @@ public partial class StudioShell {
     }
 
     public void HostSelectAssetPath(string assetPath) {
-        this._selectedAssetPath = assetPath == null ? "" : assetPath;
-        if (this._selectedAssetPath.Length > 0) {
-            this._selectedFolderCardPath = "";
+        string nextPath = assetPath == null ? "" : assetPath;
+        this.SetAssetBrowserSelection(nextPath, nextPath.Length == 0 ? this._selectedFolderCardPath : "");
+    }
+
+    internal void SelectAssetFolderCard(string folderPath) {
+        this.SetAssetBrowserSelection("", folderPath);
+    }
+
+    private void SetAssetBrowserSelection(string assetPath, string folderPath) {
+        string oldAsset = this._selectedAssetPath;
+        string oldFolder = this._selectedFolderCardPath;
+        this._selectedAssetPath = assetPath;
+        this._selectedFolderCardPath = folderPath;
+        if (this._assetsBatchInProgress) { return; }
+        this.UpdateAssetSelectionVisuals(this._assetSelectionVisuals, oldAsset, assetPath);
+        this.UpdateAssetSelectionVisuals(this._folderSelectionVisuals, oldFolder, folderPath);
+    }
+
+    private void UpdateAssetSelectionVisuals(Dictionary<string, Action<bool>> visuals, string oldPath, string newPath) {
+        if (visuals == null || oldPath == newPath) { return; }
+        if (oldPath != null && oldPath.Length > 0 && visuals.ContainsKey(oldPath)) {
+            var updateOld = visuals[oldPath];
+            updateOld(false);
         }
-        this.RebuildAssetTree();
+        if (newPath.Length > 0 && visuals.ContainsKey(newPath)) {
+            var updateNew = visuals[newPath];
+            updateNew(true);
+        }
+    }
+
+    internal void SetAssetCardBackground(Border card, bool grid, bool selected) {
+        string idleKey = grid ? "Theme.BgSurface" : "Theme.Transparent";
+        string selectedKey = grid ? "Theme.AccentSubtle" : "Theme.BgSelected";
+        this.BindThemeBackground(card, selected ? selectedKey : (card.IsMouseOver ? "Theme.BgHover" : idleKey));
     }
 
     public int AssetRowCount() {
@@ -1446,19 +1531,6 @@ public partial class StudioShell {
         return dotWrap;
     }
 
-    private void SortStringsLex(string[] arr) {
-        if (arr == null || arr.Length <= 1) { return; }
-        for (int i = 0; i < arr.Length - 1; i += 1) {
-            for (int j = i + 1; j < arr.Length; j += 1) {
-                if (arr[i].StartsWith(arr[j] + "/")) {
-                    string tmp = arr[i];
-                    arr[i] = arr[j];
-                    arr[j] = tmp;
-                }
-            }
-        }
-    }
-
     public void RebuildFolderTree() {
         this.RebuildAssetTree();
     }
@@ -1508,7 +1580,8 @@ public partial class StudioShell {
         this._folderItemPaths = new string[0];
         this._assetItemHeaders = new UIElement[0];
         this._assetItemPaths = new string[0];
-        this._treeModeFileItems = new TreeViewItem[0];
+        this._assetSelectionVisuals = new Dictionary<string, Action<bool>>();
+        this._folderSelectionVisuals = new Dictionary<string, Action<bool>>();
         this._assetRenameBox = null;
         this._visibleAssetRowCount = 0;
         var self = this;
@@ -1593,8 +1666,6 @@ public partial class StudioShell {
             }
         }
 
-        this.SortStringsLex(allFolders);
-
         // 2b. Optional ★ Favorites Pinned Folders Root Node
         if (this._favoriteAssetFolders != null && this._favoriteAssetFolders.Length > 0) {
             var favRoot = new TreeViewItem();
@@ -1643,7 +1714,7 @@ public partial class StudioShell {
                 };
                 favNode.MouseRightButtonUp += (object s, MouseButtonEventArgs e) => {
                     if (e != null && !e.Handled) {
-                        self.OpenLazyAssetContextMenu(favNode, self.BuildFolderItemContextMenu(capFav), e.X, e.Y);
+                        self.OpenAssetContextMenu(capFav, true, false, e.X, e.Y);
                         e.Handled = true;
                     }
                 };
@@ -1680,7 +1751,7 @@ public partial class StudioShell {
         rootItem.SetHeader(rootHdr);
         rootItem.MouseRightButtonUp += (object s, MouseButtonEventArgs e) => {
             if (e != null && !e.Handled) {
-                self.OpenLazyAssetContextMenu(rootItem, self.BuildFolderBackgroundContextMenu(""), e.X, e.Y);
+                self.OpenAssetContextMenu("", true, false, e.X, e.Y);
                 e.Handled = true;
             }
         };
@@ -1771,7 +1842,7 @@ public partial class StudioShell {
             tvi.SetHeader(hdr);
             tvi.MouseRightButtonUp += (object s, MouseButtonEventArgs e) => {
                 if (e != null && !e.Handled) {
-                    self.OpenLazyAssetContextMenu(tvi, self.BuildFolderItemContextMenu(capFolder), e.X, e.Y);
+                    self.OpenAssetContextMenu(capFolder, true, false, e.X, e.Y);
                     e.Handled = true;
                 }
             };
@@ -1816,7 +1887,7 @@ public partial class StudioShell {
         }
 
         // 5. Attach matched File TreeViewItems under folders (AssetDatabase::AllAssets is already sorted)
-        for (int mi = 0; mi < matchedAssetIndices.Length; mi += 1) {
+        for (int mi = 0; !isRightViewMode && mi < matchedAssetIndices.Length; mi += 1) {
             int i = matchedAssetIndices[mi];
             string p = this._assetPaths[i] == null ? "" : this._assetPaths[i];
             string k = (this._assetKinds != null && i < this._assetKinds.Length && this._assetKinds[i] != null) ? this._assetKinds[i] : "Asset";
@@ -1838,12 +1909,12 @@ public partial class StudioShell {
             fileHdr.Height = 23.0f;
 
             string treeIconBrush = isAssetSelected ? "Theme.TextOnAccent" : (isPref ? "Theme.PrefabAccent" : "Theme.TextSecondary");
-            fileHdr.AddChild(this.MakeVectorIcon(
-                this.VectorIconNameForAsset(k, capturedPath),
-                13.5f,
-                treeIconBrush));
+            string treeIconName = this.VectorIconNameForAsset(k, capturedPath);
+            var treeIcon = this.MakeVectorIcon(treeIconName, 13.5f, treeIconBrush);
+            fileHdr.AddChild(treeIcon);
+            TextBlock treeLabel = null;
 
-            if (!isRightViewMode && this._renamingAssetPath == capturedPath) {
+            if (this._renamingAssetPath == capturedPath) {
                 var box = new TextBox();
                 this.StyleStudioTextBox(box);
                 box.Text = fileName;
@@ -1869,6 +1940,7 @@ public partial class StudioShell {
                 fileHdr.AddChild(box);
             } else {
                 var lbl = new TextBlock(fileName);
+                treeLabel = lbl;
                 lbl.FontSize = 12.0f;
                 lbl.FontWeight = "Medium";
                 lbl.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -1885,7 +1957,7 @@ public partial class StudioShell {
             fileTvi.SetHeader(fileHdr);
             fileTvi.MouseRightButtonUp += (object s, MouseButtonEventArgs e) => {
                 if (e != null && !e.Handled) {
-                    self.OpenLazyAssetContextMenu(fileTvi, self.BuildAssetTileContextMenu(capturedPath, isPref), e.X, e.Y);
+                    self.OpenAssetContextMenu(capturedPath, false, isPref, e.X, e.Y);
                     e.Handled = true;
                 }
             };
@@ -1896,6 +1968,14 @@ public partial class StudioShell {
                 if (e != null) { e.Handled = true; }
             };
             fileTvi.IsSelected = isAssetSelected;
+            Action<bool> updateSelection = (bool selected) => {
+                fileTvi.IsSelected = selected;
+                treeIcon.SetResourceReference(self.IsStrokedIcon(treeIconName) ? "Stroke" : "Fill",
+                    selected ? "Theme.TextOnAccent" : (isPref ? "Theme.PrefabAccent" : "Theme.TextSecondary"));
+                self.BindThemeForeground(treeLabel,
+                    selected ? "Theme.TextOnAccent" : (isPref ? "Theme.PrefabAccent" : "Theme.TextPrimary"));
+            };
+            this._assetSelectionVisuals[capturedPath] = updateSelection;
             fileTvi.PreviewMouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
                 if (self._renamingAssetPath == capturedPath || self.IsInsideButtonOrTextBox(e.OriginalSource)) {
                     return;
@@ -1984,12 +2064,8 @@ public partial class StudioShell {
                 }
             }
 
-            fileTvi.Visibility = isRightViewMode ? Visibility.Collapsed : Visibility.Visible;
-            this._treeModeFileItems.Push(fileTvi);
-            if (!isRightViewMode) {
-                this._assetItemHeaders.Push(fileHdr);
-                this._assetItemPaths.Push(capturedPath);
-            }
+            this._assetItemHeaders.Push(fileHdr);
+            this._assetItemPaths.Push(capturedPath);
 
             if (parentFolder.Length > 0 && folderItems.ContainsKey(parentFolder)) {
                 folderItems[parentFolder].AddItem(fileTvi);
@@ -1998,8 +2074,8 @@ public partial class StudioShell {
             }
         }
 
-        // 6. Populate Right-Column Thumbnail Grid (AssetListPanel) & Details List (_assetDetailsListPanel)
-        if (this.AssetListPanel != null) {
+        // 6. Populate the active right-column view.
+        if (isRightViewMode && this.AssetListPanel != null) {
             float tileSz = Math.Clampf(this._assetTileSize, 48.0f, 128.0f);
             float previewH = Math.Maxf(30.0f, tileSz - 24.0f);
             string parentDirLbl = this.LocText("LocParentDir", "..");
@@ -2008,78 +2084,71 @@ public partial class StudioShell {
             if (!isFiltering) {
                 if (curFolder.Length > 0) {
                     bool upSel = (this._selectedFolderCardPath == "..");
-                    var upCard = new Border();
-                    upCard.Width = tileSz;
-                    upCard.CornerRadius = new CornerRadius(5.0f);
-                    upCard.BorderThickness = new Thickness(1.0f);
-                    upCard.Padding = new Thickness(4.0f, 5.0f, 4.0f, 4.0f);
-                    this.BindThemeBackground(upCard, upSel ? "Theme.AccentSubtle" : "Theme.BgSurface");
-                    this.BindThemeBorder(upCard, upSel ? "Theme.BorderFocus" : "Theme.BorderSubtle");
-                    upCard.SetToolTip(parentDirLbl);
-                    Border capUpCard = upCard;
-                    bool capUpSel = upSel;
-                    upCard.AddStateInvalidatedHook(() => {
-                        if (capUpSel) {
-                            capUpCard.Background = self.ThemeBrush("Theme.AccentSubtle");
-                        } else {
-                            capUpCard.Background = capUpCard.IsMouseOver ? self.ThemeBrush("Theme.BgHover") : self.ThemeBrush("Theme.BgSurface");
-                        }
-                    });
-                    upCard.PreviewMouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
-                        self._lastInteractedPaneId = "assets";
-                        if ((e != null && e.ClickCount >= 2) || capUpSel) {
-                            self.NavigateAssetFolderUp();
-                        } else {
-                            self._selectedFolderCardPath = "..";
-                            self._selectedAssetPath = "";
-                            self.RebuildAssetTree();
-                        }
-                        if (e != null) { e.Handled = true; }
-                    };
-                    var upStack = new StackPanel();
-                    upStack.Orientation = Orientation.Vertical;
-                    upStack.Spacing = 3.0f;
-                    var upIconBox = new Border();
-                    upIconBox.Height = previewH;
-                    upIconBox.CornerRadius = new CornerRadius(3.5f);
-                    this.BindThemeBackground(upIconBox, "Theme.BgCanvas");
-                    var upIcon = this.MakeVectorIcon("folder_open", Math.Clampf(tileSz * 0.30f, 16.0f, 28.0f), "Theme.TextSecondary");
-                    upIcon.HorizontalAlignment = HorizontalAlignment.Center;
-                    upIcon.VerticalAlignment = VerticalAlignment.Center;
-                    upIconBox.Child = upIcon;
-                    upStack.AddChild(upIconBox);
-                    var upLbl = new TextBlock("..");
-                    upLbl.FontSize = 11.0f;
-                    upLbl.FontWeight = "SemiBold";
-                    upLbl.HorizontalAlignment = HorizontalAlignment.Center;
-                    this.BindThemeForeground(upLbl, upSel ? "Theme.AccentHover" : "Theme.TextSecondary");
-                    upStack.AddChild(upLbl);
-                    upCard.Child = upStack;
-                    this.AssetListPanel.AddChild(upCard);
+                    if (isGridMode) {
+                        var upCard = new Border();
+                        upCard.Width = tileSz;
+                        upCard.CornerRadius = new CornerRadius(5.0f);
+                        upCard.BorderThickness = new Thickness(1.0f);
+                        upCard.Padding = new Thickness(4.0f, 5.0f, 4.0f, 4.0f);
+                        this.BindThemeBackground(upCard, upSel ? "Theme.AccentSubtle" : "Theme.BgSurface");
+                        this.BindThemeBorder(upCard, upSel ? "Theme.BorderFocus" : "Theme.BorderSubtle");
+                        upCard.SetToolTip(parentDirLbl);
+                        upCard.AddStateInvalidatedHook(() => {
+                            self.SetAssetCardBackground(upCard, true, self._selectedFolderCardPath == "..");
+                        });
+                        upCard.PreviewMouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
+                            self._lastInteractedPaneId = "assets";
+                            if ((e != null && e.ClickCount >= 2) || self._selectedFolderCardPath == "..") {
+                                self.NavigateAssetFolderUp();
+                            } else {
+                                self.SelectAssetFolderCard("..");
+                            }
+                            if (e != null) { e.Handled = true; }
+                        };
+                        var upStack = new StackPanel();
+                        upStack.Orientation = Orientation.Vertical;
+                        upStack.Spacing = 3.0f;
+                        var upIconBox = new Border();
+                        upIconBox.Height = previewH;
+                        upIconBox.CornerRadius = new CornerRadius(3.5f);
+                        this.BindThemeBackground(upIconBox, "Theme.BgCanvas");
+                        var upIcon = this.MakeVectorIcon("folder_open", Math.Clampf(tileSz * 0.30f, 16.0f, 28.0f), "Theme.TextSecondary");
+                        upIcon.HorizontalAlignment = HorizontalAlignment.Center;
+                        upIcon.VerticalAlignment = VerticalAlignment.Center;
+                        upIconBox.Child = upIcon;
+                        upStack.AddChild(upIconBox);
+                        var upLbl = new TextBlock("..");
+                        upLbl.FontSize = 11.0f;
+                        upLbl.FontWeight = "SemiBold";
+                        upLbl.HorizontalAlignment = HorizontalAlignment.Center;
+                        this.BindThemeForeground(upLbl, upSel ? "Theme.AccentHover" : "Theme.TextSecondary");
+                        upStack.AddChild(upLbl);
+                        upCard.Child = upStack;
+                        Action<bool> updateSelection = (bool selected) => {
+                            self.SetAssetCardBackground(upCard, true, selected);
+                            self.BindThemeBorder(upCard, selected ? "Theme.BorderFocus" : "Theme.BorderSubtle");
+                            self.BindThemeForeground(upLbl, selected ? "Theme.AccentHover" : "Theme.TextSecondary");
+                        };
+                        this._folderSelectionVisuals[".."] = updateSelection;
+                        this.AssetListPanel.AddChild(upCard);
+                    }
 
-                    if (this._assetDetailsListPanel != null) {
+                    if (isListMode && this._assetDetailsListPanel != null) {
                         var upRow = new Border();
                         upRow.Height = 24.0f;
                         upRow.CornerRadius = new CornerRadius(3.0f);
                         upRow.Padding = new Thickness(6.0f, 0.0f, 8.0f, 0.0f);
                         this.BindThemeBackground(upRow, upSel ? "Theme.BgSelected" : "Theme.Transparent");
                         upRow.SetToolTip(parentDirLbl);
-                        Border capUpRow = upRow;
                         upRow.AddStateInvalidatedHook(() => {
-                            if (capUpSel) {
-                                capUpRow.Background = self.ThemeBrush("Theme.BgSelected");
-                            } else {
-                                capUpRow.Background = capUpRow.IsMouseOver ? self.ThemeBrush("Theme.BgHover") : self.ThemeBrush("Theme.Transparent");
-                            }
+                            self.SetAssetCardBackground(upRow, false, self._selectedFolderCardPath == "..");
                         });
                         upRow.PreviewMouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
                             self._lastInteractedPaneId = "assets";
-                            if ((e != null && e.ClickCount >= 2) || capUpSel) {
+                            if ((e != null && e.ClickCount >= 2) || self._selectedFolderCardPath == "..") {
                                 self.NavigateAssetFolderUp();
                             } else {
-                                self._selectedFolderCardPath = "..";
-                                self._selectedAssetPath = "";
-                                self.RebuildAssetTree();
+                                self.SelectAssetFolderCard("..");
                             }
                             if (e != null) { e.Handled = true; }
                         };
@@ -2104,6 +2173,13 @@ public partial class StudioShell {
                         upGrid.AddChild(upRowNm);
                         upGrid.AddChild(upRowKind);
                         upRow.Child = upGrid;
+                        if (isListMode) {
+                            Action<bool> updateSelection = (bool selected) => {
+                                self.SetAssetCardBackground(upRow, false, selected);
+                                self.BindThemeForeground(upRowNm, selected ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+                            };
+                            this._folderSelectionVisuals[".."] = updateSelection;
+                        }
                         this._assetDetailsListPanel.AddChild(upRow);
                     }
                 }
@@ -2117,112 +2193,105 @@ public partial class StudioShell {
                     string capSubFolder = fp;
                     bool fCardSel = (this._selectedFolderCardPath == capSubFolder && (this._selectedAssetPath == null || this._selectedAssetPath.Length == 0));
 
-                    var fCard = new Border();
-                    fCard.Width = tileSz;
-                    fCard.CornerRadius = new CornerRadius(5.0f);
-                    fCard.BorderThickness = new Thickness(1.0f);
-                    fCard.Padding = new Thickness(4.0f, 5.0f, 4.0f, 4.0f);
-                    this.BindThemeBackground(fCard, fCardSel ? "Theme.AccentSubtle" : "Theme.BgSurface");
-                    this.BindThemeBorder(fCard, fCardSel ? "Theme.BorderFocus" : "Theme.BorderSubtle");
-                    Border capFCard = fCard;
-                    bool capFSel = fCardSel;
-                    fCard.AddStateInvalidatedHook(() => {
-                        if (capFSel) {
-                            capFCard.Background = self.ThemeBrush("Theme.AccentSubtle");
-                        } else {
-                            capFCard.Background = capFCard.IsMouseOver ? self.ThemeBrush("Theme.BgHover") : self.ThemeBrush("Theme.BgSurface");
-                        }
-                    });
-                    fCard.PreviewMouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
-                        if (self._renamingAssetPath == capSubFolder || self.IsInsideButtonOrTextBox(e.OriginalSource)) {
-                            return;
-                        }
-                        self._lastInteractedPaneId = "assets";
-                        if (e != null && e.ClickCount >= 2) {
-                            self._selectedFolderCardPath = "";
-                            self.SelectAssetFolder(capSubFolder);
-                        } else {
-                            self._selectedFolderCardPath = capSubFolder;
-                            self._selectedAssetPath = "";
-                            self.RebuildAssetTree();
-                        }
-                        if (e != null) { e.Handled = true; }
-                    };
-                    fCard.MouseRightButtonDown += (object s, MouseButtonEventArgs e) => {
-                        self._lastInteractedPaneId = "assets";
-                        if (self._selectedFolderCardPath != capSubFolder) {
-                            self._selectedFolderCardPath = capSubFolder;
-                            self._selectedAssetPath = "";
-                            self.RebuildAssetTree();
-                        }
-                    };
-                    fCard.MouseRightButtonUp += (object s, MouseButtonEventArgs e) => {
-                        if (e != null && !e.Handled) {
-                            self.OpenLazyAssetContextMenu(fCard, self.BuildFolderItemContextMenu(capSubFolder), e.X, e.Y);
-                            e.Handled = true;
-                        }
-                    };
-
-                    var fStack = new StackPanel();
-                    fStack.Orientation = Orientation.Vertical;
-                    fStack.Spacing = 3.0f;
-
-                    var fIconBox = new Border();
-                    fIconBox.Height = previewH;
-                    fIconBox.CornerRadius = new CornerRadius(3.5f);
-                    this.BindThemeBackground(fIconBox, "Theme.BgCanvas");
-                    var fIcon = this.MakeVectorIcon("folder", Math.Clampf(tileSz * 0.34f, 18.0f, 32.0f), "Theme.Warning");
-                    fIcon.HorizontalAlignment = HorizontalAlignment.Center;
-                    fIcon.VerticalAlignment = VerticalAlignment.Center;
-                    fIconBox.Child = fIcon;
-                    fStack.AddChild(fIconBox);
-
-                    if (isGridMode && this._renamingAssetPath == capSubFolder) {
-                        var gfBox = new TextBox();
-                        this.StyleStudioTextBox(gfBox);
-                        gfBox.Text = fBase;
-                        gfBox.Height = 19.0f;
-                        gfBox.FontSize = 10.5f;
-                        gfBox.Padding = new Thickness(3.0f, 1.0f, 3.0f, 1.0f);
-                        gfBox.KeyDown += (object s, KeyEventArgs ke) => {
-                            if (ke.Key == KeyCode.Enter) { self.CommitAssetRename(); ke.Handled = true; }
-                            else if (ke.Key == KeyCode.Escape) { self.CancelAssetRename(); ke.Handled = true; }
-                        };
-                        gfBox.LostFocus += (object s, RoutedEventArgs re) => {
-                            if (self._renamingAssetPath == capSubFolder && !self._assetRenameCommitSent) { self.CommitAssetRename(); }
-                        };
-                        this._assetRenameBox = gfBox;
-                        fStack.AddChild(gfBox);
-                    } else {
-                        var fLbl = new TextBlock(fBase);
-                        fLbl.FontSize = 10.5f;
-                        fLbl.FontWeight = "Medium";
-                        fLbl.HorizontalAlignment = HorizontalAlignment.Center;
-                        fLbl.TextTrimming = TextTrimming.CharacterEllipsis;
-                        this.BindThemeForeground(fLbl, fCardSel ? "Theme.AccentHover" : "Theme.TextPrimary");
-                        fStack.AddChild(fLbl);
-                    }
-
-                    fCard.Child = fStack;
                     if (isGridMode) {
+                        var fCard = new Border();
+                        fCard.Width = tileSz;
+                        fCard.CornerRadius = new CornerRadius(5.0f);
+                        fCard.BorderThickness = new Thickness(1.0f);
+                        fCard.Padding = new Thickness(4.0f, 5.0f, 4.0f, 4.0f);
+                        this.BindThemeBackground(fCard, fCardSel ? "Theme.AccentSubtle" : "Theme.BgSurface");
+                        this.BindThemeBorder(fCard, fCardSel ? "Theme.BorderFocus" : "Theme.BorderSubtle");
+                        fCard.AddStateInvalidatedHook(() => {
+                            self.SetAssetCardBackground(fCard, true, self._selectedFolderCardPath == capSubFolder);
+                        });
+                        fCard.PreviewMouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
+                            if (self._renamingAssetPath == capSubFolder || self.IsInsideButtonOrTextBox(e.OriginalSource)) {
+                                return;
+                            }
+                            self._lastInteractedPaneId = "assets";
+                            if (e != null && e.ClickCount >= 2) {
+                                self._selectedFolderCardPath = "";
+                                self.SelectAssetFolder(capSubFolder);
+                            } else {
+                                self.SelectAssetFolderCard(capSubFolder);
+                            }
+                            if (e != null) { e.Handled = true; }
+                        };
+                        fCard.MouseRightButtonDown += (object s, MouseButtonEventArgs e) => {
+                            self._lastInteractedPaneId = "assets";
+                            if (self._selectedFolderCardPath != capSubFolder) {
+                                self.SelectAssetFolderCard(capSubFolder);
+                            }
+                        };
+                        fCard.MouseRightButtonUp += (object s, MouseButtonEventArgs e) => {
+                            if (e != null && !e.Handled) {
+                                self.OpenAssetContextMenu(capSubFolder, true, false, e.X, e.Y);
+                                e.Handled = true;
+                            }
+                        };
+
+                        var fStack = new StackPanel();
+                        fStack.Orientation = Orientation.Vertical;
+                        fStack.Spacing = 3.0f;
+
+                        var fIconBox = new Border();
+                        fIconBox.Height = previewH;
+                        fIconBox.CornerRadius = new CornerRadius(3.5f);
+                        this.BindThemeBackground(fIconBox, "Theme.BgCanvas");
+                        var fIcon = this.MakeVectorIcon("folder", Math.Clampf(tileSz * 0.34f, 18.0f, 32.0f), "Theme.Warning");
+                        fIcon.HorizontalAlignment = HorizontalAlignment.Center;
+                        fIcon.VerticalAlignment = VerticalAlignment.Center;
+                        fIconBox.Child = fIcon;
+                        fStack.AddChild(fIconBox);
+
+                        TextBlock folderLabel = null;
+                        if (this._renamingAssetPath == capSubFolder) {
+                            var gfBox = new TextBox();
+                            this.StyleStudioTextBox(gfBox);
+                            gfBox.Text = fBase;
+                            gfBox.Height = 19.0f;
+                            gfBox.FontSize = 10.5f;
+                            gfBox.Padding = new Thickness(3.0f, 1.0f, 3.0f, 1.0f);
+                            gfBox.KeyDown += (object s, KeyEventArgs ke) => {
+                                if (ke.Key == KeyCode.Enter) { self.CommitAssetRename(); ke.Handled = true; }
+                                else if (ke.Key == KeyCode.Escape) { self.CancelAssetRename(); ke.Handled = true; }
+                            };
+                            gfBox.LostFocus += (object s, RoutedEventArgs re) => {
+                                if (self._renamingAssetPath == capSubFolder && !self._assetRenameCommitSent) { self.CommitAssetRename(); }
+                            };
+                            this._assetRenameBox = gfBox;
+                            fStack.AddChild(gfBox);
+                        } else {
+                            var fLbl = new TextBlock(fBase);
+                            folderLabel = fLbl;
+                            fLbl.FontSize = 10.5f;
+                            fLbl.FontWeight = "Medium";
+                            fLbl.HorizontalAlignment = HorizontalAlignment.Center;
+                            fLbl.TextTrimming = TextTrimming.CharacterEllipsis;
+                            this.BindThemeForeground(fLbl, fCardSel ? "Theme.AccentHover" : "Theme.TextPrimary");
+                            fStack.AddChild(fLbl);
+                        }
+
+                        fCard.Child = fStack;
+                        Action<bool> updateSelection = (bool selected) => {
+                            self.SetAssetCardBackground(fCard, true, selected);
+                            self.BindThemeBorder(fCard, selected ? "Theme.BorderFocus" : "Theme.BorderSubtle");
+                            self.BindThemeForeground(folderLabel, selected ? "Theme.AccentHover" : "Theme.TextPrimary");
+                        };
+                        this._folderSelectionVisuals[capSubFolder] = updateSelection;
                         this._folderItemHeaders.Push(fCard);
                         this._folderItemPaths.Push(capSubFolder);
+                        this.AssetListPanel.AddChild(fCard);
                     }
-                    this.AssetListPanel.AddChild(fCard);
 
-                    if (this._assetDetailsListPanel != null) {
+                    if (isListMode && this._assetDetailsListPanel != null) {
                         var fRow = new Border();
                         fRow.Height = 24.0f;
                         fRow.CornerRadius = new CornerRadius(3.0f);
                         fRow.Padding = new Thickness(6.0f, 0.0f, 8.0f, 0.0f);
                         this.BindThemeBackground(fRow, fCardSel ? "Theme.BgSelected" : "Theme.Transparent");
-                        Border capFRow = fRow;
                         fRow.AddStateInvalidatedHook(() => {
-                            if (capFSel) {
-                                capFRow.Background = self.ThemeBrush("Theme.BgSelected");
-                            } else {
-                                capFRow.Background = capFRow.IsMouseOver ? self.ThemeBrush("Theme.BgHover") : self.ThemeBrush("Theme.Transparent");
-                            }
+                            self.SetAssetCardBackground(fRow, false, self._selectedFolderCardPath == capSubFolder);
                         });
                         fRow.PreviewMouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
                             if (self._renamingAssetPath == capSubFolder || self.IsInsideButtonOrTextBox(e.OriginalSource)) {
@@ -2233,15 +2302,13 @@ public partial class StudioShell {
                                 self._selectedFolderCardPath = "";
                                 self.SelectAssetFolder(capSubFolder);
                             } else {
-                                self._selectedFolderCardPath = capSubFolder;
-                                self._selectedAssetPath = "";
-                                self.RebuildAssetTree();
+                                self.SelectAssetFolderCard(capSubFolder);
                             }
                             if (e != null) { e.Handled = true; }
                         };
                         fRow.MouseRightButtonUp += (object s, MouseButtonEventArgs e) => {
                             if (e != null && !e.Handled) {
-                                self.OpenLazyAssetContextMenu(fRow, self.BuildFolderItemContextMenu(capSubFolder), e.X, e.Y);
+                                self.OpenAssetContextMenu(capSubFolder, true, false, e.X, e.Y);
                                 e.Handled = true;
                             }
                         };
@@ -2253,7 +2320,8 @@ public partial class StudioShell {
                         UIElement.SetGridColumn(fRowIc, 0);
                         fRowGrid.AddChild(fRowIc);
 
-                        if (isListMode && this._renamingAssetPath == capSubFolder) {
+                        TextBlock folderRowLabel = null;
+                        if (this._renamingAssetPath == capSubFolder) {
                             var lfBox = new TextBox();
                             this.StyleStudioTextBox(lfBox);
                             lfBox.Text = fBase;
@@ -2273,6 +2341,7 @@ public partial class StudioShell {
                             fRowGrid.AddChild(lfBox);
                         } else {
                             var fRowNm = new TextBlock(fBase);
+                            folderRowLabel = fRowNm;
                             fRowNm.FontSize = 12.0f;
                             fRowNm.FontWeight = "Medium";
                             fRowNm.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -2291,6 +2360,11 @@ public partial class StudioShell {
 
                         fRow.Child = fRowGrid;
                         if (isListMode) {
+                            Action<bool> updateSelection = (bool selected) => {
+                                self.SetAssetCardBackground(fRow, false, selected);
+                                self.BindThemeForeground(folderRowLabel, selected ? "Theme.TextOnAccent" : "Theme.TextPrimary");
+                            };
+                            this._folderSelectionVisuals[capSubFolder] = updateSelection;
                             this._folderItemHeaders.Push(fRow);
                             this._folderItemPaths.Push(capSubFolder);
                         }
@@ -2322,166 +2396,164 @@ public partial class StudioShell {
                 bool isAssetSelected = (this._selectedAssetPath != null && this._selectedAssetPath == capturedPath);
                 string assetVecIcon = this.VectorIconNameForAsset(k, capturedPath);
 
-                var card = new Border();
-                card.Width = tileSz;
-                card.CornerRadius = new CornerRadius(5.0f);
-                card.BorderThickness = new Thickness(1.0f);
-                card.Padding = new Thickness(4.0f, 4.0f, 4.0f, 4.0f);
-                this.BindThemeBackground(card, isAssetSelected ? "Theme.AccentSubtle" : "Theme.BgSurface");
-                this.BindThemeBorder(card, isAssetSelected ? "Theme.BorderFocus" : "Theme.BorderSubtle");
-                Border capCard = card;
-                bool capSel = isAssetSelected;
-                card.AddStateInvalidatedHook(() => {
-                    if (capSel) {
-                        capCard.Background = self.ThemeBrush("Theme.AccentSubtle");
+                if (isGridMode) {
+                    var card = new Border();
+                    card.Width = tileSz;
+                    card.CornerRadius = new CornerRadius(5.0f);
+                    card.BorderThickness = new Thickness(1.0f);
+                    card.Padding = new Thickness(4.0f, 4.0f, 4.0f, 4.0f);
+                    this.BindThemeBackground(card, isAssetSelected ? "Theme.AccentSubtle" : "Theme.BgSurface");
+                    this.BindThemeBorder(card, isAssetSelected ? "Theme.BorderFocus" : "Theme.BorderSubtle");
+                    card.AddStateInvalidatedHook(() => {
+                        self.SetAssetCardBackground(card, true, self._selectedAssetPath == capturedPath);
+                    });
+
+                    var cardStack = new StackPanel();
+                    cardStack.Orientation = Orientation.Vertical;
+                    cardStack.Spacing = 3.0f;
+
+                    var thumbFrame = new Border();
+                    thumbFrame.Height = previewH;
+                    thumbFrame.CornerRadius = new CornerRadius(3.5f);
+                    this.BindThemeBackground(thumbFrame, "Theme.BgCanvas");
+
+                    var thumbOverlayGrid = new Grid();
+                    if (thumbUri.Length > 0) {
+                        var thumbImg = new Image();
+                        thumbImg.FlowDirection = "LeftToRight";
+                        thumbImg.Source = thumbUri;
+                        thumbImg.Width = Math.Maxf(24.0f, tileSz - 12.0f);
+                        thumbImg.Height = Math.Maxf(24.0f, previewH - 4.0f);
+                        thumbImg.Stretch = Stretch.Uniform;
+                        thumbImg.HorizontalAlignment = HorizontalAlignment.Center;
+                        thumbImg.VerticalAlignment = VerticalAlignment.Center;
+                        thumbOverlayGrid.AddChild(thumbImg);
                     } else {
-                        capCard.Background = capCard.IsMouseOver ? self.ThemeBrush("Theme.BgHover") : self.ThemeBrush("Theme.BgSurface");
+                        var vIcon = this.MakeVectorIcon(
+                            assetVecIcon,
+                            Math.Clampf(tileSz * 0.34f, 18.0f, 34.0f),
+                            isPref ? "Theme.PrefabAccent" : this.AssetIconBrushKeyForKind(k));
+                        vIcon.HorizontalAlignment = HorizontalAlignment.Center;
+                        vIcon.VerticalAlignment = VerticalAlignment.Center;
+                        thumbOverlayGrid.AddChild(vIcon);
                     }
-                });
 
-                var cardStack = new StackPanel();
-                cardStack.Orientation = Orientation.Vertical;
-                cardStack.Spacing = 3.0f;
+                    var kindPill = new Border();
+                    kindPill.HorizontalAlignment = HorizontalAlignment.Right;
+                    kindPill.VerticalAlignment = VerticalAlignment.Top;
+                    kindPill.Margin = new Thickness(2.0f);
+                    kindPill.CornerRadius = new CornerRadius(2.5f);
+                    kindPill.Padding = new Thickness(3.5f, 0.5f, 3.5f, 0.5f);
+                    this.BindThemeBackground(kindPill, this.AssetBadgeBgForKind(k));
+                    var kindPillTb = new TextBlock(k);
+                    kindPillTb.FontSize = 8.4f;
+                    kindPillTb.FontWeight = "SemiBold";
+                    this.BindThemeForeground(kindPillTb, isPref ? "Theme.PrefabAccent" : this.AssetIconBrushKeyForKind(k));
+                    kindPill.Child = kindPillTb;
+                    thumbOverlayGrid.AddChild(kindPill);
 
-                var thumbFrame = new Border();
-                thumbFrame.Height = previewH;
-                thumbFrame.CornerRadius = new CornerRadius(3.5f);
-                this.BindThemeBackground(thumbFrame, "Theme.BgCanvas");
+                    Border cardVcsDot = this.MakeVcsStatusDot(vcs);
+                    if (cardVcsDot != null) {
+                        cardVcsDot.HorizontalAlignment = HorizontalAlignment.Left;
+                        cardVcsDot.VerticalAlignment = VerticalAlignment.Top;
+                        cardVcsDot.Margin = new Thickness(3.0f, 3.0f, 0.0f, 0.0f);
+                        thumbOverlayGrid.AddChild(cardVcsDot);
+                    }
 
-                var thumbOverlayGrid = new Grid();
-                if (thumbUri.Length > 0) {
-                    var thumbImg = new Image();
-                    thumbImg.FlowDirection = "LeftToRight";
-                    thumbImg.Source = thumbUri;
-                    thumbImg.Width = Math.Maxf(24.0f, tileSz - 12.0f);
-                    thumbImg.Height = Math.Maxf(24.0f, previewH - 4.0f);
-                    thumbImg.Stretch = Stretch.Uniform;
-                    thumbImg.HorizontalAlignment = HorizontalAlignment.Center;
-                    thumbImg.VerticalAlignment = VerticalAlignment.Center;
-                    thumbOverlayGrid.AddChild(thumbImg);
-                } else {
-                    var vIcon = this.MakeVectorIcon(
-                        assetVecIcon,
-                        Math.Clampf(tileSz * 0.34f, 18.0f, 34.0f),
-                        isPref ? "Theme.PrefabAccent" : this.AssetIconBrushKeyForKind(k));
-                    vIcon.HorizontalAlignment = HorizontalAlignment.Center;
-                    vIcon.VerticalAlignment = VerticalAlignment.Center;
-                    thumbOverlayGrid.AddChild(vIcon);
-                }
+                    thumbFrame.Child = thumbOverlayGrid;
+                    cardStack.AddChild(thumbFrame);
 
-                var kindPill = new Border();
-                kindPill.HorizontalAlignment = HorizontalAlignment.Right;
-                kindPill.VerticalAlignment = VerticalAlignment.Top;
-                kindPill.Margin = new Thickness(2.0f);
-                kindPill.CornerRadius = new CornerRadius(2.5f);
-                kindPill.Padding = new Thickness(3.5f, 0.5f, 3.5f, 0.5f);
-                this.BindThemeBackground(kindPill, this.AssetBadgeBgForKind(k));
-                var kindPillTb = new TextBlock(k);
-                kindPillTb.FontSize = 8.4f;
-                kindPillTb.FontWeight = "SemiBold";
-                this.BindThemeForeground(kindPillTb, isPref ? "Theme.PrefabAccent" : this.AssetIconBrushKeyForKind(k));
-                kindPill.Child = kindPillTb;
-                thumbOverlayGrid.AddChild(kindPill);
+                    TextBlock cardLabel = null;
+                    if (this._renamingAssetPath == capturedPath) {
+                        var gBox = new TextBox();
+                        this.StyleStudioTextBox(gBox);
+                        gBox.Text = fileName;
+                        gBox.Height = 19.0f;
+                        gBox.FontSize = 10.5f;
+                        gBox.Padding = new Thickness(3.0f, 1.0f, 3.0f, 1.0f);
+                        gBox.KeyDown += (object s, KeyEventArgs ke) => {
+                            if (ke.Key == KeyCode.Enter) {
+                                self.CommitAssetRename();
+                                ke.Handled = true;
+                            } else if (ke.Key == KeyCode.Escape) {
+                                self.CancelAssetRename();
+                                ke.Handled = true;
+                            }
+                        };
+                        gBox.LostFocus += (object s, RoutedEventArgs re) => {
+                            if (self._renamingAssetPath == capturedPath && !self._assetRenameCommitSent) {
+                                self.CommitAssetRename();
+                            }
+                        };
+                        this._assetRenameBox = gBox;
+                        cardStack.AddChild(gBox);
+                    } else {
+                        var cardLbl = new TextBlock(fileName);
+                        cardLabel = cardLbl;
+                        cardLbl.FontSize = 10.5f;
+                        cardLbl.FontWeight = "Medium";
+                        cardLbl.HorizontalAlignment = HorizontalAlignment.Center;
+                        cardLbl.TextTrimming = TextTrimming.CharacterEllipsis;
+                        this.BindThemeForeground(cardLbl, isAssetSelected ? "Theme.AccentHover" : (isPref ? "Theme.PrefabAccent" : "Theme.TextPrimary"));
+                        cardStack.AddChild(cardLbl);
+                    }
 
-                Border cardVcsDot = this.MakeVcsStatusDot(vcs);
-                if (cardVcsDot != null) {
-                    cardVcsDot.HorizontalAlignment = HorizontalAlignment.Left;
-                    cardVcsDot.VerticalAlignment = VerticalAlignment.Top;
-                    cardVcsDot.Margin = new Thickness(3.0f, 3.0f, 0.0f, 0.0f);
-                    thumbOverlayGrid.AddChild(cardVcsDot);
-                }
-
-                thumbFrame.Child = thumbOverlayGrid;
-                cardStack.AddChild(thumbFrame);
-
-                if (isGridMode && this._renamingAssetPath == capturedPath) {
-                    var gBox = new TextBox();
-                    this.StyleStudioTextBox(gBox);
-                    gBox.Text = fileName;
-                    gBox.Height = 19.0f;
-                    gBox.FontSize = 10.5f;
-                    gBox.Padding = new Thickness(3.0f, 1.0f, 3.0f, 1.0f);
-                    gBox.KeyDown += (object s, KeyEventArgs ke) => {
-                        if (ke.Key == KeyCode.Enter) {
-                            self.CommitAssetRename();
-                            ke.Handled = true;
-                        } else if (ke.Key == KeyCode.Escape) {
-                            self.CancelAssetRename();
-                            ke.Handled = true;
+                    card.Child = cardStack;
+                    card.SetToolTip(capturedPath + " (" + k + ")");
+                    card.MouseRightButtonUp += (object s, MouseButtonEventArgs e) => {
+                        if (e != null && !e.Handled) {
+                            self.OpenAssetContextMenu(capturedPath, false, isPref, e.X, e.Y);
+                            e.Handled = true;
                         }
                     };
-                    gBox.LostFocus += (object s, RoutedEventArgs re) => {
-                        if (self._renamingAssetPath == capturedPath && !self._assetRenameCommitSent) {
-                            self.CommitAssetRename();
-                        }
+                    card.MouseRightButtonDown += (object s, MouseButtonEventArgs e) => {
+                        self._lastInteractedPaneId = "assets";
+                        self.HostSelectAssetPath(capturedPath);
                     };
-                    this._assetRenameBox = gBox;
-                    cardStack.AddChild(gBox);
-                } else {
-                    var cardLbl = new TextBlock(fileName);
-                    cardLbl.FontSize = 10.5f;
-                    cardLbl.FontWeight = "Medium";
-                    cardLbl.HorizontalAlignment = HorizontalAlignment.Center;
-                    cardLbl.TextTrimming = TextTrimming.CharacterEllipsis;
-                    this.BindThemeForeground(cardLbl, isAssetSelected ? "Theme.AccentHover" : (isPref ? "Theme.PrefabAccent" : "Theme.TextPrimary"));
-                    cardStack.AddChild(cardLbl);
-                }
-
-                card.Child = cardStack;
-                card.SetToolTip(capturedPath + " (" + k + ")");
-                card.MouseRightButtonUp += (object s, MouseButtonEventArgs e) => {
-                    if (e != null && !e.Handled) {
-                        self.OpenLazyAssetContextMenu(card, self.BuildAssetTileContextMenu(capturedPath, isPref), e.X, e.Y);
-                        e.Handled = true;
-                    }
-                };
-                card.MouseRightButtonDown += (object s, MouseButtonEventArgs e) => {
-                    self._lastInteractedPaneId = "assets";
-                    self.HostSelectAssetPath(capturedPath);
-                };
-                card.MouseMiddleButtonUp += (object s, MouseButtonEventArgs e) => {
-                    self._lastInteractedPaneId = "assets";
-                    self.HostSelectAssetPath(capturedPath);
-                    self.DispatchCommand("open_asset", self.EncodePayloadPair("assetPath", capturedPath));
-                    if (e != null) { e.Handled = true; }
-                };
-                card.PreviewMouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
-                    if (self._renamingAssetPath == capturedPath || self.IsInsideButtonOrTextBox(e.OriginalSource)) {
-                        return;
-                    }
-                    self._lastInteractedPaneId = "assets";
-                    if (e.ClickCount >= 2) {
-                        self._pendingAssetClickPath = "";
+                    card.MouseMiddleButtonUp += (object s, MouseButtonEventArgs e) => {
+                        self._lastInteractedPaneId = "assets";
                         self.HostSelectAssetPath(capturedPath);
                         self.DispatchCommand("open_asset", self.EncodePayloadPair("assetPath", capturedPath));
-                        e.Handled = true;
-                        return;
-                    }
-                    self._pendingAssetClickPath = capturedPath;
-                    self.BeginDragCandidate("asset", "assets", 0, capturedPath, capturedKind, fileName, e.X, e.Y);
-                };
+                        if (e != null) { e.Handled = true; }
+                    };
+                    card.PreviewMouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
+                        if (self._renamingAssetPath == capturedPath || self.IsInsideButtonOrTextBox(e.OriginalSource)) {
+                            return;
+                        }
+                        self._lastInteractedPaneId = "assets";
+                        if (e.ClickCount >= 2) {
+                            self._pendingAssetClickPath = "";
+                            self.HostSelectAssetPath(capturedPath);
+                            self.DispatchCommand("open_asset", self.EncodePayloadPair("assetPath", capturedPath));
+                            e.Handled = true;
+                            return;
+                        }
+                        self._pendingAssetClickPath = capturedPath;
+                        self.BeginDragCandidate("asset", "assets", 0, capturedPath, capturedKind, fileName, e.X, e.Y);
+                    };
 
-                if (isGridMode) {
+                    Action<bool> updateSelection = (bool selected) => {
+                        self.SetAssetCardBackground(card, true, selected);
+                        self.BindThemeBorder(card, selected ? "Theme.BorderFocus" : "Theme.BorderSubtle");
+                        self.BindThemeForeground(cardLabel,
+                            selected ? "Theme.AccentHover" : (isPref ? "Theme.PrefabAccent" : "Theme.TextPrimary"));
+                    };
+                    this._assetSelectionVisuals[capturedPath] = updateSelection;
                     this._assetItemHeaders.Push(card);
                     this._assetItemPaths.Push(capturedPath);
+                    this.AssetListPanel.AddChild(card);
                 }
-                this.AssetListPanel.AddChild(card);
 
                 // Clean 24px single-line Details List row: [14px monochrome icon] [Name 12px] [Kind muted] [VCS dot]
-                if (this._assetDetailsListPanel != null) {
+                if (isListMode && this._assetDetailsListPanel != null) {
                     var lRow = new Border();
                     lRow.Height = 24.0f;
                     lRow.CornerRadius = new CornerRadius(3.0f);
                     lRow.Padding = new Thickness(6.0f, 0.0f, 8.0f, 0.0f);
                     this.BindThemeBackground(lRow, isAssetSelected ? "Theme.BgSelected" : "Theme.Transparent");
                     lRow.SetToolTip(capturedPath + " (" + k + ")");
-                    Border capLRow = lRow;
                     lRow.AddStateInvalidatedHook(() => {
-                        if (capSel) {
-                            capLRow.Background = self.ThemeBrush("Theme.BgSelected");
-                        } else {
-                            capLRow.Background = capLRow.IsMouseOver ? self.ThemeBrush("Theme.BgHover") : self.ThemeBrush("Theme.Transparent");
-                        }
+                        self.SetAssetCardBackground(lRow, false, self._selectedAssetPath == capturedPath);
                     });
 
                     var lGrid = new Grid();
@@ -2494,7 +2566,8 @@ public partial class StudioShell {
                     UIElement.SetGridColumn(lIc, 0);
                     lGrid.AddChild(lIc);
 
-                    if (isListMode && this._renamingAssetPath == capturedPath) {
+                    TextBlock rowLabel = null;
+                    if (this._renamingAssetPath == capturedPath) {
                         var lBox = new TextBox();
                         this.StyleStudioTextBox(lBox);
                         lBox.Text = fileName;
@@ -2514,6 +2587,7 @@ public partial class StudioShell {
                         lGrid.AddChild(lBox);
                     } else {
                         var lName = new TextBlock(fileName);
+                        rowLabel = lName;
                         lName.FontSize = 12.0f;
                         lName.FontWeight = "Medium";
                         lName.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -2539,7 +2613,7 @@ public partial class StudioShell {
                     lRow.Child = lGrid;
                     lRow.MouseRightButtonUp += (object s, MouseButtonEventArgs e) => {
                         if (e != null && !e.Handled) {
-                            self.OpenLazyAssetContextMenu(lRow, self.BuildAssetTileContextMenu(capturedPath, isPref), e.X, e.Y);
+                            self.OpenAssetContextMenu(capturedPath, false, isPref, e.X, e.Y);
                             e.Handled = true;
                         }
                     };
@@ -2570,6 +2644,15 @@ public partial class StudioShell {
                     };
 
                     if (isListMode) {
+                        Action<bool> updateSelection = (bool selected) => {
+                            self.SetAssetCardBackground(lRow, false, selected);
+                            lIc.SetResourceReference(self.IsStrokedIcon(assetVecIcon) ? "Stroke" : "Fill",
+                                isPref ? "Theme.PrefabAccent" : (selected ? "Theme.TextOnAccent" : "Theme.TextSecondary"));
+                            self.BindThemeForeground(rowLabel,
+                                selected ? "Theme.TextOnAccent" : (isPref ? "Theme.PrefabAccent" : "Theme.TextPrimary"));
+                            self.BindThemeForeground(lKind, selected ? "Theme.TextSecondary" : "Theme.TextMuted");
+                        };
+                        this._assetSelectionVisuals[capturedPath] = updateSelection;
                         this._assetItemHeaders.Push(lRow);
                         this._assetItemPaths.Push(capturedPath);
                     }

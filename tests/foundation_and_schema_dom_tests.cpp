@@ -3,6 +3,7 @@
 #include "aero_studio/core/AutoSaveService.hpp"
 #include "aero_studio/core/EditorTransactionBus.hpp"
 #include "aero_studio/core/ProjectValidator.hpp"
+#include "aero_studio/editors/TileSetDocument.hpp"
 #include "aero_studio/lang/EngineScriptSdkManifest.hpp"
 #include "aero_studio/project/ProjectManager.hpp"
 #include "realscript/game/GameScriptCompiler.h"
@@ -283,6 +284,34 @@ int TestSchemaRegistryAndSchemaDocumentModel() {
         CHECK_TRUE(reemitted.find("blob.Tilemap2D.Cells=\"rle64:AAAAAQAAAAc=\"") != std::string::npos);
         CHECK_TRUE(reemitted.find("script.begin=\"Platformer::Player2D\"") != std::string::npos);
         CHECK_TRUE(reemitted.find("prefab.override.1/Transform/Position.X=4.0") != std::string::npos);
+    }
+
+    // TilemapGrid parent + TilemapLayer child entities + MoveNode sibling reorder with Undo/Redo
+    {
+        EditorTransactionBus gridBus;
+        SchemaDocumentModel gridDoc(gridBus, reg);
+        const std::uint64_t gridId = gridDoc.CreateNode("MapGrid", 0u);
+        CHECK_TRUE(gridDoc.AddComponentCard(gridId, "TilemapGrid"));
+        CHECK_TRUE(gridDoc.SetPropertyDirectWithoutUndo(gridId, "TilemapGrid", "Width", "12"));
+        const std::uint64_t l1 = gridDoc.CreateNode("LayerBg", gridId);
+        CHECK_TRUE(gridDoc.AddComponentCard(l1, "TilemapLayer"));
+        const std::uint64_t l2 = gridDoc.CreateNode("LayerCol", gridId);
+        CHECK_TRUE(gridDoc.AddComponentCard(l2, "TilemapLayer"));
+        CHECK_TRUE(gridDoc.SetPropertyDirectWithoutUndo(l2, "TilemapLayer", "Cells", "rle64:AAAAAQAAAAc="));
+
+        const std::string saved = gridDoc.SerializeToText();
+        CHECK_TRUE(saved.find("card.add=\"TilemapGrid\"") != std::string::npos);
+        CHECK_TRUE(saved.find("card.add=\"TilemapLayer\"") != std::string::npos);
+        CHECK_TRUE(saved.find("blob.TilemapLayer.Cells=\"rle64:AAAAAQAAAAc=\"") != std::string::npos);
+
+        // Move l2 above l1 (index 0 is UiRootStage, index 1 is MapGrid)
+        CHECK_TRUE(gridDoc.MoveNode(l2, gridId, l1, 0u));
+        std::vector<SchemaTreeNode> tree;
+        gridDoc.EnumerateTreeNodes(tree);
+        CHECK_TRUE(tree.size() == 4u && tree[2].nodeId == l2 && tree[3].nodeId == l1);
+        CHECK_TRUE(gridBus.Undo());
+        gridDoc.EnumerateTreeNodes(tree);
+        CHECK_TRUE(tree.size() == 4u && tree[2].nodeId == l1 && tree[3].nodeId == l2);
     }
     CHECK_TRUE(fromShards.NodeCount() == expectedNodes);
     return 0;
@@ -602,11 +631,152 @@ int TestStudio3DSchemaParityAndAction3DTemplate() {
     return 0;
 }
 
+int TestTileSetDocumentAndChunkSchemaRoundtrip() {
+    using namespace aero_studio;
+    using namespace aero_studio::bridge;
+
+    TileSetDocument doc;
+    doc.name = "DungeonMultiAtlas";
+    doc.tilePxW = 32;
+    doc.tilePxH = 32;
+    doc.sources.clear();
+    TileSetSource s0{};
+    s0.id = 0;
+    s0.path = "textures/Floors.png";
+    s0.cols = 4;
+    s0.rows = 4;
+    s0.tileW = 32;
+    s0.tileH = 32;
+    s0.nearestFilter = true;
+    TileSetSource s1{};
+    s1.id = 1;
+    s1.path = "textures/Cliffs.png";
+    s1.cols = 4;
+    s1.rows = 2;
+    s1.tileW = 32;
+    s1.tileH = 32;
+    doc.sources.push_back(s0);
+    doc.sources.push_back(s1);
+
+    TileSetTerrainSet tset{};
+    tset.id = 1;
+    tset.name = "Plateau";
+    tset.mode = TileSetTerrainMode::Blob47;
+    tset.terrains.push_back(TileSetTerrainEntry{0, "Low", "#408040FF", 1, 0, 0, 0});
+    tset.terrains.push_back(TileSetTerrainEntry{1, "High", "#C09040FF", 2, 1, 10, 11});
+    doc.terrainSets.push_back(tset);
+
+    TileSetRuleEntry rule{};
+    rule.id = 1;
+    rule.terrainSetId = 1;
+    rule.terrainId = 0;
+    rule.priority = 10;
+    rule.outputTileId = 3;
+    rule.weight = 1.5f;
+    rule.allowFlipH = true;
+    rule.match3x3 = {0, 1, 0, 1, 1, 1, 0, -1, 0};
+    doc.rules.push_back(rule);
+
+    auto& t1 = doc.EnsureTile(1, 0);
+    t1.name = "Grass";
+    t1.walkable = true;
+    t1.buildable = true;
+    t1.elevation = 0;
+    t1.terrainTag = "Grass";
+    t1.terrainSetId = 1;
+    t1.terrainId = 0;
+
+    auto& t10 = doc.EnsureTile(10, 1);
+    t10.name = "CliffFace";
+    t10.collisionKind = TileSetCollisionKind::FullRect;
+    t10.walkable = false;
+    t10.buildable = false;
+    t10.blocksVision = true;
+    t10.elevation = 1;
+    t10.yOffset = -0.25f;
+    t10.moveCost = 2.5f;
+    t10.terrainTag = "Cliff";
+    t10.terrainSetId = 1;
+    t10.terrainId = 1;
+
+    TileSetAnimDef anim{};
+    anim.tileId = 1;
+    anim.sourceId = 0;
+    anim.fps = 8.0f;
+    anim.frames = {1, 2, 3, 4};
+    doc.animations.push_back(anim);
+
+    TileSetDoodadDef doodad{};
+    doodad.id = 1000;
+    doodad.name = "Bunker";
+    doodad.prefabPath = "prefabs/Bunker.ascene";
+    doodad.footprintW = 3;
+    doodad.footprintH = 2;
+    doodad.requiresWalkable = true;
+    doodad.blocksBuild = true;
+    doc.doodads.push_back(doodad);
+
+    const std::string text = doc.SerializeToText();
+    CHECK_TRUE(text.find("@aero-tileset-asset") != std::string::npos);
+
+    TileSetDocument parsed;
+    std::string err;
+    CHECK_TRUE(parsed.ParseFromText(text, &err));
+    CHECK_TRUE(parsed.name == "DungeonMultiAtlas");
+    CHECK_TRUE(parsed.sources.size() == 2u && parsed.sources[1].path == "textures/Cliffs.png");
+    CHECK_TRUE(parsed.terrainSets.size() == 1u && parsed.terrainSets[0].terrains.size() == 2u);
+    CHECK_TRUE(parsed.rules.size() == 1u && parsed.rules[0].outputTileId == 3 && parsed.rules[0].allowFlipH);
+    const TileSetTileDef* pt10 = parsed.FindTile(10);
+    CHECK_TRUE(pt10 != nullptr && !pt10->walkable && pt10->blocksVision && pt10->elevation == 1);
+    CHECK_TRUE(pt10->terrainTag == "Cliff" && pt10->moveCost > 2.4f && pt10->yOffset < -0.2f);
+    CHECK_TRUE(parsed.ResolveAnimatedTileId(1, 0.25) == 3);
+    CHECK_TRUE(parsed.doodads.size() == 1u && parsed.doodads[0].footprintW == 3);
+
+    const auto solved = parsed.SolveTerrainCell(
+        1, 0, {0, 0, 0, 0, 0, 0, 0, -1, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0}, 42u);
+    CHECK_TRUE(solved.tileId == 3);
+
+    float uv[4]{};
+    int outSrc = -1;
+    CHECK_TRUE(parsed.ResolveTileUv(10, -1, 128, 64, outSrc, uv));
+    CHECK_TRUE(outSrc == 1);
+
+    // Sparse chunk.-1.-2 roundtrip through SchemaDocumentModel
+    ComponentSchemaRegistry reg;
+    EditorTransactionBus bus;
+    SchemaDocumentModel chunkDoc(bus, reg);
+    const std::uint64_t lId = chunkDoc.CreateNode("ChunkLayer", 0u);
+    CHECK_TRUE(chunkDoc.AddComponentCard(lId, "TilemapLayer"));
+    const std::string chunkPayload = "-1,-2|rle64:AAEAAAMAAAA=|rle64:AAEAAAQAAAA=";
+    CHECK_TRUE(chunkDoc.SetPropertyDirectWithoutUndo(lId, "TilemapLayer", "Chunk.-1.-2", chunkPayload));
+    const std::string polyPayload = "5,6|0.0,0.0,1.0,0.0,0.5,1.0";
+    CHECK_TRUE(chunkDoc.SetPropertyDirectWithoutUndo(lId, "TilemapLayer", "NavPoly.5.6", polyPayload));
+    const std::string savedScene = chunkDoc.SerializeToText();
+    CHECK_TRUE(savedScene.find("chunk.TilemapLayer=\"-1,-2|rle64:AAEAAAMAAAA=|rle64:AAEAAAQAAAA=\"") != std::string::npos);
+    CHECK_TRUE(savedScene.find("navpoly.TilemapLayer=\"5,6|0.0,0.0,1.0,0.0,0.5,1.0\"") != std::string::npos);
+
+    SchemaDocumentModel reloadedDoc(bus, reg);
+    CHECK_TRUE(reloadedDoc.ParseFromText(savedScene));
+    std::vector<SchemaTreeNode> tree;
+    reloadedDoc.EnumerateTreeNodes(tree);
+    bool foundChunk = false;
+    for (const auto& node : tree) {
+        if (node.name == "ChunkLayer") {
+            CHECK_TRUE(reloadedDoc.GetPropertyValue(node.nodeId, "TilemapLayer", "Chunk.-1.-2") == chunkPayload);
+            CHECK_TRUE(reloadedDoc.GetPropertyValue(node.nodeId, "TilemapLayer", "NavPoly.5.6") == polyPayload);
+            foundChunk = true;
+        }
+    }
+    CHECK_TRUE(foundChunk);
+    return 0;
+}
+
 } // namespace
 
 int main() {
     if (int rc = TestTransactionBusAndSelectionSet(); rc != 0) return rc;
     if (int rc = TestSchemaRegistryAndSchemaDocumentModel(); rc != 0) return rc;
+    if (int rc = TestTileSetDocumentAndChunkSchemaRoundtrip(); rc != 0) return rc;
     if (int rc = TestAssetDatabaseAutoSaveAndValidator(); rc != 0) return rc;
     if (int rc = TestProjectCapabilitiesAndStartupDefaults(); rc != 0) return rc;
     if (int rc = TestStudio3DSchemaParityAndAction3DTemplate(); rc != 0) return rc;

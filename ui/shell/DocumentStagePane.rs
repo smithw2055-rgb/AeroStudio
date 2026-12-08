@@ -40,7 +40,26 @@ public partial class StudioShell {
     internal TextBlock _assetStageMetaText;
     internal Border _assetStagePreviewBox;
     internal Image _assetStagePreviewImage;
+    internal Grid _assetStageTexHost;
+    internal ScrollViewer _assetStageTexScroll;
+    internal Grid _assetStageTexStageGrid;
+    internal Image _assetStageTexImage;
     internal CustomDrawElement _assetStageSliceCanvas;
+    internal TextBlock _assetStageTexZoomText;
+    internal TextBlock _assetStageTexReadout;
+    internal float _assetStageTexZoom = 1.0f;
+    internal bool _assetStageTexFitMode = true;
+    internal int _texStageDragMode = 0;
+    internal float _texStageDragStartX = 0.0f;
+    internal float _texStageDragStartY = 0.0f;
+    internal float _texStagePanStartH = 0.0f;
+    internal float _texStagePanStartV = 0.0f;
+    internal float _texStageOrigU0 = 0.0f;
+    internal float _texStageOrigV0 = 0.0f;
+    internal float _texStageOrigU1 = 1.0f;
+    internal float _texStageOrigV1 = 1.0f;
+    internal float _texStageOrigPivX = 0.5f;
+    internal float _texStageOrigPivY = 0.5f;
     internal Border _assetStageWaveformBox;
     internal CustomDrawElement _assetStageWaveformCanvas;
     internal Button _btnAssetStagePrimary;
@@ -185,7 +204,10 @@ public partial class StudioShell {
                     cm.AddItem(miXaml);
                 }
                 if (self._capMotion) {
-                    var miMotion = self.MakeStudioMenuItem("autokey", self.LocText("MenuNewMotion", "New Motion (.amob)"), "", false, false, "Theme.Purple");
+                    var miAnim2d = self.MakeStudioMenuItem("autokey", self.LocText("MenuNewAnim2D", "New 2D Sprite Animation (.anim2d)"), "", false, false, "Theme.Purple");
+                    miAnim2d.Click += (object s2, RoutedEventArgs e2) => { self.DispatchCommand("new_anim2d", ""); };
+                    cm.AddItem(miAnim2d);
+                    var miMotion = self.MakeStudioMenuItem("motion_amob", self.LocText("MenuNewMotion", "New Vector & Rig Motion (.amob)"), "", false, false, "Theme.Purple");
                     miMotion.Click += (object s2, RoutedEventArgs e2) => { self.DispatchCommand("new_motion", ""); };
                     cm.AddItem(miMotion);
                 }
@@ -198,7 +220,7 @@ public partial class StudioShell {
                     cm.AddItem(miGraph);
                 }
                 if (hasScene) {
-                    var miSeq = self.MakeStudioMenuItem("seq", self.LocText("MenuNewSequencer", "New Sequencer (.aseq)"), "", false, false, "Theme.Danger");
+                    var miSeq = self.MakeStudioMenuItem("seq", self.LocText("MenuNewSequencer", "New Scene Sequencer (.aseq)"), "", false, false, "Theme.Danger");
                     miSeq.Click += (object s2, RoutedEventArgs e2) => { self.DispatchCommand("new_sequencer", ""); };
                     cm.AddItem(miSeq);
                 }
@@ -1060,8 +1082,14 @@ public partial class StudioShell {
         if (this.MainDock != null) {
             if (k == "motion" || k == "seq") {
                 this.MainDock.ActivatePane("animation");
-            } else if (k == "graph" || k == "script" || k == "empty" || k == "asset" || (k == "scene" && !this._animHasSceneSeq)) {
+            } else if (k == "graph" || k == "script" || k == "empty" || k == "asset") {
                 this.MainDock.ActivatePane("diagnostics");
+            } else if (k == "scene" && !this._animHasSceneSeq) {
+                string curBottom = this.ActivePaneIdForZone(DockZone.Bottom);
+                if (!this._tmEnabled && !this._vpTilemapPaintActive &&
+                    curBottom != "tilemap_palette" && (curBottom == "animation" || curBottom.Length == 0)) {
+                    this.MainDock.ActivatePane("diagnostics");
+                }
             }
         }
         this.RebuildProjectXamlResourcesList();
@@ -1160,11 +1188,18 @@ public partial class StudioShell {
         if (this.InPlacePlayBadgeText != null) {
             this.InPlacePlayBadgeText.Text = isExternal ? "PLAYING · F8 Eject" : "PLAYING · UI Sandbox";
         }
+        this.HostHideBottomDeckTab("tilemap_palette");
+        if (this.TilemapBrushesDrawer != null) {
+            this.TilemapBrushesDrawer.Visibility = Visibility.Collapsed;
+        }
         this.SyncDocumentStageVisibility();
     }
 
     private Grid BuildAssetStagePane() {
         var self = this;
+        this._assetStageTexZoom = 1.0f;
+        this._assetStageTexFitMode = true;
+        this._texStageDragMode = 0;
         var host = new Grid();
         host.SetRowDefinitions("32,*");
         this.BindThemeBackground(host, "Theme.BgCanvas");
@@ -1287,19 +1322,138 @@ public partial class StudioShell {
         this._assetStagePreviewImage.Height = 390.0f;
         this._assetStagePreviewImage.Stretch = Stretch.Uniform;
 
+        prevGrid.AddChild(this._assetStagePreviewImage);
+        this._assetStagePreviewBox.Child = prevGrid;
+        this.WirePreviewOrbitHandlers(this._assetStagePreviewBox, "asset_preview_orbit");
+
+        // Spacious Interactive Texture & Sprite Sheet Slicer Stage
+        this._assetStageTexHost = new Grid();
+        this._assetStageTexHost.SetRowDefinitions("Auto,*");
+        this._assetStageTexHost.Visibility = Visibility.Collapsed;
+
+        var texToolbar = new Border();
+        this.BindThemeBackground(texToolbar, "Theme.BgPanel");
+        this.BindThemeBorder(texToolbar, "Theme.Border");
+        texToolbar.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 1.0f);
+        texToolbar.Padding = new Thickness(10.0f, 5.0f, 10.0f, 5.0f);
+
+        var texToolRow = new StackPanel();
+        texToolRow.Orientation = Orientation.Horizontal;
+        texToolRow.Spacing = 6.0f;
+
+        var btnZoomOut = this.MakeTinyButton("-", "Zoom Out", "Theme.BgInput", "Theme.TextPrimary", "");
+        btnZoomOut.Click += (object s, RoutedEventArgs e) => {
+            self._assetStageTexFitMode = false;
+            self._assetStageTexZoom = Math.Clampf(self._assetStageTexZoom / 1.25f, 0.25f, 6.0f);
+            self.SyncAssetStageTexCanvasSize();
+        };
+        var btnZoomFit = this.MakeTinyButton(this.LocText("BtnZoomFit", "Fit"), "Fit Texture to Stage", "Theme.BgInput", "Theme.AccentHover", "");
+        btnZoomFit.Click += (object s, RoutedEventArgs e) => {
+            self._assetStageTexFitMode = true;
+            self.SyncAssetStageTexCanvasSize();
+        };
+        var btnZoom100 = this.MakeTinyButton("100%", "Actual Pixel Size (1:1)", "Theme.BgInput", "Theme.TextSecondary", "");
+        btnZoom100.Click += (object s, RoutedEventArgs e) => {
+            self._assetStageTexFitMode = false;
+            self._assetStageTexZoom = 1.0f;
+            self.SyncAssetStageTexCanvasSize();
+        };
+        var btnZoomIn = this.MakeTinyButton("+", "Zoom In", "Theme.BgInput", "Theme.TextPrimary", "");
+        btnZoomIn.Click += (object s, RoutedEventArgs e) => {
+            self._assetStageTexFitMode = false;
+            self._assetStageTexZoom = Math.Clampf(self._assetStageTexZoom * 1.25f, 0.25f, 6.0f);
+            self.SyncAssetStageTexCanvasSize();
+        };
+        this._assetStageTexZoomText = new TextBlock("Fit");
+        this._assetStageTexZoomText.FontSize = 10.5f;
+        this._assetStageTexZoomText.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(this._assetStageTexZoomText, "Theme.TextMuted");
+
+        var sepTex = new Border();
+        sepTex.Width = 1.0f;
+        sepTex.Height = 16.0f;
+        this.BindThemeBackground(sepTex, "Theme.Border");
+
+        var btnStageAuto = this.MakeTinyButton(this.LocText("BtnAutoSlice", "Auto Slice"), this.LocText("TipAutoSlice", "Automatically detect sprite islands by alpha channel"), "Theme.BgInput", "Theme.AccentHover", "");
+        btnStageAuto.Click += (object s, RoutedEventArgs e) => {
+            string ath = self._texAlphaThreshBox != null ? self._texAlphaThreshBox.Text : "10";
+            self.DispatchCommand("tex_slice_auto", self.EncodePayloadPair("textPayload", ath + ",4,1"));
+        };
+        var btnStageGrid = this.MakeTinyButton(this.LocText("BtnSliceGrid", "Slice Grid"), this.LocText("TipSliceGrid", "Slice Sprite Sheet by Uniform Grid"), "Theme.BgInput", "Theme.TextPrimary", "");
+        btnStageGrid.Click += (object s, RoutedEventArgs e) => {
+            string cols = self._texColsBox != null ? self._texColsBox.Text : "4";
+            string rows = self._texRowsBox != null ? self._texRowsBox.Text : "4";
+            string pad = self._texPadBox != null ? self._texPadBox.Text : "0";
+            string mrg = self._texMarginBox != null ? self._texMarginBox.Text : "0";
+            self.DispatchCommand("tex_slice_grid", self.EncodePayloadPair("textPayload", cols + "," + rows + "," + pad + "," + mrg));
+        };
+        var btnStageAdd = this.MakeTinyButton("+ Slice", this.LocText("TipAddSlice", "Add New Sprite Slice"), "Theme.BgInput", "Theme.Success", "");
+        btnStageAdd.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("tex_slice_add", ""); };
+        var btnStageDel = this.MakeTinyButton(this.LocText("BtnDelSlice", "Del"), this.LocText("TipDelSlice", "Delete Selected Slice"), "Theme.BgInput", "Theme.Danger", "");
+        btnStageDel.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("tex_slice_delete", self.EncodePayloadPair("extra.index", EditorMath.IntToStr(self._texSelectedSliceIdx)));
+        };
+
+        this._assetStageTexReadout = new TextBlock("Click slice to select · Drag box/corners to adjust · Wheel to zoom · Alt+Drag to pan");
+        this._assetStageTexReadout.FontSize = 10.0f;
+        this._assetStageTexReadout.VerticalAlignment = VerticalAlignment.Center;
+        this._assetStageTexReadout.Margin = new Thickness(8.0f, 0.0f, 0.0f, 0.0f);
+        this.BindThemeForeground(this._assetStageTexReadout, "Theme.TextMuted");
+
+        texToolRow.AddChild(btnZoomOut);
+        texToolRow.AddChild(btnZoomFit);
+        texToolRow.AddChild(btnZoom100);
+        texToolRow.AddChild(btnZoomIn);
+        texToolRow.AddChild(this._assetStageTexZoomText);
+        texToolRow.AddChild(sepTex);
+        texToolRow.AddChild(btnStageAuto);
+        texToolRow.AddChild(btnStageGrid);
+        texToolRow.AddChild(btnStageAdd);
+        texToolRow.AddChild(btnStageDel);
+        texToolRow.AddChild(this._assetStageTexReadout);
+        texToolbar.Child = texToolRow;
+        UIElement.SetGridRow(texToolbar, 0);
+
+        this._assetStageTexScroll = new ScrollViewer();
+        this._assetStageTexScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+        this._assetStageTexScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        this._assetStageTexScroll.HorizontalAlignment = HorizontalAlignment.Stretch;
+        this._assetStageTexScroll.VerticalAlignment = VerticalAlignment.Stretch;
+        this._assetStageTexScroll.Padding = new Thickness(12.0f);
+        this.BindThemeBackground(this._assetStageTexScroll, "Theme.BgCanvas");
+        UIElement.SetGridRow(this._assetStageTexScroll, 1);
+
+        this._assetStageTexStageGrid = new Grid();
+        this._assetStageTexStageGrid.HorizontalAlignment = HorizontalAlignment.Center;
+        this._assetStageTexStageGrid.VerticalAlignment = VerticalAlignment.Center;
+
+        this._assetStageTexImage = new Image();
+        this._assetStageTexImage.FlowDirection = "LeftToRight";
+        this._assetStageTexImage.Source = "viewport://asset_preview";
+        this._assetStageTexImage.Width = 640.0f;
+        this._assetStageTexImage.Height = 360.0f;
+        this._assetStageTexImage.Stretch = Stretch.Uniform;
+
         this._assetStageSliceCanvas = new CustomDrawElement((DrawingContext dc) => {
             self.RenderAssetStageSliceOverlay(dc);
         });
         this._assetStageSliceCanvas.FlowDirection = "LeftToRight";
-        this._assetStageSliceCanvas.Width = 390.0f;
-        this._assetStageSliceCanvas.Height = 390.0f;
-        this._assetStageSliceCanvas.IsHitTestVisible = false;
-        this._assetStageSliceCanvas.Visibility = Visibility.Collapsed;
+        this._assetStageSliceCanvas.Width = 640.0f;
+        this._assetStageSliceCanvas.Height = 360.0f;
+        this._assetStageSliceCanvas.IsHitTestVisible = true;
+        this._assetStageSliceCanvas.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => { self.OnAssetStageTexMouseDown(e); };
+        this._assetStageSliceCanvas.MouseMiddleButtonDown += (object s, MouseButtonEventArgs e) => { self.OnAssetStageTexPanStart(e); };
+        this._assetStageSliceCanvas.MouseMove += (object s, MouseEventArgs e) => { self.OnAssetStageTexMouseMove(e); };
+        this._assetStageSliceCanvas.MouseLeftButtonUp += (object s, MouseButtonEventArgs e) => { self.OnAssetStageTexMouseUp(e); };
+        this._assetStageSliceCanvas.MouseMiddleButtonUp += (object s, MouseButtonEventArgs e) => { self.OnAssetStageTexPanEnd(e); };
+        this._assetStageSliceCanvas.MouseWheel += (object s, MouseWheelEventArgs e) => { self.OnAssetStageTexMouseWheel(e); };
 
-        prevGrid.AddChild(this._assetStagePreviewImage);
-        prevGrid.AddChild(this._assetStageSliceCanvas);
-        this._assetStagePreviewBox.Child = prevGrid;
-        this.WirePreviewOrbitHandlers(this._assetStagePreviewBox, "asset_preview_orbit");
+        this._assetStageTexStageGrid.AddChild(this._assetStageTexImage);
+        this._assetStageTexStageGrid.AddChild(this._assetStageSliceCanvas);
+        this._assetStageTexScroll.Content = this._assetStageTexStageGrid;
+
+        this._assetStageTexHost.AddChild(texToolbar);
+        this._assetStageTexHost.AddChild(this._assetStageTexScroll);
 
         this._assetStageWaveformBox = new Border();
         this._assetStageWaveformBox.Height = 200.0f;
@@ -1333,12 +1487,206 @@ public partial class StudioShell {
         this._assetStageWaveformBox.Child = this._assetStageWaveformCanvas;
 
         body.AddChild(this._assetStagePreviewBox);
+        body.AddChild(this._assetStageTexHost);
         body.AddChild(this._assetStageWaveformBox);
 
         host.AddChild(hdr);
         host.AddChild(body);
         this.PaneRootAssetStage = host;
         return host;
+    }
+
+    internal void SyncAssetStageTexCanvasSize() {
+        if (this._assetStageTexImage == null || this._assetStageSliceCanvas == null) { return; }
+        float tw = this._texWVal > 0 ? (float)this._texWVal : 512.0f;
+        float th = this._texHVal > 0 ? (float)this._texHVal : 512.0f;
+        float zm = this._assetStageTexZoom;
+        if (this._assetStageTexFitMode) {
+            float availW = (this._assetStageTexScroll != null && this._assetStageTexScroll.ActualWidth > 80.0f) ? (this._assetStageTexScroll.ActualWidth - 32.0f) : 720.0f;
+            float availH = (this._assetStageTexScroll != null && this._assetStageTexScroll.ActualHeight > 80.0f) ? (this._assetStageTexScroll.ActualHeight - 32.0f) : 440.0f;
+            float sx = availW / tw;
+            float sy = availH / th;
+            zm = Math.Clampf(sx < sy ? sx : sy, 0.15f, 6.0f);
+            this._assetStageTexZoom = zm;
+        }
+        float dw = Math.Maxf(64.0f, tw * zm);
+        float dh = Math.Maxf(64.0f, th * zm);
+        this._assetStageTexImage.Width = dw;
+        this._assetStageTexImage.Height = dh;
+        this._assetStageSliceCanvas.Width = dw;
+        this._assetStageSliceCanvas.Height = dh;
+        if (this._assetStageTexStageGrid != null) {
+            this._assetStageTexStageGrid.Width = dw;
+            this._assetStageTexStageGrid.Height = dh;
+        }
+        if (this._assetStageTexZoomText != null) {
+            int pct = (int)(zm * 100.0f + 0.5f);
+            this._assetStageTexZoomText.Text = this._assetStageTexFitMode ? ("Fit (" + EditorMath.IntToStr(pct) + "%)") : (EditorMath.IntToStr(pct) + "%");
+        }
+        this._assetStageSliceCanvas.InvalidateDraw();
+    }
+
+    internal void OnAssetStageTexPanStart(MouseButtonEventArgs e) {
+        if (e == null || this._assetStageTexScroll == null || this._assetStageSliceCanvas == null) { return; }
+        Point mp = e.GetPosition(this._assetStageTexScroll);
+        this._texStageDragMode = 7;
+        this._texStageDragStartX = mp.X;
+        this._texStageDragStartY = mp.Y;
+        this._texStagePanStartH = this._assetStageTexScroll.HorizontalOffset;
+        this._texStagePanStartV = this._assetStageTexScroll.VerticalOffset;
+        this._assetStageSliceCanvas.CaptureMouse();
+        e.Handled = true;
+    }
+
+    internal void OnAssetStageTexPanEnd(MouseButtonEventArgs e) {
+        if (this._texStageDragMode == 7) {
+            this._texStageDragMode = 0;
+            if (this._assetStageSliceCanvas != null) { this._assetStageSliceCanvas.ReleaseMouseCapture(); }
+            if (e != null) { e.Handled = true; }
+        }
+    }
+
+    internal void OnAssetStageTexMouseWheel(MouseWheelEventArgs e) {
+        if (e == null) { return; }
+        float dy = Math.Absf(e.DeltaY) >= 20.0f ? (e.DeltaY / 120.0f) : e.DeltaY;
+        if (Math.Absf(dy) > 0.001f) {
+            float factor = dy > 0.0f ? 1.18f : (1.0f / 1.18f);
+            this._assetStageTexFitMode = false;
+            this._assetStageTexZoom = Math.Clampf(this._assetStageTexZoom * factor, 0.15f, 8.0f);
+            this.SyncAssetStageTexCanvasSize();
+            e.Handled = true;
+        }
+    }
+
+    internal void OnAssetStageTexMouseDown(MouseButtonEventArgs e) {
+        if (e == null || this._assetStageSliceCanvas == null) { return; }
+        if (KeyModifiers.Has(e.Modifiers, KeyModifiers.Alt())) {
+            this.OnAssetStageTexPanStart(e);
+            return;
+        }
+        float cw = this._assetStageSliceCanvas.ActualWidth > 20.0f ? this._assetStageSliceCanvas.ActualWidth : this._assetStageSliceCanvas.Width;
+        float ch = this._assetStageSliceCanvas.ActualHeight > 20.0f ? this._assetStageSliceCanvas.ActualHeight : this._assetStageSliceCanvas.Height;
+        float ox = 0.0f; float oy = 0.0f; float dw = cw; float dh = ch;
+        this.ComputeTextureUniformFit(cw, ch, ref ox, ref oy, ref dw, ref dh);
+        Point pt = e.GetPosition(this._assetStageSliceCanvas);
+
+        int si = this._texSelectedSliceIdx;
+        if (si >= 0 && this._texSliceU0 != null && si < this._texSliceU0.Length) {
+            float x0 = ox + this._texSliceU0[si] * dw;
+            float y0 = oy + this._texSliceV0[si] * dh;
+            float x1 = ox + this._texSliceU1[si] * dw;
+            float y1 = oy + this._texSliceV1[si] * dh;
+            float pivX = (this._texSlicePivX != null && si < this._texSlicePivX.Length) ? this._texSlicePivX[si] : 0.5f;
+            float pivY = (this._texSlicePivY != null && si < this._texSlicePivY.Length) ? this._texSlicePivY[si] : 0.5f;
+            float cx = x0 + pivX * Math.Maxf(1.0f, x1 - x0);
+            float cy = y0 + pivY * Math.Maxf(1.0f, y1 - y0);
+
+            int mode = 0;
+            if (KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift()) || (Math.Absf(pt.X - cx) <= 6.5f && Math.Absf(pt.Y - cy) <= 6.5f)) {
+                mode = 6;
+            } else if (Math.Absf(pt.X - x0) <= 8.0f && Math.Absf(pt.Y - y0) <= 8.0f) { mode = 2; }
+            else if (Math.Absf(pt.X - x1) <= 8.0f && Math.Absf(pt.Y - y0) <= 8.0f) { mode = 3; }
+            else if (Math.Absf(pt.X - x0) <= 8.0f && Math.Absf(pt.Y - y1) <= 8.0f) { mode = 4; }
+            else if (Math.Absf(pt.X - x1) <= 8.0f && Math.Absf(pt.Y - y1) <= 8.0f) { mode = 5; }
+            else if (pt.X >= x0 && pt.X <= x1 && pt.Y >= y0 && pt.Y <= y1) { mode = 1; }
+
+            if (mode > 0) {
+                this._texStageDragMode = mode;
+                this._texStageDragStartX = pt.X;
+                this._texStageDragStartY = pt.Y;
+                this._texStageOrigU0 = this._texSliceU0[si];
+                this._texStageOrigV0 = this._texSliceV0[si];
+                this._texStageOrigU1 = this._texSliceU1[si];
+                this._texStageOrigV1 = this._texSliceV1[si];
+                this._texStageOrigPivX = pivX;
+                this._texStageOrigPivY = pivY;
+                this._assetStageSliceCanvas.CaptureMouse();
+                e.Handled = true;
+                return;
+            }
+        }
+        this.SelectTextureSliceAtPoint(pt.X, pt.Y, cw, ch);
+        e.Handled = true;
+    }
+
+    internal void OnAssetStageTexMouseMove(MouseEventArgs e) {
+        if (e == null || this._assetStageSliceCanvas == null || this._texStageDragMode == 0) { return; }
+        if (this._texStageDragMode == 7 && this._assetStageTexScroll != null) {
+            Point mp = e.GetPosition(this._assetStageTexScroll);
+            this._assetStageTexScroll.ScrollToHorizontalOffset(Math.Maxf(0.0f, this._texStagePanStartH - (mp.X - this._texStageDragStartX)));
+            this._assetStageTexScroll.ScrollToVerticalOffset(Math.Maxf(0.0f, this._texStagePanStartV - (mp.Y - this._texStageDragStartY)));
+            return;
+        }
+        int si = this._texSelectedSliceIdx;
+        if (si < 0 || this._texSliceU0 == null || si >= this._texSliceU0.Length) { return; }
+        float cw = this._assetStageSliceCanvas.ActualWidth > 20.0f ? this._assetStageSliceCanvas.ActualWidth : this._assetStageSliceCanvas.Width;
+        float ch = this._assetStageSliceCanvas.ActualHeight > 20.0f ? this._assetStageSliceCanvas.ActualHeight : this._assetStageSliceCanvas.Height;
+        float ox = 0.0f; float oy = 0.0f; float dw = cw; float dh = ch;
+        this.ComputeTextureUniformFit(cw, ch, ref ox, ref oy, ref dw, ref dh);
+        Point pt = e.GetPosition(this._assetStageSliceCanvas);
+        float du = (pt.X - this._texStageDragStartX) / Math.Maxf(1.0f, dw);
+        float dv = (pt.Y - this._texStageDragStartY) / Math.Maxf(1.0f, dh);
+        float minDu = this._texWVal > 0 ? (2.0f / (float)this._texWVal) : 0.005f;
+        float minDv = this._texHVal > 0 ? (2.0f / (float)this._texHVal) : 0.005f;
+
+        if (this._texStageDragMode == 1) {
+            float spanU = this._texStageOrigU1 - this._texStageOrigU0;
+            float spanV = this._texStageOrigV1 - this._texStageOrigV0;
+            float nu0 = Math.Clampf(this._texStageOrigU0 + du, 0.0f, Math.Maxf(0.0f, 1.0f - spanU));
+            float nv0 = Math.Clampf(this._texStageOrigV0 + dv, 0.0f, Math.Maxf(0.0f, 1.0f - spanV));
+            this._texSliceU0[si] = nu0;
+            this._texSliceV0[si] = nv0;
+            this._texSliceU1[si] = nu0 + spanU;
+            this._texSliceV1[si] = nv0 + spanV;
+        } else if (this._texStageDragMode == 2) {
+            this._texSliceU0[si] = Math.Clampf(this._texStageOrigU0 + du, 0.0f, this._texStageOrigU1 - minDu);
+            this._texSliceV0[si] = Math.Clampf(this._texStageOrigV0 + dv, 0.0f, this._texStageOrigV1 - minDv);
+        } else if (this._texStageDragMode == 3) {
+            this._texSliceU1[si] = Math.Clampf(this._texStageOrigU1 + du, this._texStageOrigU0 + minDu, 1.0f);
+            this._texSliceV0[si] = Math.Clampf(this._texStageOrigV0 + dv, 0.0f, this._texStageOrigV1 - minDv);
+        } else if (this._texStageDragMode == 4) {
+            this._texSliceU0[si] = Math.Clampf(this._texStageOrigU0 + du, 0.0f, this._texStageOrigU1 - minDu);
+            this._texSliceV1[si] = Math.Clampf(this._texStageOrigV1 + dv, this._texStageOrigV0 + minDv, 1.0f);
+        } else if (this._texStageDragMode == 5) {
+            this._texSliceU1[si] = Math.Clampf(this._texStageOrigU1 + du, this._texStageOrigU0 + minDu, 1.0f);
+            this._texSliceV1[si] = Math.Clampf(this._texStageOrigV1 + dv, this._texStageOrigV0 + minDv, 1.0f);
+        } else if (this._texStageDragMode == 6 && this._texSlicePivX != null && si < this._texSlicePivX.Length) {
+            float spanU = Math.Maxf(minDu, this._texSliceU1[si] - this._texSliceU0[si]);
+            float spanV = Math.Maxf(minDv, this._texSliceV1[si] - this._texSliceV0[si]);
+            this._texSlicePivX[si] = Math.Clampf(this._texStageOrigPivX + du / spanU, 0.0f, 1.0f);
+            this._texSlicePivY[si] = Math.Clampf(this._texStageOrigPivY + dv / spanV, 0.0f, 1.0f);
+        }
+        this._assetStageSliceCanvas.InvalidateDraw();
+        if (this.TextureSliceOverlayCanvas != null) { this.TextureSliceOverlayCanvas.InvalidateDraw(); }
+    }
+
+    internal void OnAssetStageTexMouseUp(MouseButtonEventArgs e) {
+        if (this._texStageDragMode == 0) { return; }
+        if (this._texStageDragMode == 7) {
+            this.OnAssetStageTexPanEnd(e);
+            return;
+        }
+        int mode = this._texStageDragMode;
+        this._texStageDragMode = 0;
+        if (this._assetStageSliceCanvas != null) { this._assetStageSliceCanvas.ReleaseMouseCapture(); }
+        int si = this._texSelectedSliceIdx;
+        if (si >= 0 && this._texSliceU0 != null && si < this._texSliceU0.Length && this._texWVal > 0 && this._texHVal > 0 && mode >= 1 && mode <= 6) {
+            int pxX = (int)(this._texSliceU0[si] * (float)this._texWVal + 0.5f);
+            int pxY = (int)(this._texSliceV0[si] * (float)this._texHVal + 0.5f);
+            int pxW = (int)((this._texSliceU1[si] - this._texSliceU0[si]) * (float)this._texWVal + 0.5f);
+            int pxH = (int)((this._texSliceV1[si] - this._texSliceV0[si]) * (float)this._texHVal + 0.5f);
+            float pivX = (this._texSlicePivX != null && si < this._texSlicePivX.Length) ? this._texSlicePivX[si] : 0.5f;
+            float pivY = (this._texSlicePivY != null && si < this._texSlicePivY.Length) ? this._texSlicePivY[si] : 0.5f;
+            string enc = this.EncodePayloadPair("extra.index", EditorMath.IntToStr(si))
+                       + this.EncodePayloadPair("extra.pxX", EditorMath.IntToStr(pxX))
+                       + this.EncodePayloadPair("extra.pxY", EditorMath.IntToStr(pxY))
+                       + this.EncodePayloadPair("extra.pxW", EditorMath.IntToStr(pxW < 1 ? 1 : pxW))
+                       + this.EncodePayloadPair("extra.pxH", EditorMath.IntToStr(pxH < 1 ? 1 : pxH))
+                       + this.EncodePayloadPair("extra.pivotX", this.FloatToStr(pivX))
+                       + this.EncodePayloadPair("extra.pivotY", this.FloatToStr(pivY));
+            this.DispatchCommand("tex_slice_update", enc);
+        }
+        if (e != null) { e.Handled = true; }
     }
 
     internal void SyncAssetStagePaneVisuals() {
@@ -1354,10 +1702,23 @@ public partial class StudioShell {
         bool isAudio = (k == "Audio");
         bool isTex = (k == "Texture");
         if (this._assetStagePreviewBox != null) {
-            this._assetStagePreviewBox.Visibility = isAudio ? Visibility.Collapsed : Visibility.Visible;
+            this._assetStagePreviewBox.Visibility = (!isAudio && !isTex) ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (this._assetStageTexHost != null) {
+            this._assetStageTexHost.Visibility = isTex ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._assetStageWaveformBox != null) {
             this._assetStageWaveformBox.Visibility = isAudio ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (isTex) {
+            this.SyncAssetStageTexCanvasSize();
+            if (this._assetStageTexReadout != null) {
+                if (this._texSelectedSliceIdx >= 0 && this._texSliceNames != null && this._texSelectedSliceIdx < this._texSliceNames.Length) {
+                    this._assetStageTexReadout.Text = "[" + EditorMath.IntToStr(this._texSelectedSliceIdx + 1) + "] " + this._texSelNameVal + " (" + EditorMath.IntToStr(this._texSelPxXVal) + "," + EditorMath.IntToStr(this._texSelPxYVal) + " " + EditorMath.IntToStr(this._texSelPxWVal) + "×" + EditorMath.IntToStr(this._texSelPxHVal) + ")";
+                } else {
+                    this._assetStageTexReadout.Text = "Click slice to select · Drag box/corners to adjust · Wheel to zoom · Alt+Drag to pan";
+                }
+            }
         }
         if (this._assetStageSliceCanvas != null) {
             this._assetStageSliceCanvas.Visibility = isTex ? Visibility.Visible : Visibility.Collapsed;
@@ -1431,6 +1792,9 @@ public partial class StudioShell {
         this._pieEjected = false;
         this._splitGameViewActive = false;
         this.SyncDocumentStageVisibility();
+        if (this._tmHasTilemap && !this._tilemapDrawerUserClosed) {
+            this.HostSetTilemapDrawerOpen(true);
+        }
     }
 
     public void HostSetSplitGameView(bool enabled) {
@@ -1964,12 +2328,33 @@ public partial class StudioShell {
     }
 
     public void HostEnsureBottomDeckTabVisible(string paneId, bool selectIt) {
-        if (this.MainDock == null || (paneId != "debugger" && paneId != "profiler")) { return; }
-        UIElement content = (paneId == "debugger") ? this.PaneRootDebugger : this.PaneRootProfiler;
+        if (this.MainDock == null || (paneId != "debugger" && paneId != "profiler" && paneId != "tilemap_palette")) { return; }
+        if (this.IsPaneRegisteredInDock(paneId)) {
+            if (selectIt) {
+                this.MainDock.ActivatePane(paneId);
+                this._lastInteractedPaneId = paneId;
+            }
+            return;
+        }
+        UIElement content = this.PaneRootProfiler;
+        if (paneId == "debugger") { content = this.PaneRootDebugger; }
+        else if (paneId == "tilemap_palette") {
+            if (this._tilemapDrawerBody != null && this._tilemapDrawerBody.Child != null) {
+                this._tilemapDrawerBody.Child = null;
+            }
+            content = this.PaneRootTilemapPalette;
+        }
+        if (content == null) { return; }
         string title = this.HostGetPaneTitle(paneId);
         DockPane dp = this.MainDock.RegisterPane(paneId, title, content, DockZone.Bottom);
         if (paneId == "debugger") { this._paneDebugger = dp; }
         else if (paneId == "profiler") { this._paneProfiler = dp; }
+        else if (paneId == "tilemap_palette") {
+            this._paneTilemapPalette = dp;
+            if (this.PaneRootTilemapPalette != null) {
+                this.PaneRootTilemapPalette.Visibility = Visibility.Visible;
+            }
+        }
         if (selectIt) {
             this.MainDock.ActivatePane(paneId);
             this._lastInteractedPaneId = paneId;
@@ -1978,14 +2363,21 @@ public partial class StudioShell {
         this.ApplyThemeToDockOnly();
     }
 
+    public void HostHideBottomDeckTab(string paneId) {
+        if (this.MainDock == null || (paneId != "debugger" && paneId != "profiler" && paneId != "tilemap_palette")) { return; }
+        if (!this.IsPaneRegisteredInDock(paneId)) { return; }
+        this.MainDock.UnregisterPane(paneId);
+        if (paneId == "debugger") { this._paneDebugger = null; }
+        else if (paneId == "profiler") { this._paneProfiler = null; }
+        else if (paneId == "tilemap_palette") { this._paneTilemapPalette = null; }
+        this.WireAllDockGroupEvents();
+        this.ApplyThemeToDockOnly();
+    }
+
     public void HostToggleBottomDeckTab(string paneId) {
-        if (this.MainDock == null || (paneId != "debugger" && paneId != "profiler")) { return; }
+        if (this.MainDock == null || (paneId != "debugger" && paneId != "profiler" && paneId != "tilemap_palette")) { return; }
         if (this.IsPaneRegisteredInDock(paneId)) {
-            this.MainDock.UnregisterPane(paneId);
-            if (paneId == "debugger") { this._paneDebugger = null; }
-            else if (paneId == "profiler") { this._paneProfiler = null; }
-            this.WireAllDockGroupEvents();
-            this.ApplyThemeToDockOnly();
+            this.HostHideBottomDeckTab(paneId);
         } else {
             this.HostEnsureBottomDeckTabVisible(paneId, true);
         }

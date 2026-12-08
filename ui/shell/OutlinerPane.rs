@@ -115,16 +115,14 @@ public partial class StudioShell {
     internal bool _outlinerAllCollapsedState = false;
     internal Button _btnOutlinerFilterFunnel;
     internal ContextMenu _outlinerFilterMenu;
+    internal Dictionary<int, TreeViewItem> _outlinerRows;
 
     internal void OpenOutlinerQuickAddMenu() {
-        if (this._outlinerQuickAddMenu != null && this._outlinerQuickAddMenu.IsOpen) {
-            this._outlinerQuickAddMenu.IsOpen = false;
-            return;
-        }
-        if (this._outlinerQuickAddMenu != null) {
-            this._outlinerQuickAddMenu.IsOpen = false;
-            this._outlinerQuickAddMenu.DisposeSubtree();
-        }
+        if (this._outlinerQuickAddMenu == null) { this.BuildOutlinerQuickAddMenu(); }
+        this._outlinerQuickAddMenu.IsOpen = !this._outlinerQuickAddMenu.IsOpen;
+    }
+
+    internal void BuildOutlinerQuickAddMenu() {
         var cm = new ContextMenu();
         this.PrepareCleanContextMenu(cm);
         cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreateEmpty", "Create Empty"), "", "create_empty"));
@@ -136,8 +134,14 @@ public partial class StudioShell {
             cm.AddItem(this.MakeActorsAndLighting3DSubmenu());
         }
         if (this._capScene2D) {
-            cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSprite", "Create 2D Sprite"), "", "create_sprite"));
+            cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSprite", "Create 2D Sprite"), "", "create_sprite_2d"));
+            cm.AddItem(this.MakeMenuAction("Create AnimatedSprite2D", "", "create_animated_sprite_2d"));
+            cm.AddItem(this.MakeMenuAction("Create AnimationPlayer", "", "create_animation_player"));
+            cm.AddItem(this.MakeMenuAction("Create AnimationTree", "", "create_animation_tree"));
+            cm.AddItem(this.MakeMenuAction("Create Collision2D", "", "create_collision_2d"));
+            cm.AddItem(this.MakeMenuAction("Create Socket2D", "", "create_socket_2d"));
             cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreateTilemap", "Create 2D Tilemap"), "", "create_tilemap"));
+            cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreateTilemapLayer", "Create 2D Tilemap Layer"), "", "create_tilemap_layer"));
             cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePointLight2D", "Create 2D Point Light"), "", "create_point_light_2d"));
             cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreateParticle2D", "Create 2D Particle Emitter"), "", "create_particle_2d"));
         }
@@ -150,7 +154,6 @@ public partial class StudioShell {
         if (this._btnOutlinerAddMenu != null) {
             cm.PlacementTarget = this._btnOutlinerAddMenu;
         }
-        cm.IsOpen = true;
     }
 
     internal void ToggleCollapseAllOutlinerNodes() {
@@ -202,6 +205,7 @@ public partial class StudioShell {
         cm.AddItem(new Separator());
         this.AddOutlinerFilterMenuItem(cm, "mesh_3d", this.BpLoc("OutFilterMeshes", "3D Meshes", "3D 网格渲染器"), "t:mesh");
         this.AddOutlinerFilterMenuItem(cm, "sprite", this.BpLoc("OutFilterSprites", "2D Sprites", "2D 精灵"), "t:sprite");
+        this.AddOutlinerFilterMenuItem(cm, "tilemap", this.BpLoc("OutFilterTilemaps", "2D Tilemap Grids & Layers", "2D 瓦片网格与图层"), "t:tilemap");
         this.AddOutlinerFilterMenuItem(cm, "light", this.BpLoc("OutFilterLights", "Lights (2D & 3D)", "光源（2D / 3D）"), "t:light");
         this.AddOutlinerFilterMenuItem(cm, "camera", this.BpLoc("OutFilterCameras", "Cameras", "摄像机"), "t:camera");
         this.AddOutlinerFilterMenuItem(cm, "collider", this.BpLoc("OutFilterColliders", "Colliders", "碰撞体组件"), "c:collider");
@@ -282,8 +286,13 @@ public partial class StudioShell {
     }
 
     private void BuildOutlinerContextMenu() {
+        if (this._outlinerQuickAddMenu != null) {
+            this._outlinerQuickAddMenu.IsOpen = false;
+            this._outlinerQuickAddMenu.DisposeSubtree();
+            this._outlinerQuickAddMenu = null;
+        }
         this.OutlinerContextMenu = new ContextMenu();
-        this.PrepareCleanContextMenu(this.OutlinerContextMenu);
+        this.PrepareCleanContextMenu(this.OutlinerContextMenu, false);
         this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateEmpty", "Create Empty"), "", "create_empty"));
         if (this._capScene3D) {
             this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateCube", "Create 3D Cube"), "", "create_cube"));
@@ -293,8 +302,30 @@ public partial class StudioShell {
             this.OutlinerContextMenu.AddItem(this.MakeActorsAndLighting3DSubmenu());
         }
         if (this._capScene2D) {
-            this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSprite", "Create 2D Sprite"), "", "create_sprite"));
+            var selfMenu = this;
+            this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSprite", "Create 2D Sprite"), "", "create_sprite_2d"));
+            MenuItem child2dSub = this.MakeStudioSubmenuItem("sprite", "Add Child 2D Node", "Theme.Success");
+            MenuItem chSpr = this.MakeMenuAction("Sprite2D", "", "");
+            chSpr.Click += (object s, RoutedEventArgs e) => { selfMenu.DispatchCommand("create_sprite_2d", selfMenu.EncodePayloadPair("extra.asChild", "1")); };
+            MenuItem chAnimSp = this.MakeMenuAction("AnimatedSprite2D", "", "");
+            chAnimSp.Click += (object s, RoutedEventArgs e) => { selfMenu.DispatchCommand("create_animated_sprite_2d", selfMenu.EncodePayloadPair("extra.asChild", "1")); };
+            MenuItem chAnimPl = this.MakeMenuAction("AnimationPlayer", "", "");
+            chAnimPl.Click += (object s, RoutedEventArgs e) => { selfMenu.DispatchCommand("create_animation_player", selfMenu.EncodePayloadPair("extra.asChild", "1")); };
+            MenuItem chAnimTr = this.MakeMenuAction("AnimationTree", "", "");
+            chAnimTr.Click += (object s, RoutedEventArgs e) => { selfMenu.DispatchCommand("create_animation_tree", selfMenu.EncodePayloadPair("extra.asChild", "1")); };
+            MenuItem chCol = this.MakeMenuAction("Collision2D", "", "");
+            chCol.Click += (object s, RoutedEventArgs e) => { selfMenu.DispatchCommand("create_collision_2d", selfMenu.EncodePayloadPair("extra.asChild", "1")); };
+            MenuItem chSock = this.MakeMenuAction("Socket2D", "", "");
+            chSock.Click += (object s, RoutedEventArgs e) => { selfMenu.DispatchCommand("create_socket_2d", selfMenu.EncodePayloadPair("extra.asChild", "1")); };
+            child2dSub.AddItem(chSpr);
+            child2dSub.AddItem(chAnimSp);
+            child2dSub.AddItem(chAnimPl);
+            child2dSub.AddItem(chAnimTr);
+            child2dSub.AddItem(chCol);
+            child2dSub.AddItem(chSock);
+            this.OutlinerContextMenu.AddItem(child2dSub);
             this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateTilemap", "Create 2D Tilemap"), "", "create_tilemap"));
+            this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateTilemapLayer", "Create 2D Tilemap Layer"), "", "create_tilemap_layer"));
             this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreatePointLight2D", "Create 2D Point Light"), "", "create_point_light_2d"));
             this.OutlinerContextMenu.AddItem(this.MakeMenuAction(this.LocText("MenuCreateParticle2D", "Create 2D Particle Emitter"), "", "create_particle_2d"));
         }
@@ -337,6 +368,38 @@ public partial class StudioShell {
             }
         }
         return false;
+    }
+
+    internal string OutlinerNameBrush(int entityId, bool active, bool prefab, bool selected) {
+        if (this._pingedOutlinerEntityId == entityId) { return "Theme.Warning"; }
+        if (prefab) { return "Theme.PrefabAccent"; }
+        if (!active) { return "Theme.TextMuted"; }
+        return selected ? "Theme.TextOnAccent" : "Theme.TextPrimary";
+    }
+
+    internal void SelectOutlinerContextTarget(int entityId) {
+        if (this.IsEntitySelectedInOutliner(entityId)) { return; }
+        for (int i = 0; i < this._outlinerIds.Length; i += 1) {
+            int id = this._outlinerIds[i];
+            bool selected = id == entityId;
+            if (this._outlinerSelected[i] == selected) { continue; }
+            this._outlinerSelected[i] = selected;
+            if (this._outlinerRows != null && this._outlinerRows.ContainsKey(id)) {
+                TreeViewItem row = this._outlinerRows[id];
+                row.IsSelected = selected;
+                UIElement header = row.Header as UIElement;
+                if (header != null) {
+                    UIElement[] children = header.Children();
+                    if (children != null && children.Length > 1 && children[1] is TextBlock) {
+                        this.BindThemeForeground(children[1] as TextBlock,
+                            this.OutlinerNameBrush(id, this._outlinerActive[i], this._outlinerIsPrefab[i], selected));
+                    }
+                }
+            }
+        }
+        this.DispatchCommand("select_entity",
+            this.EncodePayloadPair("entityId", EditorMath.IntToStr(entityId)) +
+            this.EncodePayloadPair("extra.outlinerContext", "1"));
     }
 
     internal int SelectedOutlinerEntityCount() {
@@ -446,6 +509,10 @@ public partial class StudioShell {
         return this._renamingEntityId != 0;
     }
 
+    public bool IsOutlinerContextMenuOpen() {
+        return this.OutlinerContextMenu != null && this.OutlinerContextMenu.IsOpen;
+    }
+
     public UIElement OutlinerRowHeaderForEntity(int entityId) {
         if (this._outlinerItemIds == null || this._outlinerItemHeaders == null) { return null; }
         for (int i = 0; i < this._outlinerItemIds.Length && i < this._outlinerItemHeaders.Length; i += 1) {
@@ -457,6 +524,7 @@ public partial class StudioShell {
     }
 
     public void HostClearOutliner() {
+        // RebuildOutlinerTree needs the mounted rows so it can dispose them at commit.
         this._outlinerIds = new int[0];
         this._outlinerParentIds = new int[0];
         this._outlinerNames = new string[0];
@@ -469,10 +537,6 @@ public partial class StudioShell {
         this._outlinerPrefabPaths = new string[0];
         this._outlinerScriptNames = new string[0];
         this._outlinerKindTags = new string[0];
-        this._outlinerItemHeaders = new UIElement[0];
-        this._outlinerItemIds = new int[0];
-        if (this.OutlinerTree != null) { this.OutlinerTree.ClearItems(); }
-        if (this.OutlinerList != null) { this.OutlinerList.ClearChildren(); }
     }
 
     public void HostAddOutlinerEntity(int entityId, string displayName, bool isSelected) {
@@ -631,7 +695,8 @@ public partial class StudioShell {
         if (c.Contains("character_3d") || c.Contains("charactercontroller") || k == "character_3d" || k == "charactercontroller") { return "character_3d"; }
         if (c.Contains("ui_mount") || c.Contains("uidocumentmount") || c.Contains("uihost") || c.Contains("xaml") || k == "ui_mount" || k == "xaml") { return "ui_mount"; }
         if (c.Contains("amob") || c.Contains("motionscene") || c.Contains("motioncomponent") || k == "amob" || k == "motion") { return "motion_amob"; }
-        if (c.Contains("tilemap") || k == "tilemap") { return "tilemap"; }
+        if (c.Contains("tilemap_layer") || k == "tilemaplayer") { return "layers"; }
+        if (c.Contains("tilemap_grid") || k == "tilemapgrid" || c.Contains("tilemap") || k == "tilemap") { return "tilemap"; }
         if (c.Contains("sprite") || k == "sprite") { return "sprite"; }
         if (c.Contains("mesh") || k == "mesh" || k == "mesh_3d") { return "mesh_3d"; }
         if (c.Contains("particle") || k.Contains("particle")) { return "particle"; }
@@ -668,6 +733,7 @@ public partial class StudioShell {
         string filter = this._outlinerFilterText == null ? "" : this._outlinerFilterText;
 
         var idToItem = new Dictionary<int, TreeViewItem>();
+        this._outlinerRows = idToItem;
         var matchedIds = new Dictionary<int, bool>();
 
         for (int i = 0; i < this._outlinerIds.Length; i += 1) {
@@ -717,7 +783,6 @@ public partial class StudioShell {
             string kindTag = i < this._outlinerKindTags.Length ? this._outlinerKindTags[i] : "Entity";
             int capturedId = eid;
             string capturedRawName = rawNm;
-            bool capturedSel = sel;
             bool capturedAct = act;
             bool capturedLck = lck;
             int depth = this.ComputeOutlinerEntityDepth(eid);
@@ -771,12 +836,7 @@ public partial class StudioShell {
                 lbl.FontSize = 12.5f;
                 lbl.FontWeight = (this._pingedOutlinerEntityId == eid) ? "Bold" : "Medium";
                 lbl.TextTrimming = TextTrimming.CharacterEllipsis;
-                string fgKey = (this._pingedOutlinerEntityId == eid)
-                    ? "Theme.Warning"
-                    : (!act
-                        ? (isPf ? "Theme.PrefabAccent" : "Theme.TextMuted")
-                        : (isPf ? "Theme.PrefabAccent" : (sel ? "Theme.TextOnAccent" : "Theme.TextPrimary")));
-                this.BindThemeForeground(lbl, fgKey);
+                this.BindThemeForeground(lbl, this.OutlinerNameBrush(eid, act, isPf, sel));
                 if (!act) { lbl.Opacity = 0.65f; }
                 lbl.VerticalAlignment = VerticalAlignment.Center;
                 UIElement.SetGridColumn(lbl, 1);
@@ -912,7 +972,8 @@ public partial class StudioShell {
                     return;
                 }
                 bool slowRename = false;
-                if (e.ClickCount == 1 && !ctrlMod && !shiftMod && capturedSel && self.SelectedOutlinerEntityCount() == 1) {
+                if (e.ClickCount == 1 && !ctrlMod && !shiftMod && self.IsEntitySelectedInOutliner(capturedId) &&
+                    self.SelectedOutlinerEntityCount() == 1) {
                     int elapsedMs = self.ElapsedSinceMs(self._lastOutlinerSelectTimeMs);
                     if (self._lastOutlinerSelectEntityId == capturedId && elapsedMs >= 400 && elapsedMs <= 950) {
                         slowRename = true;
@@ -924,11 +985,11 @@ public partial class StudioShell {
                 self._pendingOutlinerSlowRename = slowRename;
                 self.BeginDragCandidate("entity", "hierarchy", capturedId, "", "", capturedRawName, e.X, e.Y);
             };
-            tvi.MouseRightButtonDown += (object s, MouseButtonEventArgs e) => {
-                self._lastInteractedPaneId = "outliner";
-                if (!capTvi.IsSelected && !self.IsEntitySelectedInOutliner(capturedId)) {
-                    self.SelectEntityFromOutliner(capturedId);
-                }
+            tvi.MouseRightButtonUp += (object s, MouseButtonEventArgs e) => {
+                self._lastInteractedPaneId = "hierarchy";
+                self.SelectOutlinerContextTarget(capturedId);
+                self.OutlinerContextMenu.Open(self.OutlinerTree, e.X, e.Y);
+                e.Handled = true;
             };
 
             idToItem[eid] = tvi;

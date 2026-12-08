@@ -1,0 +1,24 @@
+@aero-anim2d version=1
+actor name="NewActor2D1" default_state="Idle" default_material="default" controller="animations/NewActor2D1.rs" ppu=100.0 default_fps=12.0 ysort=false
+
+material name="default" base="" packed_maps=true lit2d=true use_mask_tint=true blend=Alpha
+
+param name="MoveX" kind=Float default=0.0
+param name="MoveY" kind=Float default=-1.0
+
+part name="NewActor2D1" kind=Root mat="default"
+part name="BodySprite" parent="NewActor2D1" kind=AnimatedSprite2D mat="default"
+part name="AnimationPlayer" parent="NewActor2D1" kind=AnimationPlayer mat="default"
+part name="AnimationTree" parent="NewActor2D1" kind=AnimationTree mat="default"
+
+clip name="Idle" material="default" dir_mode=Single loop=Loop fps=12.0
+  dir_row frame=0 slices=""
+
+layer name="Base" entry="Idle" weight=1.0 enabled=true blend=Override
+  state name="AnyState" kind=AnyState pos="60.0,240.0"
+  state name="Idle" kind=Clip clip="Idle" pos="220.0,120.0"
+
+layer name="Overlay" entry="Empty" weight=1.0 enabled=true blend=Additive
+  state name="AnyState" kind=AnyState pos="60.0,240.0"
+  state name="Empty" kind=Empty pos="220.0,120.0"
+

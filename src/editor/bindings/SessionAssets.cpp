@@ -1,4 +1,5 @@
 #include "SessionInternal.hpp"
+#include "SessionXamlTrace.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -77,6 +78,10 @@ std::vector<realscript::compiler::SourceFile> StudioWorkbenchSession::GatherProj
 }
 
 void StudioWorkbenchSession::RegisterScriptTypesIntoSchemaRegistry() {
+    if (lastRegisteredScriptSchemaGen_ == scriptSchemaGenCounter_) {
+        return;
+    }
+    lastRegisteredScriptSchemaGen_ = scriptSchemaGenCounter_;
     for (const auto& typeName : ActiveRuntimeBridge().AvailableScriptTypes()) {
         const auto scriptSchema = ActiveRuntimeBridge().GetScriptInspectorSchema(typeName);
         if (!scriptSchema.has_value()) continue;
@@ -251,6 +256,7 @@ void StudioWorkbenchSession::PollBackgroundAssetChanges() {
         if (HasExternalRuntimeConnected()) {
             lastReloadStats_ = externalRuntimeBridge_->HotReloadScripts(allSources);
         }
+        ++scriptSchemaGenCounter_;
         RegisterScriptTypesIntoSchemaRegistry();
         for (const auto& d : lastReloadStats_.diagnostics) {
             AppendConsoleLog(ConsoleSeverity::Error, "WatcherHotReload", d);
@@ -461,6 +467,7 @@ void StudioWorkbenchSession::SyncScriptTabsToUi() {
 
 void StudioWorkbenchSession::OpenXamlInTab(const std::filesystem::path& absPath, bool activatePane) {
     if (absPath.empty()) return;
+    XamlOpenTrace trace("open", activatePane);
     const aero::ObjectRef rootObj = appHost_.RootScriptObject();
 
     const bool switchingDifferentXaml = !activeXamlPath_.empty() && activeXamlPath_ != absPath;
@@ -513,6 +520,7 @@ void StudioWorkbenchSession::OpenXamlInTab(const std::filesystem::path& absPath,
 
     (void)xamlController_.LoadSource(xamlText, nullptr);
     UpdateUiPreviewRunnerContext();
+    trace.Checkpoint("source");
 
     if (activatePane) {
         inspectorShowingAsset_ = false;
@@ -525,9 +533,12 @@ void StudioWorkbenchSession::OpenXamlInTab(const std::filesystem::path& absPath,
         }
     }
     OpenOrFocusDocumentTab(absPath, DocumentAssetKind::Xaml, activatePane);
-    SyncXamlDesignerToUi(true);
+    trace.Checkpoint("tab");
+    SyncXamlDesignerToUi(true, activatePane && !config_.headless);
+    trace.Checkpoint("designer");
     SyncInspectorIdentityHeaderToUi();
     SyncStatusBarToUi();
+    trace.Checkpoint("status");
 }
 
 void StudioWorkbenchSession::SyncXamlTabsToUi() {
@@ -751,7 +762,15 @@ bool StudioWorkbenchSession::RestoreDocumentFromTab(const OpenDocumentTab& tab, 
             const auto bufIt = motionBuffersByPath_.find(key);
             if (bufIt != motionBuffersByPath_.end() && !bufIt->second.empty()) {
                 motionEditor_.DetachLive();
-                if (!motionEditor_.LoadAmobBytes(bufIt->second.data(), bufIt->second.size(), 0u, 0u, nullptr)) {
+                std::string ext = ToUtf8GenericStr(tab.absPath.extension());
+                for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                const bool loadedTab = (ext == ".anim2d")
+                    ? motionEditor_.LoadAnim2dText(
+                          std::string(bufIt->second.begin(), bufIt->second.end()),
+                          nullptr)
+                    : motionEditor_.LoadAmobBytes(
+                          bufIt->second.data(), bufIt->second.size(), 0u, 0u, nullptr);
+                if (!loadedTab) {
                     return OpenMotionAssetFile(tab.absPath, activateStage);
                 }
                 activeMotionPath_ = tab.absPath;
@@ -860,6 +879,9 @@ bool StudioWorkbenchSession::RestoreDocumentFromTab(const OpenDocumentTab& tab, 
             }
             return true;
         }
+        if (!tab.relPath.empty() && tab.relPath.find("prefab") != std::string::npos) {
+            return EnterPrefabIsolationByPath(tab.relPath);
+        }
     }
 
     EditorCommandPayload openPl{};
@@ -901,6 +923,9 @@ void StudioWorkbenchSession::OpenOrFocusDocumentTab(
         }
     }
     if (activateStage || activeDocumentRelPath_.empty()) {
+        if (activeDocumentRelPath_ != found->relPath) {
+            sceneSelectionUiFrame_ = 0u;
+        }
         activeDocumentRelPath_ = found->relPath;
         if (activateStage && kind != DocumentAssetKind::Script && kind != DocumentAssetKind::AssetPreview) {
             lastVisualDocumentRelPath_ = found->relPath;
@@ -1358,6 +1383,22 @@ std::filesystem::path StudioWorkbenchSession::ResolveCompanionScriptForActiveDoc
     else if (activeEditorMode_ == EditorContextMode::Graph) activeDoc = activeGraphPath_;
     if (!activeDoc.empty()) {
         const std::string stem = ToUtf8GenericStr(activeDoc.stem());
+        std::string ext = ToUtf8GenericStr(activeDoc.extension());
+        for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (ext == ".anim2d") {
+            const std::filesystem::path sameDirRs = activeDoc.parent_path() / (stem + ".rs");
+            if (outSuggestedRelPath) *outSuggestedRelPath = RelativeProjectPath(sameDirRs);
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(sameDirRs, ec)) return sameDirRs;
+            if (const auto* a2 = motionEditor_.GetAnim2DAsset(); a2 && !a2->controllerScript.empty() && !assetDb_.ProjectRoot().empty()) {
+                const std::filesystem::path csPath = (assetDb_.ProjectRoot() / U8Path(a2->controllerScript)).lexically_normal();
+                if (std::filesystem::is_regular_file(csPath, ec)) return csPath;
+            }
+            for (const auto& rec : scripts) {
+                if (ToUtf8GenericStr(rec.absolutePath.stem()) == stem) return rec.absolutePath;
+            }
+            return {};
+        }
         if (outSuggestedRelPath) *outSuggestedRelPath = "scripts/" + stem + ".rs";
         for (const auto& rec : scripts) {
             const std::string sStem = ToUtf8GenericStr(rec.absolutePath.stem());
@@ -1524,6 +1565,7 @@ bool StudioWorkbenchSession::CloseDocumentTab(std::string_view relPath, bool for
             activePreviewVsmState_.clear();
             lastSyncedXamlSource_.clear();
             lastValidatedXamlSource_.clear();
+            CancelPendingXamlValidation();
             (void)xamlController_.LoadSource("", nullptr);
             if (const aero::ObjectRef rootObj = appHost_.RootScriptObject(); rootObj.valid()) {
                 (void)appHost_.InvokeScriptMethod(
@@ -1680,6 +1722,7 @@ bool StudioWorkbenchSession::CloseDocumentTab(std::string_view relPath, bool for
         activePreviewVsmState_.clear();
         lastSyncedXamlSource_.clear();
         lastValidatedXamlSource_.clear();
+        CancelPendingXamlValidation();
         (void)xamlController_.LoadSource("", nullptr);
         if (const aero::ObjectRef rootObj = appHost_.RootScriptObject(); rootObj.valid()) {
             (void)appHost_.InvokeScriptMethod(
@@ -1952,6 +1995,7 @@ bool StudioWorkbenchSession::SaveAndHotReloadActiveScript(
     if (HasExternalRuntimeConnected()) {
         lastReloadStats_ = externalRuntimeBridge_->HotReloadScripts(sources);
     }
+    ++scriptSchemaGenCounter_;
     RegisterScriptTypesIntoSchemaRegistry();
     if (outStats) *outStats = lastReloadStats_;
 
@@ -2272,7 +2316,7 @@ bool StudioWorkbenchSession::SaveActiveScene(std::string* outError) {
     const bool wasWatching = assetDb_.IsWatcherRunning();
     if (wasWatching) assetDb_.StopBackgroundWatcher();
     bool ok = schemaDoc_.SaveToFile(activeScenePath_, outError);
-    if (ok && projectSettings_.useTextOfpaShards) {
+    if (ok && projectSettings_.useTextOfpaShards && !assetDb_.IsInPrefabIsolation()) {
         const std::filesystem::path ofpaDir = OfpaSceneDirPath();
         ok = schemaDoc_.SaveShardedDirectory(ofpaDir, outError);
     }
@@ -2305,6 +2349,131 @@ bool StudioWorkbenchSession::SaveActiveScene(std::string* outError) {
         (void)pluginRegistry_.DispatchLifecycleEvent(PluginLifecycleEvent::OnSceneSaved);
     }
     return ok;
+}
+
+bool StudioWorkbenchSession::EnterPrefabIsolationByPath(std::string_view relPath) {
+    if (relPath.empty()) return false;
+    const AssetRecord* rec = assetDb_.FindByRelativePath(relPath);
+    if (!rec || rec->kind != AssetKind::Scene) return false;
+
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+    if (assetDb_.IsInPrefabIsolation()) {
+        if (assetDb_.IsolatedPrefabGuid() == rec->guid) {
+            inspectorShowingAsset_ = false;
+            inspectorShowingGraphNode_ = false;
+            activeEditorMode_ = EditorContextMode::Scene;
+            OpenOrFocusDocumentTab(rec->absolutePath, DocumentAssetKind::Scene, true);
+            if (rootObj.valid()) {
+                (void)appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"document_stage"}}}});
+                (void)appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"inspector"}}}});
+            }
+            SyncOutlinerToUi();
+            SyncInspectorToUi();
+            SyncAssetBrowserToUi();
+            SyncSceneViewportOverlaysToUi();
+            RenderSceneViewportAndPublishTexture();
+            SyncStatusBarToUi();
+            return true;
+        }
+        (void)ExitPrefabIsolation(true);
+    }
+
+    const std::filesystem::path savedMainScenePath = activeScenePath_;
+    std::string isoText;
+    if (!assetDb_.EnterDocumentIsolation(schemaDoc_.SerializeToText(), rec->guid, isoText, nullptr) ||
+        !schemaDoc_.ParseFromText(isoText, nullptr)) {
+        return false;
+    }
+
+    preIsolationScenePath_ = savedMainScenePath;
+    activeScenePath_ = rec->absolutePath;
+    schemaDoc_.SetDocumentGuid(rec->guid);
+    schemaDoc_.SetDocumentName(ToUtf8GenericStr(rec->absolutePath.stem()));
+
+    inspectorLocked_ = false;
+    lockedInspectorEntityIds_.clear();
+    inspectorShowingAsset_ = false;
+    inspectorShowingGraphNode_ = false;
+    activeEditorMode_ = EditorContextMode::Scene;
+
+    std::vector<bridge::SchemaTreeNode> tree;
+    schemaDoc_.EnumerateTreeNodes(tree);
+    selectedEntityId_ = tree.empty() ? 0u : tree.front().nodeId;
+    selectedEntityIds_.clear();
+    if (selectedEntityId_ != 0u) selectedEntityIds_.push_back(selectedEntityId_);
+
+    transactionBus_.Clear();
+    autoSave_.SetActiveDocumentPath(rec->relativePath);
+    autoSave_.MarkSaved(transactionBus_.Revision(), transactionBus_.CurrentTopCommandId());
+
+    OpenOrFocusDocumentTab(rec->absolutePath, DocumentAssetKind::Scene, true);
+    if (rootObj.valid()) {
+        (void)appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"document_stage"}}}});
+        (void)appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"inspector"}}}});
+    }
+    if (HasExternalRuntimeConnected()) {
+        (void)externalRuntimeBridge_->SyncLoadScene(isoText, true);
+    }
+    FocusCameraOnSelected();
+    SyncOutlinerToUi();
+    SyncInspectorToUi();
+    SyncAssetBrowserToUi();
+    SyncSceneViewportOverlaysToUi();
+    RenderSceneViewportAndPublishTexture();
+    SyncUndoHistoryToUi();
+    SyncAutoSaveToUi();
+    SyncStatusBarToUi();
+    return true;
+}
+
+bool StudioWorkbenchSession::ExitPrefabIsolation(bool saveChanges) {
+    if (!assetDb_.IsInPrefabIsolation()) return false;
+    const bool wasWatching = assetDb_.IsWatcherRunning();
+    if (wasWatching) assetDb_.StopBackgroundWatcher();
+    std::string restoredText;
+    const bool exited = assetDb_.ExitDocumentIsolation(schemaDoc_.SerializeToText(), saveChanges, restoredText, nullptr);
+    if (wasWatching) assetDb_.StartBackgroundWatcher();
+    if (!exited || !schemaDoc_.ParseFromText(restoredText, nullptr)) {
+        return false;
+    }
+
+    activeScenePath_ = preIsolationScenePath_;
+    preIsolationScenePath_.clear();
+    inspectorLocked_ = false;
+    lockedInspectorEntityIds_.clear();
+    inspectorShowingAsset_ = false;
+    inspectorShowingGraphNode_ = false;
+    activeEditorMode_ = EditorContextMode::Scene;
+
+    std::vector<bridge::SchemaTreeNode> tree;
+    schemaDoc_.EnumerateTreeNodes(tree);
+    selectedEntityId_ = tree.empty() ? 0u : tree.front().nodeId;
+    selectedEntityIds_.clear();
+    if (selectedEntityId_ != 0u) selectedEntityIds_.push_back(selectedEntityId_);
+
+    transactionBus_.Clear();
+    if (!activeScenePath_.empty()) {
+        autoSave_.SetActiveDocumentPath(RelativeProjectPath(activeScenePath_));
+        autoSave_.MarkSaved(transactionBus_.Revision(), transactionBus_.CurrentTopCommandId());
+        OpenOrFocusDocumentTab(activeScenePath_, DocumentAssetKind::Scene, true);
+    }
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+    if (rootObj.valid()) {
+        (void)appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"document_stage"}}}});
+        (void)appHost_.InvokeScriptMethod(rootObj, "HostActivateDockPane", {aero::UnifiedValue{aero::StringValue{std::string_view{"inspector"}}}});
+    }
+    if (HasExternalRuntimeConnected()) {
+        (void)externalRuntimeBridge_->SyncLoadScene(restoredText, true);
+    }
+    SyncOutlinerToUi();
+    SyncInspectorToUi();
+    SyncAssetBrowserToUi();
+    SyncSceneViewportOverlaysToUi();
+    RenderSceneViewportAndPublishTexture();
+    SyncUndoHistoryToUi();
+    SyncAutoSaveToUi();
+    SyncStatusBarToUi();
+    return true;
 }
 
 std::string StudioWorkbenchSession::ResolveScriptTypeForAssetPath(std::string_view relPath) const {
@@ -2364,10 +2533,13 @@ void StudioWorkbenchSession::UnregisterCachedAssetThumbnails() {
         appHost_.UnregisterExternalViewportTexture(uri);
     }
     registeredThumbUris_.clear();
+    publishedThumbMtimeByUri_.clear();
     for (const auto& uri : registeredTilesetUris_) {
         appHost_.UnregisterExternalViewportTexture(uri);
     }
     registeredTilesetUris_.clear();
+    tilemapPaletteAtlas_.reset();
+    anim2dAtlasCache_.reset();
 }
 
 void StudioWorkbenchSession::SyncAssetBrowserToUi() {
@@ -2397,6 +2569,7 @@ void StudioWorkbenchSession::SyncAssetBrowserToUi() {
             case AssetKind::Material: kindTag = "Material"; break;
             case AssetKind::Sequencer: kindTag = "Seq"; break;
             case AssetKind::Motion: kindTag = "Motion"; break;
+            case AssetKind::TileSet: kindTag = "TileSet"; break;
             case AssetKind::Custom: kindTag = "Custom"; break;
             default: break;
         }
@@ -2404,16 +2577,33 @@ void StudioWorkbenchSession::SyncAssetBrowserToUi() {
                               (rec.relativePath.find("prefab") != std::string::npos);
         const std::string vcsBadge = VcsBadgeForStatus(lastGitStatus_.StatusFor(rec.relativePath));
         const std::string guidStr = rec.guid.toString();
-        std::string thumbUri;
-        std::uint32_t tw = 0u, th = 0u;
-        std::vector<std::uint8_t> rgba;
-        if (assetDb_.LoadThumbnailRgba(rec.guid, tw, th, rgba) && tw > 0u && th > 0u && !rgba.empty()) {
-            thumbUri = "thumb://" + guidStr;
-            if (PublishCpuRgbaTexture(appHost_, thumbUri, tw, th, std::move(rgba))) {
-                if (std::find(registeredThumbUris_.begin(), registeredThumbUris_.end(), thumbUri) == registeredThumbUris_.end()) {
-                    registeredThumbUris_.push_back(thumbUri);
+        std::string thumbUri = "thumb://" + guidStr;
+        std::error_code thumbEc;
+        std::int64_t assetMtime = 0;
+        const auto ftime = std::filesystem::last_write_time(rec.absolutePath, thumbEc);
+        if (!thumbEc) {
+            assetMtime = static_cast<std::int64_t>(ftime.time_since_epoch().count());
+        }
+        auto thumbCacheIt = publishedThumbMtimeByUri_.find(thumbUri);
+        if (thumbCacheIt != publishedThumbMtimeByUri_.end() &&
+            thumbCacheIt->second.first == assetMtime) {
+            if (!thumbCacheIt->second.second) {
+                thumbUri.clear();
+            }
+        } else {
+            std::uint32_t tw = 0u, th = 0u;
+            std::vector<std::uint8_t> rgba;
+            if (assetDb_.LoadThumbnailRgba(rec.guid, tw, th, rgba) && tw > 0u && th > 0u && !rgba.empty()) {
+                if (PublishCpuRgbaTexture(appHost_, thumbUri, tw, th, std::move(rgba))) {
+                    if (std::find(registeredThumbUris_.begin(), registeredThumbUris_.end(), thumbUri) == registeredThumbUris_.end()) {
+                        registeredThumbUris_.push_back(thumbUri);
+                    }
+                    publishedThumbMtimeByUri_[thumbUri] = {assetMtime, true};
+                } else {
+                    thumbUri.clear();
                 }
             } else {
+                publishedThumbMtimeByUri_[thumbUri] = {assetMtime, false};
                 thumbUri.clear();
             }
         }
@@ -2474,13 +2664,13 @@ void StudioWorkbenchSession::SyncAssetBrowserToUi() {
                  aero::UnifiedValue{aero::StringValue{std::string_view{subKindsPipe}}}});
         }
     }
-    (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitAssets");
     if (!selectedProjectAssetPath_.empty()) {
         (void)appHost_.InvokeScriptMethod(
             rootObj,
             "HostSelectAssetPath",
             {aero::UnifiedValue{aero::StringValue{std::string_view{selectedProjectAssetPath_}}}});
     }
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitAssets");
 
     std::string isoPath;
     if (assetDb_.IsInPrefabIsolation()) {
@@ -2655,7 +2845,7 @@ void StudioWorkbenchSession::ClearInspectedAsset() {
     activeTextureH_ = 0u;
     activeTextureFormat_ = "RGBA8";
     activeTextureLoaded_ = false;
-    activeTextureRgba_.clear();
+    std::vector<std::uint8_t>().swap(activeTextureRgba_);
     activeAudioPeaks_.clear();
     activeAudioSampleRate_ = 0u;
     activeAudioChannels_ = 0u;
@@ -2671,7 +2861,7 @@ void StudioWorkbenchSession::ClearInspectedAsset() {
     activeGltfOrbitYawDeg_ = 32.0f;
     activeGltfOrbitPitchDeg_ = 22.0f;
     activeGltfImportScale_ = 1.0f;
-    activeAssetPreviewRgba_.clear();
+    std::vector<std::uint8_t>().swap(activeAssetPreviewRgba_);
     activeAssetPreviewW_ = 0u;
     activeAssetPreviewH_ = 0u;
 }
@@ -2763,6 +2953,38 @@ bool StudioWorkbenchSession::InspectAsset(std::string_view relPath) {
     const AssetRecord recCopy = *rec;
     rec = nullptr;
 
+    if (!inspectorShowingAsset_) {
+        prevNonAssetEditorMode_ = activeEditorMode_;
+        prevInspectorGraphNode_ = inspectorShowingGraphNode_;
+        prevInspectorBackLabel_ = ResolveCurrentInspectorBackLabel();
+    }
+
+    audioPreviewPlaying_ = false;
+
+    if (recCopy.kind == AssetKind::TileSet) {
+        TileSetDocument loadedTs{};
+        std::string tsErr;
+        if (!loadedTs.LoadFromFile(recCopy.absolutePath, &tsErr)) {
+            AppendConsoleLog(ConsoleSeverity::Error, "TileSet",
+                tsErr.empty() ? ("Failed to parse .atileset: " + recCopy.relativePath) : tsErr);
+            return false;
+        }
+        activeTileSetDoc_ = std::move(loadedTs);
+        activeTileSetFilePath_ = recCopy.absolutePath;
+        activeTileSetRelPath_ = recCopy.relativePath;
+        if (inspectedTileId_ <= 0) inspectedTileId_ = 1;
+        if (inspectedTileIds_.empty()) inspectedTileIds_.push_back(inspectedTileId_);
+        inspectedAssetKind_ = InspectedAssetKind::TileSet;
+        inspectedAssetPath_ = recCopy.relativePath;
+        inspectorShowingAsset_ = true;
+        inspectorShowingGraphNode_ = false;
+        inspectorShowingTile_ = true;
+        activeEditorMode_ = EditorContextMode::AssetPreview;
+        SyncAssetInspectorToUi();
+        AppendConsoleLog(ConsoleSeverity::Info, "TileSet", "Inspected TileSet asset: " + recCopy.relativePath);
+        return true;
+    }
+
     bridge::AssetPreviewOutput preview{};
     std::string err;
     if (!previewRegistry_.InspectAsset(recCopy.absolutePath, recCopy.relativePath, preview, &err)) {
@@ -2771,26 +2993,26 @@ bool StudioWorkbenchSession::InspectAsset(std::string_view relPath) {
         return false;
     }
 
-    if (!inspectorShowingAsset_) {
-        prevNonAssetEditorMode_ = activeEditorMode_;
-        prevInspectorGraphNode_ = inspectorShowingGraphNode_;
-        prevInspectorBackLabel_ = ResolveCurrentInspectorBackLabel();
-    }
-
-    audioPreviewPlaying_ = false;
-    activeAssetPreviewRgba_ = preview.previewRgba;
-    activeAssetPreviewW_ = preview.pixelWidth;
-    activeAssetPreviewH_ = preview.pixelHeight;
-
     if (recCopy.kind == AssetKind::Texture) {
-        bridge::StudioImageData img{};
-        if (!bridge::StudioImageLoader::LoadRgbaFromFile(recCopy.absolutePath, img, &err) || !img.Valid()) {
-            return false;
+        std::vector<std::uint8_t>().swap(activeAssetPreviewRgba_);
+        activeAssetPreviewW_ = 0u;
+        activeAssetPreviewH_ = 0u;
+        const std::size_t expectedBytes =
+            static_cast<std::size_t>(preview.pixelWidth) * static_cast<std::size_t>(preview.pixelHeight) * 4u;
+        if (preview.pixelWidth > 0u && preview.pixelHeight > 0u && preview.previewRgba.size() == expectedBytes) {
+            activeTextureW_ = preview.pixelWidth;
+            activeTextureH_ = preview.pixelHeight;
+            activeTextureRgba_ = std::move(preview.previewRgba);
+        } else {
+            bridge::StudioImageData img{};
+            if (!bridge::StudioImageLoader::LoadRgbaFromFile(recCopy.absolutePath, img, &err) || !img.Valid()) {
+                return false;
+            }
+            activeTextureW_ = img.width;
+            activeTextureH_ = img.height;
+            activeTextureRgba_ = std::move(img.rgba);
         }
-        activeTextureW_ = img.width;
-        activeTextureH_ = img.height;
         activeTextureFormat_ = "RGBA8";
-        activeTextureRgba_ = std::move(img.rgba);
         activeTextureLoaded_ = true;
 
         activeTextureImport_ = TextureImportSettings{};
@@ -2811,6 +3033,12 @@ bool StudioWorkbenchSession::InspectAsset(std::string_view relPath) {
         activeTexNineR_ = 8;
         activeTexNineT_ = 8;
         activeTexNineB_ = 8;
+        activeTexSelectedSliceIdx_ = activeTextureImport_.slices.empty() ? -1 : 0;
+        activeTexSliceCellW_ = std::max(8, static_cast<int>(activeTextureW_ / 4u));
+        activeTexSliceCellH_ = std::max(8, static_cast<int>(activeTextureH_ / 4u));
+        activeTexAlphaThresh_ = 10;
+        if (activeTextureImport_.gridCols > 0) activeTexSliceCols_ = activeTextureImport_.gridCols;
+        if (activeTextureImport_.gridRows > 0) activeTexSliceRows_ = activeTextureImport_.gridRows;
         const std::string rawImp = ReadFileUtf8(importPath);
         if (!rawImp.empty()) {
             auto parseIntsCsv = [](std::string_view sv, int* dst, int maxN) -> int {
@@ -2880,6 +3108,8 @@ bool StudioWorkbenchSession::InspectAsset(std::string_view relPath) {
                     activeTexSlicePad_ = std::max(0, *it2 - (*xs.begin() + sls[0].pxW));
                 }
             }
+            activeTexSliceCellW_ = std::max(1, sls[0].pxW);
+            activeTexSliceCellH_ = std::max(1, sls[0].pxH);
         }
 
         inspectedAssetKind_ = InspectedAssetKind::Texture;
@@ -3002,7 +3232,11 @@ bool StudioWorkbenchSession::InspectAsset(std::string_view relPath) {
     } else if (recCopy.kind == AssetKind::MeshGltf) {
         activeGltfStats_ = GltfInspectStats{};
         activeGltfDoc_ = bridge::GltfPreviewDocument{};
-        if (bridge::GltfPreviewDocument::LoadFromFile(recCopy.absolutePath, activeGltfDoc_, nullptr)) {
+        if (preview.gltfDocument) {
+            activeGltfDoc_ = std::move(*preview.gltfDocument);
+        }
+        if (preview.gltfDocument ||
+            bridge::GltfPreviewDocument::LoadFromFile(recCopy.absolutePath, activeGltfDoc_, nullptr)) {
             activeGltfStats_.meshCount = activeGltfDoc_.meshCount;
             activeGltfStats_.nodeCount = activeGltfDoc_.nodeCount;
             activeGltfStats_.materialCount = activeGltfDoc_.materialCount;
@@ -3047,7 +3281,17 @@ bool StudioWorkbenchSession::InspectAsset(std::string_view relPath) {
     inspectorShowingAsset_ = true;
     inspectorShowingGraphNode_ = false;
     activeEditorMode_ = EditorContextMode::AssetPreview;
-    RenderAssetPreviewAndPublishTexture();
+    if (inspectedAssetKind_ == InspectedAssetKind::MeshGltf && preview.gltfDocument &&
+        !activeGltfDoc_.submeshes.empty() && !preview.previewRgba.empty()) {
+        // The provider rendered the same initial orbit and first animation frame.
+        activeAssetPreviewW_ = preview.pixelWidth;
+        activeAssetPreviewH_ = preview.pixelHeight;
+        activeAssetPreviewRgba_ = std::move(preview.previewRgba);
+        (void)PublishCpuRgbaTexture(appHost_, "viewport://asset_preview", activeAssetPreviewW_, activeAssetPreviewH_,
+                                    activeAssetPreviewRgba_);
+    } else {
+        RenderAssetPreviewAndPublishTexture();
+    }
     SyncAssetInspectorToUi();
     AppendConsoleLog(ConsoleSeverity::Info, "AssetPreview", "Inspected asset: " + recCopy.relativePath);
     return true;
@@ -3056,7 +3300,27 @@ bool StudioWorkbenchSession::InspectAsset(std::string_view relPath) {
 void StudioWorkbenchSession::RenderAssetPreviewAndPublishTexture() {
     if (!inspectorShowingAsset_) return;
     if (inspectedAssetKind_ == InspectedAssetKind::Texture && activeTextureLoaded_ && !activeTextureRgba_.empty()) {
-        (void)PublishCpuRgbaTexture(appHost_, "viewport://asset_preview", activeTextureW_, activeTextureH_, activeTextureRgba_);
+        constexpr std::uint32_t kMaxPreviewDim = 1536u;
+        if (activeTextureW_ > kMaxPreviewDim || activeTextureH_ > kMaxPreviewDim) {
+            const float scale = std::min(
+                static_cast<float>(kMaxPreviewDim) / static_cast<float>(activeTextureW_),
+                static_cast<float>(kMaxPreviewDim) / static_cast<float>(activeTextureH_));
+            const std::uint32_t pw = std::max(1u, static_cast<std::uint32_t>(std::lround(activeTextureW_ * scale)));
+            const std::uint32_t ph = std::max(1u, static_cast<std::uint32_t>(std::lround(activeTextureH_ * scale)));
+            std::vector<std::uint8_t> downsampled(static_cast<std::size_t>(pw) * static_cast<std::size_t>(ph) * 4u);
+            for (std::uint32_t dy = 0u; dy < ph; ++dy) {
+                const std::uint32_t sy = std::min(activeTextureH_ - 1u, (dy * activeTextureH_) / ph);
+                const std::uint8_t* srcRow = activeTextureRgba_.data() + static_cast<std::size_t>(sy) * activeTextureW_ * 4u;
+                std::uint8_t* dstRow = downsampled.data() + static_cast<std::size_t>(dy) * pw * 4u;
+                for (std::uint32_t dx = 0u; dx < pw; ++dx) {
+                    const std::uint32_t sx = std::min(activeTextureW_ - 1u, (dx * activeTextureW_) / pw);
+                    std::memcpy(dstRow + static_cast<std::size_t>(dx) * 4u, srcRow + static_cast<std::size_t>(sx) * 4u, 4u);
+                }
+            }
+            (void)PublishCpuRgbaTexture(appHost_, "viewport://asset_preview", pw, ph, std::move(downsampled));
+        } else {
+            (void)PublishCpuRgbaTexture(appHost_, "viewport://asset_preview", activeTextureW_, activeTextureH_, activeTextureRgba_);
+        }
     } else if (inspectedAssetKind_ == InspectedAssetKind::MeshGltf && activeGltfLoaded_ && !activeGltfDoc_.submeshes.empty()) {
         activeGltfDoc_.importScale = activeGltfImportScale_;
         activeAssetPreviewW_ = 224u;
@@ -3081,6 +3345,15 @@ void StudioWorkbenchSession::SyncAssetInspectorToUi() {
 
     if (!inspectorShowingAsset_ || inspectedAssetKind_ == InspectedAssetKind::None) {
         (void)appHost_.InvokeScriptMethod(rootObj, "HostShowEntityInspector");
+        return;
+    }
+
+    if (inspectedAssetKind_ == InspectedAssetKind::TileSet) {
+        SyncTileInspectorToUi();
+        (void)appHost_.InvokeScriptMethod(
+            rootObj,
+            "HostSetInspectorBackTarget",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{prevInspectorBackLabel_}}}});
         return;
     }
 
@@ -3370,7 +3643,8 @@ void StudioWorkbenchSession::SyncAssetInspectorToUi() {
              aero::UnifiedValue{static_cast<std::int64_t>(activeTexNineB_)}});
 
         (void)appHost_.InvokeScriptMethod(rootObj, "HostClearTextureSlices");
-        for (const auto& sl : activeTextureImport_.slices) {
+        for (std::size_t si = 0u; si < activeTextureImport_.slices.size(); ++si) {
+            const auto& sl = activeTextureImport_.slices[si];
             (void)appHost_.InvokeScriptMethod(
                 rootObj, "HostAddTextureSlice",
                 {aero::UnifiedValue{aero::StringValue{std::string_view{sl.name}}},
@@ -3382,6 +3656,47 @@ void StudioWorkbenchSession::SyncAssetInspectorToUi() {
                  aero::UnifiedValue{aero::FloatValue{sl.v0}},
                  aero::UnifiedValue{aero::FloatValue{sl.u1}},
                  aero::UnifiedValue{aero::FloatValue{sl.v1}}});
+            (void)InvokeShellMethod(
+                appHost_, "HostSetTextureSlicePivot",
+                {aero::UnifiedValue{static_cast<std::int64_t>(si)},
+                 aero::UnifiedValue{aero::FloatValue{sl.pivotX}},
+                 aero::UnifiedValue{aero::FloatValue{sl.pivotY}}});
+        }
+        if (activeTextureImport_.slices.empty()) {
+            activeTexSelectedSliceIdx_ = -1;
+        } else if (activeTexSelectedSliceIdx_ >= static_cast<int>(activeTextureImport_.slices.size())) {
+            activeTexSelectedSliceIdx_ = static_cast<int>(activeTextureImport_.slices.size()) - 1;
+        }
+        if (activeTexSelectedSliceIdx_ >= 0 &&
+            activeTexSelectedSliceIdx_ < static_cast<int>(activeTextureImport_.slices.size())) {
+            const auto& sel = activeTextureImport_.slices[static_cast<std::size_t>(activeTexSelectedSliceIdx_)];
+            (void)InvokeShellMethod(
+                appHost_, "HostSetSelectedTextureSlice",
+                {aero::UnifiedValue{static_cast<std::int64_t>(activeTexSelectedSliceIdx_)},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{sel.name}}},
+                 aero::UnifiedValue{static_cast<std::int64_t>(sel.pxX)},
+                 aero::UnifiedValue{static_cast<std::int64_t>(sel.pxY)},
+                 aero::UnifiedValue{static_cast<std::int64_t>(sel.pxW)},
+                 aero::UnifiedValue{static_cast<std::int64_t>(sel.pxH)},
+                 aero::UnifiedValue{aero::FloatValue{sel.pivotX}},
+                 aero::UnifiedValue{aero::FloatValue{sel.pivotY}},
+                 aero::UnifiedValue{static_cast<std::int64_t>(activeTexSliceCellW_)},
+                 aero::UnifiedValue{static_cast<std::int64_t>(activeTexSliceCellH_)},
+                 aero::UnifiedValue{static_cast<std::int64_t>(activeTexAlphaThresh_)}});
+        } else {
+            (void)InvokeShellMethod(
+                appHost_, "HostSetSelectedTextureSlice",
+                {aero::UnifiedValue{static_cast<std::int64_t>(-1)},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{""}}},
+                 aero::UnifiedValue{static_cast<std::int64_t>(0)},
+                 aero::UnifiedValue{static_cast<std::int64_t>(0)},
+                 aero::UnifiedValue{static_cast<std::int64_t>(0)},
+                 aero::UnifiedValue{static_cast<std::int64_t>(0)},
+                 aero::UnifiedValue{aero::FloatValue{0.5f}},
+                 aero::UnifiedValue{aero::FloatValue{0.5f}},
+                 aero::UnifiedValue{static_cast<std::int64_t>(activeTexSliceCellW_)},
+                 aero::UnifiedValue{static_cast<std::int64_t>(activeTexSliceCellH_)},
+                 aero::UnifiedValue{static_cast<std::int64_t>(activeTexAlphaThresh_)}});
         }
         (void)appHost_.InvokeScriptMethod(
             rootObj, "HostShowAssetInspector",

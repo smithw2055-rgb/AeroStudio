@@ -177,6 +177,7 @@ public class ViewportInputEventArgs : RoutedEventArgs {
     public float NormalizedX { get; set; } = 0.0f;
     public float NormalizedY { get; set; } = 0.0f;
     public float WheelDelta { get; set; } = 0.0f;
+    public float WheelDeltaX { get; set; } = 0.0f;
     public int Button { get; set; } = 0;
     public int Modifiers { get; set; } = 0;
     public int ClickCount { get; set; } = 1;

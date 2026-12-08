@@ -54,13 +54,15 @@ std::string EditorDragDropService::NormalizeAssetKind(std::string_view rawKind) 
     if (low == "scene") return "Scene";
     if (low == "gltf" || low == "glb" || low == "mesh") return "Gltf";
     if (low == "material" || low == "mat") return "Material";
+    if (low == "tileset" || low == "atileset") return "TileSet";
     if (low == "script" || low == "rs") return "Script";
     if (low == "tex" || low == "texture") return "Texture";
     if (low == "spriteslice" || low == "sprite_slice" || low == "slice") return "SpriteSlice";
     if (low == "sprite") return "Sprite";
     if (low == "audio" || low == "wav") return "Audio";
     if (low == "seq" || low == "sequencer") return "Sequencer";
-    if (low == "motion" || low == "amob" || low == "riv" || low == "rive") return "Motion";
+    if (low == "motion" || low == "anim2d" || low == "amob" || low == "riv" || low == "rive") return "Motion";
+    if (low == "aprefab") return "Prefab";
     if (low == "xaml") return "XAML";
     if (low == "graph") return "Graph";
     if (low == "data") return "Data";

@@ -39,10 +39,10 @@
       "assert_stdout_contains": ["[unified_e2e_driver] OK"],
       "assertions": [
         { "type": "state_equals", "json_path": "ok", "expected": true },
-        { "type": "state_equals", "json_path": "variables.pre_play.chrome.TilemapBrushesDrawer.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.pre_play.slots.tilemap_palette.visible", "expected": true },
         { "type": "state_equals", "json_path": "variables.ps_play.is_running", "expected": true },
-        { "type": "state_equals", "json_path": "variables.during_play.chrome.TilemapBrushesDrawer.visible", "expected": false },
-        { "type": "state_equals", "json_path": "variables.post_stop.chrome.TilemapBrushesDrawer.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.during_play.slots.tilemap_palette.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.post_stop.slots.tilemap_palette.visible", "expected": true },
         { "type": "state_equals", "json_path": "variables.during_play.legacy_panes.game_viewport.in_dock_spec", "expected": false },
         { "type": "bmp_diff", "path_a": "tile_edit.bmp", "path_b": "tile_play.bmp", "min_changed_ratio": 0.002 }
       ]

@@ -3,6 +3,7 @@ module AeroStudio.Shell;
 import Aero.UI;
 import Aero.UI.Workbench;
 import Aero.Native;
+import RealScript.Math;
 
 public partial class StudioShell {
     private Button _btnLockInspector;
@@ -38,6 +39,25 @@ public partial class StudioShell {
     internal string _inspOriginalObjectName = "";
     internal string _inspDrillDownKind = "";
     internal string _inspDrillDownPath = "";
+    internal string _inspTileUri = "";
+    internal int _inspTileId = 1;
+    internal int _inspTileCols = 4;
+    internal int _inspTileRows = 4;
+    internal int _inspTileColKind = 0;
+    internal float _inspTileBoxX = 0.0f;
+    internal float _inspTileBoxY = 0.0f;
+    internal float _inspTileBoxW = 1.0f;
+    internal float _inspTileBoxH = 1.0f;
+    internal int _inspTileFlags = 3;
+    internal bool _inspTileDraggingBox = false;
+    internal float _inspTileDragStartX = 0.0f;
+    internal float _inspTileDragStartY = 0.0f;
+    internal CustomDrawElement _inspTilePreviewCanvas;
+    internal float[] _inspTilePolyX;
+    internal float[] _inspTilePolyY;
+    internal int _inspTilePolyDragIdx = -1;
+    internal int _inspTilePolySelIdx = -1;
+    internal int _inspTilePolyHoverIdx = -1;
 
     internal string BadgeTokenForInspectorKind(string kindBadge) {
         if (kindBadge == null || kindBadge.Length == 0) { return "Theme.BadgeScene"; }
@@ -45,6 +65,7 @@ public partial class StudioShell {
         if (low.Contains("xaml") || low.Contains("worldui") || low.Contains("ui")) { return "Theme.BadgeXaml"; }
         if (low.Contains("motion") || low.Contains("amob") || low.Contains("bone") || low.Contains("vector") || low.Contains("hitbox") || low.Contains("ik")) { return "Theme.BadgeMotion"; }
         if (low.Contains("script") || low.Contains("graph") || low.Contains("rs")) { return "Theme.BadgeScript"; }
+        if (low.Contains("tile")) { return "Theme.Info"; }
         return "Theme.BadgeScene";
     }
 
@@ -102,11 +123,14 @@ public partial class StudioShell {
             bool hasDrill = this._inspDrillDownPath.Length > 0;
             this._btnInspDrillDown.Visibility = hasDrill ? Visibility.Visible : Visibility.Collapsed;
             if (hasDrill) {
+                bool isAnim2d = (this._inspDrillDownKind == "anim2d" || this._inspDrillDownPath.ToLower().EndsWith(".anim2d"));
                 bool isMot = (this._inspDrillDownKind == "motion" || this._inspDrillDownPath.ToLower().EndsWith(".amob"));
-                string locKey = isMot ? "EditMotionAsset" : "EditXamlAsset";
-                string fbTxt = isMot
-                    ? this.LocText("BtnEditAmob", "Edit .amob ↗")
-                    : this.LocText("BtnEditXaml", "Edit .xaml ↗");
+                string locKey = isAnim2d ? "EditAnim2dAsset" : (isMot ? "EditMotionAsset" : "EditXamlAsset");
+                string fbTxt = isAnim2d
+                    ? this.LocText("BtnEditAnim2d", "Edit .anim2d ↗")
+                    : (isMot
+                        ? this.LocText("BtnEditAmob", "Edit .amob ↗")
+                        : this.LocText("BtnEditXaml", "Edit .xaml ↗"));
                 this.BindThemeBackground(this._btnInspDrillDown, "Theme.Accent");
                 this.BindThemeBorder(this._btnInspDrillDown, "Theme.BorderFocus");
                 this.SetDualIconButtonContent(
@@ -150,7 +174,7 @@ public partial class StudioShell {
 
         var rootHost = new Grid();
         var inspHost = new Grid();
-        inspHost.SetRowDefinitions("Auto,Auto,*,Auto,Auto");
+        inspHost.SetRowDefinitions("Auto,Auto,*,Auto,Auto,0,0");
         this.EntityInspectorPanel = inspHost;
 
         // Row 0: Crisp Unified Object Identity Header
@@ -308,9 +332,11 @@ public partial class StudioShell {
         this.PrefabActionBar.Child = pfStack;
         inspHost.AddChild(this.PrefabActionBar);
 
-        // Row 2: PropertyGrid
+        // Row 2: PropertyGrid + Motion State Machine Inspector Host
+        var inspBodyGrid = new Grid();
+        UIElement.SetGridRow(inspBodyGrid, 2);
+
         this.EntityInspector = new PropertyGrid();
-        UIElement.SetGridRow(this.EntityInspector, 2);
         this.EntityInspector.PropertyEdited += (object s, ValueEditLifecycleEventArgs e) => {
             self.OnInspectorEdited(e);
         };
@@ -326,7 +352,9 @@ public partial class StudioShell {
         this.EntityInspector.PropertyCardActionRequested += (object s, PropertyCardActionEventArgs e) => {
             self.OnInspectorCardAction(e);
         };
-        inspHost.AddChild(this.EntityInspector);
+        inspBodyGrid.AddChild(this.EntityInspector);
+        inspBodyGrid.AddChild(this.BuildMotionSmInspectorHost());
+        inspHost.AddChild(inspBodyGrid);
 
         // Permanently retired legacy EnumPickersExpander (kept non-null & Collapsed)
         this.EnumPickersExpander = new Expander();
@@ -372,6 +400,28 @@ public partial class StudioShell {
         this.SetIconChipContent(this._btnAddComponent, "add", this.LocText("BtnAddComponent", "Add Component"), "Theme.AccentHover", "Theme.TextPrimary", 12.0f);
         this._addComponentFooterBar.Child = this._btnAddComponent;
         inspHost.AddChild(this._addComponentFooterBar);
+
+        // Row 5-6: Shared Resizable Inspector Bottom Dock (Atlas Slices in Anim2D, Parameters in State Machine)
+        this._anim2dSlicesSplitter = new Thumb();
+        this._anim2dSlicesSplitter.Height = 4.0f;
+        this._anim2dSlicesSplitter.Visibility = Visibility.Collapsed;
+        this.BindThemeBackground(this._anim2dSlicesSplitter, "Theme.Border");
+        this._anim2dSlicesSplitter.DragDelta += (object s, DragDeltaEventArgs e) => {
+            if (self._smInspParamsVisible) {
+                self._smInspParamsH = Math.Clampf(self._smInspParamsH - e.VerticalChange, 120.0f, 520.0f);
+            } else {
+                self._anim2dInspSlicesH = Math.Clampf(self._anim2dInspSlicesH - e.VerticalChange, 130.0f, 520.0f);
+            }
+            self.ApplyInspectorMotionRowDefinitions();
+        };
+        UIElement.SetGridRow(this._anim2dSlicesSplitter, 5);
+        inspHost.AddChild(this._anim2dSlicesSplitter);
+
+        var bottomDockHost = new Grid();
+        UIElement.SetGridRow(bottomDockHost, 6);
+        bottomDockHost.AddChild(this.BuildAnim2dInspectorSlicesHost());
+        bottomDockHost.AddChild(this.BuildMotionSmParamsInspectorHost());
+        inspHost.AddChild(bottomDockHost);
 
         // Non-visual compatibility button & popup for legacy script attach callers
         this._btnAttachScript = this.MakeTinyButton("Script", "Attach / Detach RealScript Component", "Theme.BgInput", "Theme.TextSecondary", "");
@@ -689,11 +739,15 @@ public partial class StudioShell {
     public void HostSetBuiltInComponentPresence(bool hasMesh, bool hasSprite, bool hasTilemap, bool hasCam, bool hasLight, bool hasCol2D, bool hasCol3D) {
         this.HostClearBuiltInComponents();
         this.HostAddBuiltInComponent("MeshRenderer3D", hasMesh);
-        this.HostAddBuiltInComponent("SpriteRenderer2D", hasSprite);
+        this.HostAddBuiltInComponent("Sprite2D", hasSprite);
+        this.HostAddBuiltInComponent("AnimatedSprite2D", false);
+        this.HostAddBuiltInComponent("AnimationPlayer", false);
+        this.HostAddBuiltInComponent("AnimationTree", false);
         this.HostAddBuiltInComponent("Tilemap2D", hasTilemap);
         this.HostAddBuiltInComponent("CameraComponent", hasCam);
         this.HostAddBuiltInComponent("DirectionalLight3D", hasLight);
-        this.HostAddBuiltInComponent("Collider2D", hasCol2D);
+        this.HostAddBuiltInComponent("Collision2D", hasCol2D);
+        this.HostAddBuiltInComponent("Socket2D", false);
         this.HostAddBuiltInComponent("Collider3D", hasCol3D);
         this.CommitBuiltInComponentsPopupIfChanged();
     }
@@ -1189,6 +1243,26 @@ public partial class StudioShell {
         }
     }
 
+    public bool HasCustomHostContent(string customHostId) {
+        if (this.EntityInspector == null || customHostId == null || customHostId.Length == 0) { return false; }
+        UIElement cont = this.EntityInspector.GetCustomHostContainer(customHostId);
+        if (!(cont is Border)) { return false; }
+        Border b = cont as Border;
+        return b.Child != null;
+    }
+
+    public float GetCustomHostActualWidth(string customHostId) {
+        if (this.EntityInspector == null || customHostId == null || customHostId.Length == 0) { return 0.0f; }
+        UIElement cont = this.EntityInspector.GetCustomHostContainer(customHostId);
+        return (cont is UIElement) ? (cont as UIElement).ActualWidth : 0.0f;
+    }
+
+    public float GetCustomHostActualHeight(string customHostId) {
+        if (this.EntityInspector == null || customHostId == null || customHostId.Length == 0) { return 0.0f; }
+        UIElement cont = this.EntityInspector.GetCustomHostContainer(customHostId);
+        return (cont is UIElement) ? (cont as UIElement).ActualHeight : 0.0f;
+    }
+
     public void HostSetEntityUiHostCard(string customHostId, int entityId, string cardId, string primaryVal, string secVal, string evVal) {
         if (this.EntityInspector == null || customHostId == null || customHostId.Length == 0) { return; }
         var self = this;
@@ -1196,9 +1270,11 @@ public partial class StudioShell {
         var card = new Border();
         card.Padding = new Thickness(6.0f);
         card.CornerRadius = new CornerRadius(5.0f);
+        bool isUiMount = (cardId == "UiDocumentMount");
+        bool isAnim2dCard = (cardId == "Animator2D");
         card.BorderThickness = new Thickness(1.0f);
         this.BindThemeBackground(card, "Theme.BgSurface");
-        this.BindThemeBorder(card, cardId == "UiDocumentMount" ? "Theme.Info" : "Theme.Purple");
+        this.BindThemeBorder(card, isUiMount ? "Theme.Info" : "Theme.Purple");
 
         var col = new StackPanel();
         col.Orientation = Orientation.Vertical;
@@ -1207,25 +1283,28 @@ public partial class StudioShell {
         var topRow = new WrapPanel();
         topRow.Orientation = Orientation.Horizontal;
         topRow.Spacing = 6.0f;
-        var badge = new TextBlock(cardId == "UiDocumentMount" ? "<WorldUI>" : "<MotionComponent>");
+        var badge = new TextBlock(isUiMount ? "<WorldUI>" : (isAnim2dCard ? "<Animator2D>" : "<MotionComponent>"));
         badge.FontSize = 11.0f;
         badge.FontWeight = "Bold";
         badge.FontFamily = "JetBrains Mono, Cascadia Code, Consolas, Microsoft YaHei UI, Segoe UI";
         badge.VerticalAlignment = VerticalAlignment.Center;
         badge.Margin = new Thickness(0.0f, 3.0f, 0.0f, 3.0f);
-        this.BindThemeForeground(badge, cardId == "UiDocumentMount" ? "Theme.Info" : "Theme.Purple");
+        this.BindThemeForeground(badge, isUiMount ? "Theme.Info" : "Theme.Purple");
 
-        bool isUiMount = (cardId == "UiDocumentMount");
         var btnEdit = this.MakeTinyButton(
-            isUiMount ? this.LocText("BtnEditXaml", "Edit .xaml ↗") : this.LocText("BtnEditAmob", "Edit .amob ↗"),
+            isUiMount
+                ? this.LocText("BtnEditXaml", "Edit .xaml ↗")
+                : (isAnim2dCard ? this.LocText("BtnEditAnim2d", "Edit .anim2d ↗") : this.LocText("BtnEditAmob", "Edit .amob ↗")),
             "Drill Down In-Place to Asset", "Theme.Accent", "Theme.TextOnAccent", "");
         btnEdit.Height = 22.0f;
         btnEdit.Padding = new Thickness(6.0f, 0.0f, 6.0f, 0.0f);
         this.SetDualIconButtonContent(
             btnEdit,
             "external_edit",
-            isUiMount ? "EditXamlAsset" : "EditMotionAsset",
-            isUiMount ? this.LocText("BtnEditXaml", "Edit .xaml ↗") : this.LocText("BtnEditAmob", "Edit .amob ↗"),
+            isUiMount ? "EditXamlAsset" : (isAnim2dCard ? "EditAnim2dAsset" : "EditMotionAsset"),
+            isUiMount
+                ? this.LocText("BtnEditXaml", "Edit .xaml ↗")
+                : (isAnim2dCard ? this.LocText("BtnEditAnim2d", "Edit .anim2d ↗") : this.LocText("BtnEditAmob", "Edit .amob ↗")),
             "Theme.TextOnAccent",
             "Theme.TextOnAccent",
             11.0f);
@@ -1284,6 +1363,597 @@ public partial class StudioShell {
 
         card.Child = col;
         this.ReplaceInspectorCustomHostChild(customHostId, card);
+        card.RefreshDynamicResourcesRecursive();
+    }
+
+    internal float SnapTileBoxNorm(float v, bool fine) {
+        float step = fine ? 0.02f : 0.125f;
+        float snapped = EditorMath.Floorf(v / step + 0.5f) * step;
+        return Math.Clampf(snapped, 0.0f, 1.0f);
+    }
+
+    internal int FindTilePolyVertexHit(float nx, float ny, float tol) {
+        if (this._inspTilePolyX == null || this._inspTilePolyY == null) { return -1; }
+        int n = EditorMath.Mini(this._inspTilePolyX.Length, this._inspTilePolyY.Length);
+        int best = -1;
+        float bestD2 = tol * tol;
+        for (int i = 0; i < n; i += 1) {
+            float dx = nx - this._inspTilePolyX[i];
+            float dy = ny - this._inspTilePolyY[i];
+            float d2 = dx * dx + dy * dy;
+            if (d2 <= bestD2) {
+                bestD2 = d2;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    internal int FindTilePolyEdgeHit(float nx, float ny, float maxDist, bool findNearestAny) {
+        if (this._inspTilePolyX == null || this._inspTilePolyY == null) { return -1; }
+        int n = EditorMath.Mini(this._inspTilePolyX.Length, this._inspTilePolyY.Length);
+        if (n < 2) { return -1; }
+        int best = -1;
+        float bestD2 = findNearestAny ? 9999.0f : (maxDist * maxDist);
+        for (int i = 0; i < n; i += 1) {
+            int j = (i + 1) % n;
+            float ax = this._inspTilePolyX[i];
+            float ay = this._inspTilePolyY[i];
+            float bx = this._inspTilePolyX[j];
+            float by = this._inspTilePolyY[j];
+            float abx = bx - ax;
+            float aby = by - ay;
+            float len2 = abx * abx + aby * aby;
+            float t = len2 > 0.00001f ? Math.Clampf(((nx - ax) * abx + (ny - ay) * aby) / len2, 0.0f, 1.0f) : 0.0f;
+            float px = ax + abx * t;
+            float py = ay + aby * t;
+            float dx = nx - px;
+            float dy = ny - py;
+            float d2 = dx * dx + dy * dy;
+            if (d2 <= bestD2) {
+                bestD2 = d2;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    internal void InsertTilePolyVertexAfter(int afterIdx, float nx, float ny) {
+        if (this._inspTilePolyX == null) { this._inspTilePolyX = new float[0]; }
+        if (this._inspTilePolyY == null) { this._inspTilePolyY = new float[0]; }
+        int n = EditorMath.Mini(this._inspTilePolyX.Length, this._inspTilePolyY.Length);
+        int insAt = EditorMath.Clampi(afterIdx + 1, 0, n);
+        float[] nxArr = new float[n + 1];
+        float[] nyArr = new float[n + 1];
+        for (int i = 0; i < insAt; i += 1) {
+            nxArr[i] = this._inspTilePolyX[i];
+            nyArr[i] = this._inspTilePolyY[i];
+        }
+        nxArr[insAt] = Math.Clampf(nx, 0.0f, 1.0f);
+        nyArr[insAt] = Math.Clampf(ny, 0.0f, 1.0f);
+        for (int i = insAt; i < n; i += 1) {
+            nxArr[i + 1] = this._inspTilePolyX[i];
+            nyArr[i + 1] = this._inspTilePolyY[i];
+        }
+        this._inspTilePolyX = nxArr;
+        this._inspTilePolyY = nyArr;
+        this._inspTilePolySelIdx = insAt;
+    }
+
+    internal bool RemoveTilePolyVertexAt(int idx) {
+        if (this._inspTilePolyX == null || this._inspTilePolyY == null) { return false; }
+        int n = EditorMath.Mini(this._inspTilePolyX.Length, this._inspTilePolyY.Length);
+        if (n <= 3 || idx < 0 || idx >= n) { return false; }
+        float[] nxArr = new float[n - 1];
+        float[] nyArr = new float[n - 1];
+        int k = 0;
+        for (int i = 0; i < n; i += 1) {
+            if (i == idx) { continue; }
+            nxArr[k] = this._inspTilePolyX[i];
+            nyArr[k] = this._inspTilePolyY[i];
+            k += 1;
+        }
+        this._inspTilePolyX = nxArr;
+        this._inspTilePolyY = nyArr;
+        if (this._inspTilePolySelIdx >= n - 1) { this._inspTilePolySelIdx = n - 2; }
+        if (this._inspTilePolyHoverIdx == idx) { this._inspTilePolyHoverIdx = -1; }
+        return true;
+    }
+
+    internal void CommitInspectedTilePolygon() {
+        if (this._inspTilePolyX == null || this._inspTilePolyY == null) { return; }
+        int n = EditorMath.Mini(this._inspTilePolyX.Length, this._inspTilePolyY.Length);
+        if (n < 3) { return; }
+        string csv = "";
+        for (int i = 0; i < n; i += 1) {
+            if (i > 0) { csv = csv + ","; }
+            csv = csv + this.FloatToStr(Math.Clampf(this._inspTilePolyX[i], 0.0f, 1.0f)) + "," +
+                        this.FloatToStr(Math.Clampf(this._inspTilePolyY[i], 0.0f, 1.0f));
+        }
+        string enc = this.EncodePayloadPair("propPath", "Tile/Polygon") +
+                     this.EncodePayloadPair("textPayload", csv);
+        this.DispatchCommand("tilemap_tile_set_prop", enc);
+    }
+
+    internal void RenderTileInspectorPreviewCanvas(DrawingContext dc) {
+        if (dc == null) { return; }
+        float sz = 144.0f;
+        uint bg = this.ThemeRgba("Theme.BgCanvas", 255u);
+        uint grid = this.ThemeRgba("Theme.BorderSubtle", 120u);
+        uint outer = this.ThemeRgba("Theme.BorderStrong", 220u);
+        dc.FillRect(0.0f, 0.0f, sz, sz, bg, -1);
+
+        if (this._inspTileUri != null && this._inspTileUri.Length > 0) {
+            int cols = this._inspTileCols > 0 ? this._inspTileCols : 4;
+            int rows = this._inspTileRows > 0 ? this._inspTileRows : 4;
+            int zIdx = EditorMath.Maxi(0, this._inspTileId - 1);
+            int tc = zIdx % cols;
+            int tr = (zIdx / cols) % rows;
+            float atlasW = (float)cols * sz;
+            float atlasH = (float)rows * sz;
+            dc.PushClip(0.0f, 0.0f, sz, sz);
+            dc.DrawImage(this._inspTileUri, 0.0f - (float)tc * sz, 0.0f - (float)tr * sz, atlasW, atlasH, 4294967295u);
+            dc.PopClip();
+        }
+
+        // 4x4 subgrid guides
+        for (int gi = 1; gi < 4; gi += 1) {
+            float g = (float)gi * (sz * 0.25f);
+            dc.DrawLine(g, 0.0f, g, sz, grid, 1.0f);
+            dc.DrawLine(0.0f, g, sz, g, grid, 1.0f);
+        }
+        dc.StrokeRect(0.5f, 0.5f, sz - 1.0f, sz - 1.0f, outer, 1.0f);
+
+        int ck = this._inspTileColKind;
+        bool ow = ((this._inspTileFlags / 64) % 2) != 0;
+        uint colFill = this.ThemeRgba(ow ? "Theme.Warning" : "Theme.Info", 75u);
+        uint colStroke = this.ThemeRgba(ow ? "Theme.Warning" : "Theme.Info", 240u);
+        if (ck == 1) {
+            uint mut = this.ThemeRgba("Theme.TextMuted", 160u);
+            dc.DrawLine(14.0f, 14.0f, sz - 14.0f, sz - 14.0f, mut, 1.5f);
+            dc.DrawLine(sz - 14.0f, 14.0f, 14.0f, sz - 14.0f, mut, 1.5f);
+        } else if (ck == 2) {
+            dc.FillRect(1.0f, 1.0f, sz - 2.0f, sz - 2.0f, colFill, -1);
+            dc.StrokeRect(1.5f, 1.5f, sz - 3.0f, sz - 3.0f, colStroke, 2.0f);
+        } else if (ck == 3) {
+            float bx = Math.Clampf(this._inspTileBoxX, 0.0f, 0.95f);
+            float by = Math.Clampf(this._inspTileBoxY, 0.0f, 0.95f);
+            float bw = Math.Clampf(this._inspTileBoxW, 0.05f, 1.0f - bx);
+            float bh = Math.Clampf(this._inspTileBoxH, 0.05f, 1.0f - by);
+            float rx = bx * sz;
+            float ry = (1.0f - by - bh) * sz;
+            float rw = bw * sz;
+            float rh = bh * sz;
+            dc.FillRect(rx, ry, rw, rh, colFill, -1);
+            dc.StrokeRect(rx, ry, rw, rh, colStroke, 2.0f);
+            dc.FillRect(rx - 3.0f, ry - 3.0f, 6.0f, 6.0f, colStroke, -1);
+            dc.FillRect(rx + rw - 3.0f, ry + rh - 3.0f, 6.0f, 6.0f, colStroke, -1);
+        } else if (ck == 4) {
+            dc.DrawLine(2.0f, sz - 2.0f, sz - 2.0f, sz - 2.0f, colStroke, 2.2f);
+            dc.DrawLine(sz - 2.0f, sz - 2.0f, sz - 2.0f, 2.0f, colStroke, 2.2f);
+            dc.DrawLine(sz - 2.0f, 2.0f, 2.0f, sz - 2.0f, colStroke, 2.2f);
+        } else if (ck == 5) {
+            dc.DrawLine(2.0f, sz - 2.0f, sz - 2.0f, sz - 2.0f, colStroke, 2.2f);
+            dc.DrawLine(2.0f, 2.0f, 2.0f, sz - 2.0f, colStroke, 2.2f);
+            dc.DrawLine(2.0f, 2.0f, sz - 2.0f, sz - 2.0f, colStroke, 2.2f);
+        } else if (ck == 6) {
+            int pn = (this._inspTilePolyX != null && this._inspTilePolyY != null)
+                ? EditorMath.Mini(this._inspTilePolyX.Length, this._inspTilePolyY.Length)
+                : 0;
+            if (pn >= 3) {
+                uint midCol = this.ThemeRgba("Theme.TextMuted", 150u);
+                uint selCol = this.ThemeRgba("Theme.Warning", 255u);
+                uint whiteCol = this.ThemeRgba("Theme.TextOnAccent", 255u);
+                for (int pi = 0; pi < pn; pi += 1) {
+                    int pj = (pi + 1) % pn;
+                    float x0 = this._inspTilePolyX[pi] * sz;
+                    float y0 = (1.0f - this._inspTilePolyY[pi]) * sz;
+                    float x1 = this._inspTilePolyX[pj] * sz;
+                    float y1 = (1.0f - this._inspTilePolyY[pj]) * sz;
+                    dc.DrawLine(x0, y0, x1, y1, colStroke, 2.0f);
+                    float mx = (x0 + x1) * 0.5f;
+                    float my = (y0 + y1) * 0.5f;
+                    dc.FillEllipse(mx, my, 2.0f, 2.0f, midCol);
+                }
+                for (int pi = 0; pi < pn; pi += 1) {
+                    float vx = this._inspTilePolyX[pi] * sz;
+                    float vy = (1.0f - this._inspTilePolyY[pi]) * sz;
+                    bool isAct = (pi == this._inspTilePolyDragIdx || pi == this._inspTilePolyHoverIdx || pi == this._inspTilePolySelIdx);
+                    float r = isAct ? 4.8f : 3.8f;
+                    dc.FillEllipse(vx, vy, r, r, isAct ? selCol : colStroke);
+                    dc.FillEllipse(vx, vy, 1.6f, 1.6f, whiteCol);
+                }
+            }
+        } else if (ck == 0) {
+            dc.StrokeRect(4.0f, 4.0f, sz - 8.0f, sz - 8.0f, this.ThemeRgba("Theme.TextMuted", 110u), 1.0f);
+        }
+    }
+
+    public void HostSetTileInspectorCard(
+        string customHostId,
+        string backEntityName,
+        string tilesetUri,
+        int tileId,
+        int selCount,
+        int cols,
+        int rows,
+        int cellPxW,
+        int cellPxH,
+        int colKind,
+        float boxX,
+        float boxY,
+        float boxW,
+        float boxH,
+        int flagsMask,
+        float moveCost,
+        string terrainTag,
+        string tileName,
+        string polyCsv) {
+        if (this.EntityInspector == null || customHostId == null || customHostId.Length == 0) { return; }
+        this._inspTileUri = tilesetUri == null ? "" : tilesetUri;
+        this._inspTileId = tileId > 0 ? tileId : 1;
+        this._inspTileCols = cols > 0 ? cols : 4;
+        this._inspTileRows = rows > 0 ? rows : 4;
+        this._inspTileColKind = colKind;
+        this._inspTileBoxX = boxX;
+        this._inspTileBoxY = boxY;
+        this._inspTileBoxW = boxW;
+        this._inspTileBoxH = boxH;
+        this._inspTileFlags = flagsMask;
+        this._inspTileDraggingBox = false;
+        this._inspTilePolyDragIdx = -1;
+        this._inspTilePolyHoverIdx = -1;
+
+        var pxList = new float[0];
+        var pyList = new float[0];
+        if (polyCsv != null && polyCsv.Length > 0) {
+            string[] toks = polyCsv.Split(",");
+            for (int i = 0; i + 1 < toks.Length; i += 2) {
+                pxList.Push(Math.Clampf(ParseUtil.ParseFloat(toks[i], 0.5f), 0.0f, 1.0f));
+                pyList.Push(Math.Clampf(ParseUtil.ParseFloat(toks[i + 1], 0.5f), 0.0f, 1.0f));
+            }
+        }
+        if (pxList.Length < 3) {
+            pxList = new float[0];
+            pyList = new float[0];
+            pxList.Push(0.125f); pyList.Push(0.125f);
+            pxList.Push(0.875f); pyList.Push(0.125f);
+            pxList.Push(0.875f); pyList.Push(0.875f);
+            pxList.Push(0.125f); pyList.Push(0.875f);
+        }
+        this._inspTilePolyX = pxList;
+        this._inspTilePolyY = pyList;
+        if (this._inspTilePolySelIdx >= pxList.Length) { this._inspTilePolySelIdx = pxList.Length - 1; }
+
+        var self = this;
+        var card = new Border();
+        card.Padding = new Thickness(6.0f);
+        card.CornerRadius = new CornerRadius(5.0f);
+        card.BorderThickness = new Thickness(1.0f);
+        this.BindThemeBackground(card, "Theme.BgSurface");
+        this.BindThemeBorder(card, "Theme.Info");
+
+        var rootCol = new StackPanel();
+        rootCol.Orientation = Orientation.Vertical;
+        rootCol.Spacing = 6.0f;
+
+        // Back-to-Entity breadcrumb + tile badge stacked cleanly
+        var hdrRow = new WrapPanel();
+        hdrRow.Orientation = Orientation.Horizontal;
+        hdrRow.Spacing = 6.0f;
+        var btnBack = this.MakeTinyButton(
+            "← " + (backEntityName != null && backEntityName.Length > 0 ? backEntityName : "Entity"),
+            "Return Inspector to Entity Properties",
+            "Theme.BgInput", "Theme.AccentHover", "tilemap_inspect_back");
+        btnBack.Height = 21.0f;
+        btnBack.HorizontalAlignment = HorizontalAlignment.Left;
+        btnBack.Padding = new Thickness(6.0f, 0.0f, 6.0f, 0.0f);
+        hdrRow.AddChild(btnBack);
+
+        string badgeTxt = selCount > 1
+            ? (EditorMath.IntToStr(selCount) + " tiles · #" + EditorMath.IntToStr(this._inspTileId) + ".. (" + EditorMath.IntToStr(cellPxW) + "×" + EditorMath.IntToStr(cellPxH) + "px)")
+            : ("Tile #" + EditorMath.IntToStr(this._inspTileId) + " · " + EditorMath.IntToStr(cellPxW) + "×" + EditorMath.IntToStr(cellPxH) + "px");
+        var lblTileMeta = new TextBlock(badgeTxt);
+        lblTileMeta.FontSize = 10.5f;
+        lblTileMeta.FontWeight = "Bold";
+        lblTileMeta.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(lblTileMeta, "Theme.TextSecondary");
+        hdrRow.AddChild(lblTileMeta);
+        rootCol.AddChild(hdrRow);
+
+        var previewBorder = new Border();
+        previewBorder.Width = 148.0f;
+        previewBorder.Height = 148.0f;
+        previewBorder.HorizontalAlignment = HorizontalAlignment.Center;
+        previewBorder.Padding = new Thickness(1.0f);
+        previewBorder.CornerRadius = new CornerRadius(4.0f);
+        previewBorder.BorderThickness = new Thickness(1.0f);
+        this.BindThemeBorder(previewBorder, "Theme.BorderStrong");
+        this.BindThemeBackground(previewBorder, "Theme.BgCanvas");
+
+        this._inspTilePreviewCanvas = new CustomDrawElement((DrawingContext dc) => {
+            self.RenderTileInspectorPreviewCanvas(dc);
+        });
+        this._inspTilePreviewCanvas.Width = 144.0f;
+        this._inspTilePreviewCanvas.Height = 144.0f;
+        this._inspTilePreviewCanvas.FlowDirection = "LeftToRight";
+        this._inspTilePreviewCanvas.SetToolTip(colKind == 6
+            ? this.LocText("TipTilePolyCanvas", "LMB: Drag vertex or click edge to add · RMB: Delete vertex · Shift: Fine snap")
+            : this.LocText("TipTileColCanvas", "Drag inside preview to define custom Collision Box (Hold Shift for fine snap)"));
+        this._inspTilePreviewCanvas.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
+            if (self._inspTilePreviewCanvas == null || !ParseUtil.IsValidHandle(self._inspTilePreviewCanvas.__nativeHandle)) { return; }
+            float lx = Visual_ScreenToLocal(self._inspTilePreviewCanvas.__nativeHandle, e.X, e.Y, 0);
+            float ly = Visual_ScreenToLocal(self._inspTilePreviewCanvas.__nativeHandle, e.X, e.Y, 1);
+            bool fine = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
+            float rawNx = Math.Clampf(lx / 144.0f, 0.0f, 1.0f);
+            float rawNy = Math.Clampf(1.0f - (ly / 144.0f), 0.0f, 1.0f);
+            float nx = self.SnapTileBoxNorm(rawNx, fine);
+            float ny = self.SnapTileBoxNorm(rawNy, fine);
+            if (self._inspTileColKind == 6) {
+                int vHit = self.FindTilePolyVertexHit(rawNx, rawNy, 0.08f);
+                if (vHit >= 0) {
+                    self._inspTilePolyDragIdx = vHit;
+                    self._inspTilePolySelIdx = vHit;
+                } else {
+                    int eHit = self.FindTilePolyEdgeHit(rawNx, rawNy, 0.08f, false);
+                    if (eHit < 0) {
+                        eHit = self.FindTilePolyEdgeHit(rawNx, rawNy, 1.0f, true);
+                    }
+                    if (eHit >= 0) {
+                        self.InsertTilePolyVertexAfter(eHit, nx, ny);
+                        self._inspTilePolyDragIdx = eHit + 1;
+                    } else {
+                        int curN = self._inspTilePolyX != null ? self._inspTilePolyX.Length : 0;
+                        self.InsertTilePolyVertexAfter(curN - 1, nx, ny);
+                        self._inspTilePolyDragIdx = curN;
+                    }
+                }
+                self._inspTilePreviewCanvas.CaptureMouse();
+                self._inspTilePreviewCanvas.InvalidateDraw();
+                e.Handled = true;
+                return;
+            }
+            self._inspTileDraggingBox = true;
+            self._inspTileDragStartX = nx;
+            self._inspTileDragStartY = ny;
+            self._inspTileColKind = 3;
+            self._inspTileBoxX = Math.Clampf(nx, 0.0f, 0.875f);
+            self._inspTileBoxY = Math.Clampf(ny, 0.0f, 0.875f);
+            self._inspTileBoxW = 0.125f;
+            self._inspTileBoxH = 0.125f;
+            self._inspTilePreviewCanvas.CaptureMouse();
+            self._inspTilePreviewCanvas.InvalidateDraw();
+            e.Handled = true;
+        };
+        this._inspTilePreviewCanvas.MouseMove += (object s, MouseEventArgs e) => {
+            if (self._inspTilePreviewCanvas == null || !ParseUtil.IsValidHandle(self._inspTilePreviewCanvas.__nativeHandle)) { return; }
+            float lx = Visual_ScreenToLocal(self._inspTilePreviewCanvas.__nativeHandle, e.X, e.Y, 0);
+            float ly = Visual_ScreenToLocal(self._inspTilePreviewCanvas.__nativeHandle, e.X, e.Y, 1);
+            bool fine = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
+            float rawNx = Math.Clampf(lx / 144.0f, 0.0f, 1.0f);
+            float rawNy = Math.Clampf(1.0f - (ly / 144.0f), 0.0f, 1.0f);
+            if (self._inspTileColKind == 6) {
+                if (self._inspTilePolyDragIdx >= 0 && self._inspTilePolyX != null && self._inspTilePolyDragIdx < self._inspTilePolyX.Length) {
+                    self._inspTilePolyX[self._inspTilePolyDragIdx] = self.SnapTileBoxNorm(rawNx, fine);
+                    self._inspTilePolyY[self._inspTilePolyDragIdx] = self.SnapTileBoxNorm(rawNy, fine);
+                    self._inspTilePreviewCanvas.InvalidateDraw();
+                } else {
+                    int hov = self.FindTilePolyVertexHit(rawNx, rawNy, 0.08f);
+                    if (hov != self._inspTilePolyHoverIdx) {
+                        self._inspTilePolyHoverIdx = hov;
+                        self._inspTilePreviewCanvas.InvalidateDraw();
+                    }
+                }
+                return;
+            }
+            if (!self._inspTileDraggingBox) { return; }
+            float nx = self.SnapTileBoxNorm(rawNx, fine);
+            float ny = self.SnapTileBoxNorm(rawNy, fine);
+            float x0 = Math.Minf(self._inspTileDragStartX, nx);
+            float x1 = Math.Maxf(self._inspTileDragStartX, nx);
+            float y0 = Math.Minf(self._inspTileDragStartY, ny);
+            float y1 = Math.Maxf(self._inspTileDragStartY, ny);
+            self._inspTileBoxX = Math.Clampf(x0, 0.0f, 0.95f);
+            self._inspTileBoxY = Math.Clampf(y0, 0.0f, 0.95f);
+            self._inspTileBoxW = Math.Clampf(x1 - x0, 0.05f, 1.0f - self._inspTileBoxX);
+            self._inspTileBoxH = Math.Clampf(y1 - y0, 0.05f, 1.0f - self._inspTileBoxY);
+            self._inspTilePreviewCanvas.InvalidateDraw();
+        };
+        this._inspTilePreviewCanvas.MouseLeftButtonUp += (object s, MouseButtonEventArgs e) => {
+            if (self._inspTileColKind == 6 && self._inspTilePolyDragIdx >= 0) {
+                self._inspTilePolyDragIdx = -1;
+                if (self._inspTilePreviewCanvas != null) { self._inspTilePreviewCanvas.ReleaseMouseCapture(); }
+                self.CommitInspectedTilePolygon();
+                if (e != null) { e.Handled = true; }
+                return;
+            }
+            if (!self._inspTileDraggingBox) { return; }
+            self._inspTileDraggingBox = false;
+            if (self._inspTilePreviewCanvas != null) { self._inspTilePreviewCanvas.ReleaseMouseCapture(); }
+            string enc = self.EncodePayloadPair("propPath", "Tile/Box") +
+                         self.EncodePayloadPair("extra.colBoxX", self.FloatToStr(self._inspTileBoxX)) +
+                         self.EncodePayloadPair("extra.colBoxY", self.FloatToStr(self._inspTileBoxY)) +
+                         self.EncodePayloadPair("extra.colBoxW", self.FloatToStr(self._inspTileBoxW)) +
+                         self.EncodePayloadPair("extra.colBoxH", self.FloatToStr(self._inspTileBoxH));
+            self.DispatchCommand("tilemap_tile_set_prop", enc);
+            if (e != null) { e.Handled = true; }
+        };
+        this._inspTilePreviewCanvas.MouseRightButtonUp += (object s, MouseButtonEventArgs e) => {
+            if (self._inspTileColKind != 6 || self._inspTilePreviewCanvas == null || !ParseUtil.IsValidHandle(self._inspTilePreviewCanvas.__nativeHandle)) { return; }
+            float lx = Visual_ScreenToLocal(self._inspTilePreviewCanvas.__nativeHandle, e.X, e.Y, 0);
+            float ly = Visual_ScreenToLocal(self._inspTilePreviewCanvas.__nativeHandle, e.X, e.Y, 1);
+            float rawNx = Math.Clampf(lx / 144.0f, 0.0f, 1.0f);
+            float rawNy = Math.Clampf(1.0f - (ly / 144.0f), 0.0f, 1.0f);
+            int vHit = self.FindTilePolyVertexHit(rawNx, rawNy, 0.09f);
+            if (vHit >= 0 && self.RemoveTilePolyVertexAt(vHit)) {
+                self._inspTilePreviewCanvas.InvalidateDraw();
+                self.CommitInspectedTilePolygon();
+                if (e != null) { e.Handled = true; }
+            }
+        };
+        this._inspTilePreviewCanvas.MouseLeave += (object s, MouseEventArgs e) => {
+            if (self._inspTilePolyHoverIdx != -1) {
+                self._inspTilePolyHoverIdx = -1;
+                if (self._inspTilePreviewCanvas != null) { self._inspTilePreviewCanvas.InvalidateDraw(); }
+            }
+        };
+        previewBorder.Child = this._inspTilePreviewCanvas;
+        rootCol.AddChild(previewBorder);
+
+        if (colKind == 6) {
+            var polyBar = new WrapPanel();
+            polyBar.Orientation = Orientation.Horizontal;
+            polyBar.Spacing = 4.0f;
+            polyBar.HorizontalAlignment = HorizontalAlignment.Center;
+
+            var btnDelPt = this.MakeTinyButton(
+                this.LocText("BtnPolyDelPt", "- Point"),
+                "Delete selected polygon vertex (or Right-Click vertex)",
+                "Theme.BgInput", "Theme.Danger", "");
+            btnDelPt.Height = 19.0f;
+            btnDelPt.Click += (object s, RoutedEventArgs e) => {
+                int idx = self._inspTilePolySelIdx >= 0 ? self._inspTilePolySelIdx
+                    : ((self._inspTilePolyX != null ? self._inspTilePolyX.Length : 0) - 1);
+                if (self.RemoveTilePolyVertexAt(idx)) {
+                    if (self._inspTilePreviewCanvas != null) { self._inspTilePreviewCanvas.InvalidateDraw(); }
+                    self.CommitInspectedTilePolygon();
+                }
+            };
+            polyBar.AddChild(btnDelPt);
+
+            var btnResetPoly = this.MakeTinyButton(
+                this.LocText("BtnPolyReset", "Reset Poly"),
+                "Reset polygon to 4-corner quad",
+                "Theme.BgInput", "Theme.TextSecondary", "");
+            btnResetPoly.Height = 19.0f;
+            btnResetPoly.Click += (object s, RoutedEventArgs e) => {
+                self._inspTilePolyX = new float[0];
+                self._inspTilePolyY = new float[0];
+                self._inspTilePolyX.Push(0.125f); self._inspTilePolyY.Push(0.125f);
+                self._inspTilePolyX.Push(0.875f); self._inspTilePolyY.Push(0.125f);
+                self._inspTilePolyX.Push(0.875f); self._inspTilePolyY.Push(0.875f);
+                self._inspTilePolyX.Push(0.125f); self._inspTilePolyY.Push(0.875f);
+                self._inspTilePolySelIdx = 0;
+                if (self._inspTilePreviewCanvas != null) { self._inspTilePreviewCanvas.InvalidateDraw(); }
+                self.CommitInspectedTilePolygon();
+            };
+            polyBar.AddChild(btnResetPoly);
+            rootCol.AddChild(polyBar);
+
+            var polyHint = new TextBlock(this.LocText("HintPolyEdit", "LMB: Drag / Add on edge · RMB: Delete vertex"));
+            polyHint.FontSize = 9.5f;
+            polyHint.HorizontalAlignment = HorizontalAlignment.Center;
+            this.BindThemeForeground(polyHint, "Theme.TextMuted");
+            rootCol.AddChild(polyHint);
+        }
+
+        var colPickerCol = new StackPanel();
+        colPickerCol.Orientation = Orientation.Vertical;
+        colPickerCol.Spacing = 4.0f;
+
+        var lblColHdr = new TextBlock(this.LocText("LblTileColShape", "Collision Shape"));
+        lblColHdr.FontSize = 10.5f;
+        lblColHdr.FontWeight = "SemiBold";
+        this.BindThemeForeground(lblColHdr, "Theme.TextMuted");
+        colPickerCol.AddChild(lblColHdr);
+
+        var shapeWrap = new WrapPanel();
+        shapeWrap.Orientation = Orientation.Horizontal;
+        shapeWrap.Spacing = 3.0f;
+        string[] shLabels = new string[] { "Inherit", "None", "Full", "Box", "◢ L", "◣ R", "Poly" };
+        for (int si = 0; si < 7; si += 1) {
+            int capSi = si;
+            bool act = (colKind == si);
+            Button sb = this.MakeTinyButton(
+                shLabels[si], "Set Tile Collision Shape",
+                act ? "Theme.Accent" : "Theme.BgInput",
+                act ? "Theme.TextOnAccent" : "Theme.TextSecondary", "");
+            sb.Height = 20.0f;
+            sb.Click += (object s, RoutedEventArgs e) => {
+                string enc = self.EncodePayloadPair("propPath", "Tile/CollisionShape") +
+                             self.EncodePayloadPair("extra.intVal", EditorMath.IntToStr(capSi));
+                self.DispatchCommand("tilemap_tile_set_prop", enc);
+            };
+            shapeWrap.AddChild(sb);
+        }
+        colPickerCol.AddChild(shapeWrap);
+
+        var lblPreHdr = new TextBlock(this.LocText("LblTilePresets", "Quick Presets"));
+        lblPreHdr.FontSize = 10.5f;
+        lblPreHdr.FontWeight = "SemiBold";
+        lblPreHdr.Margin = new Thickness(0.0f, 2.0f, 0.0f, 0.0f);
+        this.BindThemeForeground(lblPreHdr, "Theme.TextMuted");
+        colPickerCol.AddChild(lblPreHdr);
+
+        var presetWrap = new WrapPanel();
+        presetWrap.Orientation = Orientation.Horizontal;
+        presetWrap.Spacing = 3.0f;
+        string[] preIds = new string[] { "Ground", "Cliff", "Ramp", "Platform", "Hazard", "Reset" };
+        for (int pi = 0; pi < 6; pi += 1) {
+            string capPre = preIds[pi];
+            Button pb = this.MakeTinyButton(
+                capPre, "Apply Tile Preset: " + capPre,
+                "Theme.BgInput", capPre == "Reset" ? "Theme.TextMuted" : "Theme.TextSecondary", "");
+            pb.Height = 19.0f;
+            pb.Click += (object s, RoutedEventArgs e) => {
+                string enc = self.EncodePayloadPair("propPath", "Tile/Preset") +
+                             self.EncodePayloadPair("textPayload", capPre);
+                self.DispatchCommand("tilemap_tile_set_prop", enc);
+            };
+            presetWrap.AddChild(pb);
+        }
+        colPickerCol.AddChild(presetWrap);
+        rootCol.AddChild(colPickerCol);
+
+        // Gameplay Flag Icon Pills Bar
+        var flagWrap = new WrapPanel();
+        flagWrap.Orientation = Orientation.Horizontal;
+        flagWrap.Spacing = 4.0f;
+        string[] flgProps = new string[] { "Walkable", "Buildable", "BlocksVision", "OneWay", "Hazard", "Liquid", "Ramp" };
+        string[] flgLabels = new string[] { "Walk", "Build", "Vision", "1-Way", "Hazard", "Liquid", "Ramp" };
+        int[] flgBits = new int[] { 1, 2, 4, 64, 8, 16, 32 };
+        string[] flgThemes = new string[] { "Theme.Success", "Theme.Info", "Theme.Purple", "Theme.Warning", "Theme.Danger", "Theme.Accent", "Theme.AccentHover" };
+        for (int fi = 0; fi < 7; fi += 1) {
+            string capProp = flgProps[fi];
+            bool on = ((flagsMask / flgBits[fi]) % 2) != 0;
+            Button fb = this.MakeTinyButton(
+                (on ? "✓ " : "") + flgLabels[fi],
+                "Toggle " + capProp,
+                on ? flgThemes[fi] : "Theme.BgInput",
+                on ? "Theme.TextOnAccent" : "Theme.TextMuted", "");
+            fb.Height = 20.0f;
+            bool nextVal = !on;
+            fb.Click += (object s, RoutedEventArgs e) => {
+                string enc = self.EncodePayloadPair("propPath", "Tile/" + capProp) +
+                             self.EncodePayloadPair("hasBoolVal", "1") +
+                             self.EncodePayloadPair("boolVal", nextVal ? "1" : "0");
+                self.DispatchCommand("tilemap_tile_set_prop", enc);
+            };
+            flagWrap.AddChild(fb);
+        }
+        rootCol.AddChild(flagWrap);
+
+        // RuleTile quick action bar inside Inspector Tile card
+        var ruleRow = new WrapPanel();
+        ruleRow.Orientation = Orientation.Horizontal;
+        ruleRow.Spacing = 4.0f;
+        var btnSaveRule = this.MakeTinyButton(
+            this.LocText("BtnSaveRuleTile", "+ Save as RuleTile"),
+            this.LocText("TipSaveRuleTile", "Add RuleTile entry for this tile using its active 3x3 pattern"),
+            "Theme.BgInput", "Theme.AccentHover", "");
+        btnSaveRule.Height = 20.0f;
+        btnSaveRule.Click += (object s, RoutedEventArgs e) => {
+            string enc = self.EncodePayloadPair("propPath", "Tile/AddRule") +
+                         self.EncodePayloadPair("textPayload", "0,0,0,0,1,0,0,0,0");
+            self.DispatchCommand("tilemap_tile_set_prop", enc);
+        };
+        ruleRow.AddChild(btnSaveRule);
+        rootCol.AddChild(ruleRow);
+
+        card.Child = rootCol;
+        this.ReplaceInspectorCustomHostChild(customHostId, card);
+        this.EntityInspector.SetCardExpanded("Tile Definition", true);
+        if (this.MainDock != null) { this.MainDock.ActivatePane("inspector"); }
         card.RefreshDynamicResourcesRecursive();
     }
 
@@ -1430,6 +2100,14 @@ public partial class StudioShell {
     }
 
     public void HostClearInspectorCustomHosts() {
+        if (this._tmNavPolyDragIdx >= 0) { this.EndNavPolyCanvasDrag(); }
+        this._tmInspectorCardMounted = false;
+        if (this.EntityInspector != null) {
+            UIElement tmCont = this.EntityInspector.GetCustomHostContainer("tilemap_brushes_card");
+            UIElement oldTmCh = (tmCont is Border) ? ((tmCont as Border).Child as UIElement) : null;
+            this.EntityInspector.SetCustomHostContent("tilemap_brushes_card", null);
+            if (oldTmCh != null) { oldTmCh.DisposeSubtree(); }
+        }
         if (this.EntityInspector != null && this._cachedCustomHostIds != null) {
             for (int i = 0; i < this._cachedCustomHostIds.Length; i += 1) {
                 string cid = this._cachedCustomHostIds[i];
@@ -1522,6 +2200,24 @@ public partial class StudioShell {
         this.CommitBuiltInComponentsPopupIfChanged();
         this.CommitAvailableScriptsPopupIfChanged();
         if (this.EntityInspector != null) {
+            bool hasTmCustomHost = false;
+            if (this._stagingInspector != null) {
+                for (int hi = 0; hi < this._stagingInspector.Length; hi += 1) {
+                    InspectorPropertyItem hItem = this._stagingInspector[hi];
+                    if (hItem != null && hItem.CustomHostId == "tilemap_brushes_card") {
+                        hasTmCustomHost = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasTmCustomHost) {
+                if (this._tmNavPolyDragIdx >= 0) { this.EndNavPolyCanvasDrag(); }
+                this._tmInspectorCardMounted = false;
+                UIElement tmCont = this.EntityInspector.GetCustomHostContainer("tilemap_brushes_card");
+                UIElement oldTmCh = (tmCont is Border) ? ((tmCont as Border).Child as UIElement) : null;
+                this.EntityInspector.SetCustomHostContent("tilemap_brushes_card", null);
+                if (oldTmCh != null) { oldTmCh.DisposeSubtree(); }
+            }
             this.EntityInspector.SetProperties(this._stagingInspector);
             this.EntityInspector.Background = this.ThemeBrush("Theme.BgPanel");
             if (this._lastCommittedInspectorThemeId != this._activeThemeId) {

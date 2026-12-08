@@ -51,7 +51,7 @@
         { "type": "state_equals", "json_path": "ok", "expected": true },
         { "type": "state_equals", "json_path": "variables.caps.default_render_mode", "expected": "2D" },
         { "type": "state_equals", "json_path": "variables.caps.effective_capabilities", "expected": ["scene2d", "ui", "motion", "script"] },
-        { "type": "state_equals", "json_path": "variables.l_tm.chrome.TilemapBrushesDrawer.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.l_tm.slots.tilemap_palette.visible", "expected": true },
         { "type": "state_equals", "json_path": "variables.ps_split.is_running", "expected": true },
         {
           "type": "bmp_visual_check",

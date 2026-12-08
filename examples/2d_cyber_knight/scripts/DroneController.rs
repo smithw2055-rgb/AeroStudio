@@ -133,7 +133,7 @@ public class DroneController : Behavior {
             }
         }
 
-        // Check if KnightController registered a direct OverlapBox2DFirst hit on this drone
+        // Check if CyberKnight registered a direct OverlapBox2DFirst hit on this drone
         string hitSlot = LoadSlot("CyberKnight_HitTarget");
         if (hitSlot != "" && this.ParsePositiveInt(hitSlot) == (int)this.GetEntityId()) {
             SaveSlot("CyberKnight_HitTarget", "");

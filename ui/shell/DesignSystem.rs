@@ -83,6 +83,7 @@ public partial class StudioShell {
         if (cmd == "new_scene" || cmd == "focus_pane_document_stage" || cmd == "tearoff_pane:document_stage") { return "scene"; }
         if (cmd == "new_xaml" || cmd == "layout_preset_ui") { return "xaml"; }
         if (cmd == "new_motion") { return "motion_amob"; }
+        if (cmd == "new_anim2d") { return "autokey"; }
         if (cmd == "new_script") { return "script"; }
         if (cmd == "layout_preset_scripting") { return "script_rs"; }
         if (cmd == "new_graph") { return "graph"; }
@@ -156,7 +157,7 @@ public partial class StudioShell {
         if (cmd == "toggle_play" || cmd == "save_scene" || cmd == "save_xaml" || cmd == "save_all" || cmd == "save_hotreload" || cmd == "open_build_publish_modal") { return "Theme.Success"; }
         if (cmd == "create_light" || cmd == "create_point_light" || cmd == "create_point_light_2d" || cmd == "create_spot_light" || cmd == "toggle_light_gizmos" || cmd == "toggle_shard_lock") { return "Theme.Warning"; }
         if (cmd == "extract_prefab" || cmd == "new_prefab" || cmd == "new_xaml" || cmd == "create_world_space_ui") { return "Theme.Info"; }
-        if (cmd == "new_motion" || cmd.StartsWith("plugin_")) { return "Theme.Purple"; }
+        if (cmd == "new_motion" || cmd == "new_anim2d" || cmd.StartsWith("plugin_")) { return "Theme.Purple"; }
         if (cmd.StartsWith("create_") || cmd.StartsWith("new_")) { return "Theme.AccentHover"; }
         return "Theme.TextSecondary";
     }

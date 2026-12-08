@@ -137,6 +137,12 @@ public class StudioMotionSmCanvas : NodeGraphCanvas {
             this._shell.OnMotionSmCanvasWheel(e);
         }
     }
+
+    public override void OnKeyDown(KeyEventArgs e) {
+        if (this._shell != null) {
+            this._shell.OnMotionSmCanvasKeyDown(e);
+        }
+    }
 }
 
 public partial class StudioShell {
@@ -1564,8 +1570,8 @@ public partial class StudioShell {
         float z = Math.Clampf(zoomFactor, 0.1f, 20.0f);
         float dur = this._seqDuration > 0.05f ? this._seqDuration : 2.0f;
         float newSpan = Math.Clampf(dur / z, 0.05f, Math.Maxf(dur * 4.0f, 10.0f));
-        float center = Math.Clampf(this._seqCurTime, 0.0f, dur);
-        float ns = Math.Maxf(0.0f, center - newSpan * 0.5f);
+        float maxStart = Math.Maxf(0.0f, dur - newSpan);
+        float ns = Math.Clampf(this._seqViewStart, 0.0f, maxStart);
         this._seqViewStart = ns;
         this._seqViewEnd = ns + newSpan;
         this._seqViewInitialized = true;
@@ -1779,8 +1785,10 @@ public partial class StudioShell {
             this._seqPanLastX = e.X;
             this._seqPanLastY = e.Y;
             float span = Math.Maxf(0.05f, this._seqViewEnd - this._seqViewStart);
+            float dur = this._seqDuration > 0.05f ? this._seqDuration : 2.0f;
+            float maxStart = Math.Maxf(0.0f, dur - span);
             float dt = -(dx / plotW) * span;
-            float ns = Math.Maxf(0.0f, this._seqViewStart + dt);
+            float ns = Math.Clampf(this._seqViewStart + dt, 0.0f, maxStart);
             this._seqViewStart = ns;
             this._seqViewEnd = ns + span;
             this._seqAutoFitVal = false;
@@ -1918,49 +1926,46 @@ public partial class StudioShell {
         if (e != null) { e.Handled = true; }
     }
 
+    public void ApplySequencerWheelDelta(float dy, float dx, bool ctrl, bool shift) {
+        if (this.SequencerCurveCanvas == null) { return; }
+        float oldSpan = Math.Maxf(0.05f, this._seqViewEnd - this._seqViewStart);
+        float dur = this._seqDuration > 0.05f ? this._seqDuration : 2.0f;
+
+        if (!ctrl && (Math.Absf(dx) > 0.0001f || shift)) {
+            float panDir = Math.Absf(dx) > 0.0001f ? dx : dy;
+            float shiftSec = -panDir * oldSpan * 0.12f;
+            float maxStart = Math.Maxf(0.0f, dur - oldSpan);
+            float nextStart = Math.Clampf(this._seqViewStart + shiftSec, 0.0f, maxStart);
+            this._seqViewStart = nextStart;
+            this._seqViewEnd = nextStart + oldSpan;
+            this._seqViewInitialized = true;
+            this.SequencerCurveCanvas.InvalidateDraw();
+            return;
+        }
+
+        if (Math.Absf(dy) > 0.0001f) {
+            float clampedDy = Math.Clampf(dy, -3.0f, 3.0f);
+            float factor = clampedDy >= 0.0f
+                ? (1.0f / (1.0f + 0.15f * clampedDy))
+                : (1.0f - 0.15f * clampedDy);
+            float maxSpan = Math.Maxf(dur * 2.5f, 10.0f);
+            float newSpan = Math.Clampf(oldSpan * factor, 0.1f, maxSpan);
+            float maxStart = Math.Maxf(0.0f, dur - newSpan);
+            float newStart = Math.Clampf(this._seqViewStart, 0.0f, maxStart);
+            this._seqViewStart = newStart;
+            this._seqViewEnd = newStart + newSpan;
+            this._seqViewInitialized = true;
+            this.SequencerCurveCanvas.InvalidateDraw();
+        }
+    }
+
     public void OnSequencerCanvasWheel(MouseWheelEventArgs e) {
         if (e == null || this.SequencerCurveCanvas == null) { return; }
         float dy = Math.Absf(e.DeltaY) >= 20.0f ? (e.DeltaY / 120.0f) : e.DeltaY;
         float dx = Math.Absf(e.DeltaX) >= 20.0f ? (e.DeltaX / 120.0f) : e.DeltaX;
         bool ctrl = KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl());
         bool shift = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
-        float oldSpan = Math.Maxf(0.05f, this._seqViewEnd - this._seqViewStart);
-
-        if (!ctrl && (Math.Absf(dx) > 0.0001f || shift)) {
-            float panDir = Math.Absf(dx) > 0.0001f ? dx : dy;
-            float shiftSec = -panDir * oldSpan * 0.12f;
-            float maxStart = Math.Maxf(0.0f, Math.Maxf(this._seqDuration * 2.5f, 10.0f) - oldSpan);
-            float nextStart = Math.Clampf(this._seqViewStart + shiftSec, 0.0f, maxStart);
-            this._seqViewStart = nextStart;
-            this._seqViewEnd = nextStart + oldSpan;
-            this._seqViewInitialized = true;
-            this.SequencerCurveCanvas.InvalidateDraw();
-            e.Handled = true;
-            return;
-        }
-
-        Point pt = e.GetPosition(this.SequencerCurveCanvas);
-        float padL = 18.0f;
-        float padT = 22.0f;
-        float plotW = 600.0f;
-        float plotH = 100.0f;
-        float minV = 0.0f;
-        float maxV = 1.0f;
-        this.SeqGetPlotMetrics(ref padL, ref padT, ref plotW, ref plotH, ref minV, ref maxV);
-
-        float u = Math.Clampf((pt.X - padL) / plotW, 0.0f, 1.0f);
-        float tCursor = this._seqViewStart + u * oldSpan;
-        float clampedDy = Math.Clampf(dy, -3.0f, 3.0f);
-        float factor = clampedDy >= 0.0f
-            ? (1.0f / (1.0f + 0.15f * clampedDy))
-            : (1.0f - 0.15f * clampedDy);
-        float maxSpan = Math.Maxf(this._seqDuration * 2.5f, 10.0f);
-        float newSpan = Math.Clampf(oldSpan * factor, 0.1f, maxSpan);
-        float newStart = Math.Maxf(0.0f, tCursor - u * newSpan);
-        this._seqViewStart = newStart;
-        this._seqViewEnd = newStart + newSpan;
-        this._seqViewInitialized = true;
-        this.SequencerCurveCanvas.InvalidateDraw();
+        this.ApplySequencerWheelDelta(dy, dx, ctrl, shift);
         e.Handled = true;
     }
 

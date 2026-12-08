@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -127,6 +128,7 @@ struct AssetPreviewOutput {
     std::uint32_t pixelHeight = 0;
     std::vector<std::pair<std::string, std::string>> metadataRows;
     std::vector<std::uint8_t> previewRgba;
+    std::optional<GltfPreviewDocument> gltfDocument;
 };
 
 class IAssetPreviewProvider {

@@ -45,7 +45,8 @@
   <sys:String x:Key="MenuCreateCamera">Create Camera</sys:String>
   <sys:String x:Key="MenuCreateLight">Create Directional Light</sys:String>
   <sys:String x:Key="MenuCreateSprite">Create 2D Sprite</sys:String>
-  <sys:String x:Key="MenuCreateTilemap">Create 2D Tilemap</sys:String>
+  <sys:String x:Key="MenuCreateTilemap">Create 2D Tilemap Grid</sys:String>
+  <sys:String x:Key="MenuCreateTilemapLayer">Create 2D Tilemap Layer</sys:String>
   <sys:String x:Key="MenuExtractPrefab">Extract Subtree to Prefab</sys:String>
   <sys:String x:Key="MenuFocusSelected">Focus Selected</sys:String>
   <sys:String x:Key="MenuToggleGrid">Toggle Grid</sys:String>
@@ -194,7 +195,7 @@
   <sys:String x:Key="MenuProjectHub">Project Hub...</sys:String>
   <sys:String x:Key="MenuProjectSettings">Project Settings...</sys:String>
   <sys:String x:Key="MenuNewMaterial">New Material (.amat)</sys:String>
-  <sys:String x:Key="MenuNewSequencer">New Sequencer (.aseq)</sys:String>
+  <sys:String x:Key="MenuNewSequencer">New Scene Sequencer (.aseq)</sys:String>
   <sys:String x:Key="MenuCreatePointLight">Create Point Light</sys:String>
   <sys:String x:Key="MenuCreateSpotLight">Create Spot Light</sys:String>
   <sys:String x:Key="MenuCreateWorldEnv">Create World Environment</sys:String>
@@ -440,6 +441,16 @@
   <sys:String x:Key="LblTexturePpu">PPU</sys:String>
   <sys:String x:Key="BtnSliceGrid">Slice Grid</sys:String>
   <sys:String x:Key="TipSliceGrid">Slice Sprite Sheet by Uniform Grid</sys:String>
+  <sys:String x:Key="BtnAutoSlice">Auto Slice</sys:String>
+  <sys:String x:Key="TipAutoSlice">Automatically detect sprite islands by alpha channel</sys:String>
+  <sys:String x:Key="BtnSliceBySize">By Size</sys:String>
+  <sys:String x:Key="TipSliceBySize">Slice Sprite Sheet by Fixed Pixel Cell Size (skips empty cells)</sys:String>
+  <sys:String x:Key="BtnClearSlices">Clear</sys:String>
+  <sys:String x:Key="TipClearSlices">Clear All Slices</sys:String>
+  <sys:String x:Key="TipAddSlice">Add New Sprite Slice</sys:String>
+  <sys:String x:Key="BtnDelSlice">Del</sys:String>
+  <sys:String x:Key="TipDelSlice">Delete Selected Slice</sys:String>
+  <sys:String x:Key="BtnZoomFit">Fit</sys:String>
   <sys:String x:Key="BtnSliceNinePatch">9-Patch</sys:String>
   <sys:String x:Key="TipSliceNinePatch">Slice 9-Patch Borders (L/R/T/B)</sys:String>
   <sys:String x:Key="BtnSaveImport">Write .import</sys:String>
@@ -483,14 +494,36 @@
   <sys:String x:Key="BtnOpenScene">Open Scene</sys:String>
 
   <!-- M2: Motion Stage, Unified Animation Deck & XAML Resources -->
-  <sys:String x:Key="ModeDesign">Design</sys:String>
+  <sys:String x:Key="ModeDesign">Rig / Setup</sys:String>
   <sys:String x:Key="ModeAnimate">Animate</sys:String>
+  <sys:String x:Key="ModeStateMachine">State Machine</sys:String>
   <sys:String x:Key="BtnIkPose">IK Pose</sys:String>
   <sys:String x:Key="BtnHitbox">Hitbox</sys:String>
   <sys:String x:Key="BtnLiveBackdrop">Live Backdrop</sys:String>
   <sys:String x:Key="BtnSplitRs">Split .rs</sys:String>
   <sys:String x:Key="TipMotionStageDesign">Edit Rest Pose, Vector Shapes &amp; Rig</sys:String>
-  <sys:String x:Key="TipMotionStageAnimate">Animate Bones, IK Targets &amp; Keyframes</sys:String>
+  <sys:String x:Key="TipMotionStageAnimate">Animate Frames, Bones &amp; Keyframes</sys:String>
+  <sys:String x:Key="TipMotionStageStateMachine">Edit Animation State Machine, Parameters &amp; Transitions</sys:String>
+  <sys:String x:Key="HdrClips">Clips</sys:String>
+  <sys:String x:Key="HdrAtlasSlices">Atlas Slices</sys:String>
+  <sys:String x:Key="BtnSliceAppend">+Append</sys:String>
+  <sys:String x:Key="BtnSliceReplace">Replace</sys:String>
+  <sys:String x:Key="TipClickSliceAppend">Click slice to append frame (toggle to Replace current frame)</sys:String>
+  <sys:String x:Key="PlaceholderFilterSlices">Filter slices...</sys:String>
+  <sys:String x:Key="HdrAnim2dFrames">Frames</sys:String>
+  <sys:String x:Key="HdrSubTracks">Sub-Tracks</sys:String>
+  <sys:String x:Key="HdrSubTrackHitbox">Hitbox / Hurt</sys:String>
+  <sys:String x:Key="HdrSubTrackSocket">Sockets</sys:String>
+  <sys:String x:Key="HdrSubTrackEvent">Events</sys:String>
+  <sys:String x:Key="BtnAnimAddFrame">+Frame</sys:String>
+  <sys:String x:Key="BtnAnimDelFrame">Del Frame</sys:String>
+  <sys:String x:Key="TipAnim2dDurMinus">Decrease Selected Frame Duration</sys:String>
+  <sys:String x:Key="TipAnim2dDurPlus">Increase Selected Frame Duration</sys:String>
+  <sys:String x:Key="PlaceholderSmNewParam">New param...</sys:String>
+  <sys:String x:Key="TipSmAddParam">Add Parameter</sys:String>
+  <sys:String x:Key="BtnSmSetEntry">Set Entry</sys:String>
+  <sys:String x:Key="HdrSmTransitions">Transitions</sys:String>
+  <sys:String x:Key="MenuCreateAnim2dFromSlices">Create 2D Animation (.anim2d)</sys:String>
   <sys:String x:Key="MotHierFilterPlaceholder">Filter bones, vectors, hitboxes...</sys:String>
   <sys:String x:Key="BadgeIK">IK</sys:String>
   <sys:String x:Key="BadgeHitbox">Hitbox</sys:String>
@@ -515,6 +548,7 @@
   <sys:String x:Key="AnimDeckIdleTitle">Animation Deck Idle</sys:String>
   <sys:String x:Key="BtnMotionAddTrans">+Trans</sys:String>
   <sys:String x:Key="BtnMotionAddCond">+Cond</sys:String>
+  <sys:String x:Key="BtnMotionCondLabels">Labels</sys:String>
   <sys:String x:Key="BtnMotionForceState">Force</sys:String>
   <sys:String x:Key="BtnAnimAddTrack">+Track</sys:String>
   <sys:String x:Key="BtnAnimAddKey">+Key</sys:String>
@@ -545,10 +579,12 @@
   <!-- M4: Capability Manifest Pruning & Multi-Morphology Adaptation -->
   <sys:String x:Key="MenuPrimitives3D">3D Primitives</sys:String>
   <sys:String x:Key="MenuNewXaml">New XAML View (.xaml)</sys:String>
-  <sys:String x:Key="MenuNewMotion">New Motion (.amob)</sys:String>
+  <sys:String x:Key="MenuNewAnim2D">New 2D Sprite Animation (.anim2d)</sys:String>
+  <sys:String x:Key="MenuNewMotion">New Vector &amp; Rig Motion (.amob)</sys:String>
   <sys:String x:Key="MenuCreateXaml">XAML View (.xaml)</sys:String>
-  <sys:String x:Key="MenuCreateMotion">Motion (.amob)</sys:String>
-  <sys:String x:Key="MenuCreateSequencer">Sequencer (.aseq)</sys:String>
+  <sys:String x:Key="MenuCreateAnim2D">2D Sprite Animation (.anim2d)</sys:String>
+  <sys:String x:Key="MenuCreateMotion">Vector &amp; Rig Motion (.amob)</sys:String>
+  <sys:String x:Key="MenuCreateSequencer">Scene Sequencer (.aseq)</sys:String>
 
   <!-- Wave 1-6 UI/UX Overhaul: Global Header, Build & Publish Center, Inspector Identity, Unified Diagnostics, Dual-Mode Project & Stage Controls -->
   <sys:String x:Key="SearchOrCmd">Search / Command... Ctrl+P</sys:String>
@@ -594,6 +630,9 @@
 
   <sys:String x:Key="EditXamlAsset">Edit .xaml</sys:String>
   <sys:String x:Key="EditMotionAsset">Edit .amob</sys:String>
+  <sys:String x:Key="EditAnim2dAsset">Edit .anim2d</sys:String>
+  <sys:String x:Key="BtnMotionAddSocket">Add Socket</sys:String>
+  <sys:String x:Key="BtnAnimAddEvent">+Event</sys:String>
   <sys:String x:Key="TipDrillDownAsset">Drill Down into Asset Stage with Live Scene Backdrop</sys:String>
   <sys:String x:Key="BackToTarget">Back to</sys:String>
   <sys:String x:Key="AddComponentSearch">Search components or .rs scripts...</sys:String>
@@ -660,6 +699,26 @@
   <sys:String x:Key="TipToggleLayerVis">Toggle Active Layer Visibility</sys:String>
   <sys:String x:Key="MenuToggleLayerVis">Toggle Layer Visibility</sys:String>
   <sys:String x:Key="MenuDeleteLayer">Delete Layer</sys:String>
+  <sys:String x:Key="PaneTilemapPalette">Tilemap Brushes</sys:String>
+  <sys:String x:Key="BtnShowTileIds">IDs</sys:String>
+  <sys:String x:Key="TipShowTileIds">Show / Hide Numeric Tile ID Overlay</sys:String>
+  <sys:String x:Key="BtnShowTileFlags">Flags</sys:String>
+  <sys:String x:Key="TipShowTileFlags">Show / Hide Tile Gameplay Flags (Walkable / Buildable / Hazard)</sys:String>
+  <sys:String x:Key="BtnShowTileCol">Col</sys:String>
+  <sys:String x:Key="TipShowTileCol">Show / Hide Per-Tile Collision Shapes Overlay</sys:String>
+  <sys:String x:Key="BtnInspectTile">Inspect Tile</sys:String>
+  <sys:String x:Key="TipInspectTile">Inspect Selected Tile(s) Collision &amp; Flags in Inspector</sys:String>
+  <sys:String x:Key="BtnFloatTilemap">Float</sys:String>
+  <sys:String x:Key="BtnDockTilemap">Dock</sys:String>
+  <sys:String x:Key="TipFloatTilemap">Toggle Between Docked Bottom Panel and Floating Window</sys:String>
+  <sys:String x:Key="LblTileColShape">Collision Shape</sys:String>
+  <sys:String x:Key="LblTilePresets">Quick Presets</sys:String>
+  <sys:String x:Key="TipTileColCanvas">Drag inside preview to define custom Collision Box (Hold Shift for fine snap)</sys:String>
+  <sys:String x:Key="TipTmExpandDrawer">Expand / Restore Tilemap Brushes Panel</sys:String>
+  <sys:String x:Key="TipTmZoomOut">Zoom Out Tileset Palette</sys:String>
+  <sys:String x:Key="TipTmZoomIn">Zoom In Tileset Palette</sys:String>
+  <sys:String x:Key="TipTmZoomFit">Fit Tileset Width to Panel</sys:String>
+  <sys:String x:Key="TipTmResizeDrawer">Drag to resize Tilemap Brushes panel</sys:String>
 
   <sys:String x:Key="TipGizmoSelect">Select Tool (Q)</sys:String>
   <sys:String x:Key="TipGizmoMove">Move Gizmo (W)</sys:String>
@@ -693,6 +752,10 @@
 
   <sys:String x:Key="BtnMotionAddClip">+Clip</sys:String>
   <sys:String x:Key="BtnMotionAddState">+State</sys:String>
+  <sys:String x:Key="MenuAddSpriteSlot">Add Sprite Slot</sys:String>
+  <sys:String x:Key="MenuAddWeaponSocket">Add Weapon Socket</sys:String>
+  <sys:String x:Key="BtnTexToMotion">To .anim2d</sys:String>
+  <sys:String x:Key="TipTexToMotion">Generate Sprite Frame Animation Clip (.anim2d)</sys:String>
   <sys:String x:Key="TipMotionToolSelect">Select &amp; Pose Tool (V)</sys:String>
   <sys:String x:Key="TipMotionToolBone">Create / Translate Bone (B)</sys:String>
   <sys:String x:Key="TipMotionToolIk">IK Target &amp; Constraint (I)</sys:String>
@@ -914,4 +977,27 @@
   <sys:String x:Key="BtnAddGridRow">+ Row</sys:String>
   <sys:String x:Key="BtnAddGridCol">+ Col</sys:String>
   <sys:String x:Key="TipIdStyleTemplateMenu">Style, ControlTemplate &amp; UserControl Actions...</sys:String>
+  <sys:String x:Key="BtnTmTiles">Tiles</sys:String>
+  <sys:String x:Key="BtnTmTerrains">Terrains</sys:String>
+  <sys:String x:Key="BtnTmDoodads">Doodads</sys:String>
+  <sys:String x:Key="TipTmLine">Line Draw (or Shift+Click)</sys:String>
+  <sys:String x:Key="TipTmTerrain">Auto-Terrain Rule Brush</sys:String>
+  <sys:String x:Key="TipTmScatter">Weighted Random Scatter Brush</sys:String>
+  <sys:String x:Key="TipTmDoodad">Place Prefab Doodads</sys:String>
+  <sys:String x:Key="TipTmElev">Elevation Tier Brush</sys:String>
+  <sys:String x:Key="BtnTmDim">Dim</sys:String>
+  <sys:String x:Key="TipTmDim">Dim Inactive Tilemap Layers</sys:String>
+  <sys:String x:Key="BtnTmDbg">Dbg:Off</sys:String>
+  <sys:String x:Key="TipTmDbg">Cycle Viewport Heatmap (Walkable / Buildable / Elevation / Chunks)</sys:String>
+  <sys:String x:Key="HintTmSearch">Filter tiles, tags, #id...</sys:String>
+  <sys:String x:Key="BtnSaveRuleTile">+ Save as RuleTile</sys:String>
+  <sys:String x:Key="TipSaveRuleTile">Add RuleTile entry for this tile using its active 3x3 pattern</sys:String>
+  <sys:String x:Key="HdrTmMinimap">Minimap</sys:String>
+  <sys:String x:Key="TipTmMinimap">Collapse / Expand Minimap</sys:String>
+  <sys:String x:Key="HdrSmLayers">Layers</sys:String>
+  <sys:String x:Key="HdrSmParameters">Parameters (Live Test)</sys:String>
+  <sys:String x:Key="HdrSmInspector">State &amp; Transitions</sys:String>
+  <sys:String x:Key="BtnSmEditClip">Edit Clip in Animate ↗</sys:String>
+  <sys:String x:Key="LblSmNoParams">No parameters defined yet.</sys:String>
+  <sys:String x:Key="LblSmSelectHint">Click a state node to inspect its clip &amp; transitions, or drag from Out to In to connect states.</sys:String>
 </ResourceDictionary>

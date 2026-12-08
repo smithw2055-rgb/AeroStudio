@@ -40,9 +40,18 @@ if(NOT _AEROGUI2_HINT)
     _aerostudio_read_cache_var(AEROGUI2_BUILD_DIR _AEROGUI2_HINT)
 endif()
 
+_aerostudio_read_cache_var(AeroEngine_DIR _AEROENGINE_HINT)
+if(NOT _AEROENGINE_HINT)
+    _aerostudio_read_cache_var(AEROENGINE_BUILD_DIR _AEROENGINE_HINT)
+endif()
+if(NOT _AEROENGINE_HINT)
+    set(_AEROENGINE_HINT "${AEROSTUDIO_ROOT_DIR}/../AeroEngine/build")
+endif()
+
 find_package(RealScript CONFIG REQUIRED HINTS "${_REALSCRIPT_HINT}")
 find_package(RealScriptGamePack CONFIG REQUIRED HINTS "${_GAMEPACK_HINT}")
 find_package(AeroGUI2 CONFIG REQUIRED HINTS "${_AEROGUI2_HINT}")
+find_package(AeroEngine CONFIG REQUIRED HINTS "${_AEROENGINE_HINT}")
 
 set(_AEROSTUDIO_LIB_DIR "${AEROSTUDIO_BUILD_DIR}/Release")
 if(NOT EXISTS "${_AEROSTUDIO_LIB_DIR}/aero_studio_core.lib")
@@ -94,6 +103,7 @@ target_link_libraries(unified_e2e_driver PRIVATE
     "${_AEROSTUDIO_LIB_DIR}/aero_studio_authoring.lib"
     "${_AEROSTUDIO_LIB_DIR}/aero_studio_bridge.lib"
     "${_AEROSTUDIO_LIB_DIR}/aero_studio_foundation.lib"
+    AeroEngine::Anim2D
     RealScript::GameSdk
     RealScript::Tooling
     RealScript::Extensibility

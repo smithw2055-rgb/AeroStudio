@@ -581,6 +581,7 @@ void PreloadWindowsFonts(aero_studio::StudioWorkbenchSession& session) {
     slots["diagnostics"] = ProbeVisualElement(host, rootObj, {"PaneRootDiagnostics", "DiagnosticsPaneHost", "diagnostics"}, effectiveSpec, "diagnostics");
     slots["debugger"] = ProbeVisualElement(host, rootObj, {"PaneRootDebugger", "DebuggerPaneHost", "debugger"}, effectiveSpec, "debugger");
     slots["profiler"] = ProbeVisualElement(host, rootObj, {"PaneRootProfiler", "ProfilerPaneHost", "profiler"}, effectiveSpec, "profiler");
+    slots["tilemap_palette"] = ProbeVisualElement(host, rootObj, {"PaneRootTilemapPalette", "tilemap_palette"}, effectiveSpec, "tilemap_palette");
 
     struct LegacyProbeDef {
         const char* id;
@@ -622,7 +623,6 @@ void PreloadWindowsFonts(aero_studio::StudioWorkbenchSession& session) {
         "xaml",
         "agraph",
         "history",
-        "tilemap_palette",
         "console",
         "sequencer",
         "xaml_storyboard",

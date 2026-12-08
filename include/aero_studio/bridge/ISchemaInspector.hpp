@@ -228,6 +228,11 @@ public:
     std::uint64_t CreateNode(std::string_view name, std::uint64_t parentId = 0) override;
     bool DeleteNode(std::uint64_t nodeId) override;
     bool ReparentNode(std::uint64_t nodeId, std::uint64_t newParentId) override;
+    bool MoveNode(
+        std::uint64_t nodeId,
+        std::uint64_t newParentId,
+        std::uint64_t insertBeforeId = 0u,
+        std::uint64_t insertAfterId = 0u);
     bool AddComponentCard(std::uint64_t nodeId, std::string_view typeId) override;
     bool RemoveComponentCard(std::uint64_t nodeId, std::string_view typeId) override;
 

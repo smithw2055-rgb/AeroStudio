@@ -664,7 +664,7 @@ public partial class StudioShell {
         });
     }
 
-    public void PrepareCleanContextMenu(ContextMenu cm) {
+    public void PrepareCleanContextMenu(ContextMenu cm, bool restyleOnOpen = true) {
         if (cm == null) { return; }
         this.EnsureContextMenuDismissHook();
         cm.Effect = null;
@@ -681,6 +681,7 @@ public partial class StudioShell {
             cm.Tag = cm;
             var self = this;
             ContextMenu capturedCm = cm;
+            bool firstOpen = true;
             cm.Opened += (object s, RoutedEventArgs e) => {
                 if (self._openStudioContextMenus == null) {
                     self._openStudioContextMenus = new ContextMenu[0];
@@ -695,7 +696,10 @@ public partial class StudioShell {
                 if (!exists) {
                     self._openStudioContextMenus.Push(capturedCm);
                 }
-                self.CleanContextMenuChildren(capturedCm);
+                if (firstOpen || restyleOnOpen) {
+                    self.CleanContextMenuChildren(capturedCm);
+                    firstOpen = false;
+                }
             };
             cm.Closed += (object s, RoutedEventArgs e) => {
                 if (self._openStudioContextMenus != null) {
@@ -1666,7 +1670,6 @@ public partial class StudioShell {
         this.SyncToolbarDynamicThemeBrushes();
         this.SyncTilemapPaletteToolbarBrushes();
         this.SyncXamlPreviewToggleVisual();
-        this.RebuildTilemapLayerButtons();
         this.RefreshGraphThemeColors();
         this.RefreshMotionStageChrome();
         this.RefreshSequencerStageChrome();

@@ -370,6 +370,7 @@ public partial class StudioShell {
         this.CodeWorkbench.Language = "rs";
         this.CodeWorkbench.FontSize = 13.0f;
         this.CodeWorkbench.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
+        this.CodeWorkbench.EmitEmptyTextChangedPayload = true;
         UIElement.SetGridRow(this.CodeWorkbench, 2);
         this.CodeWorkbench.SaveRequested += (object s, EventArgs e) => { self.RequestSaveScript(); };
         this.CodeWorkbench.CaretMoved += (object s, EventArgs e) => { self.UpdateCodeCaretStatus(); };
@@ -3411,6 +3412,14 @@ public partial class StudioShell {
         if (this.XamlCodeWorkbench != null) {
             this.XamlCodeWorkbench.SetDiagnostics(this._cachedXamlDiags);
         }
+    }
+
+    public bool HostHasXamlDiagnostic(string text) {
+        if (this._cachedXamlDiags == null || text == null || text.Length == 0) { return false; }
+        for (int i = 0; i < this._cachedXamlDiags.Length; i += 1) {
+            if (this._cachedXamlDiags[i].Message.Contains(text)) { return true; }
+        }
+        return false;
     }
 
     public void HostSetXamlCodeHoverText(string hoverText) {

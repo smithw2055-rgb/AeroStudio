@@ -33,6 +33,7 @@ enum class AssetKind : std::uint8_t {
     Folder = 11,     // Directory (for CreateNewAsset)
     Custom = 12,     // Plugin [AssetImporter] custom asset
     Motion = 13,     // .amob / .riv (AeroMotion binary / Rive source)
+    TileSet = 14,    // .atileset (2D TileSet & Terrain rules)
 };
 
 struct AssetRecord {

@@ -119,6 +119,41 @@ inline void RegisterEngineScriptSdkStubs(
     api.function("Aero.Engine", "AddToGroup", [](std::int64_t, std::string) -> bool { return true; });
     api.function("Aero.Engine", "IsInGroup", [](std::int64_t, std::string) -> bool { return false; });
     api.function("Aero.Engine", "GetGroupCount", [](std::string) -> std::int32_t { return 0; });
+    api.function("Aero.Engine", "FindChild", [](std::int64_t, std::string) -> std::int64_t { return 0; });
+    api.function("Aero.Engine", "GetNode", [](std::int64_t, std::string) -> std::int64_t { return 0; });
+    api.function("Aero.Engine", "GetChildCount", [](std::int64_t) -> std::int32_t { return 0; });
+    api.function("Aero.Engine", "GetChild", [](std::int64_t, std::int32_t) -> std::int64_t { return 0; });
+
+    // --- Godot-style 2D Node Component Bindings ---
+    api.function("Aero.Engine", "AnimSpritePlay", [](std::int64_t, std::string) -> bool { return true; });
+    api.function("Aero.Engine", "AnimSpriteStop", [](std::int64_t) -> bool { return true; });
+    api.function("Aero.Engine", "AnimSpriteSetFrame", [](std::int64_t, std::int32_t) -> bool { return true; });
+    api.function("Aero.Engine", "AnimSpriteGetFrame", [](std::int64_t) -> std::int32_t { return 0; });
+    api.function("Aero.Engine", "AnimSpriteGetAnimation", [](std::int64_t) -> std::string { return {}; });
+    api.function("Aero.Engine", "AnimSpriteSetSpeed", [](std::int64_t, double) -> bool { return true; });
+    api.function("Aero.Engine", "AnimSpriteSetFlip", [](std::int64_t, bool, bool) -> bool { return true; });
+    api.function("Aero.Engine", "AnimSpriteIsPlaying", [](std::int64_t) -> bool { return false; });
+
+    api.function("Aero.Engine", "AnimPlayerPlay", [](std::int64_t, std::string, double) -> bool { return true; });
+    api.function("Aero.Engine", "AnimPlayerStop", [](std::int64_t) -> bool { return true; });
+    api.function("Aero.Engine", "AnimPlayerPause", [](std::int64_t) -> bool { return true; });
+    api.function("Aero.Engine", "AnimPlayerSeek", [](std::int64_t, double) -> bool { return true; });
+    api.function("Aero.Engine", "AnimPlayerGetCurrent", [](std::int64_t) -> std::string { return {}; });
+    api.function("Aero.Engine", "AnimPlayerIsPlaying", [](std::int64_t) -> bool { return false; });
+
+    api.function("Aero.Engine", "AnimTreeSetActive", [](std::int64_t, bool) -> bool { return true; });
+    api.function("Aero.Engine", "AnimTreeSetFloat", [](std::int64_t, std::string, double) -> bool { return true; });
+    api.function("Aero.Engine", "AnimTreeSetInt", [](std::int64_t, std::string, std::int32_t) -> bool { return true; });
+    api.function("Aero.Engine", "AnimTreeSetBool", [](std::int64_t, std::string, bool) -> bool { return true; });
+    api.function("Aero.Engine", "AnimTreeTrigger", [](std::int64_t, std::string) -> bool { return true; });
+    api.function("Aero.Engine", "AnimTreeTravel", [](std::int64_t, std::string) -> bool { return true; });
+    api.function("Aero.Engine", "AnimTreeGetCurrentState", [](std::int64_t) -> std::string { return {}; });
+
+    api.function("Aero.Engine", "SetCollisionDisabled2D", [](std::int64_t, bool) -> bool { return true; });
+    api.function("Aero.Engine", "IsCollisionDisabled2D", [](std::int64_t) -> bool { return false; });
+    api.function("Aero.Engine", "SetCollisionSize2D", [](std::int64_t, double, double) -> bool { return true; });
+    api.function("Aero.Engine", "SetCollisionOffset2D", [](std::int64_t, double, double) -> bool { return true; });
+    api.function("Aero.Engine", "SetCollisionLayer2D", [](std::int64_t, std::int32_t) -> bool { return true; });
     api.function("Aero.Engine", "GetEntityRotationX", [](std::int64_t) -> double { return 0.0; });
     api.function("Aero.Engine", "GetEntityRotationY", [](std::int64_t) -> double { return 0.0; });
     api.function("Aero.Engine", "GetEntityRotationZ", [](std::int64_t) -> double { return 0.0; });
@@ -158,9 +193,58 @@ inline void RegisterEngineScriptSdkStubs(
     api.function("Aero.Engine", "OverlapBox2DFirst", [](double, double, double, double, std::int64_t) -> std::int64_t { return 0; });
     api.function("Aero.Engine", "Raycast2DHitEntity", [](double, double, double, double, double) -> std::int64_t { return 0; });
     api.function("Aero.Engine", "MotionSetFloat", [](std::int64_t, std::string, double) -> bool { return true; });
+    api.function("Aero.Engine", "MotionSetInt", [](std::int64_t, std::string, std::int32_t) -> bool { return true; });
     api.function("Aero.Engine", "MotionSetBool", [](std::int64_t, std::string, bool) -> bool { return true; });
     api.function("Aero.Engine", "MotionFireTrigger", [](std::int64_t, std::string) -> bool { return true; });
+    api.function("Aero.Engine", "MotionPlayState", [](std::int64_t, std::string) -> bool { return true; });
+    api.function("Aero.Engine", "AnimSetFloat", [](std::int64_t, std::string, double) -> bool { return true; });
+    api.function("Aero.Engine", "AnimSetInt", [](std::int64_t, std::string, std::int32_t) -> bool { return true; });
+    api.function("Aero.Engine", "AnimSetBool", [](std::int64_t, std::string, bool) -> bool { return true; });
+    api.function("Aero.Engine", "AnimFireTrigger", [](std::int64_t, std::string) -> bool { return true; });
+    api.function("Aero.Engine", "AnimPlayState", [](std::int64_t, std::string) -> bool { return true; });
+    api.function("Aero.Engine", "AnimGetCurrentState", [](std::int64_t) -> std::string { return {}; });
+    api.function("Aero.Engine", "AnimSetDirectionIndex", [](std::int64_t, std::int32_t) -> bool { return true; });
+    api.function("Aero.Engine", "AnimSetDirectionAngleDeg", [](std::int64_t, double) -> bool { return true; });
+    api.function("Aero.Engine", "AnimSetDirectionVector", [](std::int64_t, double, double) -> bool { return true; });
+    api.function("Aero.Engine", "AnimSetSpeed", [](std::int64_t, double) -> bool { return true; });
+    api.function("Aero.Engine", "AnimForceFrame", [](std::int64_t, std::string, std::int32_t) -> bool { return true; });
+    api.function("Aero.Engine", "GetSocketWorldX", [](std::int64_t, std::string) -> double { return 0.0; });
+    api.function("Aero.Engine", "GetSocketWorldY", [](std::int64_t, std::string) -> double { return 0.0; });
+    api.function("Aero.Engine", "GetSocketWorldRotDeg", [](std::int64_t, std::string) -> double { return 0.0; });
+    api.function("Aero.Engine", "AttachToSocket", [](std::int64_t, std::int64_t, std::string) -> bool { return true; });
+    api.function("Aero.Engine", "UnmountFromSocket", [](std::int64_t) -> bool { return true; });
+    api.function("Aero.Engine", "SetSpriteMaskTint", [](std::int64_t, double, double, double, double) -> bool { return true; });
+    api.function("Aero.Engine", "ParticleEmitBurst", [](std::int64_t, std::int32_t) -> bool { return true; });
+    api.function("Aero.Engine", "SetParticleEmitting2D", [](std::int64_t, bool) -> bool { return true; });
+    api.function("Aero.Engine", "AddAnimator2D", [](std::int64_t, std::string, std::string, bool, double) -> bool { return true; });
+    api.function("Aero.Engine", "InstantiateAnim2D", [](std::string, double, double, double) -> std::int64_t { return 0; });
+    api.function("Aero.Engine", "AddSpriteRenderer2D", [](std::int64_t, std::string, std::string, double, double, std::int32_t, bool) -> bool { return true; });
+    api.function("Aero.Engine", "AddMotionScene", [](std::int64_t, std::string, std::string, bool, double) -> bool { return true; });
     api.function("Aero.Engine", "AddCameraTrauma", [](double) {});
+
+    // --- Aero.Engine: 2D Tilemap, Derived/Override Layers, Grid A* & FlowField ---
+    api.function("Aero.Engine", "TilemapWorldToCellX", [](std::int64_t, double, double) -> std::int32_t { return 0; });
+    api.function("Aero.Engine", "TilemapWorldToCellY", [](std::int64_t, double, double) -> std::int32_t { return 0; });
+    api.function("Aero.Engine", "TilemapCellToWorldX", [](std::int64_t, std::int32_t, std::int32_t) -> double { return 0.0; });
+    api.function("Aero.Engine", "TilemapCellToWorldY", [](std::int64_t, std::int32_t, std::int32_t) -> double { return 0.0; });
+    api.function("Aero.Engine", "TilemapGetTile", [](std::int64_t, std::int32_t, std::int32_t) -> std::int32_t { return 0; });
+    api.function("Aero.Engine", "TilemapSetTile", [](std::int64_t, std::int32_t, std::int32_t, std::int32_t) -> bool { return true; });
+    api.function("Aero.Engine", "TilemapGetTileElevation", [](std::int64_t, std::int32_t, std::int32_t) -> std::int32_t { return 0; });
+    api.function("Aero.Engine", "TilemapSetTileElevation", [](std::int64_t, std::int32_t, std::int32_t, std::int32_t) -> bool { return true; });
+    api.function("Aero.Engine", "TilemapIsWalkable", [](std::int64_t, std::int32_t, std::int32_t) -> bool { return true; });
+    api.function("Aero.Engine", "TilemapIsWorldPosWalkable", [](std::int64_t, double, double) -> bool { return true; });
+    api.function("Aero.Engine", "TilemapIsBuildable", [](std::int64_t, std::int32_t, std::int32_t) -> bool { return true; });
+    api.function("Aero.Engine", "TilemapBlocksVision", [](std::int64_t, std::int32_t, std::int32_t) -> bool { return false; });
+    api.function("Aero.Engine", "TilemapGetMoveCost", [](std::int64_t, std::int32_t, std::int32_t) -> double { return 1.0; });
+    api.function("Aero.Engine", "TilemapCanPlaceFootprint", [](std::int64_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t) -> bool { return true; });
+    api.function("Aero.Engine", "FindPathGrid2D", [](std::int64_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t) -> std::int32_t { return 0; });
+    api.function("Aero.Engine", "GetPathPointCount2D", []() -> std::int32_t { return 0; });
+    api.function("Aero.Engine", "GetPathPointX2D", [](std::int32_t) -> double { return 0.0; });
+    api.function("Aero.Engine", "GetPathPointY2D", [](std::int32_t) -> double { return 0.0; });
+    api.function("Aero.Engine", "BuildFlowField2D", [](std::int64_t, std::int32_t, std::int32_t) -> bool { return true; });
+    api.function("Aero.Engine", "SampleFlowFieldX2D", [](double, double) -> double { return 0.0; });
+    api.function("Aero.Engine", "SampleFlowFieldY2D", [](double, double) -> double { return 0.0; });
+    api.function("Aero.Engine", "TilemapPaintDynamicMask", [](std::int64_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t) -> bool { return true; });
 
     // --- Aero.Engine: 3D Physics, Navigation & Animation ---
     api.function("Aero.Engine", "SetVelocity3D", [](std::int64_t, double, double, double) -> bool { return true; });
@@ -274,8 +358,31 @@ inline void RegisterEngineScriptSdkStubs(
         "    public bool IsOnWall2D() { return IsOnWall2D(this.GetEntityId()); }\n"
         "    public bool IsOnCeiling2D() { return IsOnCeiling2D(this.GetEntityId()); }\n"
         "    public bool SetMotionFloat(string name, double val) { return MotionSetFloat(this.GetEntityId(), name, val); }\n"
+        "    public bool SetMotionInt(string name, int val) { return MotionSetInt(this.GetEntityId(), name, val); }\n"
         "    public bool SetMotionBool(string name, bool val) { return MotionSetBool(this.GetEntityId(), name, val); }\n"
-        "    public bool FireMotionTrigger(string name) { return MotionFireTrigger(this.GetEntityId(), name); }\n\n"
+        "    public bool FireMotionTrigger(string name) { return MotionFireTrigger(this.GetEntityId(), name); }\n"
+        "    public bool PlayMotionState(string stateOrClipName) { return MotionPlayState(this.GetEntityId(), stateOrClipName); }\n"
+        "    public bool AnimSetFloat(string name, double val) { return AnimSetFloat(this.GetEntityId(), name, val); }\n"
+        "    public bool AnimSetInt(string name, int val) { return AnimSetInt(this.GetEntityId(), name, val); }\n"
+        "    public bool AnimSetBool(string name, bool val) { return AnimSetBool(this.GetEntityId(), name, val); }\n"
+        "    public bool AnimFireTrigger(string name) { return AnimFireTrigger(this.GetEntityId(), name); }\n"
+        "    public bool AnimPlayState(string stateOrClip) { return AnimPlayState(this.GetEntityId(), stateOrClip); }\n"
+        "    public string AnimGetState() { return AnimGetCurrentState(this.GetEntityId()); }\n"
+        "    public bool AnimSetDirection(int dir32) { return AnimSetDirectionIndex(this.GetEntityId(), dir32); }\n"
+        "    public bool AnimSetDirectionAngle(double deg) { return AnimSetDirectionAngleDeg(this.GetEntityId(), deg); }\n"
+        "    public bool AnimSetDirectionVector(double dx, double dy) { return AnimSetDirectionVector(this.GetEntityId(), dx, dy); }\n"
+        "    public bool AnimSetSpeed(double speed) { return AnimSetSpeed(this.GetEntityId(), speed); }\n"
+        "    public bool AnimForceFrame(string clipName, int frameIdx) { return AnimForceFrame(this.GetEntityId(), clipName, frameIdx); }\n"
+        "    public double GetSocketX(string socketName) { return GetSocketWorldX(this.GetEntityId(), socketName); }\n"
+        "    public double GetSocketY(string socketName) { return GetSocketWorldY(this.GetEntityId(), socketName); }\n"
+        "    public double GetSocketRotDeg(string socketName) { return GetSocketWorldRotDeg(this.GetEntityId(), socketName); }\n"
+        "    public bool MountToSocket(long parentId, string socketName) { return AttachToSocket(this.GetEntityId(), parentId, socketName); }\n"
+        "    public bool UnmountFromSocket() { return UnmountFromSocket(this.GetEntityId()); }\n"
+        "    public bool SetTeamTint(double r, double g, double b, double a) { return SetSpriteMaskTint(this.GetEntityId(), r, g, b, a); }\n"
+        "    public bool EmitParticles2D(int count) { return ParticleEmitBurst(this.GetEntityId(), count); }\n"
+        "    public bool SetParticlesEmitting2D(bool emitting) { return SetParticleEmitting2D(this.GetEntityId(), emitting); }\n"
+        "    public bool AttachToSocket(long parentId, string socketName) { return AttachToSocket(this.GetEntityId(), parentId, socketName); }\n"
+        "    public long InstantiateActor2D(string anim2dPath, double x, double y, double z) { return InstantiateAnim2D(anim2dPath, x, y, z); }\n\n"
         "    public bool SetVelocity3D(double vx, double vy, double vz) {\n"
         "        return __aeSetVel3D(this.GetEntityId(), vx, vy, vz);\n"
         "    }\n\n"
@@ -307,6 +414,13 @@ inline void RegisterEngineScriptSdkStubs(
         "    public bool Emit(string signalName) {\n"
         "        return EmitSignal(this.GetEntityId(), signalName);\n"
         "    }\n\n"
+        "    public long GetNode(string nodePath) { return GetNode(this.GetEntityId(), nodePath); }\n"
+        "    public long FindChild(string childName) { return FindChild(this.GetEntityId(), childName); }\n"
+        "    public int GetChildCount() { return GetChildCount(this.GetEntityId()); }\n"
+        "    public long GetChild(int index) { return GetChild(this.GetEntityId(), index); }\n"
+        "    public bool PlaySprite(string animName) { return AnimSpritePlay(this.GetEntityId(), animName); }\n"
+        "    public bool PlayAnim(string animName, double speedScale) { return AnimPlayerPlay(this.GetEntityId(), animName, speedScale); }\n"
+        "    public bool SetCollisionDisabled(bool disabled) { return SetCollisionDisabled2D(this.GetEntityId(), disabled); }\n\n"
         "    public bool DestroySelf() {\n"
         "        return DestroyEntity(this.GetEntityId());\n"
         "    }\n"

@@ -133,6 +133,7 @@ bool WriteTextFile(const std::filesystem::path& p, std::string_view content) {
     case AssetKind::Material: return ".amat";
     case AssetKind::Sequencer: return ".aseq";
     case AssetKind::Motion: return ".amob";
+    case AssetKind::TileSet: return ".atileset";
     default: return {};
     }
 }
@@ -150,6 +151,7 @@ void BaseColorForKind(AssetKind kind, std::uint8_t& r, std::uint8_t& g, std::uin
     case AssetKind::Material:   r = 38;  g = 168; b = 158; break;
     case AssetKind::Sequencer:  r = 214; g = 72;  b = 92;  break;
     case AssetKind::Motion:     r = 46;  g = 196; b = 182; break;
+    case AssetKind::TileSet:    r = 74;  g = 184; b = 112; break;
     case AssetKind::Folder:     r = 188; g = 158; b = 78;  break;
     case AssetKind::Custom:     r = 132; g = 112; b = 216; break;
     default:                    r = 96;  g = 104; b = 116; break;
@@ -200,6 +202,13 @@ void BaseColorForKind(AssetKind kind, std::uint8_t& r, std::uint8_t& g, std::uin
         if (x < 14 || x >= 50 || y < 14 || y >= 50) return false;
         return (((x - 14) / 6) + ((y - 14) / 6)) % 2 == 0;
     }
+    case AssetKind::TileSet: {
+        // 3x3 separated tile grid icon
+        if (x < 14 || x >= 50 || y < 14 || y >= 50) return false;
+        const std::uint32_t lx = (x - 14) % 12;
+        const std::uint32_t ly = (y - 14) % 12;
+        return lx < 10 && ly < 10;
+    }
     case AssetKind::Audio: {
         // Centered symmetric waveform bars
         if (x < 14 || x > 50 || (x % 4) >= 2) return false;
@@ -216,7 +225,7 @@ void BaseColorForKind(AssetKind kind, std::uint8_t& r, std::uint8_t& g, std::uin
 } // namespace
 
 AssetKind AssetDatabase::ClassifyExtension(std::string_view ext) noexcept {
-    if (ext == ".ascene") return AssetKind::Scene;
+    if (ext == ".ascene" || ext == ".aprefab") return AssetKind::Scene;
     if (ext == ".rs" || ext == ".cs") return AssetKind::RealScript;
     if (ext == ".xaml" || ext == ".axaml") return AssetKind::Xaml;
     if (ext == ".agraph") return AssetKind::StateGraph;
@@ -226,7 +235,8 @@ AssetKind AssetDatabase::ClassifyExtension(std::string_view ext) noexcept {
     if (ext == ".adata") return AssetKind::Data;
     if (ext == ".amat") return AssetKind::Material;
     if (ext == ".aseq") return AssetKind::Sequencer;
-    if (ext == ".amob" || ext == ".riv") return AssetKind::Motion;
+    if (ext == ".anim2d" || ext == ".amob" || ext == ".riv") return AssetKind::Motion;
+    if (ext == ".atileset") return AssetKind::TileSet;
     return AssetKind::Unknown;
 }
 
@@ -258,7 +268,7 @@ bool AssetDatabase::IsTextHeaderEmbeddedKind(AssetKind kind) noexcept {
     return kind == AssetKind::Scene || kind == AssetKind::RealScript ||
            kind == AssetKind::Xaml || kind == AssetKind::StateGraph ||
            kind == AssetKind::Data || kind == AssetKind::Material ||
-           kind == AssetKind::Sequencer;
+           kind == AssetKind::Sequencer || kind == AssetKind::TileSet;
 }
 
 bool AssetDatabase::OpenProjectRoot(const std::filesystem::path& projectRoot, std::string* outError) {
@@ -436,6 +446,15 @@ bool AssetDatabase::CreateNewAsset(
             "name=\"" + (stem.empty() ? std::string("NewData") : stem) + "\"\n";
         break;
     }
+    case AssetKind::TileSet: {
+        const std::string tname = stem.empty() ? "NewTileSet" : stem;
+        content =
+            "@aero-tileset-asset guid=" + guid.toString() + " version=1 name=\"" + tname + "\"\n"
+            "tile_px=64,64\n\n"
+            "[terrain_set id=1 name=\"DefaultTerrainSet\" mode=\"Blob47\"]\n"
+            "terrain id=0 name=\"Ground\" color=\"#4E9A6BFF\" base_tile=1 elevation=0\n";
+        break;
+    }
     default:
         if (outErr) *outErr = "Unsupported AssetKind";
         return false;
@@ -486,6 +505,8 @@ realscript::text::AssetGuid AssetDatabase::EnsureTextAssetGuid(
         stamped = "@aero-material guid=" + generated.toString() + " version=1\n" + content;
     } else if (kind == AssetKind::Sequencer) {
         stamped = "@aero-seq guid=" + generated.toString() + " name=\"UntitledClip\" duration=2.0000 loop=false\n" + content;
+    } else if (kind == AssetKind::TileSet) {
+        stamped = "@aero-tileset-asset guid=" + generated.toString() + " version=1 name=\"TileSet\"\n" + content;
     }
     if (!stamped.empty()) {
         (void)WriteTextFile(absPath, stamped);
@@ -567,6 +588,10 @@ void AssetDatabase::ResolvePathDependencies(
         "motion.AssetPath=",
         "prop.MotionScene.Source=",
         "prop.MotionScene.AssetPath=",
+        "prop.Animator2D.ControllerPath=",
+        "animator2d.controller=",
+        "prop.ParticleEmitter2D.TexturePath=",
+        "particle2d.tex=",
         "ui.XamlPath=",
         "prop.UiDocumentMount.XamlPath=",
         "mesh3d.path=",
@@ -576,11 +601,23 @@ void AssetDatabase::ResolvePathDependencies(
         "sprite2d.tex_path=",
         "sprite2d.normal_path=",
         "sprite2d.emissive_path=",
+        "prop.Sprite2D.TexturePath=",
+        "prop.Sprite2D.NormalMapPath=",
+        "prop.Sprite2D.EmissiveMapPath=",
+        "prop.Sprite2D.MaterialPath=",
+        "prop.AnimatedSprite2D.AtlasPath=",
         "prop.SpriteRenderer2D.TexturePath=",
         "prop.SpriteRenderer2D.NormalMapPath=",
         "prop.SpriteRenderer2D.EmissiveMapPath=",
         "prop.SpriteRenderer2D.MaterialPath=",
         "prop.Tilemap2D.TilesetPath=",
+        "prop.TilemapGrid.TilesetPath=",
+        "prop.TilemapLayer.TilesetPath=",
+        "prop.Tilemap2D.TileSetPath=",
+        "prop.TilemapGrid.TileSetPath=",
+        "prop.TilemapLayer.TileSetPath=",
+        "path=",
+        "prefab=",
         "prefab.path=",
         "prop.PrefabInstance.PrefabPath=",
         "audio_src.clip=",
@@ -595,8 +632,10 @@ void AssetDatabase::ResolvePathDependencies(
     };
 
     for (auto& [srcGuid, rec] : records) {
+        const std::string extLow = ToLowerStr(ToUtf8GenericStr(rec.absolutePath.extension()));
         if (rec.kind != AssetKind::Scene && rec.kind != AssetKind::Xaml &&
-            rec.kind != AssetKind::Material && rec.kind != AssetKind::Sequencer) {
+            rec.kind != AssetKind::Material && rec.kind != AssetKind::Sequencer &&
+            rec.kind != AssetKind::TileSet && extLow != ".anim2d") {
             continue;
         }
         const std::string text = ReadTextFile(rec.absolutePath);
@@ -650,13 +689,30 @@ void AssetDatabase::ResolvePathDependencies(
             continue;
         }
 
-        // Line-based key=value scanning for .ascene / .amat / .aseq
+        // Line-based key=value scanning for .ascene / .aprefab / .amat / .aseq / .anim2d
         std::size_t pos = 0u;
         while (pos < text.size()) {
             const std::size_t nl = text.find('\n', pos);
             const std::size_t lineEnd = (nl == std::string::npos) ? text.size() : nl;
             std::string_view line(text.data() + pos, lineEnd - pos);
             if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+            if (extLow == ".anim2d") {
+                for (std::string_view attrKey : {"base=\"", "normal=\"", "emissive=\"", "mask=\""}) {
+                    std::size_t aPos = 0u;
+                    while (true) {
+                        const std::size_t found = line.find(attrKey, aPos);
+                        if (found == std::string_view::npos) break;
+                        const std::size_t vStart = found + attrKey.size();
+                        const std::size_t vEnd = line.find('"', vStart);
+                        if (vEnd != std::string_view::npos && vEnd > vStart) {
+                            addResolved(line.substr(vStart, vEnd - vStart));
+                        }
+                        aPos = (vEnd == std::string_view::npos) ? line.size() : vEnd + 1u;
+                    }
+                }
+                pos = (nl == std::string::npos) ? text.size() : nl + 1u;
+                continue;
+            }
             for (const char* key : kSceneRefKeys) {
                 const std::size_t keyLen = std::strlen(key);
                 if (line.size() > keyLen && line.compare(0, keyLen, key) == 0) {
@@ -887,11 +943,23 @@ bool AssetDatabase::UpdateAssetPathReferences(
         "sprite2d.tex_path=",
         "sprite2d.normal_path=",
         "sprite2d.emissive_path=",
+        "prop.Sprite2D.TexturePath=",
+        "prop.Sprite2D.NormalMapPath=",
+        "prop.Sprite2D.EmissiveMapPath=",
+        "prop.Sprite2D.MaterialPath=",
+        "prop.AnimatedSprite2D.AtlasPath=",
         "prop.SpriteRenderer2D.TexturePath=",
         "prop.SpriteRenderer2D.NormalMapPath=",
         "prop.SpriteRenderer2D.EmissiveMapPath=",
         "prop.SpriteRenderer2D.MaterialPath=",
         "prop.Tilemap2D.TilesetPath=",
+        "prop.TilemapGrid.TilesetPath=",
+        "prop.TilemapLayer.TilesetPath=",
+        "prop.Tilemap2D.TileSetPath=",
+        "prop.TilemapGrid.TileSetPath=",
+        "prop.TilemapLayer.TileSetPath=",
+        "path=",
+        "prefab=",
         "prefab.path=",
         "prop.PrefabInstance.PrefabPath=",
         "audio_src.clip=",
@@ -909,6 +977,10 @@ bool AssetDatabase::UpdateAssetPathReferences(
         "motion.AssetPath=",
         "prop.MotionScene.Source=",
         "prop.MotionScene.AssetPath=",
+        "prop.Animator2D.ControllerPath=",
+        "animator2d.controller=",
+        "prop.ParticleEmitter2D.TexturePath=",
+        "particle2d.tex=",
     };
 
     auto rewriteContent = [&](std::string text, bool& changed) -> std::string {

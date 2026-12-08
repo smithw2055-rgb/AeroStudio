@@ -41,9 +41,11 @@
       "assert_stdout_contains": ["[unified_e2e_driver] OK"],
       "assertions": [
         { "type": "state_equals", "json_path": "ok", "expected": true },
-        { "type": "state_equals", "json_path": "variables.end_non_tm.chrome.TilemapBrushesDrawer.visible", "expected": false },
-        { "type": "state_equals", "json_path": "variables.end_tm.chrome.TilemapBrushesDrawer.visible", "expected": true },
-        { "type": "state_equals", "json_path": "state.ui_layout.legacy_panes.tilemap_palette.in_dock_spec", "expected": false }
+        { "type": "state_equals", "json_path": "variables.end_non_tm.slots.tilemap_palette.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.end_non_tm.slots.tilemap_palette.in_dock_spec", "expected": false },
+        { "type": "state_equals", "json_path": "variables.end_tm.slots.tilemap_palette.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.end_tm.slots.tilemap_palette.in_dock_spec", "expected": true },
+        { "type": "state_equals", "json_path": "variables.end_tm.chrome.TilemapBrushesDrawer.visible", "expected": false }
       ]
     }
   ],

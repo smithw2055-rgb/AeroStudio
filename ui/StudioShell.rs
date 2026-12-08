@@ -456,6 +456,7 @@ public partial class StudioShell : Window {
     private float[] _profSimMs;
     private float[] _profWorldMs;
     private float[] _profUiMs;
+    private int _profSampleCount = 0;
     public int ProfilerChartDrawCount = 0;
 
     // Script Debugger Pane
@@ -533,6 +534,7 @@ public partial class StudioShell : Window {
     private bool _viewportRightDown = false;
     private int _flyKeysMask = 0;
     public bool _isPlayMode = false;
+    public bool _isPlayStarting = false;
     public bool _isPausedMode = false;
     private bool _localGizmoSpace = false;
     public bool _suppressSliderEvents = false;
@@ -591,6 +593,7 @@ public partial class StudioShell : Window {
     private DockPane _paneDiagnostics;
     private DockPane _paneProfiler;
     private DockPane _paneDebugger;
+    private DockPane _paneTilemapPalette;
     public string _rightContextModeUi = "Entity";
     public bool _suppressCenterTabSync = false;
 
@@ -962,7 +965,6 @@ public partial class StudioShell : Window {
         this.PaneRootXamlObjects = xamlObjectsHost;
         this.PaneRootXamlStates = xamlStatesHost;
         this.PaneRootXamlStoryboard = xamlStoryboardHost;
-        this.AttachTilemapDrawerBody(tilemapPaletteHost);
 
         Grid hierarchyHost = this.BuildHierarchyPane();
         Grid documentStageHost = this.BuildDocumentStagePane();
@@ -1034,6 +1036,7 @@ public partial class StudioShell : Window {
         this.RegisterPaneMetadata("diagnostics", "Diagnostics", diagnosticsHost, "B");
         this.RegisterPaneMetadata("profiler", "Profiler & Rewind", profilerHost, "B");
         this.RegisterPaneMetadata("debugger", "Debugger", dbgHost, "B");
+        this.RegisterPaneMetadata("tilemap_palette", "Tilemap Brushes", tilemapPaletteHost, "B");
         this.RegisterPaneMetadata("game_viewport", "Game View", gameVpHost, "C");
 
         this.HostResetDockLayout();
@@ -1047,7 +1050,9 @@ public partial class StudioShell : Window {
         this.BtnRedo.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("redo", ""); };
         this.BtnSave.Click += (object s, RoutedEventArgs e) => { self.RequestSaveActiveDocument(); };
         this.BtnPlay.Click += (object s, RoutedEventArgs e) => {
-            if (self._isPlayMode) {
+            if (self._isPlayStarting) {
+                self.DispatchCommand("stop", "");
+            } else if (self._isPlayMode) {
                 self.DispatchCommand("pause", "");
             } else {
                 self.DispatchCommand("play", "");
@@ -1188,6 +1193,8 @@ public partial class StudioShell : Window {
         presetSub.AddItem(miWide);
     }
 
+    private TextBlock _contentDrawerButtonLabel;
+
     private void InitializeToolbarVectorIcons() {
         this.SetPureIconButtonContent(this.BtnSave, "save", "Theme.Success", 14.0f);
         this.SetPureIconButtonContent(this.BtnUndo, "undo", "Theme.TextSecondary", 13.0f);
@@ -1227,21 +1234,23 @@ public partial class StudioShell : Window {
         }
         if (this.BtnStatusContentDrawer != null) {
             this.MarkButtonLocalChrome(this.BtnStatusContentDrawer);
-            this.BindThemeBackground(this.BtnStatusContentDrawer, this._overlayContentDrawerOpen ? "Theme.BgToggleActive" : "Theme.BgInput");
-            this.BindThemeBorder(this.BtnStatusContentDrawer, this._overlayContentDrawerOpen ? "Theme.BorderToggleActive" : "Theme.Border");
-            string cdIcFg = this._overlayContentDrawerOpen ? "Theme.AccentHover" : "Theme.AccentHover";
-            string cdTxtFg = this._overlayContentDrawerOpen ? "Theme.TextPrimary" : "Theme.TextSecondary";
-            this.SetIconChipContent(
-                this.BtnStatusContentDrawer,
-                "folder_open",
-                this.BpLoc("BtnContentDrawer", "Content Drawer", "资产抽屉"),
-                cdIcFg,
-                cdTxtFg,
-                10.5f);
+            var drawerButtonContent = this.MakeDualIconLabelContent(
+                "folder_open", "", this.BpLoc("BtnContentDrawer", "Content Drawer", "资产抽屉"),
+                "Theme.AccentHover", "Theme.TextSecondary", 10.5f);
+            this._contentDrawerButtonLabel = drawerButtonContent.Children()[1] as TextBlock;
+            this.ReplaceButtonContentSafely(this.BtnStatusContentDrawer, drawerButtonContent);
+            this.UpdateContentDrawerButtonAppearance();
             this.BtnStatusContentDrawer.SetToolTip(this.BpLoc("TipContentDrawer", "Summon Overlay Content Drawer (Ctrl+Space)", "呼出底部资产抽屉 (Ctrl+Space)"));
         }
         this.RefreshRuntimeTelemetryPillVisual();
         this.SyncToolbarDynamicThemeBrushes();
+    }
+
+    private void UpdateContentDrawerButtonAppearance() {
+        if (this.BtnStatusContentDrawer == null) { return; }
+        this.BindThemeBackground(this.BtnStatusContentDrawer, this._overlayContentDrawerOpen ? "Theme.BgToggleActive" : "Theme.BgInput");
+        this.BindThemeBorder(this.BtnStatusContentDrawer, this._overlayContentDrawerOpen ? "Theme.BorderToggleActive" : "Theme.Border");
+        this.BindThemeForeground(this._contentDrawerButtonLabel, this._overlayContentDrawerOpen ? "Theme.TextPrimary" : "Theme.TextSecondary");
     }
 
     public void HostSetRuntimeTelemetryPill(string statusLabel, string rhiLabel, bool hostOnline, bool aotReady) {
@@ -1378,7 +1387,11 @@ public partial class StudioShell : Window {
             this.BindThemeBorder(this.PieTransportPod, podBorder);
         }
         if (this.BtnPlay != null) {
-            if (!this._isPlayMode) {
+            if (this._isPlayStarting) {
+                this.ApplyFlatIconToggleVisualWithColor(this.BtnPlay, "stop", true, "Theme.TextOnAccent", "Theme.Warning", 12.5f);
+                this.BindThemeBackground(this.BtnPlay, "Theme.Warning");
+                this.BtnPlay.SetToolTip(this.BpLoc("", "Cancel preview startup", "取消启动预览"));
+            } else if (!this._isPlayMode) {
                 this.ApplyFlatIconToggleVisualWithColor(this.BtnPlay, "play", false, "Theme.TextOnAccent", "Theme.Success", 13.0f);
                 this.BindThemeBackground(this.BtnPlay, "Theme.Transparent");
                 this.BtnPlay.SetToolTip(this.BpLoc("TipPlay", "Play (F5)", "运行 (F5)"));
@@ -1405,8 +1418,8 @@ public partial class StudioShell : Window {
         }
         if (this.BtnStop != null) {
             this.ApplyFlatIconToggleVisualWithColor(this.BtnStop, "stop", false, "Theme.Danger", "Theme.Danger", 11.5f);
-            this.BtnStop.Opacity = playSubOp;
-            this.BtnStop.IsEnabled = playOrPaused;
+            this.BtnStop.Opacity = this._isPlayStarting ? 1.0f : playSubOp;
+            this.BtnStop.IsEnabled = playOrPaused || this._isPlayStarting;
         }
         if (this.BtnKeepStop != null) {
             this.ApplyFlatIconToggleVisualWithColor(this.BtnKeepStop, "keep", false, "Theme.Purple", "Theme.Purple", 12.0f);
@@ -1756,6 +1769,7 @@ public partial class StudioShell : Window {
     }
 
     public void RefreshLocalizedDynamicUi() {
+        this.InvalidateAssetContextMenu();
         this._newDocTabMenu = null;
         this.EnsurePrefabAccentThemeToken();
         this.BuildTopMenuBar();
@@ -1897,6 +1911,7 @@ public partial class StudioShell : Window {
         if (this._paneDiagnostics != null) { this._paneDiagnostics.Title = this.LocText("PaneDiagnostics", "Diagnostics"); }
         if (this._paneProfiler != null) { this._paneProfiler.Title = this.LocText("PaneProfiler", "Profiler & Rewind"); }
         if (this._paneDebugger != null) { this._paneDebugger.Title = this.LocText("PaneDebugger", "Debugger"); }
+        if (this._paneTilemapPalette != null) { this._paneTilemapPalette.Title = this.LocText("PaneTilemapPalette", "Tilemap Brushes"); }
         if (this._btnSeqCopy != null) { this._btnSeqCopy.SetToolTip(this.LocText("TipSeqCopy", "Copy Selected Keyframes")); }
         if (this._btnSeqPaste != null) { this._btnSeqPaste.SetToolTip(this.LocText("TipSeqPaste", "Paste Keyframes at Playhead")); }
         if (this._btnSeqDelKey != null) { this._btnSeqDelKey.SetToolTip(this.LocText("TipSeqDelete", "Delete Selected Keyframes")); }
@@ -2203,7 +2218,7 @@ public partial class StudioShell : Window {
             if (this.IsSameElement(cur, this.PaneRootXamlObjects) || this.IsSameElement(cur, this.OutlinerTree) ||
                 this.IsSameElement(cur, this.OutlinerSearchBox) || this.IsSameElement(cur, this._hierarchyMotionView) ||
                 this.IsSameElement(cur, this._motionHierSearchBox) || this.IsSameElement(cur, this.PaneRootHierarchy)) { return "hierarchy"; }
-            if (this.IsSameElement(cur, this.MotionSmGraph) || this.IsSameElement(cur, this._animTimelineDopeCanvas) ||
+            if ((this._motionStageMode != "statemachine" && this.IsSameElement(cur, this.MotionSmGraph)) || this.IsSameElement(cur, this._animTimelineDopeCanvas) ||
                 this.IsSameElement(cur, this._animEasingCanvas)) { return "animation"; }
             if (this.IsSameElement(cur, this.EntityInspector)) { return "inspector"; }
             if (this.IsSameElement(cur, this.AssetFolderTree) || this.IsSameElement(cur, this.AssetListPanel) || this.IsSameElement(cur, this.AssetSearchBox)) { return "project"; }
@@ -2754,6 +2769,7 @@ public partial class StudioShell : Window {
         if (norm == "diagnostics") { return this.LocText("PaneDiagnostics", "Diagnostics"); }
         if (norm == "profiler") { return this.LocText("PaneProfiler", "Profiler & Rewind"); }
         if (norm == "debugger") { return this.LocText("PaneDebugger", "Debugger"); }
+        if (norm == "tilemap_palette") { return this.LocText("PaneTilemapPalette", "Tilemap Brushes"); }
         if (paneId == "game_viewport") { return this.LocText("PaneGameViewport", "Game View"); }
         int idx = this.FindPaneMetaIndex(norm);
         if (idx >= 0) { return this._paneMetaTitles[idx]; }
@@ -2803,6 +2819,7 @@ public partial class StudioShell : Window {
         else if (norm == "diagnostics") { this._paneDiagnostics = dp; }
         else if (norm == "profiler") { this._paneProfiler = dp; }
         else if (norm == "debugger") { this._paneDebugger = dp; }
+        else if (norm == "tilemap_palette") { this._paneTilemapPalette = dp; }
         this.MainDock.ActivatePane(norm);
         this._lastInteractedPaneId = norm;
         this.WireAllDockGroupEvents();
@@ -2932,7 +2949,8 @@ public partial class StudioShell : Window {
         return spec.Contains(",outliner") || spec.Contains(",assets") ||
                spec.Contains(",viewport") || spec.Contains(",game_viewport") ||
                spec.Contains(",xaml_objects") || spec.Contains(",xaml_states") ||
-               spec.Contains(",xaml_storyboard") || spec.Contains(",tilemap_palette") ||
+               spec.Contains(",xaml_storyboard") ||
+               (spec.Contains(",tilemap_palette") && !spec.Contains("G(B,")) ||
                spec.Contains(",history") || spec.Contains(",validator") ||
                spec.Contains(",console") || spec.Contains(",sequencer") ||
                spec.Contains(",script") || spec.Contains(",xaml") || spec.Contains(",agraph");
@@ -3085,6 +3103,7 @@ public partial class StudioShell : Window {
         this._capUi = capUi;
         this._capMotion = capMotion;
         this._capScript = capScript;
+        this.InvalidateAssetContextMenu();
         this._newDocTabMenu = null;
         this.BuildTopMenuBar();
         this.EnsureWideShelfLayoutMenuOption();
@@ -3142,6 +3161,12 @@ public partial class StudioShell : Window {
         }
     }
 
+    public void HostSetPlayStarting(bool starting) {
+        if (this._isPlayStarting == starting) { return; }
+        this._isPlayStarting = starting;
+        this.SyncToolbarDynamicThemeBrushes();
+    }
+
     public void HostSetStatusAndMode(string statusMsg, string modeLabel, string viewportBadge) {
         this._last3DStatusMsg = statusMsg == null ? "" : statusMsg;
         bool nextPaused = (modeLabel != null && modeLabel == "PAUSED");
@@ -3149,7 +3174,9 @@ public partial class StudioShell : Window {
             this._isPausedMode = nextPaused;
             this.SyncToolbarDynamicThemeBrushes();
         }
-        if (this.IsXamlStatusContextActive()) {
+        if (this._isPlayStarting) {
+            this.StatusText.Text = modeLabel + " | " + statusMsg;
+        } else if (this.IsXamlStatusContextActive()) {
             this.StatusText.Text = this.FormatXamlStatusSummaryText();
         } else {
             this.StatusText.Text = statusMsg;
@@ -3184,8 +3211,7 @@ public partial class StudioShell : Window {
             return;
         }
         if (paneId == "tilemap_palette") {
-            this.MainDock.ActivatePane("document_stage");
-            this.HostSetTilemapDrawerOpen(true);
+            this.HostSetTilemapDrawerOpen(this._tmHasTilemap);
             return;
         }
         if (paneId == "debugger" || paneId == "profiler") {
@@ -3422,8 +3448,7 @@ public partial class StudioShell : Window {
         }
         this._contentDrawerOverlayBody.AddChild(this.PaneRootAssets);
         this._contentDrawerOverlayLayer.Visibility = Visibility.Visible;
-        this.SetProjectViewMode("grid", false);
-        this.InitializeToolbarVectorIcons();
+        this.UpdateContentDrawerButtonAppearance();
         if (this.AssetSearchBox != null) {
             this.AssetSearchBox.Focus();
         }
@@ -3444,8 +3469,7 @@ public partial class StudioShell : Window {
         if (this._projectDockPlaceholder != null) {
             this._projectDockPlaceholder.Visibility = Visibility.Collapsed;
         }
-        this.SyncProjectResponsiveViewMode();
-        this.InitializeToolbarVectorIcons();
+        this.UpdateContentDrawerButtonAppearance();
     }
 
     public void ToggleOverlayContentDrawer() {
@@ -3905,20 +3929,6 @@ public partial class StudioShell : Window {
                     highlightEl = slotEl;
                     break;
                 }
-            }
-        }
-        if (tk == "Unknown" && this._tmHasTilemap && this._dndKind == "asset" &&
-            this.TilemapBrushesDrawer != null && this.TilemapBrushesDrawer.Visibility == Visibility.Visible) {
-            if (this._tmTilesetDropBox != null && this.IsPointInElement(this._tmTilesetDropBox, screenX, screenY)) {
-                tk = "Inspector";
-                tp = "tilemap_palette";
-                tpath = "tilemap:tileset";
-                highlightEl = this._tmTilesetDropBox;
-            } else if (this.TilemapPaletteCanvas != null && this.IsPointInElement(this.TilemapPaletteCanvas, screenX, screenY)) {
-                tk = "Inspector";
-                tp = "tilemap_palette";
-                tpath = "tilemap:tileset";
-                highlightEl = this.TilemapPaletteCanvas;
             }
         }
         if (tk == "Unknown" && this._inspectorSlotPaths != null) {

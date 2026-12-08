@@ -45,7 +45,8 @@
   <sys:String x:Key="MenuCreateCamera">创建相机</sys:String>
   <sys:String x:Key="MenuCreateLight">创建平行光</sys:String>
   <sys:String x:Key="MenuCreateSprite">创建 2D 精灵</sys:String>
-  <sys:String x:Key="MenuCreateTilemap">创建 2D 瓦片地图</sys:String>
+  <sys:String x:Key="MenuCreateTilemap">创建 2D 瓦片地图网格</sys:String>
+  <sys:String x:Key="MenuCreateTilemapLayer">创建 2D 瓦片图层</sys:String>
   <sys:String x:Key="MenuExtractPrefab">提取子树为预制体</sys:String>
   <sys:String x:Key="MenuFocusSelected">聚焦选中实体</sys:String>
   <sys:String x:Key="MenuToggleGrid">切换网格</sys:String>
@@ -194,7 +195,7 @@
   <sys:String x:Key="MenuProjectHub">项目中心...</sys:String>
   <sys:String x:Key="MenuProjectSettings">项目设置...</sys:String>
   <sys:String x:Key="MenuNewMaterial">新建材质 (.amat)</sys:String>
-  <sys:String x:Key="MenuNewSequencer">新建序列 (.aseq)</sys:String>
+  <sys:String x:Key="MenuNewSequencer">新建场景过场时间轴 (.aseq)</sys:String>
   <sys:String x:Key="MenuCreatePointLight">创建点光源</sys:String>
   <sys:String x:Key="MenuCreateSpotLight">创建聚光灯</sys:String>
   <sys:String x:Key="MenuCreateWorldEnv">创建世界环境</sys:String>
@@ -440,6 +441,16 @@
   <sys:String x:Key="LblTexturePpu">每单位像素</sys:String>
   <sys:String x:Key="BtnSliceGrid">网格切片</sys:String>
   <sys:String x:Key="TipSliceGrid">按均匀网格切分精灵图集</sys:String>
+  <sys:String x:Key="BtnAutoSlice">智能切片</sys:String>
+  <sys:String x:Key="TipAutoSlice">根据透明通道自动识别精灵连通区域</sys:String>
+  <sys:String x:Key="BtnSliceBySize">按尺寸</sys:String>
+  <sys:String x:Key="TipSliceBySize">按固定像素宽高切分图集（自动跳过空白格）</sys:String>
+  <sys:String x:Key="BtnClearSlices">清空</sys:String>
+  <sys:String x:Key="TipClearSlices">清空所有切片</sys:String>
+  <sys:String x:Key="TipAddSlice">新增自定义精灵切片</sys:String>
+  <sys:String x:Key="BtnDelSlice">删除</sys:String>
+  <sys:String x:Key="TipDelSlice">删除当前选中切片</sys:String>
+  <sys:String x:Key="BtnZoomFit">适配</sys:String>
   <sys:String x:Key="BtnSliceNinePatch">九宫格</sys:String>
   <sys:String x:Key="TipSliceNinePatch">切分九宫格边距 (左/右/上/下)</sys:String>
   <sys:String x:Key="BtnSaveImport">写入 .import</sys:String>
@@ -483,14 +494,36 @@
   <sys:String x:Key="BtnOpenScene">打开场景</sys:String>
 
   <!-- M2: Motion 舞台、统一底部动效台与 XAML 资源查找 -->
-  <sys:String x:Key="ModeDesign">设计</sys:String>
+  <sys:String x:Key="ModeDesign">结构装配</sys:String>
   <sys:String x:Key="ModeAnimate">动画</sys:String>
+  <sys:String x:Key="ModeStateMachine">状态机</sys:String>
   <sys:String x:Key="BtnIkPose">IK 姿态</sys:String>
   <sys:String x:Key="BtnHitbox">碰撞盒</sys:String>
   <sys:String x:Key="BtnLiveBackdrop">实时底图</sys:String>
   <sys:String x:Key="BtnSplitRs">分屏 .rs</sys:String>
-  <sys:String x:Key="TipMotionStageDesign">编辑静息姿态、矢量形状与骨骼</sys:String>
-  <sys:String x:Key="TipMotionStageAnimate">编辑骨骼动画、IK 目标与关键帧</sys:String>
+  <sys:String x:Key="TipMotionStageDesign">编辑静息姿态、矢量形状与骨骼装配</sys:String>
+  <sys:String x:Key="TipMotionStageAnimate">编辑帧动画、骨骼姿态与关键帧</sys:String>
+  <sys:String x:Key="TipMotionStageStateMachine">编辑动画状态机、参数与过渡条件</sys:String>
+  <sys:String x:Key="HdrClips">剪辑</sys:String>
+  <sys:String x:Key="HdrAtlasSlices">图集切片</sys:String>
+  <sys:String x:Key="BtnSliceAppend">+追加</sys:String>
+  <sys:String x:Key="BtnSliceReplace">替换</sys:String>
+  <sys:String x:Key="TipClickSliceAppend">点击切片追加新帧（可切换为替换当前帧）</sys:String>
+  <sys:String x:Key="PlaceholderFilterSlices">筛选切片...</sys:String>
+  <sys:String x:Key="HdrAnim2dFrames">帧序列</sys:String>
+  <sys:String x:Key="HdrSubTracks">子轨</sys:String>
+  <sys:String x:Key="HdrSubTrackHitbox">判定框</sys:String>
+  <sys:String x:Key="HdrSubTrackSocket">挂点</sys:String>
+  <sys:String x:Key="HdrSubTrackEvent">事件</sys:String>
+  <sys:String x:Key="BtnAnimAddFrame">+帧</sys:String>
+  <sys:String x:Key="BtnAnimDelFrame">删帧</sys:String>
+  <sys:String x:Key="TipAnim2dDurMinus">减少当前帧时长</sys:String>
+  <sys:String x:Key="TipAnim2dDurPlus">增加当前帧时长</sys:String>
+  <sys:String x:Key="PlaceholderSmNewParam">新参数名...</sys:String>
+  <sys:String x:Key="TipSmAddParam">添加参数</sys:String>
+  <sys:String x:Key="BtnSmSetEntry">设为入口</sys:String>
+  <sys:String x:Key="HdrSmTransitions">状态过渡</sys:String>
+  <sys:String x:Key="MenuCreateAnim2dFromSlices">从切片生成 2D 动画 (.anim2d)</sys:String>
   <sys:String x:Key="MotHierFilterPlaceholder">筛选骨骼、矢量、碰撞盒...</sys:String>
   <sys:String x:Key="BadgeIK">IK</sys:String>
   <sys:String x:Key="BadgeHitbox">碰撞盒</sys:String>
@@ -515,6 +548,7 @@
   <sys:String x:Key="AnimDeckIdleTitle">动画台空闲</sys:String>
   <sys:String x:Key="BtnMotionAddTrans">+过渡</sys:String>
   <sys:String x:Key="BtnMotionAddCond">+条件</sys:String>
+  <sys:String x:Key="BtnMotionCondLabels">条件标签</sys:String>
   <sys:String x:Key="BtnMotionForceState">强制</sys:String>
   <sys:String x:Key="BtnAnimAddTrack">+轨道</sys:String>
   <sys:String x:Key="BtnAnimAddKey">+关键帧</sys:String>
@@ -545,10 +579,12 @@
   <!-- M4: 能力清单裁剪与多形态适配 -->
   <sys:String x:Key="MenuPrimitives3D">3D 基本体</sys:String>
   <sys:String x:Key="MenuNewXaml">新建 XAML 视图 (.xaml)</sys:String>
-  <sys:String x:Key="MenuNewMotion">新建动效 (.amob)</sys:String>
+  <sys:String x:Key="MenuNewAnim2D">新建 2D 帧动画 (.anim2d)</sys:String>
+  <sys:String x:Key="MenuNewMotion">新建骨骼与矢量动效 (.amob)</sys:String>
   <sys:String x:Key="MenuCreateXaml">XAML 视图 (.xaml)</sys:String>
-  <sys:String x:Key="MenuCreateMotion">动效 (.amob)</sys:String>
-  <sys:String x:Key="MenuCreateSequencer">过场序列 (.aseq)</sys:String>
+  <sys:String x:Key="MenuCreateAnim2D">2D 帧动画 (.anim2d)</sys:String>
+  <sys:String x:Key="MenuCreateMotion">骨骼与矢量动效 (.amob)</sys:String>
+  <sys:String x:Key="MenuCreateSequencer">场景过场时间轴 (.aseq)</sys:String>
 
   <!-- Wave 1-6 UI/UX 全面专业化重构：单行全局顶栏、构建发布中心、检查器身份头、统一诊断流、双模资源抽屉与舞台控件 -->
   <sys:String x:Key="SearchOrCmd">搜索资产 / 命令... Ctrl+P</sys:String>
@@ -594,6 +630,9 @@
 
   <sys:String x:Key="EditXamlAsset">编辑 .xaml</sys:String>
   <sys:String x:Key="EditMotionAsset">编辑 .amob</sys:String>
+  <sys:String x:Key="EditAnim2dAsset">编辑 .anim2d</sys:String>
+  <sys:String x:Key="BtnMotionAddSocket">添加挂点</sys:String>
+  <sys:String x:Key="BtnAnimAddEvent">+事件</sys:String>
   <sys:String x:Key="TipDrillDownAsset">穿透下钻进入资产舞台并自动开启实时场景背板</sys:String>
   <sys:String x:Key="BackToTarget">返回</sys:String>
   <sys:String x:Key="AddComponentSearch">搜索内置组件或项目 .rs 脚本...</sys:String>
@@ -660,6 +699,26 @@
   <sys:String x:Key="TipToggleLayerVis">切换当前图层可见性</sys:String>
   <sys:String x:Key="MenuToggleLayerVis">切换图层可见性</sys:String>
   <sys:String x:Key="MenuDeleteLayer">删除图层</sys:String>
+  <sys:String x:Key="PaneTilemapPalette">瓦片画笔</sys:String>
+  <sys:String x:Key="BtnShowTileIds">编号</sys:String>
+  <sys:String x:Key="TipShowTileIds">显示 / 隐藏瓦片数字编号叠加层</sys:String>
+  <sys:String x:Key="BtnShowTileFlags">标志</sys:String>
+  <sys:String x:Key="TipShowTileFlags">显示 / 隐藏瓦片通行与建造标志微标</sys:String>
+  <sys:String x:Key="BtnShowTileCol">碰撞</sys:String>
+  <sys:String x:Key="TipShowTileCol">显示 / 隐藏瓦片碰撞形状叠加层</sys:String>
+  <sys:String x:Key="BtnInspectTile">检查瓦片</sys:String>
+  <sys:String x:Key="TipInspectTile">在右侧检视器中查看并编辑所选瓦片的碰撞体与标志</sys:String>
+  <sys:String x:Key="BtnFloatTilemap">浮动</sys:String>
+  <sys:String x:Key="BtnDockTilemap">停靠</sys:String>
+  <sys:String x:Key="TipFloatTilemap">切换底部停靠面板与独立浮动窗口模式</sys:String>
+  <sys:String x:Key="LblTileColShape">碰撞形状</sys:String>
+  <sys:String x:Key="LblTilePresets">快捷预设</sys:String>
+  <sys:String x:Key="TipTileColCanvas">在预览框中拖拽绘制自定义碰撞盒（按住 Shift 精细吸附）</sys:String>
+  <sys:String x:Key="TipTmExpandDrawer">放大 / 还原瓦片画笔面板</sys:String>
+  <sys:String x:Key="TipTmZoomOut">缩小瓦片图集视图</sys:String>
+  <sys:String x:Key="TipTmZoomIn">放大瓦片图集视图</sys:String>
+  <sys:String x:Key="TipTmZoomFit">适配面板宽度浏览图集</sys:String>
+  <sys:String x:Key="TipTmResizeDrawer">拖拽右下角调整瓦片画笔面板大小</sys:String>
 
   <sys:String x:Key="TipGizmoSelect">选择工具 (Q)</sys:String>
   <sys:String x:Key="TipGizmoMove">移动变换工具 (W)</sys:String>
@@ -693,6 +752,10 @@
 
   <sys:String x:Key="BtnMotionAddClip">+片段</sys:String>
   <sys:String x:Key="BtnMotionAddState">+状态</sys:String>
+  <sys:String x:Key="MenuAddSpriteSlot">添加精灵分帧槽</sys:String>
+  <sys:String x:Key="MenuAddWeaponSocket">添加武器挂点 (Socket)</sys:String>
+  <sys:String x:Key="BtnTexToMotion">生成帧动画 (.anim2d)</sys:String>
+  <sys:String x:Key="TipTexToMotion">将图集切片生成 2D 帧动画片段 (.anim2d)</sys:String>
   <sys:String x:Key="TipMotionToolSelect">选择与姿态工具 (V)</sys:String>
   <sys:String x:Key="TipMotionToolBone">创建 / 调整骨骼 (B)</sys:String>
   <sys:String x:Key="TipMotionToolIk">IK 目标与约束 (I)</sys:String>
@@ -914,4 +977,27 @@
   <sys:String x:Key="BtnAddGridRow">+ 行</sys:String>
   <sys:String x:Key="BtnAddGridCol">+ 列</sys:String>
   <sys:String x:Key="TipIdStyleTemplateMenu">样式、控件模板与复用用户控件操作...</sys:String>
+  <sys:String x:Key="BtnTmTiles">瓦片</sys:String>
+  <sys:String x:Key="BtnTmTerrains">地形笔刷</sys:String>
+  <sys:String x:Key="BtnTmDoodads">装饰物</sys:String>
+  <sys:String x:Key="TipTmLine">直线绘制（或 Shift+点击）</sys:String>
+  <sys:String x:Key="TipTmTerrain">自动地形规则笔刷</sys:String>
+  <sys:String x:Key="TipTmScatter">权重随机散布笔刷</sys:String>
+  <sys:String x:Key="TipTmDoodad">放置预制体装饰物</sys:String>
+  <sys:String x:Key="TipTmElev">高低台层级笔刷</sys:String>
+  <sys:String x:Key="BtnTmDim">弱化非选层</sys:String>
+  <sys:String x:Key="TipTmDim">半透明弱化非当前编辑图层</sys:String>
+  <sys:String x:Key="BtnTmDbg">热力图:关</sys:String>
+  <sys:String x:Key="TipTmDbg">切换视口热力叠加层（可通行 / 可建造 / 高度 / 分块）</sys:String>
+  <sys:String x:Key="HintTmSearch">过滤瓦片、标签、#ID...</sys:String>
+  <sys:String x:Key="BtnSaveRuleTile">+ 保存为规则瓦片</sys:String>
+  <sys:String x:Key="TipSaveRuleTile">根据当前 3x3 邻接匹配规则添加到 TileSet</sys:String>
+  <sys:String x:Key="HdrTmMinimap">小地图</sys:String>
+  <sys:String x:Key="TipTmMinimap">折叠 / 展开小地图</sys:String>
+  <sys:String x:Key="HdrSmLayers">动画图层</sys:String>
+  <sys:String x:Key="HdrSmParameters">状态参数 (实时测试)</sys:String>
+  <sys:String x:Key="HdrSmInspector">状态与过渡条件</sys:String>
+  <sys:String x:Key="BtnSmEditClip">在动画视图中编辑片段 ↗</sys:String>
+  <sys:String x:Key="LblSmNoParams">暂未定义状态机参数。</sys:String>
+  <sys:String x:Key="LblSmSelectHint">点击状态节点查看片段与过渡，或从 Out 拖线到 In 建立状态跳转。</sys:String>
 </ResourceDictionary>

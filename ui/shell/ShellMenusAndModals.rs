@@ -363,7 +363,8 @@ public partial class StudioShell {
             this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewXaml", "New XAML View (.xaml)"), "", "new_xaml"));
         }
         if (this._capMotion) {
-            this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewMotion", "New Motion (.amob)"), "", "new_motion"));
+            this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewAnim2D", "New 2D Sprite Animation (.anim2d)"), "", "new_anim2d"));
+            this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewMotion", "New Vector & Rig Motion (.amob)"), "", "new_motion"));
         }
         if (this._capScript) {
             this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewScript", "New Script"), "", "new_script"));
@@ -373,7 +374,7 @@ public partial class StudioShell {
             this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewMaterial", "New Material (.amat)"), "", "new_material"));
         }
         if (hasScene) {
-            this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewSequencer", "New Sequencer (.aseq)"), "", "new_sequencer"));
+            this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewSequencer", "New Scene Sequencer (.aseq)"), "", "new_sequencer"));
         }
         this._miFile.AddItem(new Separator());
         if (hasScene) {
@@ -577,6 +578,7 @@ public partial class StudioShell {
         tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneDiagnostics", "Diagnostics"), "", "tearoff_pane:diagnostics"));
         tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneProfiler", "Profiler & Rewind"), "", "tearoff_pane:profiler"));
         tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneDebugger", "Debugger"), "", "tearoff_pane:debugger"));
+        tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneTilemapPalette", "Tilemap Brushes"), "", "tearoff_pane:tilemap_palette"));
         tearSub.AddItem(this.MakeMenuAction(this.LocText("PaneGameViewport", "Game View"), "", "tearoff_pane:game_viewport"));
         this._miWindow.AddItem(tearSub);
         this._miWindow.AddItem(this.MakeMenuAction(this.LocText("MenuRedockAllPanes", "Redock All Panes"), "", "redock_all_panes"));
@@ -685,9 +687,18 @@ public partial class StudioShell {
     private void OpenQuickOpenInternal(bool commandOnly) {
         this._quickOpenCommandOnly = commandOnly;
         if (this.QuickOpenHeaderText != null) {
-            this.QuickOpenHeaderText.Text = commandOnly
-                ? this.LocText("CommandPaletteTitle", "Command Palette (Ctrl+Shift+P)")
-                : this.LocText("QuickOpenTitle", "Quick Open (Ctrl+P)");
+            if (!commandOnly && this._pendingAssetPickPropPath != null && this._pendingAssetPickPropPath.Length > 0) {
+                bool isTileset = this._pendingAssetPickPropPath.ToLower().Contains("tileset");
+                this.QuickOpenHeaderText.Text = isTileset
+                    ? this.LocText("PickTilesetTitle", "Select Tileset")
+                    : this.LocText("PickAssetTitle", "Select Asset");
+            } else if (!commandOnly && this._pendingEntityPickPropPath != null && this._pendingEntityPickPropPath.Length > 0) {
+                this.QuickOpenHeaderText.Text = this.LocText("PickEntityTitle", "Select Entity");
+            } else {
+                this.QuickOpenHeaderText.Text = commandOnly
+                    ? this.LocText("CommandPaletteTitle", "Command Palette (Ctrl+Shift+P)")
+                    : this.LocText("QuickOpenTitle", "Quick Open (Ctrl+P)");
+            }
         }
         if (this.QuickOpenSearchBox != null) {
             this.QuickOpenSearchBox.Text = commandOnly ? ">" : "";
@@ -800,8 +811,49 @@ public partial class StudioShell {
         }
     }
 
+    private string FindAssetThumbUri(string relPath) {
+        if (relPath == null || relPath.Length == 0 || this._assetPaths == null || this._assetThumbUris == null) {
+            return "";
+        }
+        int n = EditorMath.Mini(this._assetPaths.Length, this._assetThumbUris.Length);
+        for (int i = 0; i < n; i += 1) {
+            if (this._assetPaths[i] == relPath) {
+                return this._assetThumbUris[i] == null ? "" : this._assetThumbUris[i];
+            }
+        }
+        return "";
+    }
+
+    private string FindInspectorAssetFilterForProp(string propPath) {
+        if (propPath == null || propPath.Length == 0 || this._inspectorSlotPaths == null || this._inspectorSlotFilters == null) {
+            return "";
+        }
+        int n = EditorMath.Mini(this._inspectorSlotPaths.Length, this._inspectorSlotFilters.Length);
+        for (int i = 0; i < n; i += 1) {
+            if (this._inspectorSlotPaths[i] == propPath) {
+                return this._inspectorSlotFilters[i] == null ? "" : this._inspectorSlotFilters[i];
+            }
+        }
+        return "";
+    }
+
+    private bool MatchesAssetFilterCsv(string path, string kind, string filterCsv) {
+        if (filterCsv == null || filterCsv.Length == 0) { return true; }
+        if (path == null) { return false; }
+        string low = path.ToLower();
+        string[] exts = filterCsv.ToLower().Split(",");
+        for (int i = 0; i < exts.Length; i += 1) {
+            string tok = exts[i].Trim();
+            if (tok.Length > 0 && low.EndsWith(tok)) { return true; }
+        }
+        if (kind == "Tex" && (filterCsv.ToLower().Contains(".png") || filterCsv.ToLower().Contains(".jpg"))) {
+            return true;
+        }
+        return false;
+    }
+
     private void AddQuickOpenRow(string kind, string label, string payload, int entityId, string tagColor) {
-        if (this._qoMatchKinds.Length >= 24) { return; }
+        if (this._qoMatchKinds.Length >= 48) { return; }
         var self = this;
         string capKind = kind;
         string capPayload = payload;
@@ -810,10 +862,10 @@ public partial class StudioShell {
         this._qoMatchPayloads.Push(payload);
         this._qoMatchEntityIds.Push(entityId);
 
+        string thumbUri = (kind == "Asset") ? this.FindAssetThumbUri(payload) : "";
         var btn = new Button();
-        btn.SetContent("[" + kind + "] " + label);
         btn.FontSize = 11.5f;
-        btn.Height = 24.0f;
+        btn.Height = thumbUri.Length > 0 ? 36.0f : 24.0f;
         btn.Padding = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
         btn.CornerRadius = new CornerRadius(4.0f);
         btn.BorderThickness = new Thickness(1.0f);
@@ -823,6 +875,44 @@ public partial class StudioShell {
         this.BindThemeBorder(btn, "Theme.BorderSubtle");
         this.ApplyColorOrThemeFg(btn, tagColor);
         this.MarkButtonLocalChrome(btn);
+        if (thumbUri.Length > 0) {
+            var rowGrid = new Grid();
+            rowGrid.SetColumnDefinitions("30,*");
+            rowGrid.ColumnSpacing = 8.0f;
+            rowGrid.VerticalAlignment = VerticalAlignment.Center;
+
+            var thumbBox = new Border();
+            thumbBox.Width = 28.0f;
+            thumbBox.Height = 28.0f;
+            thumbBox.CornerRadius = new CornerRadius(3.0f);
+            thumbBox.BorderThickness = new Thickness(1.0f);
+            thumbBox.ClipToBounds = true;
+            this.BindThemeBackground(thumbBox, "Theme.BgCanvas");
+            this.BindThemeBorder(thumbBox, "Theme.Border");
+            var thumbImg = new Image();
+            thumbImg.FlowDirection = "LeftToRight";
+            thumbImg.Source = thumbUri;
+            thumbImg.Width = 26.0f;
+            thumbImg.Height = 26.0f;
+            thumbImg.Stretch = Stretch.Uniform;
+            thumbImg.HorizontalAlignment = HorizontalAlignment.Center;
+            thumbImg.VerticalAlignment = VerticalAlignment.Center;
+            thumbBox.Child = thumbImg;
+            UIElement.SetGridColumn(thumbBox, 0);
+
+            var txtLbl = new TextBlock("[" + kind + "] " + label);
+            txtLbl.FontSize = 11.5f;
+            txtLbl.TextTrimming = TextTrimming.CharacterEllipsis;
+            txtLbl.VerticalAlignment = VerticalAlignment.Center;
+            this.ApplyColorOrThemeFg(txtLbl, tagColor);
+            UIElement.SetGridColumn(txtLbl, 1);
+
+            rowGrid.AddChild(thumbBox);
+            rowGrid.AddChild(txtLbl);
+            btn.SetContent(rowGrid);
+        } else {
+            btn.SetContent("[" + kind + "] " + label);
+        }
         btn.Click += (object s, RoutedEventArgs e) => {
             self.ExecuteQuickOpenItem(capKind, capPayload, capEid);
         };
@@ -875,20 +965,28 @@ public partial class StudioShell {
         }
         bool matPickMode = !cmdOnly && this._pendingAssetPickPropPath != null && this._pendingAssetPickPropPath.StartsWith("material:");
         bool tmPickMode = !cmdOnly && this._pendingAssetPickPropPath == "tilemap:tileset";
+        bool inspAssetPickMode = !cmdOnly && !matPickMode && !tmPickMode && this._pendingAssetPickPropPath != null && this._pendingAssetPickPropPath.Length > 0;
         string matPickSlot = matPickMode ? this._pendingAssetPickPropPath.Substring(9) : (tmPickMode ? "base_color_tex" : "");
+        string inspAssetFilter = inspAssetPickMode ? this.FindInspectorAssetFilterForProp(this._pendingAssetPickPropPath) : "";
 
         if (!cmdOnly) {
+            if (inspAssetPickMode && (q.Length == 0 || "none".Contains(q) || "clear".Contains(q))) {
+                this.AddQuickOpenRow("Asset", this.BpLoc("LblClearAssetRef", "None (Clear Asset)", "无（清空资源）"), "", 0, "Theme.TextMuted");
+            }
             for (int i = 0; i < this._assetPaths.Length; i += 1) {
                 string p = this._assetPaths[i];
                 string k = this._assetKinds[i];
                 if ((matPickMode || tmPickMode) && !this.MatchesMaterialQuickOpenSlot(p, k, matPickSlot)) {
                     continue;
                 }
+                if (inspAssetPickMode && inspAssetFilter.Length > 0 && !this.MatchesAssetFilterCsv(p, k, inspAssetFilter)) {
+                    continue;
+                }
                 if (q.Length == 0 || p.ToLower().Contains(q) || k.ToLower().Contains(q)) {
                     this.AddQuickOpenRow("Asset", p + " (" + k + ")", p, 0, "Theme.AccentHover");
                 }
             }
-            if (!matPickMode && !tmPickMode) {
+            if (!matPickMode && !tmPickMode && !inspAssetPickMode) {
                 for (int i = 0; i < this._outlinerIds.Length; i += 1) {
                     string nm = this._outlinerNames[i];
                     if (q.Length == 0 || nm.ToLower().Contains(q)) {
@@ -897,7 +995,7 @@ public partial class StudioShell {
                 }
             }
         }
-        if (matPickMode || tmPickMode) {
+        if (matPickMode || tmPickMode || inspAssetPickMode) {
             return;
         }
 
@@ -2283,6 +2381,7 @@ public partial class StudioShell {
         int curCnt = this._pluginCtxTargets != null ? this._pluginCtxTargets.Length : 0;
         if (curCnt == 0 && !this._hasSyncedPluginCtxItems) { return; }
         this._hasSyncedPluginCtxItems = (curCnt > 0);
+        this.InvalidateAssetContextMenu();
         this.BuildOutlinerContextMenu();
         if (this.OutlinerTree != null) {
             this.OutlinerTree.ContextMenu = this.OutlinerContextMenu;
@@ -2297,7 +2396,7 @@ public partial class StudioShell {
         this.BuildViewportContextMenu();
     }
 
-    public void AppendPluginContextMenuItems(ContextMenu cm, string targetName, string assetPathPayload) {
+    public void AppendPluginContextMenuItems(ContextMenu cm, string targetName, string assetPathPayload, bool useAssetMenuTarget = false) {
         if (cm == null || this._pluginCtxTargets == null || this._pluginCtxTargets.Length == 0) { return; }
         var self = this;
         bool addedSep = false;
@@ -2317,7 +2416,8 @@ public partial class StudioShell {
             string capAsset = assetPathPayload == null ? "" : assetPathPayload;
             MenuItem mi = this.MakeStudioMenuItem("plugin", lbl, sc, false, false, "Theme.Purple");
             mi.Click += (object s, RoutedEventArgs e) => {
-                string payload = capAsset.Length > 0 ? self.EncodePayloadPair("assetPath", capAsset) : "";
+                string assetPath = useAssetMenuTarget ? self._assetContextPath : capAsset;
+                string payload = assetPath.Length > 0 ? self.EncodePayloadPair("assetPath", assetPath) : "";
                 self.DispatchCommand(capCmd, payload);
             };
             cm.AddItem(mi);

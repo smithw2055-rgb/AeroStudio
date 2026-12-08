@@ -1270,7 +1270,15 @@ public class ViewportSurface : ContentControl {
         if (_gizmoLayer != null) { _gizmoLayer.InvalidateDraw(); }
     }
 
-    private ViewportInputEventArgs MakeViewportArgs(float screenX, float screenY, int button, int mods, float wheel) {
+    public void InvalidateTexture() {
+        if (_fboImage != null && _textureUri != null && _textureUri.Length > 0) {
+            _fboImage.Source = _textureUri;
+        }
+        if (_gizmoLayer != null) { _gizmoLayer.InvalidateDraw(); }
+        BumpPropEpoch();
+    }
+
+    private ViewportInputEventArgs MakeViewportArgs(float screenX, float screenY, int button, int mods, float wheelY, float wheelX = 0.0f) {
         float lx = screenX;
         float ly = screenY;
         if (ParseUtil.IsValidHandle(__nativeHandle)) {
@@ -1285,10 +1293,12 @@ public class ViewportSurface : ContentControl {
         ev.LocalY = ly;
         ev.NormalizedX = Math.Clampf(lx / vw, 0.0f, 1.0f);
         ev.NormalizedY = Math.Clampf(ly / vh, 0.0f, 1.0f);
-        float normWheel = Math.Absf(wheel) >= 20.0f ? (wheel / 120.0f) : wheel;
+        float normWheel = Math.Absf(wheelY) >= 20.0f ? (wheelY / 120.0f) : wheelY;
+        float normWheelX = Math.Absf(wheelX) >= 20.0f ? (wheelX / 120.0f) : wheelX;
         ev.Button = button;
         ev.Modifiers = mods;
         ev.WheelDelta = normWheel;
+        ev.WheelDeltaX = normWheelX;
         return ev;
     }
 
@@ -1362,9 +1372,10 @@ public class ViewportSurface : ContentControl {
     public override void OnMouseWheel(MouseWheelEventArgs e) {
         base.OnMouseWheel(e);
         if (e != null && e.Handled) { return; }
-        float rawDelta = e.Delta;
-        float normWheel = Math.Absf(rawDelta) >= 20.0f ? (rawDelta / 120.0f) : rawDelta;
-        ViewportWheel(this, MakeViewportArgs(e.X, e.Y, 0, e.Modifiers, normWheel));
+        float rawDeltaY = e.DeltaY;
+        if (Math.Absf(rawDeltaY) < 0.0001f) { rawDeltaY = e.Delta; }
+        float rawDeltaX = e.DeltaX;
+        ViewportWheel(this, MakeViewportArgs(e.X, e.Y, 0, e.Modifiers, rawDeltaY, rawDeltaX));
         if (e != null) { e.Handled = true; }
     }
 

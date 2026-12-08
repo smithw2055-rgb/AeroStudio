@@ -30,6 +30,7 @@ public partial class StudioShell {
     internal Button _btnRailTilemapPaint;
     internal bool _vpRect2DToolActive = false;
     internal bool _vpTilemapPaintActive = false;
+    private bool _tilemapPreviewLocked = false;
     public bool _vpGizmoDragActive = false;
     private bool _vpColliders2DOn = false;
     private bool _vpCollidersAllOn = false;
@@ -38,15 +39,35 @@ public partial class StudioShell {
     internal bool _vpNavMeshGizmosOn = false;
     internal int _vpNavMeshCells = 0;
     public Border TilemapBrushesDrawer;
+    internal Grid _sceneVpHost;
     private Border _tilemapDrawerBody;
     private Button _btnTilemapDrawerCollapse;
+    private Button _btnTilemapDrawerExpand;
+    internal CustomDrawElement _tmDrawerResizeGrip;
     private TextBlock _tilemapDrawerTitleText;
     internal bool _tilemapDrawerCollapsed = false;
+    internal bool _tilemapDrawerExpanded = false;
     internal bool _tilemapDrawerUserClosed = false;
+    internal float _tilemapDrawerWidth = 340.0f;
+    internal float _tilemapDrawerHeight = 456.0f;
+    internal float _tmDrawerPosX = 0.0f;
+    internal float _tmDrawerPosY = 0.0f;
+    internal bool _tmDrawerHasCustomPos = false;
+    internal bool _tmDrawerDragging = false;
+    internal float _tmDragStartX = 0.0f;
+    internal float _tmDragStartY = 0.0f;
+    internal float _tmDragStartPosX = 0.0f;
+    internal float _tmDragStartPosY = 0.0f;
+    internal bool _tmDrawerResizing = false;
+    internal float _tmResizeStartX = 0.0f;
+    internal float _tmResizeStartY = 0.0f;
+    internal float _tmResizeStartW = 340.0f;
+    internal float _tmResizeStartH = 456.0f;
     private Border _vpToastBanner;
     private TextBlock _vpToastText;
     private int _vpToastExpireMs = -1;
     public bool _vpIs2DMode = false;
+    internal bool _spacePanHeld = false;
     internal bool _vpGridOn = true;
     internal Button _btnVpSplitScript;
     private Button _btnGameSplitView;
@@ -54,6 +75,23 @@ public partial class StudioShell {
     public TextBlock CameraPipSubtitleText;
     internal string _cameraPipSubtitle = "";
     internal string _lastOriSnapCmd = "";
+    private Border _tmMinimapCard;
+    internal CustomDrawElement _tmMinimapCanvas;
+    private Button _btnTmMinimapCollapse;
+    internal bool _tmMinimapCollapsed = false;
+    internal bool _tmMinimapHasMap = false;
+    internal int _tmMiniMinX = 0;
+    internal int _tmMiniMinY = 0;
+    internal int _tmMiniMaxX = 8;
+    internal int _tmMiniMaxY = 4;
+    internal float _tmMiniCamX = 0.0f;
+    internal float _tmMiniCamY = 0.0f;
+    internal float _tmMiniHalfH = 5.0f;
+    internal float _tmMiniOx = 0.0f;
+    internal float _tmMiniOy = 0.0f;
+    internal float _tmMiniCw = 1.0f;
+    internal float _tmMiniCh = 1.0f;
+    internal bool _tmMinimapDragging = false;
 
     private Grid BuildSceneViewportPane() {
         var self = this;
@@ -62,7 +100,13 @@ public partial class StudioShell {
         this._vpTilemapPaintActive = false;
         this._vpIs2DMode = false;
         this._tilemapDrawerCollapsed = false;
+        this._tilemapDrawerExpanded = false;
         this._tilemapDrawerUserClosed = false;
+        this._tilemapDrawerWidth = 360.0f;
+        this._tilemapDrawerHeight = 468.0f;
+        this._tmDrawerHasCustomPos = false;
+        this._tmDrawerDragging = false;
+        this._tmDrawerResizing = false;
         this._vpToastExpireMs = -1;
         this._vpColliders2DOn = false;
         this._vpCollidersAllOn = false;
@@ -177,7 +221,7 @@ public partial class StudioShell {
         this._btnRailFrame.Width = 28.0f;
         this._btnRailFrame.Height = 28.0f;
 
-        this._btnRailTilemapPaint = this.MakeCompactIconButton("brush", this.LocText("TipTmBrush", "Tilemap Paint & Brushes"), "Theme.BgInput", "Theme.Success", "");
+        this._btnRailTilemapPaint = this.MakeCompactIconButton("brush", this.LocText("TipTmPick", "Tilemap Pick & Brush Tool (Click cell in Scene to edit in Inspector)"), "Theme.BgInput", "Theme.Success", "");
         this._btnRailTilemapPaint.Width = 28.0f;
         this._btnRailTilemapPaint.Height = 28.0f;
         this._btnRailTilemapPaint.Visibility = Visibility.Collapsed;
@@ -187,20 +231,11 @@ public partial class StudioShell {
                 self._tmEnabled = false;
                 self.DispatchCommand("tilemap_mode_off", "");
             } else {
-                self._tilemapDrawerUserClosed = false;
-                self._tilemapDrawerCollapsed = false;
-                if (self._tilemapDrawerBody != null) {
-                    self._tilemapDrawerBody.Visibility = Visibility.Visible;
-                }
-                if (self._btnTilemapDrawerCollapse != null) {
-                    self.SetPureIconButtonContent(self._btnTilemapDrawerCollapse, "chevron_up", "Theme.TextMuted", 9.0f);
-                }
-                if (self.TilemapBrushesDrawer != null && self._tmHasTilemap) {
-                    self.TilemapBrushesDrawer.Visibility = Visibility.Visible;
-                }
                 self._vpTilemapPaintActive = true;
                 self._tmEnabled = true;
-                self.DispatchCommand("tilemap_mode_brush", "");
+                self._tmMode = 11;
+                if (self.MainDock != null) { self.MainDock.ActivatePane("inspector"); }
+                self.DispatchCommand("tilemap_mode_pick", "");
             }
             self.SyncTilemapPaletteToolbarBrushes();
             self.SyncViewportContextBarAndRail();
@@ -361,35 +396,63 @@ public partial class StudioShell {
         outerVpHost.AddChild(vpHeaderBar);
 
         var sceneVpHost = new Grid();
+        this._sceneVpHost = sceneVpHost;
         UIElement.SetGridRow(sceneVpHost, 1);
         sceneVpHost.AddChild(this.SceneViewport);
         this.RestyleViewportOverlayBadge(this.SceneViewport, true);
         sceneVpHost.AddChild(this._vpLeftFloatingRail);
 
-        // Floating Compact Tilemap Brushes Drawer (216px, visible when a Tilemap entity is selected)
+        // Floating Resizable Tilemap Brushes Drawer (visible when a Tilemap entity is selected)
         this.TilemapBrushesDrawer = new Border();
         this.TilemapBrushesDrawer.Name = "TilemapBrushesDrawer";
         this.BindThemeBackground(this.TilemapBrushesDrawer, "Theme.OverlayBg");
         this.BindThemeBorder(this.TilemapBrushesDrawer, "Theme.BorderStrong");
         this.TilemapBrushesDrawer.BorderThickness = new Thickness(1.0f);
         this.TilemapBrushesDrawer.CornerRadius = new CornerRadius(6.0f);
-        this.TilemapBrushesDrawer.Width = 248.0f;
-        this.TilemapBrushesDrawer.MaxHeight = 412.0f;
-        this.TilemapBrushesDrawer.Margin = new Thickness(54.0f, 10.0f, 10.0f, 10.0f);
-        this.TilemapBrushesDrawer.HorizontalAlignment = HorizontalAlignment.Left;
-        this.TilemapBrushesDrawer.VerticalAlignment = VerticalAlignment.Top;
+        this.TilemapBrushesDrawer.Width = this._tilemapDrawerWidth;
+        this.TilemapBrushesDrawer.Height = this._tilemapDrawerHeight;
+        this.TilemapBrushesDrawer.Margin = new Thickness(12.0f, 12.0f, 14.0f, 14.0f);
+        this.TilemapBrushesDrawer.HorizontalAlignment = HorizontalAlignment.Right;
+        this.TilemapBrushesDrawer.VerticalAlignment = VerticalAlignment.Bottom;
         this.TilemapBrushesDrawer.Visibility = Visibility.Collapsed;
 
         var drawerGrid = new Grid();
-        drawerGrid.SetRowDefinitions("28,Auto");
+        drawerGrid.SetRowDefinitions("28,*");
         var drawerHdr = new Border();
         this.BindThemeBackground(drawerHdr, "Theme.BgHeader");
         this.BindThemeBorder(drawerHdr, "Theme.Border");
         drawerHdr.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 1.0f);
         drawerHdr.Padding = new Thickness(8.0f, 2.0f, 4.0f, 2.0f);
+        drawerHdr.Cursor = CursorKind.SizeAll;
         UIElement.SetGridRow(drawerHdr, 0);
+        Border capDrawerHdr = drawerHdr;
+        drawerHdr.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
+            if (e == null || self.IsInsideButtonOrTextBox(e.OriginalSource)) { return; }
+            self.EnsureTilemapDrawerLeftTopPos();
+            Point p = e.GetPosition(self);
+            self._tmDrawerDragging = true;
+            self._tmDragStartX = p.X;
+            self._tmDragStartY = p.Y;
+            self._tmDragStartPosX = self._tmDrawerPosX;
+            self._tmDragStartPosY = self._tmDrawerPosY;
+            capDrawerHdr.CaptureMouse();
+            e.Handled = true;
+        };
+        drawerHdr.MouseMove += (object s, MouseEventArgs e) => {
+            if (!self._tmDrawerDragging || e == null) { return; }
+            Point p = e.GetPosition(self);
+            self._tmDrawerPosX = self._tmDragStartPosX + (p.X - self._tmDragStartX);
+            self._tmDrawerPosY = self._tmDragStartPosY + (p.Y - self._tmDragStartY);
+            self.ApplyTilemapDrawerGeometry();
+        };
+        drawerHdr.MouseLeftButtonUp += (object s, MouseButtonEventArgs e) => {
+            if (!self._tmDrawerDragging) { return; }
+            self._tmDrawerDragging = false;
+            capDrawerHdr.ReleaseMouseCapture();
+            if (e != null) { e.Handled = true; }
+        };
         var drawerHdrGrid = new Grid();
-        drawerHdrGrid.SetColumnDefinitions("*,Auto,Auto");
+        drawerHdrGrid.SetColumnDefinitions("*,Auto,Auto,Auto");
         drawerHdrGrid.ColumnSpacing = 2.0f;
         var drawerTitle = new TextBlock(this.LocText("TilemapBrushesTitle", "Tilemap Brushes"));
         this._tilemapDrawerTitleText = drawerTitle;
@@ -399,6 +462,22 @@ public partial class StudioShell {
         drawerTitle.VerticalAlignment = VerticalAlignment.Center;
         this.BindThemeForeground(drawerTitle, "Theme.TextPrimary");
         UIElement.SetGridColumn(drawerTitle, 0);
+
+        this._btnTilemapDrawerExpand = this.MakeCompactIconButton("maximize", this.LocText("TipTmExpandDrawer", "Expand / Restore Tilemap Brushes Panel"), "Theme.Transparent", "Theme.TextMuted", "");
+        this._btnTilemapDrawerExpand.Width = 20.0f;
+        this._btnTilemapDrawerExpand.Height = 20.0f;
+        this._btnTilemapDrawerExpand.BorderThickness = new Thickness(0.0f);
+        this.SetPureIconButtonContent(this._btnTilemapDrawerExpand, "maximize", "Theme.TextMuted", 10.0f);
+        this._btnTilemapDrawerExpand.Click += (object s, RoutedEventArgs e) => {
+            self._tilemapDrawerCollapsed = false;
+            self._tilemapDrawerExpanded = !self._tilemapDrawerExpanded;
+            if (self._tilemapDrawerBody != null) { self._tilemapDrawerBody.Visibility = Visibility.Visible; }
+            self.ApplyTilemapDrawerGeometry();
+            self.BindThemeBackground(self._btnTilemapDrawerExpand, self._tilemapDrawerExpanded ? "Theme.AccentSubtle" : "Theme.Transparent");
+            self.SetPureIconButtonContent(self._btnTilemapDrawerExpand, "maximize", self._tilemapDrawerExpanded ? "Theme.AccentHover" : "Theme.TextMuted", 10.0f);
+            self.SetPureIconButtonContent(self._btnTilemapDrawerCollapse, "chevron_up", "Theme.TextMuted", 9.0f);
+        };
+        UIElement.SetGridColumn(this._btnTilemapDrawerExpand, 1);
 
         this._btnTilemapDrawerCollapse = this.MakeCompactIconButton("chevron_up", "Collapse / Expand Tilemap Brushes", "Theme.Transparent", "Theme.TextMuted", "");
         this._btnTilemapDrawerCollapse.Width = 20.0f;
@@ -410,38 +489,91 @@ public partial class StudioShell {
             if (self._tilemapDrawerBody != null) {
                 self._tilemapDrawerBody.Visibility = self._tilemapDrawerCollapsed ? Visibility.Collapsed : Visibility.Visible;
             }
+            self.ApplyTilemapDrawerGeometry();
             self.SetPureIconButtonContent(
                 self._btnTilemapDrawerCollapse,
                 self._tilemapDrawerCollapsed ? "chevron_down" : "chevron_up",
                 "Theme.TextMuted",
                 9.0f);
         };
-        UIElement.SetGridColumn(this._btnTilemapDrawerCollapse, 1);
+        UIElement.SetGridColumn(this._btnTilemapDrawerCollapse, 2);
 
         var drawerCloseBtn = this.MakeIconCloseButton("Close Tilemap Brushes");
         drawerCloseBtn.Click += (object s, RoutedEventArgs e) => {
-            self._tilemapDrawerUserClosed = true;
-            self._vpTilemapPaintActive = false;
-            self._tmEnabled = false;
-            self.TilemapBrushesDrawer.Visibility = Visibility.Collapsed;
-            self.DispatchCommand("tilemap_mode_off", "");
-            self.DispatchCommand("close_tilemap_brushes", "");
+            self._tmPanelFloating = false;
+            self._tilemapDrawerUserClosed = false;
+            self.HostSetTilemapDrawerOpen(true);
             self.SyncTilemapPaletteToolbarBrushes();
-            self.SyncViewportContextBarAndRail();
         };
-        UIElement.SetGridColumn(drawerCloseBtn, 2);
+        UIElement.SetGridColumn(drawerCloseBtn, 3);
         drawerHdrGrid.AddChild(drawerTitle);
+        drawerHdrGrid.AddChild(this._btnTilemapDrawerExpand);
         drawerHdrGrid.AddChild(this._btnTilemapDrawerCollapse);
         drawerHdrGrid.AddChild(drawerCloseBtn);
         drawerHdr.Child = drawerHdrGrid;
         drawerGrid.AddChild(drawerHdr);
 
+        var bodyHost = new Grid();
+        UIElement.SetGridRow(bodyHost, 1);
+
         this._tilemapDrawerBody = new Border();
-        this._tilemapDrawerBody.MaxHeight = 354.0f;
-        UIElement.SetGridRow(this._tilemapDrawerBody, 1);
-        drawerGrid.AddChild(this._tilemapDrawerBody);
+        bodyHost.AddChild(this._tilemapDrawerBody);
+
+        this._tmDrawerResizeGrip = new CustomDrawElement((DrawingContext dc) => {
+            uint gripCol = self.ThemeRgba("Theme.TextMuted", 180u);
+            dc.DrawLine(5.0f, 13.0f, 13.0f, 5.0f, gripCol, 1.3f);
+            dc.DrawLine(9.0f, 13.0f, 13.0f, 9.0f, gripCol, 1.3f);
+        });
+        this._tmDrawerResizeGrip.Width = 16.0f;
+        this._tmDrawerResizeGrip.Height = 16.0f;
+        this._tmDrawerResizeGrip.HorizontalAlignment = HorizontalAlignment.Right;
+        this._tmDrawerResizeGrip.VerticalAlignment = VerticalAlignment.Bottom;
+        this._tmDrawerResizeGrip.Cursor = CursorKind.SizeNWSE;
+        this._tmDrawerResizeGrip.SetToolTip(this.LocText("TipTmResizeDrawer", "Drag to resize Tilemap Brushes panel"));
+        this._tmDrawerResizeGrip.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
+            self.EnsureTilemapDrawerLeftTopPos();
+            self.ApplyTilemapDrawerGeometry();
+            Point p = e.GetPosition(self);
+            self._tmDrawerResizing = true;
+            self._tilemapDrawerExpanded = false;
+            self._tmResizeStartX = p.X;
+            self._tmResizeStartY = p.Y;
+            self._tmResizeStartW = self.TilemapBrushesDrawer.ActualWidth > 100.0f ? self.TilemapBrushesDrawer.ActualWidth : self._tilemapDrawerWidth;
+            self._tmResizeStartH = self.TilemapBrushesDrawer.ActualHeight > 100.0f ? self.TilemapBrushesDrawer.ActualHeight : self._tilemapDrawerHeight;
+            self._tmDrawerResizeGrip.CaptureMouse();
+            e.Handled = true;
+        };
+        this._tmDrawerResizeGrip.MouseMove += (object s, MouseEventArgs e) => {
+            if (!self._tmDrawerResizing) { return; }
+            Point p = e.GetPosition(self);
+            float vpW = 1280.0f;
+            float vpH = 800.0f;
+            self.GetTilemapDrawerHostSize(ref vpW, ref vpH);
+            float maxW = Math.Maxf(248.0f, vpW - self._tmDrawerPosX - 4.0f);
+            float maxH = Math.Maxf(240.0f, vpH - self._tmDrawerPosY - 4.0f);
+            self._tilemapDrawerWidth = Math.Clampf(self._tmResizeStartW + (p.X - self._tmResizeStartX), 248.0f, maxW);
+            self._tilemapDrawerHeight = Math.Clampf(self._tmResizeStartH + (p.Y - self._tmResizeStartY), 240.0f, maxH);
+            self.ApplyTilemapDrawerGeometry();
+            if (self.TilemapPaletteCanvas != null) { self.TilemapPaletteCanvas.InvalidateDraw(); }
+        };
+        this._tmDrawerResizeGrip.MouseLeftButtonUp += (object s, MouseButtonEventArgs e) => {
+            if (!self._tmDrawerResizing) { return; }
+            self._tmDrawerResizing = false;
+            self._tmDrawerResizeGrip.ReleaseMouseCapture();
+            e.Handled = true;
+        };
+        bodyHost.AddChild(this._tmDrawerResizeGrip);
+
+        drawerGrid.AddChild(bodyHost);
         this.TilemapBrushesDrawer.Child = drawerGrid;
-        sceneVpHost.AddChild(this.TilemapBrushesDrawer);
+        if (this.LayoutRoot != null) {
+            UIElement.SetGridRow(this.TilemapBrushesDrawer, 0);
+            UIElement.SetGridRowSpan(this.TilemapBrushesDrawer, 3);
+            this.TilemapBrushesDrawer.ZIndex = 4600;
+            this.LayoutRoot.AddChild(this.TilemapBrushesDrawer);
+        } else {
+            sceneVpHost.AddChild(this.TilemapBrushesDrawer);
+        }
 
         // Permanently retired duplicate bottom strip (kept non-null & Collapsed for E2E compatibility)
         this.TilemapToolStrip = new Border();
@@ -539,6 +671,71 @@ public partial class StudioShell {
         toastRow.AddChild(this._vpToastText);
         this._vpToastBanner.Child = toastRow;
         sceneVpHost.AddChild(this._vpToastBanner);
+
+        // Collapsible Bottom-Right Tilemap Minimap Navigator (shown when a Tilemap is active)
+        this._tmMinimapCard = new Border();
+        this.BindThemeBackground(this._tmMinimapCard, "Theme.OverlayBg");
+        this.BindThemeBorder(this._tmMinimapCard, "Theme.BorderStrong");
+        this._tmMinimapCard.BorderThickness = new Thickness(1.0f);
+        this._tmMinimapCard.CornerRadius = new CornerRadius(6.0f);
+        this._tmMinimapCard.Padding = new Thickness(4.0f);
+        this._tmMinimapCard.Margin = new Thickness(12.0f, 12.0f, 12.0f, 12.0f);
+        this._tmMinimapCard.HorizontalAlignment = HorizontalAlignment.Right;
+        this._tmMinimapCard.VerticalAlignment = VerticalAlignment.Bottom;
+        this._tmMinimapCard.Visibility = Visibility.Collapsed;
+        var miniStack = new StackPanel();
+        miniStack.Orientation = Orientation.Vertical;
+        miniStack.Spacing = 2.0f;
+        var miniHdr = new Grid();
+        miniHdr.SetColumnDefinitions("*,Auto");
+        var miniLbl = new TextBlock(this.LocText("HdrTmMinimap", "Minimap"));
+        miniLbl.FontSize = 10.0f;
+        miniLbl.FontWeight = "SemiBold";
+        miniLbl.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(miniLbl, "Theme.TextSecondary");
+        UIElement.SetGridColumn(miniLbl, 0);
+        this._btnTmMinimapCollapse = this.MakeTinyButton("—", this.LocText("TipTmMinimap", "Collapse / Expand Minimap"), "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnTmMinimapCollapse.Height = 16.0f;
+        this._btnTmMinimapCollapse.Click += (object s, RoutedEventArgs e) => {
+            self._tmMinimapCollapsed = !self._tmMinimapCollapsed;
+            if (self._tmMinimapCanvas != null) {
+                self._tmMinimapCanvas.Visibility = self._tmMinimapCollapsed ? Visibility.Collapsed : Visibility.Visible;
+            }
+            if (self._btnTmMinimapCollapse != null) {
+                self._btnTmMinimapCollapse.SetContent(self._tmMinimapCollapsed ? "+" : "—");
+            }
+        };
+        UIElement.SetGridColumn(this._btnTmMinimapCollapse, 1);
+        miniHdr.AddChild(miniLbl);
+        miniHdr.AddChild(this._btnTmMinimapCollapse);
+        miniStack.AddChild(miniHdr);
+
+        this._tmMinimapCanvas = new CustomDrawElement((DrawingContext dc) => {
+            self.RenderTilemapMinimapCanvas(dc);
+        });
+        this._tmMinimapCanvas.Width = 128.0f;
+        this._tmMinimapCanvas.Height = 88.0f;
+        this._tmMinimapCanvas.FlowDirection = "LeftToRight";
+        this._tmMinimapCanvas.Cursor = CursorKind.Hand;
+        this._tmMinimapCanvas.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
+            self._tmMinimapDragging = true;
+            self._tmMinimapCanvas.CaptureMouse();
+            self.PanViewportFromMinimapEvent(e);
+            e.Handled = true;
+        };
+        this._tmMinimapCanvas.MouseMove += (object s, MouseEventArgs e) => {
+            if (!self._tmMinimapDragging) { return; }
+            self.PanViewportFromMinimapMouseMove(e);
+        };
+        this._tmMinimapCanvas.MouseLeftButtonUp += (object s, MouseButtonEventArgs e) => {
+            if (!self._tmMinimapDragging) { return; }
+            self._tmMinimapDragging = false;
+            self._tmMinimapCanvas.ReleaseMouseCapture();
+            if (e != null) { e.Handled = true; }
+        };
+        miniStack.AddChild(this._tmMinimapCanvas);
+        this._tmMinimapCard.Child = miniStack;
+        sceneVpHost.AddChild(this._tmMinimapCard);
 
         outerVpHost.AddChild(sceneVpHost);
         return outerVpHost;
@@ -785,6 +982,7 @@ public partial class StudioShell {
             + this.EncodePayloadPair("button", EditorMath.IntToStr(e.Button))
             + this.EncodePayloadPair("modifiers", EditorMath.IntToStr(e.Modifiers))
             + this.EncodePayloadPair("extra.clickCount", EditorMath.IntToStr(e.ClickCount))
+            + this.EncodePayloadPair("extra.spacePan", this._spacePanHeld ? "1" : "0")
             + this.EncodePayloadPair("extra.hasPointer", "1");
         this.DispatchCommand("viewport_pointer_down", payload);
     }
@@ -819,10 +1017,16 @@ public partial class StudioShell {
         if (Math.Absf(d) >= 20.0f) {
             d = d / 120.0f;
         }
+        float dx = e.WheelDeltaX;
+        if (Math.Absf(dx) >= 20.0f) {
+            dx = dx / 120.0f;
+        }
         string payload = this.EncodePayloadPair("pointerX", this.FloatToStr(e.NormalizedX))
             + this.EncodePayloadPair("pointerY", this.FloatToStr(e.NormalizedY))
             + this.EncodePayloadPair("wheelDelta", this.FloatToStr(d))
+            + this.EncodePayloadPair("extra.wheelDeltaX", this.FloatToStr(dx))
             + this.EncodePayloadPair("modifiers", EditorMath.IntToStr(e.Modifiers))
+            + this.EncodePayloadPair("extra.fromUi", "1")
             + this.EncodePayloadPair("extra.hasPointer", "1");
         this.DispatchCommand("viewport_wheel", payload);
     }
@@ -948,6 +1152,11 @@ public partial class StudioShell {
             e.Handled = true;
             return;
         }
+        if (e.Key == KeyCode.Space) {
+            this._spacePanHeld = true;
+            e.Handled = true;
+            return;
+        }
         if (e.Key == KeyCode.T && e.Modifiers == 0) {
             this._vpRect2DToolActive = true;
             this._vpTilemapPaintActive = false;
@@ -957,18 +1166,44 @@ public partial class StudioShell {
             e.Handled = true;
             return;
         }
-        if (e.Key == KeyCode.B && e.Modifiers == 0 && this._tmHasTilemap && !this._viewportRightDown) {
+        if (e.Key == KeyCode.B && e.Modifiers == 0 && this._tmHasTilemap &&
+            !this._tilemapPreviewLocked && !this._viewportRightDown) {
             this._vpTilemapPaintActive = true;
             this._tmEnabled = true;
-            this._tilemapDrawerUserClosed = false;
-            this._tilemapDrawerCollapsed = false;
-            if (this._tilemapDrawerBody != null) { this._tilemapDrawerBody.Visibility = Visibility.Visible; }
-            if (this.TilemapBrushesDrawer != null) { this.TilemapBrushesDrawer.Visibility = Visibility.Visible; }
+            if (this.MainDock != null) { this.MainDock.ActivatePane("inspector"); }
             this.DispatchCommand("tilemap_mode_brush", "");
             this.SyncTilemapPaletteToolbarBrushes();
             this.SyncViewportContextBarAndRail();
             e.Handled = true;
             return;
+        }
+        if (this._tmEnabled && this._tmHasTilemap && !this._tilemapPreviewLocked && e.Modifiers == 0) {
+            if (e.Key == KeyCode.R) {
+                if (this._tmMode == 11 && this._tmSelHasCell) {
+                    this.DispatchCommand("tilemap_edit_selected_cell", this.EncodePayloadPair("extra.op", "rotate_90"));
+                } else {
+                    this.DispatchCommand("tilemap_rotate_90", "");
+                }
+                e.Handled = true; return;
+            }
+            if (e.Key == KeyCode.X) {
+                if (this._tmMode == 11 && this._tmSelHasCell) {
+                    this.DispatchCommand("tilemap_edit_selected_cell", this.EncodePayloadPair("extra.op", "flip_h"));
+                } else {
+                    this.DispatchCommand("tilemap_flip_h", "");
+                }
+                e.Handled = true; return;
+            }
+            if (e.Key == KeyCode.Y) {
+                if (this._tmMode == 11 && this._tmSelHasCell) {
+                    this.DispatchCommand("tilemap_edit_selected_cell", this.EncodePayloadPair("extra.op", "flip_v"));
+                } else {
+                    this.DispatchCommand("tilemap_flip_v", "");
+                }
+                e.Handled = true; return;
+            }
+            if (e.Key == KeyCode.PageUp) { this.DispatchCommand("tilemap_elev_up", ""); e.Handled = true; return; }
+            if (e.Key == KeyCode.PageDown) { this.DispatchCommand("tilemap_elev_down", ""); e.Handled = true; return; }
         }
         if (e.Key == KeyCode.Up) { this.DispatchCommand("cam_fly_fwd", ""); e.Handled = true; return; }
         if (e.Key == KeyCode.Down) { this.DispatchCommand("cam_fly_back", ""); e.Handled = true; return; }
@@ -977,6 +1212,9 @@ public partial class StudioShell {
     }
 
     public void OnViewportKeyUp(KeyEventArgs e) {
+        if (e.Key == KeyCode.Space) {
+            this._spacePanHeld = false;
+        }
         int aeroKey = this.KeyCodeToAeroInt(e.Key);
         if (aeroKey <= 0) { return; }
         string flyAct = this.MatchKeybindingAction(aeroKey, 0, "viewport_fly");
@@ -1278,7 +1516,8 @@ public partial class StudioShell {
         }
 
         if (this._btnRailTilemapPaint != null) {
-            this._btnRailTilemapPaint.Visibility = this._tmHasTilemap ? Visibility.Visible : Visibility.Collapsed;
+            this._btnRailTilemapPaint.Visibility = this._tmHasTilemap && !this._tilemapPreviewLocked
+                ? Visibility.Visible : Visibility.Collapsed;
             bool tmAct = this._tmHasTilemap && this._vpTilemapPaintActive;
             this.ApplyFlatIconToggleVisualWithColor(this._btnRailTilemapPaint, "brush", tmAct, "Theme.TextOnAccent", "Theme.Success", 13.0f);
         }
@@ -1732,8 +1971,55 @@ public partial class StudioShell {
         return this._hwGizmoKinds != null ? this._hwGizmoKinds.Length : 0;
     }
 
+    public float TestTilemapPolygonHandleCoord(int index, bool horizontal) {
+        for (int i = 0; i < this.HardwareGizmoPrimCount(); i += 1) {
+            bool normal = this._hwGizmoG[i] == 211 && this._hwGizmoB[i] == 238;
+            bool inverted = this._hwGizmoG[i] == 113 && this._hwGizmoB[i] == 113;
+            bool active = this._hwGizmoG[i] == 204 && this._hwGizmoB[i] == 21;
+            if (this._hwGizmoKinds[i] != 2 || this._hwGizmoA[i] != 255 || this._hwGizmoThick[i] != 1.5f ||
+                !(normal || inverted || active)) { continue; }
+            if (index == 0) {
+                return horizontal ? (this._hwGizmoX0[i] + this._hwGizmoX1[i]) * 0.5f :
+                    (this._hwGizmoY0[i] + this._hwGizmoY1[i]) * 0.5f;
+            }
+            index -= 1;
+        }
+        return -1.0f;
+    }
+
+    public bool IsTilemapDrawerHostedAtWindowRoot() {
+        if (this.LayoutRoot == null || this.TilemapBrushesDrawer == null) { return false; }
+        UIElement[] ch = this.LayoutRoot.Children();
+        for (int i = 0; i < ch.Length; i += 1) {
+            if (this.IsSameElement(ch[i], this.TilemapBrushesDrawer)) { return true; }
+        }
+        return false;
+    }
+
+    public float TestSetTilemapDrawerFloatingPos(float x, float y) {
+        this._tmPanelFloating = true;
+        this._tilemapDrawerExpanded = false;
+        this._tilemapDrawerCollapsed = false;
+        this._tmDrawerHasCustomPos = true;
+        this._tmDrawerPosX = x;
+        this._tmDrawerPosY = y;
+        this.HostSetTilemapDrawerOpen(this._tmHasTilemap);
+        return this._tmDrawerPosX;
+    }
+
+    public void HostSetTilemapDrawerFloating(bool floating) {
+        this._tmPanelFloating = floating;
+        this.HostSetTilemapDrawerOpen(this._tmHasTilemap);
+    }
+
     public void HostSetGizmoDragActive(bool active) {
         this._vpGizmoDragActive = active;
+    }
+
+    public void HostInvalidateSceneViewport() {
+        if (this.SceneViewport != null) {
+            this.SceneViewport.InvalidateTexture();
+        }
     }
 
     public void RenderOrientationCubeOverlay(DrawingContext dc) {
@@ -1783,6 +2069,18 @@ public partial class StudioShell {
                 } else if (gk == 3) {
                     float rad = Math.Maxf(2.5f, th);
                     dc.FillEllipse(x0, y0, rad, rad, gCol);
+                } else if (gk == 4) {
+                    float rx = Math.Minf(x0, x1);
+                    float ry = Math.Minf(y0, y1);
+                    float rw = Math.Maxf(2.0f, Math.Absf(x1 - x0));
+                    float rh = Math.Maxf(2.0f, Math.Absf(y1 - y0));
+                    dc.FillRect(rx, ry, rw, rh, gCol);
+                } else if (gk == 5) {
+                    float rx = Math.Minf(x0, x1);
+                    float ry = Math.Minf(y0, y1);
+                    float rw = Math.Maxf(2.0f, Math.Absf(x1 - x0));
+                    float rh = Math.Maxf(2.0f, Math.Absf(y1 - y0));
+                    dc.StrokeRect(rx, ry, rw, rh, gCol, Math.Maxf(1.0f, th));
                 }
             }
         }
@@ -2075,18 +2373,177 @@ public partial class StudioShell {
         }
     }
 
+    internal void GetTilemapDrawerHostSize(ref float outW, ref float outH) {
+        if (this.LayoutRoot != null) {
+            outW = this.LayoutRoot.ActualWidth > 160.0f ? this.LayoutRoot.ActualWidth : (this.ActualWidth > 160.0f ? this.ActualWidth : 1280.0f);
+            outH = this.LayoutRoot.ActualHeight > 160.0f ? this.LayoutRoot.ActualHeight : (this.ActualHeight > 160.0f ? this.ActualHeight : 800.0f);
+            return;
+        }
+        outW = (this._sceneVpHost != null && this._sceneVpHost.ActualWidth > 160.0f)
+            ? this._sceneVpHost.ActualWidth
+            : ((this.SceneViewport != null && this.SceneViewport.ActualWidth > 160.0f) ? this.SceneViewport.ActualWidth : 800.0f);
+        outH = (this._sceneVpHost != null && this._sceneVpHost.ActualHeight > 160.0f)
+            ? this._sceneVpHost.ActualHeight
+            : ((this.SceneViewport != null && this.SceneViewport.ActualHeight > 160.0f) ? this.SceneViewport.ActualHeight : 540.0f);
+    }
+
+    internal void EnsureTilemapDrawerLeftTopPos() {
+        if (this._tmDrawerHasCustomPos || this.TilemapBrushesDrawer == null) { return; }
+        float hostW = 1280.0f;
+        float hostH = 800.0f;
+        this.GetTilemapDrawerHostSize(ref hostW, ref hostH);
+        float curW = this.TilemapBrushesDrawer.ActualWidth > 100.0f ? this.TilemapBrushesDrawer.ActualWidth : this._tilemapDrawerWidth;
+        float curH = this.TilemapBrushesDrawer.ActualHeight > 28.0f ? this.TilemapBrushesDrawer.ActualHeight : (this._tilemapDrawerCollapsed ? 30.0f : this._tilemapDrawerHeight);
+        this._tmDrawerPosX = Math.Clampf(hostW - curW - 340.0f, 4.0f, Math.Maxf(4.0f, hostW - curW - 4.0f));
+        this._tmDrawerPosY = Math.Clampf(hostH - curH - 48.0f, 4.0f, Math.Maxf(4.0f, hostH - curH - 4.0f));
+        this._tmDrawerHasCustomPos = true;
+    }
+
+    internal void ApplyTilemapDrawerGeometry() {
+        if (this.TilemapBrushesDrawer == null) { return; }
+        float vpW = 1280.0f;
+        float vpH = 800.0f;
+        this.GetTilemapDrawerHostSize(ref vpW, ref vpH);
+        float maxAvailW = vpW > 160.0f ? Math.Maxf(248.0f, vpW - 24.0f) : 960.0f;
+        float maxAvailH = vpH > 160.0f ? Math.Maxf(220.0f, vpH - 24.0f) : 640.0f;
+        float finalW = 0.0f;
+        float finalH = 0.0f;
+        if (this._tilemapDrawerCollapsed) {
+            finalW = Math.Clampf(this._tilemapDrawerExpanded ? Math.Minf(maxAvailW, Math.Maxf(460.0f, maxAvailW - 16.0f)) : this._tilemapDrawerWidth, 248.0f, maxAvailW);
+            finalH = 30.0f;
+            this.TilemapBrushesDrawer.Width = finalW;
+            this.TilemapBrushesDrawer.Height = finalH;
+            if (this._tmDrawerResizeGrip != null) { this._tmDrawerResizeGrip.Visibility = Visibility.Collapsed; }
+        } else {
+            float targetW = this._tilemapDrawerExpanded ? Math.Minf(maxAvailW, Math.Maxf(520.0f, maxAvailW - 24.0f)) : this._tilemapDrawerWidth;
+            float targetH = this._tilemapDrawerExpanded ? Math.Minf(maxAvailH, Math.Maxf(400.0f, maxAvailH - 24.0f)) : this._tilemapDrawerHeight;
+            finalW = Math.Clampf(targetW, 248.0f, maxAvailW);
+            finalH = Math.Clampf(targetH, 240.0f, maxAvailH);
+            this.TilemapBrushesDrawer.Width = finalW;
+            this.TilemapBrushesDrawer.Height = finalH;
+            this.TilemapBrushesDrawer.MaxHeight = maxAvailH;
+            if (this._tilemapDrawerBody != null) {
+                this._tilemapDrawerBody.MaxHeight = Math.Maxf(140.0f, finalH - 28.0f);
+            }
+            if (this._tmDrawerResizeGrip != null) { this._tmDrawerResizeGrip.Visibility = Visibility.Visible; }
+        }
+        if (this._tilemapDrawerExpanded) {
+            this.TilemapBrushesDrawer.HorizontalAlignment = HorizontalAlignment.Center;
+            this.TilemapBrushesDrawer.VerticalAlignment = VerticalAlignment.Center;
+            this.TilemapBrushesDrawer.Margin = new Thickness(12.0f);
+        } else {
+            this.EnsureTilemapDrawerLeftTopPos();
+            this._tmDrawerPosX = Math.Clampf(this._tmDrawerPosX, 4.0f, Math.Maxf(4.0f, vpW - finalW - 4.0f));
+            this._tmDrawerPosY = Math.Clampf(this._tmDrawerPosY, 4.0f, Math.Maxf(4.0f, vpH - finalH - 4.0f));
+            this.TilemapBrushesDrawer.HorizontalAlignment = HorizontalAlignment.Left;
+            this.TilemapBrushesDrawer.VerticalAlignment = VerticalAlignment.Top;
+            this.TilemapBrushesDrawer.Margin = new Thickness(this._tmDrawerPosX, this._tmDrawerPosY, 0.0f, 0.0f);
+        }
+    }
+
+    public void HostSetTilemapPreviewLocked(bool locked, bool brushEnabled) {
+        this._tilemapPreviewLocked = locked;
+        this._tmEnabled = brushEnabled && !locked;
+        this._vpTilemapPaintActive = this._tmEnabled;
+        if (locked) {
+            this.HostHideBottomDeckTab("tilemap_palette");
+            if (this.TilemapBrushesDrawer != null) { this.TilemapBrushesDrawer.Visibility = Visibility.Collapsed; }
+        }
+        this.SyncViewportContextBarAndRail();
+    }
+
     public void HostSetTilemapDrawerOpen(bool open) {
-        this._tilemapDrawerUserClosed = this._tmHasTilemap && !open;
-        if (this.TilemapBrushesDrawer != null) {
-            this.TilemapBrushesDrawer.Visibility = (open && this._tmHasTilemap) ? Visibility.Visible : Visibility.Collapsed;
+        if (this._tilemapPreviewLocked) { return; }
+        // Tilemap Brushes now live in the Inspector; keep bottom dock & floating drawer retired.
+        this._tilemapDrawerUserClosed = true;
+        this.HostHideBottomDeckTab("tilemap_palette");
+        if (this._tilemapDrawerBody != null) { this._tilemapDrawerBody.Child = null; }
+        if (this.TilemapBrushesDrawer != null) { this.TilemapBrushesDrawer.Visibility = Visibility.Collapsed; }
+        if (open && this._tmHasTilemap && !this._inPlacePlayActive && this.MainDock != null) {
+            this._lastInteractedPaneId = "inspector";
+            this.MainDock.ActivatePane("inspector");
         }
     }
 
     public bool IsTilemapDrawerVisible() {
-        return this.TilemapBrushesDrawer != null && this.TilemapBrushesDrawer.Visibility == Visibility.Visible;
+        return false;
     }
 
     public bool IsTilemapStripVisible() {
         return this.TilemapToolStrip != null && this.TilemapToolStrip.Visibility == Visibility.Visible;
+    }
+
+    public void HostSetViewportTilemapMinimap(
+        bool hasMap, int minX, int minY, int maxX, int maxY,
+        float camX, float camY, float halfH, float ox, float oy, float cw, float ch) {
+        this._tmMinimapHasMap = hasMap;
+        this._tmMiniMinX = minX;
+        this._tmMiniMinY = minY;
+        this._tmMiniMaxX = maxX > minX ? maxX : (minX + 1);
+        this._tmMiniMaxY = maxY > minY ? maxY : (minY + 1);
+        this._tmMiniCamX = camX;
+        this._tmMiniCamY = camY;
+        this._tmMiniHalfH = halfH > 0.2f ? halfH : 5.0f;
+        this._tmMiniOx = ox;
+        this._tmMiniOy = oy;
+        this._tmMiniCw = cw > 0.05f ? cw : 1.0f;
+        this._tmMiniCh = ch > 0.05f ? ch : 1.0f;
+        if (this._tmMinimapCard != null) {
+            this._tmMinimapCard.Visibility = (hasMap && !this._tmPanelFloating && !this._inPlacePlayActive) ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (this._tmMinimapCanvas != null) {
+            this._tmMinimapCanvas.InvalidateDraw();
+        }
+    }
+
+    internal void PanViewportFromMinimapLocalXY(float lx, float ly) {
+        float w = 128.0f;
+        float h = 88.0f;
+        float nx = Math.Clampf(lx / w, 0.0f, 1.0f);
+        float ny = Math.Clampf(1.0f - (ly / h), 0.0f, 1.0f);
+        float minWx = this._tmMiniOx + (float)this._tmMiniMinX * this._tmMiniCw;
+        float maxWx = this._tmMiniOx + (float)this._tmMiniMaxX * this._tmMiniCw;
+        float minWy = this._tmMiniOy + (float)this._tmMiniMinY * this._tmMiniCh;
+        float maxWy = this._tmMiniOy + (float)this._tmMiniMaxY * this._tmMiniCh;
+        float wx = minWx + nx * (maxWx - minWx);
+        float wy = minWy + ny * (maxWy - minWy);
+        string enc = this.EncodePayloadPair("extra.worldX", this.FloatToStr(wx)) +
+                     this.EncodePayloadPair("extra.worldY", this.FloatToStr(wy));
+        this.DispatchCommand("tilemap_minimap_pan", enc);
+    }
+
+    internal void PanViewportFromMinimapEvent(MouseButtonEventArgs e) {
+        if (e == null || this._tmMinimapCanvas == null || !ParseUtil.IsValidHandle(this._tmMinimapCanvas.__nativeHandle)) { return; }
+        float lx = Visual_ScreenToLocal(this._tmMinimapCanvas.__nativeHandle, e.X, e.Y, 0);
+        float ly = Visual_ScreenToLocal(this._tmMinimapCanvas.__nativeHandle, e.X, e.Y, 1);
+        this.PanViewportFromMinimapLocalXY(lx, ly);
+    }
+
+    internal void PanViewportFromMinimapMouseMove(MouseEventArgs e) {
+        if (e == null || this._tmMinimapCanvas == null || !ParseUtil.IsValidHandle(this._tmMinimapCanvas.__nativeHandle)) { return; }
+        float lx = Visual_ScreenToLocal(this._tmMinimapCanvas.__nativeHandle, e.X, e.Y, 0);
+        float ly = Visual_ScreenToLocal(this._tmMinimapCanvas.__nativeHandle, e.X, e.Y, 1);
+        this.PanViewportFromMinimapLocalXY(lx, ly);
+    }
+
+    internal void RenderTilemapMinimapCanvas(DrawingContext dc) {
+        if (dc == null || !this._tmMinimapHasMap) { return; }
+        float w = 128.0f;
+        float h = 88.0f;
+        dc.FillRect(0.0f, 0.0f, w, h, this.ThemeRgba("Theme.BgCanvas", 230u));
+        dc.StrokeRect(1.0f, 1.0f, w - 2.0f, h - 2.0f, this.ThemeRgba("Theme.BorderStrong", 180u), 1.0f);
+        float minWx = this._tmMiniOx + (float)this._tmMiniMinX * this._tmMiniCw;
+        float maxWx = this._tmMiniOx + (float)this._tmMiniMaxX * this._tmMiniCw;
+        float minWy = this._tmMiniOy + (float)this._tmMiniMinY * this._tmMiniCh;
+        float maxWy = this._tmMiniOy + (float)this._tmMiniMaxY * this._tmMiniCh;
+        float spanW = Math.Maxf(1.0f, maxWx - minWx);
+        float spanH = Math.Maxf(1.0f, maxWy - minWy);
+        float cx = ((this._tmMiniCamX - minWx) / spanW) * w;
+        float cy = (1.0f - ((this._tmMiniCamY - minWy) / spanH)) * h;
+        float rh = Math.Clampf((this._tmMiniHalfH * 2.0f / spanH) * h, 8.0f, h);
+        float rw = Math.Clampf(rh * 1.45f, 10.0f, w);
+        dc.StrokeRect(Math.Clampf(cx - rw * 0.5f, 1.0f, w - rw - 1.0f),
+                      Math.Clampf(cy - rh * 0.5f, 1.0f, h - rh - 1.0f),
+                      rw, rh, this.ThemeRgba("Theme.AccentHover", 240u), 1.6f);
     }
 }

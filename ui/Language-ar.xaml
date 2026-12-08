@@ -45,7 +45,8 @@
   <sys:String x:Key="MenuCreateCamera">إنشاء كاميرا</sys:String>
   <sys:String x:Key="MenuCreateLight">إنشاء إضاءة</sys:String>
   <sys:String x:Key="MenuCreateSprite">إنشاء كائن 2D</sys:String>
-  <sys:String x:Key="MenuCreateTilemap">إنشاء خريطة 2D</sys:String>
+  <sys:String x:Key="MenuCreateTilemap">إنشاء شبكة خريطة 2D</sys:String>
+  <sys:String x:Key="MenuCreateTilemapLayer">إنشاء طبقة بلاط 2D</sys:String>
   <sys:String x:Key="MenuExtractPrefab">استخراج كقالب</sys:String>
   <sys:String x:Key="MenuFocusSelected">تركيز على المحدد</sys:String>
   <sys:String x:Key="MenuToggleGrid">تبديل الشبكة</sys:String>
@@ -194,7 +195,7 @@
   <sys:String x:Key="MenuProjectHub">مركز المشاريع...</sys:String>
   <sys:String x:Key="MenuProjectSettings">إعدادات المشروع...</sys:String>
   <sys:String x:Key="MenuNewMaterial">مادة جديدة (.amat)</sys:String>
-  <sys:String x:Key="MenuNewSequencer">مسلسل جديد (.aseq)</sys:String>
+  <sys:String x:Key="MenuNewSequencer">مسلسل مشهد جديد (.aseq)</sys:String>
   <sys:String x:Key="MenuCreatePointLight">إنشاء ضوء نقطي</sys:String>
   <sys:String x:Key="MenuCreateSpotLight">إنشاء ضوء كشاف</sys:String>
   <sys:String x:Key="MenuCreateWorldEnv">إنشاء بيئة العالم</sys:String>
@@ -483,14 +484,36 @@
   <sys:String x:Key="BtnOpenScene">فتح المشهد</sys:String>
 
   <!-- M2: منصة الحركة ولوحة التحريك الموحدة وموارد XAML -->
-  <sys:String x:Key="ModeDesign">تصميم</sys:String>
+  <sys:String x:Key="ModeDesign">إعداد الهيكل</sys:String>
   <sys:String x:Key="ModeAnimate">تحريك</sys:String>
+  <sys:String x:Key="ModeStateMachine">آلة الحالة</sys:String>
   <sys:String x:Key="BtnIkPose">وضعية IK</sys:String>
   <sys:String x:Key="BtnHitbox">صندوق التصادم</sys:String>
   <sys:String x:Key="BtnLiveBackdrop">خلفية حية</sys:String>
   <sys:String x:Key="BtnSplitRs">تقسيم .rs</sys:String>
   <sys:String x:Key="TipMotionStageDesign">تعديل الوضعية والأشكال والهيكل</sys:String>
-  <sys:String x:Key="TipMotionStageAnimate">تحريك العظام وأهداف IK والإطارات المفتاحية</sys:String>
+  <sys:String x:Key="TipMotionStageAnimate">تحريك الإطارات والعظام والمفاتيح</sys:String>
+  <sys:String x:Key="TipMotionStageStateMachine">تحرير آلة الحالة والمعاملات والانتقالات</sys:String>
+  <sys:String x:Key="HdrClips">المقاطع</sys:String>
+  <sys:String x:Key="HdrAtlasSlices">شرائح الأطلس</sys:String>
+  <sys:String x:Key="BtnSliceAppend">+إلحاق</sys:String>
+  <sys:String x:Key="BtnSliceReplace">استبدال</sys:String>
+  <sys:String x:Key="TipClickSliceAppend">انقر لإلحاق إطار من الشريحة (أو بدّل للاستبدال)</sys:String>
+  <sys:String x:Key="PlaceholderFilterSlices">تصفية الشرائح...</sys:String>
+  <sys:String x:Key="HdrAnim2dFrames">الإطارات</sys:String>
+  <sys:String x:Key="HdrSubTracks">مسارات فرعية</sys:String>
+  <sys:String x:Key="HdrSubTrackHitbox">صناديق الإصابة</sys:String>
+  <sys:String x:Key="HdrSubTrackSocket">نقاط الربط</sys:String>
+  <sys:String x:Key="HdrSubTrackEvent">الأحداث</sys:String>
+  <sys:String x:Key="BtnAnimAddFrame">+إطار</sys:String>
+  <sys:String x:Key="BtnAnimDelFrame">حذف إطار</sys:String>
+  <sys:String x:Key="TipAnim2dDurMinus">تقليل مدة الإطار المحدد</sys:String>
+  <sys:String x:Key="TipAnim2dDurPlus">زيادة مدة الإطار المحدد</sys:String>
+  <sys:String x:Key="PlaceholderSmNewParam">معامل جديد...</sys:String>
+  <sys:String x:Key="TipSmAddParam">إضافة معامل</sys:String>
+  <sys:String x:Key="BtnSmSetEntry">تعيين كبداية</sys:String>
+  <sys:String x:Key="HdrSmTransitions">الانتقالات</sys:String>
+  <sys:String x:Key="MenuCreateAnim2dFromSlices">إنشاء حركة ثنائية الأبعاد (.anim2d)</sys:String>
   <sys:String x:Key="MotHierFilterPlaceholder">تصفية العظام والأشكال وصناديق التصادم...</sys:String>
   <sys:String x:Key="BadgeIK">IK</sys:String>
   <sys:String x:Key="BadgeHitbox">Hitbox</sys:String>
@@ -515,6 +538,7 @@
   <sys:String x:Key="AnimDeckIdleTitle">لوحة التحريك خاملة</sys:String>
   <sys:String x:Key="BtnMotionAddTrans">+انتقال</sys:String>
   <sys:String x:Key="BtnMotionAddCond">+شرط</sys:String>
+  <sys:String x:Key="BtnMotionCondLabels">تسميات</sys:String>
   <sys:String x:Key="BtnMotionForceState">إجبار</sys:String>
   <sys:String x:Key="BtnAnimAddTrack">+مسار</sys:String>
   <sys:String x:Key="BtnAnimAddKey">+مفتاح</sys:String>
@@ -545,10 +569,12 @@
   <!-- M4: تقليم القدرات والتكيف متعدد الأنماط -->
   <sys:String x:Key="MenuPrimitives3D">أشكال ثلاثية الأبعاد</sys:String>
   <sys:String x:Key="MenuNewXaml">عرض XAML جديد (.xaml)</sys:String>
-  <sys:String x:Key="MenuNewMotion">حركة جديدة (.amob)</sys:String>
+  <sys:String x:Key="MenuNewAnim2D">رسوم 2D جديدة (.anim2d)</sys:String>
+  <sys:String x:Key="MenuNewMotion">حركة وهيكل جديد (.amob)</sys:String>
   <sys:String x:Key="MenuCreateXaml">عرض XAML (.xaml)</sys:String>
-  <sys:String x:Key="MenuCreateMotion">حركة (.amob)</sys:String>
-  <sys:String x:Key="MenuCreateSequencer">متسلسل (.aseq)</sys:String>
+  <sys:String x:Key="MenuCreateAnim2D">رسوم 2D (.anim2d)</sys:String>
+  <sys:String x:Key="MenuCreateMotion">حركة وهيكل (.amob)</sys:String>
+  <sys:String x:Key="MenuCreateSequencer">مسلسل مشهد (.aseq)</sys:String>
 
   <!-- Wave 1-6: تحديث واجهة المحرك والمركز الموحد للبناء والنشر -->
   <sys:String x:Key="SearchOrCmd">بحث / أمر... Ctrl+P</sys:String>
@@ -660,6 +686,26 @@
   <sys:String x:Key="TipToggleLayerVis">تبديل إظهار الطبقة النشطة</sys:String>
   <sys:String x:Key="MenuToggleLayerVis">تبديل إظهار الطبقة</sys:String>
   <sys:String x:Key="MenuDeleteLayer">حذف الطبقة</sys:String>
+  <sys:String x:Key="PaneTilemapPalette">فرش البلاط</sys:String>
+  <sys:String x:Key="BtnShowTileIds">المعرفات</sys:String>
+  <sys:String x:Key="TipShowTileIds">إظهار / إخفاء أرقام معرفات البلاط</sys:String>
+  <sys:String x:Key="BtnShowTileFlags">الأعلام</sys:String>
+  <sys:String x:Key="TipShowTileFlags">إظهار / إخفاء علامات المشي والبناء والخطر للبلاط</sys:String>
+  <sys:String x:Key="BtnShowTileCol">التصادم</sys:String>
+  <sys:String x:Key="TipShowTileCol">إظهار / إخفاء أشكال تصادم البلاط</sys:String>
+  <sys:String x:Key="BtnInspectTile">فحص البلاط</sys:String>
+  <sys:String x:Key="TipInspectTile">تعديل شكل التصادم وخصائص البلاط في الفاحص</sys:String>
+  <sys:String x:Key="BtnFloatTilemap">تعويم</sys:String>
+  <sys:String x:Key="BtnDockTilemap">تثبيت</sys:String>
+  <sys:String x:Key="TipFloatTilemap">التبديل بين اللوحة السفلية المثبتة والنافذة العائمة</sys:String>
+  <sys:String x:Key="LblTileColShape">شكل التصادم</sys:String>
+  <sys:String x:Key="LblTilePresets">إعدادات سريعة</sys:String>
+  <sys:String x:Key="TipTileColCanvas">اسحب داخل المعاينة لتحديد صندوق تصادم مخصص</sys:String>
+  <sys:String x:Key="TipTmExpandDrawer">توسيع / استعادة لوحة فرش البلاط</sys:String>
+  <sys:String x:Key="TipTmZoomOut">تصغير لوحة البلاط</sys:String>
+  <sys:String x:Key="TipTmZoomIn">تكبير لوحة البلاط</sys:String>
+  <sys:String x:Key="TipTmZoomFit">ملاءمة عرض اللوحة لمجموعة البلاط</sys:String>
+  <sys:String x:Key="TipTmResizeDrawer">اسحب لتغيير حجم لوحة فرش البلاط</sys:String>
 
   <sys:String x:Key="TipGizmoSelect">أداة التحديد (Q)</sys:String>
   <sys:String x:Key="TipGizmoMove">أداة التحريك (W)</sys:String>
@@ -693,6 +739,10 @@
 
   <sys:String x:Key="BtnMotionAddClip">+مقطع</sys:String>
   <sys:String x:Key="BtnMotionAddState">+حالة</sys:String>
+  <sys:String x:Key="MenuAddSpriteSlot">إضافة خانة سبرايت</sys:String>
+  <sys:String x:Key="MenuAddWeaponSocket">إضافة مقبس سلاح (Socket)</sys:String>
+  <sys:String x:Key="BtnTexToMotion">إنشاء .anim2d</sys:String>
+  <sys:String x:Key="TipTexToMotion">إنشاء مقطع رسوم متحركة 2D (.anim2d)</sys:String>
   <sys:String x:Key="TipMotionToolSelect">أداة التحديد والوضعية (V)</sys:String>
   <sys:String x:Key="TipMotionToolBone">إنشاء / تحريك العظام (B)</sys:String>
   <sys:String x:Key="TipMotionToolIk">هدف وقيود IK (I)</sys:String>
@@ -914,4 +964,27 @@
   <sys:String x:Key="BtnAddGridRow">+ صف</sys:String>
   <sys:String x:Key="BtnAddGridCol">+ عمود</sys:String>
   <sys:String x:Key="TipIdStyleTemplateMenu">إجراءات النمط والقالب وعنصر التحكم...</sys:String>
+  <sys:String x:Key="BtnTmTiles">البلاط</sys:String>
+  <sys:String x:Key="BtnTmTerrains">التضاريس</sys:String>
+  <sys:String x:Key="BtnTmDoodads">العناصر</sys:String>
+  <sys:String x:Key="TipTmLine">رسم خط (أو Shift+نقر)</sys:String>
+  <sys:String x:Key="TipTmTerrain">فرشاة قواعد التضاريس التلقائية</sys:String>
+  <sys:String x:Key="TipTmScatter">فرشاة التوزيع العشوائي الموزون</sys:String>
+  <sys:String x:Key="TipTmDoodad">وضع عناصر جاهزة</sys:String>
+  <sys:String x:Key="TipTmElev">فرشاة مستوى الارتفاع</sys:String>
+  <sys:String x:Key="BtnTmDim">تعتيم</sys:String>
+  <sys:String x:Key="TipTmDim">تعتيم الطبقات غير النشطة</sys:String>
+  <sys:String x:Key="BtnTmDbg">تصحيح:إيقاف</sys:String>
+  <sys:String x:Key="TipTmDbg">تبديل خريطة التصحيح</sys:String>
+  <sys:String x:Key="HintTmSearch">تصفية البلاط والوسوم...</sys:String>
+  <sys:String x:Key="BtnSaveRuleTile">+ حفظ كـ RuleTile</sys:String>
+  <sys:String x:Key="TipSaveRuleTile">إضافة قاعدة مطابقة 3x3 لهذا البلاط</sys:String>
+  <sys:String x:Key="HdrTmMinimap">خريطة مصغرة</sys:String>
+  <sys:String x:Key="TipTmMinimap">طي / توسيع الخريطة المصغرة</sys:String>
+  <sys:String x:Key="HdrSmLayers">الطبقات</sys:String>
+  <sys:String x:Key="HdrSmParameters">المعاملات (اختبار حي)</sys:String>
+  <sys:String x:Key="HdrSmInspector">الحالة والانتقالات</sys:String>
+  <sys:String x:Key="BtnSmEditClip">تحرير المقطع ↗</sys:String>
+  <sys:String x:Key="LblSmNoParams">لا توجد معاملات بعد.</sys:String>
+  <sys:String x:Key="LblSmSelectHint">انقر على عقدة حالة أو اسحب من Out إلى In للربط.</sys:String>
 </ResourceDictionary>

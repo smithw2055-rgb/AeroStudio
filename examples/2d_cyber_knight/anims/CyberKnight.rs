@@ -4,7 +4,7 @@ module CyberKnight;
 import Aero.Engine;
 import Aero.Behavior;
 
-public class KnightController : Behavior {
+public class CyberKnight : Behavior {
     public double MoveSpeed = 6.2;
     public double JumpVelocity = 12.4;
     public double Gravity = 28.0;
@@ -16,7 +16,6 @@ public class KnightController : Behavior {
     private double _facing = 1.0;
     private double _coyoteTimer = 0.0;
     private double _attackCooldown = 0.0;
-    private double _slashFxTimer = 0.0;
     private double _comboDecayTimer = 0.0;
     private double _invulnTimer = 0.0;
     private double _spawnX = -2.6;
@@ -27,8 +26,6 @@ public class KnightController : Behavior {
     private bool _wasAttackPressed = false;
 
     private long _camId = 0;
-    private long _bladeRigId = 0;
-    private long _slashFxId = 0;
     private long _hazardId = 0;
     private long _portalId = 0;
 
@@ -55,8 +52,6 @@ public class KnightController : Behavior {
         this.CurrentHp = this.MaxHp;
 
         this._camId = FindEntityByUniqueName("MainCam2D");
-        this._bladeRigId = FindEntityByUniqueName("KnightBladeRig");
-        this._slashFxId = FindEntityByUniqueName("KnightSlashArcFX");
         this._hazardId = FindEntityByUniqueName("HazardSpikes");
         this._portalId = FindEntityByUniqueName("PortalGoalTrigger");
         if (this._portalId == 0) {
@@ -65,6 +60,10 @@ public class KnightController : Behavior {
 
         SaveSlot("CyberKnight_Score", "0");
         SaveSlot("CyberKnight_SlashSeq", "0");
+
+        AnimSetFloat(selfId, "MoveX", 1.0);
+        AnimSetFloat(selfId, "MoveY", 0.0);
+        AnimSetFloat(selfId, "SpeedX", 0.0);
 
         SetHudText("HpValueText", this.IntToStr(this.CurrentHp) + " / " + this.IntToStr(this.MaxHp));
         SetHudText("CellsValueText", "0");
@@ -102,12 +101,6 @@ public class KnightController : Behavior {
         if (this._invulnTimer > 0.0) {
             this._invulnTimer = this._invulnTimer - dt;
         }
-        if (this._slashFxTimer > 0.0) {
-            this._slashFxTimer = this._slashFxTimer - dt;
-            if (this._slashFxTimer <= 0.0 && this._slashFxId > 0) {
-                SetSpriteColor2D(this._slashFxId, 1.0, 1.0, 1.0, 0.0);
-            }
-        }
         if (this._comboDecayTimer > 0.0) {
             this._comboDecayTimer = this._comboDecayTimer - dt;
             if (this._comboDecayTimer <= 0.0 && this.ComboCount > 0) {
@@ -127,25 +120,9 @@ public class KnightController : Behavior {
         if (moveX < -0.05) {
             this._facing = -1.0;
             this.SetFlip2D(true, false);
-            if (this._bladeRigId > 0) {
-                SetEntityPosition(this._bladeRigId, -0.25, 0.05, 0.0);
-                SetEntityScale(this._bladeRigId, -1.0, 1.0, 1.0);
-            }
-            if (this._slashFxId > 0) {
-                SetEntityPosition(this._slashFxId, -0.85, 0.05, 0.0);
-                SetSpriteFlip2D(this._slashFxId, true, false);
-            }
         } else if (moveX > 0.05) {
             this._facing = 1.0;
             this.SetFlip2D(false, false);
-            if (this._bladeRigId > 0) {
-                SetEntityPosition(this._bladeRigId, 0.25, 0.05, 0.0);
-                SetEntityScale(this._bladeRigId, 1.0, 1.0, 1.0);
-            }
-            if (this._slashFxId > 0) {
-                SetEntityPosition(this._slashFxId, 0.85, 0.05, 0.0);
-                SetSpriteFlip2D(this._slashFxId, false, false);
-            }
         }
 
         bool onFloor = this.IsOnFloor2D();
@@ -176,17 +153,22 @@ public class KnightController : Behavior {
         double vx = moveX * this.MoveSpeed;
         this.MoveAndSlide2D(vx, this._velY, dt);
 
+        double normMoveX = moveX;
+        if (normMoveX < -1.0) { normMoveX = -1.0; }
+        if (normMoveX > 1.0) { normMoveX = 1.0; }
         double absSpeed = vx < 0.0 ? -vx : vx;
-        long motionTarget = this._bladeRigId > 0 ? this._bladeRigId : this.GetEntityId();
-        MotionSetFloat(motionTarget, "SpeedX", absSpeed);
+        long selfId = this.GetEntityId();
+        AnimSetFloat(selfId, "MoveX", normMoveX > -0.05 && normMoveX < 0.05 ? this._facing : normMoveX);
+        AnimSetFloat(selfId, "MoveY", 0.0);
+        AnimSetFloat(selfId, "SpeedX", absSpeed);
 
-        // Blade slash combat
+        // Blade slash combat (Overlay layer trigger)
         bool atkDown = IsActionPressed("Attack");
         bool atkEdge = IsActionJustPressed("Attack") || (atkDown && !this._wasAttackPressed);
         this._wasAttackPressed = atkDown;
 
         if ((atkEdge || (atkDown && this._attackCooldown <= 0.0)) && this._attackCooldown <= 0.0) {
-            this.PerformSlash(motionTarget);
+            this.PerformSlash(selfId);
         }
 
         // Smooth camera target follow
@@ -204,14 +186,9 @@ public class KnightController : Behavior {
 
     private void PerformSlash(long motionTarget) {
         this._attackCooldown = 0.28;
-        this._slashFxTimer = 0.16;
-        MotionFireTrigger(motionTarget, "Attack");
+        AnimFireTrigger(motionTarget, "Attack");
         PlayAudio("audio/Slash.wav", 0.90, false);
         AddCameraTrauma(0.16);
-
-        if (this._slashFxId > 0) {
-            SetSpriteColor2D(this._slashFxId, 1.0, 1.0, 1.0, 0.95);
-        }
 
         double hitCenterX = this.PosX() + this._facing * 1.15;
         double hitCenterY = this.PosY() + 0.05;

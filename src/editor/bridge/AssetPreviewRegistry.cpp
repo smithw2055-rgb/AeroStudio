@@ -368,6 +368,7 @@ public:
                 outPreview.pixelHeight = 224u;
                 const std::string initClip = doc.animNames.empty() ? std::string{} : doc.animNames.front();
                 doc.RenderOrbitPreviewRgba(224u, 224u, 32.0f, 22.0f, initClip, 0.0f, outPreview.previewRgba);
+                outPreview.gltfDocument = std::move(doc);
                 return true;
             }
         }
@@ -1489,6 +1490,7 @@ bool AssetPreviewRegistry::InspectAsset(
     std::string_view relativePath,
     AssetPreviewOutput& outPreview,
     std::string* outError) const {
+    outPreview.gltfDocument.reset();
     const std::string ext = LowerAscii(ToUtf8GenericStr(absPath.extension()));
     if (auto* provider = FindProviderForExtension(ext)) {
         return provider->InspectAndRenderPreview(absPath, relativePath, outPreview, outError);

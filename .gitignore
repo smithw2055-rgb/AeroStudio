@@ -4,6 +4,8 @@ out/
 .vs/
 .vscode/
 .aerocache/
+__pycache__/
+*.pyc
 *.user
 *.suo
 *.pdb

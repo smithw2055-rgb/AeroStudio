@@ -1,5 +1,7 @@
 #include "SessionInternal.hpp"
 
+#include <aero_engine/anim2d/SceneAnimationSpecs.hpp>
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -25,66 +27,139 @@
 #ifdef DrawText
 #undef DrawText
 #endif
+#ifdef PlaySound
+#undef PlaySound
+#endif
 #endif
 
 namespace aero_studio {
 
 using namespace detail;
 
+namespace {
+
+std::vector<std::string> DecodeAtlasSliceSelection(const EditorCommandPayload& payload) {
+    if (payload.extras.count("slices") == 0u) {
+        const std::string name = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("slice");
+        return name.empty() ? std::vector<std::string>{} : std::vector<std::string>{name};
+    }
+    const std::string list = payload.GetExtraString("slices");
+    std::vector<std::string> names;
+    std::size_t start = 0u;
+    while (start <= list.size()) {
+        const auto end = list.find('\n', start);
+        if (end == start || start == list.size()) return {};
+        names.push_back(list.substr(start, end == std::string::npos ? end : end - start));
+        if (end == std::string::npos) break;
+        start = end + 1u;
+    }
+    return names;
+}
+
+} // namespace
+
+void StudioWorkbenchSession::FinishPlayStop(bool keepTweaks, bool sceneRestoredByHost) {
+    pieCameraEjected_ = false;
+    if (keepTweaks) {
+        std::string keptText = externalRuntimeBridge_ ? externalRuntimeBridge_->TakeKeptPlaySceneText() : std::string{};
+        if (!keptText.empty() && keptText != prePlaySceneText_) {
+            if (!prePlaySceneText_.empty()) {
+                (void)schemaDoc_.ParseFromText(prePlaySceneText_, nullptr);
+            }
+            (void)transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+                "Keep Play Mode Changes",
+                prePlaySceneText_.empty() ? schemaDoc_.SerializeToText() : prePlaySceneText_,
+                keptText,
+                [this](const std::string& txt) { (void)schemaDoc_.ParseFromText(txt, nullptr); }));
+            transactionBus_.BreakCoalesceChain();
+        }
+    } else if (!prePlaySceneText_.empty()) {
+        const bool modifiedDuringPlay = schemaDoc_.SerializeToText() != prePlaySceneText_;
+        if (modifiedDuringPlay) (void)schemaDoc_.ParseFromText(prePlaySceneText_, nullptr);
+        if (!sceneRestoredByHost && (modifiedDuringPlay || resyncSceneAfterPlay_) && HasExternalRuntimeConnected()) {
+            (void)externalRuntimeBridge_->SyncLoadScene(prePlaySceneText_, true);
+        }
+    }
+    prePlaySceneText_.clear();
+    resyncSceneAfterPlay_ = false;
+    xamlInlinePreviewActive_ = false;
+    splitGameViewEnabled_ = false;
+    if (tearOff_.IsPaneTornOff("game_viewport")) {
+        (void)RedockShellPane("game_viewport");
+    }
+    (void)pluginRegistry_.DispatchLifecycleEvent(PluginLifecycleEvent::OnAfterPlay);
+    if (const aero::ObjectRef rootObj = appHost_.RootScriptObject(); rootObj.valid()) {
+        (void)appHost_.InvokeScriptMethod(rootObj, "HostExitInPlacePlay");
+        (void)appHost_.InvokeScriptMethod(rootObj, "HostOnPlayStoppedRestore");
+        (void)appHost_.InvokeScriptMethod(rootObj, "HostSetXamlInlinePreviewMode", {aero::UnifiedValue{false}});
+    }
+    if (!lastGraphRuntimeNodes_.empty() || !graphEditor_.ActiveRuntimeNodeIds().empty()) {
+        graphEditor_.ClearLivePieHighlight();
+        lastGraphRuntimeNodes_.clear();
+        SyncVisualGraphToUi();
+    }
+    AppendConsoleLog(ConsoleSeverity::Info, "PlayMode",
+        keepTweaks ? "Stopped Play Mode (kept session edits)" : "Stopped Play Mode");
+    SyncTilemapPreviewLockToUi();
+    SyncDebuggerToUi();
+    SyncGameViewportHudToUi();
+    SyncOutlinerToUi();
+    SyncInspectorToUi();
+    SyncUndoHistoryToUi();
+    SyncAutoSaveToUi();
+    SyncStatusBarToUi();
+}
+
 void StudioWorkbenchSession::RegisterCoreCommands() {
     auto reg = [this](std::string id, EditorCommandHandler fn) {
+        const bool editsTilemap = id.rfind("tilemap_", 0) == 0 || id.rfind("create_tilemap", 0) == 0 ||
+            id == "unlock_selected_tilemap" || id == "convert_tilemap2d_to_grid" ||
+            id == "focus_pane_tilemap_palette" || id == "close_tilemap_brushes";
+        if (editsTilemap) {
+            commandBus_.RegisterHandler(std::move(id), [this, fn = std::move(fn)](const EditorCommandPayload& payload) {
+                if (IsTilemapEditingLocked()) return false;
+                if (tilemapPolyDragVertex_ >= 0) (void)FinishTilemapStroke(false);
+                return fn(payload);
+            });
+            return;
+        }
         commandBus_.RegisterHandler(std::move(id), std::move(fn));
     };
 
     // Play Mode (StandaloneUiPreviewRunner or External Engine Host)
     reg("play", [this](const EditorCommandPayload&) {
+        if (IsTilemapEditingLocked()) return false;
+        (void)FinishTilemapStroke(false);
         (void)pluginRegistry_.DispatchLifecycleEvent(PluginLifecycleEvent::OnBeforePlay);
         prePlaySceneText_ = schemaDoc_.SerializeToText();
+        resyncSceneAfterPlay_ = false;
+        pieCameraEjected_ = false;
+        if (!config_.headless && HasExternalRuntimeConnected()) {
+            if (!externalRuntimeBridge_->BeginPlay(prePlaySceneText_)) {
+                prePlaySceneText_.clear();
+                (void)pluginRegistry_.DispatchLifecycleEvent(PluginLifecycleEvent::OnAfterPlay);
+                return false;
+            }
+            SyncTilemapPreviewLockToUi();
+            SyncHardwareGizmosToUi();
+            SyncGameViewportHudToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
         if (externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected() && !prePlaySceneText_.empty()) {
             (void)externalRuntimeBridge_->SyncLoadScene(prePlaySceneText_, true);
         }
-        pieCameraEjected_ = false;
         UpdateUiPreviewRunnerContext();
         std::string err;
         const bool ok = ActiveRuntimeBridge().Start(&err);
         if (ok) {
-            outlinerRemotePieMode_ = HasExternalRuntimeConnected();
-            AttachDebuggerToActiveRuntime();
-            profiler_.ClearSnapshots();
-            currentRewindSnapshotIndex_ = 0u;
-            diffBaselineSnapshotIndex_ = 0u;
-            lastSnapshotDiff_ = {};
-            (void)profiler_.CaptureDocumentSnapshot(schemaDoc_, frameCounter_, 0.0, nullptr);
-            if (profiler_.SnapshotCount() > 0u) {
-                currentRewindSnapshotIndex_ = profiler_.SnapshotCount() - 1u;
-            }
-            if (gameMaximizeOnPlay_) {
-                if (const aero::ObjectRef rootObj = appHost_.RootScriptObject(); rootObj.valid()) {
-                    (void)appHost_.InvokeScriptMethod(rootObj, "HostOnPlayStartedMaximize");
-                }
-            }
-            if (const aero::ObjectRef rootObj = appHost_.RootScriptObject(); rootObj.valid()) {
-                (void)appHost_.InvokeScriptMethod(
-                    rootObj, "HostEnsureBottomDeckTabVisible",
-                    {aero::UnifiedValue{aero::StringValue{std::string_view{"profiler"}}},
-                     aero::UnifiedValue{false}});
-                (void)appHost_.InvokeScriptMethod(
-                    rootObj, "HostEnterInPlacePlay",
-                    {aero::UnifiedValue{HasExternalRuntimeConnected()}});
-                (void)appHost_.InvokeScriptMethod(
-                    rootObj, "HostActivateDockPane",
-                    {aero::UnifiedValue{aero::StringValue{std::string_view{"document_stage"}}}});
-            }
-            AppendConsoleLog(ConsoleSeverity::Info, "PlayMode",
-                HasExternalRuntimeConnected() ? "Entered External Engine Play Mode" : "Entered Standalone UI Preview Play Mode");
-            DrainRuntimeDiagnosticsToConsole();
-            RenderGameViewportAndPublishTexture();
-            SyncOutlinerToUi();
-            SyncInspectorToUi();
-            SyncProfilerToUi();
-            SyncDebuggerToUi();
-        } else if (!err.empty()) {
-            AppendConsoleLog(ConsoleSeverity::Error, "PlayMode", err);
+            SyncTilemapPreviewLockToUi();
+            SyncHardwareGizmosToUi();
+            FinishPlayStart();
+        } else {
+            prePlaySceneText_.clear();
+            (void)pluginRegistry_.DispatchLifecycleEvent(PluginLifecycleEvent::OnAfterPlay);
+            if (!err.empty()) AppendConsoleLog(ConsoleSeverity::Error, "PlayMode", err);
         }
         SyncGameViewportHudToUi();
         SyncStatusBarToUi();
@@ -93,6 +168,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
 
     reg("pause", [this](const EditorCommandPayload&) {
         auto& rt = ActiveRuntimeBridge();
+        if (externalRuntimeBridge_ && externalRuntimeBridge_->IsStartingPlay()) return false;
         rt.Pause(!rt.IsPaused());
         SyncGameViewportHudToUi();
         SyncDebuggerToUi();
@@ -101,6 +177,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     });
 
     reg("step", [this](const EditorCommandPayload&) {
+        if (externalRuntimeBridge_ && externalRuntimeBridge_->IsStartingPlay()) return false;
         ActiveRuntimeBridge().StepSingleFrame(1.0f / 60.0f);
         DrainRuntimeDiagnosticsToConsole();
         RenderGameViewportAndPublishTexture();
@@ -111,64 +188,39 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     });
 
     auto stopPlayHandler = [this](bool keepTweaks) {
+        if (pendingExternalPlayStop_) return true;
+        if (externalRuntimeBridge_ && externalRuntimeBridge_->IsStartingPlay()) {
+            externalRuntimeBridge_->CancelPlayStart();
+            SyncGameViewportHudToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
         debugger_.DetachFromScriptRuntime();
         activeDebugExecutionLine_ = 0u;
         activeDebugSourcePath_.clear();
         lastDebugCallStack_.clear();
         lastDebugLocals_.clear();
+        if (!config_.headless && HasExternalRuntimeConnected() && ActiveRuntimeBridge().IsRunning()) {
+            const bool restore = !keepTweaks && !prePlaySceneText_.empty() &&
+                (resyncSceneAfterPlay_ || schemaDoc_.SerializeToText() != prePlaySceneText_);
+            if (!externalRuntimeBridge_->BeginStop(keepTweaks, restore ? std::string_view{prePlaySceneText_} : std::string_view{})) {
+                return false;
+            }
+            pendingExternalPlayStop_ = keepTweaks;
+            SyncGameViewportHudToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
         ActiveRuntimeBridge().Stop(keepTweaks);
-        pieCameraEjected_ = false;
-        if (keepTweaks) {
-            std::string keptText = externalRuntimeBridge_ ? externalRuntimeBridge_->TakeKeptPlaySceneText() : std::string{};
-            if (!keptText.empty() && keptText != prePlaySceneText_) {
-                if (!prePlaySceneText_.empty()) {
-                    (void)schemaDoc_.ParseFromText(prePlaySceneText_, nullptr);
-                }
-                (void)transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
-                    "Keep Play Mode Changes",
-                    prePlaySceneText_.empty() ? schemaDoc_.SerializeToText() : prePlaySceneText_,
-                    keptText,
-                    [this](const std::string& txt) { (void)schemaDoc_.ParseFromText(txt, nullptr); }));
-                transactionBus_.BreakCoalesceChain();
-            }
-        } else if (!prePlaySceneText_.empty() && schemaDoc_.SerializeToText() != prePlaySceneText_) {
-            (void)schemaDoc_.ParseFromText(prePlaySceneText_, nullptr);
-            if (externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected()) {
-                (void)externalRuntimeBridge_->SyncLoadScene(prePlaySceneText_, true);
-            }
-        }
-        prePlaySceneText_.clear();
-        xamlInlinePreviewActive_ = false;
-        splitGameViewEnabled_ = false;
-        if (tearOff_.IsPaneTornOff("game_viewport")) {
-            (void)RedockShellPane("game_viewport");
-        }
-        (void)pluginRegistry_.DispatchLifecycleEvent(PluginLifecycleEvent::OnAfterPlay);
-        if (const aero::ObjectRef rootObj = appHost_.RootScriptObject(); rootObj.valid()) {
-            (void)appHost_.InvokeScriptMethod(rootObj, "HostExitInPlacePlay");
-            (void)appHost_.InvokeScriptMethod(rootObj, "HostOnPlayStoppedRestore");
-            (void)appHost_.InvokeScriptMethod(rootObj, "HostSetXamlInlinePreviewMode", {aero::UnifiedValue{false}});
-        }
-        if (!lastGraphRuntimeNodes_.empty() || !graphEditor_.ActiveRuntimeNodeIds().empty()) {
-            graphEditor_.ClearLivePieHighlight();
-            lastGraphRuntimeNodes_.clear();
-            SyncVisualGraphToUi();
-        }
-        AppendConsoleLog(ConsoleSeverity::Info, "PlayMode",
-            keepTweaks ? "Stopped Play Mode (kept session edits)" : "Stopped Play Mode");
-        SyncDebuggerToUi();
-        SyncGameViewportHudToUi();
-        SyncOutlinerToUi();
-        SyncInspectorToUi();
-        SyncUndoHistoryToUi();
-        SyncAutoSaveToUi();
-        SyncStatusBarToUi();
+        FinishPlayStop(keepTweaks, false);
         return true;
     };
     reg("stop", [stopPlayHandler](const EditorCommandPayload&) { return stopPlayHandler(false); });
     reg("stop_keep", [stopPlayHandler](const EditorCommandPayload&) { return stopPlayHandler(true); });
     reg("toggle_play", [this](const EditorCommandPayload&) {
-        return ExecuteCommand(ActiveRuntimeBridge().IsRunning() ? "stop" : "play", {});
+        const bool active = ActiveRuntimeBridge().IsRunning() ||
+            (externalRuntimeBridge_ && externalRuntimeBridge_->IsStartingPlay());
+        return ExecuteCommand(active ? "stop" : "play", {});
     });
     reg("eject_camera", [this](const EditorCommandPayload&) {
         if (!ActiveRuntimeBridge().IsRunning()) return false;
@@ -336,14 +388,42 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         SyncStatusBarToUi();
     };
 
-    reg("undo", [this, syncAfterUndoRedo](const EditorCommandPayload&) {
+    auto snapshotNodeActiveStates = [this]() {
+        std::unordered_map<std::uint64_t, bool> states;
+        if (externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected() && !ActiveRuntimeBridge().IsRunning()) {
+            const auto& ns = schemaDoc_.Nodes();
+            states.reserve(ns.size());
+            for (const auto& n : ns) {
+                states[n.meta.nodeId] = n.meta.active;
+            }
+        }
+        return states;
+    };
+    auto syncChangedNodeActiveStates = [this](const std::unordered_map<std::uint64_t, bool>& beforeStates) {
+        if (!externalRuntimeBridge_ || !externalRuntimeBridge_->IsConnected() || ActiveRuntimeBridge().IsRunning()) return;
+        for (const auto& n : schemaDoc_.Nodes()) {
+            const auto it = beforeStates.find(n.meta.nodeId);
+            if (it == beforeStates.end() || it->second != n.meta.active) {
+                (void)externalRuntimeBridge_->SyncPatchProperty(
+                    n.meta.nodeId, "Entity/Active", n.meta.active ? "true" : "false");
+            }
+        }
+    };
+
+    reg("undo", [this, syncAfterUndoRedo, snapshotNodeActiveStates, syncChangedNodeActiveStates](const EditorCommandPayload&) {
+        if (IsTilemapEditingLocked()) return false;
+        const auto prevActive = snapshotNodeActiveStates();
         const bool ok = transactionBus_.Undo();
+        if (ok) syncChangedNodeActiveStates(prevActive);
         syncAfterUndoRedo();
         return ok;
     });
 
-    reg("redo", [this, syncAfterUndoRedo](const EditorCommandPayload&) {
+    reg("redo", [this, syncAfterUndoRedo, snapshotNodeActiveStates, syncChangedNodeActiveStates](const EditorCommandPayload&) {
+        if (IsTilemapEditingLocked()) return false;
+        const auto prevActive = snapshotNodeActiveStates();
         const bool ok = transactionBus_.Redo();
+        if (ok) syncChangedNodeActiveStates(prevActive);
         syncAfterUndoRedo();
         return ok;
     });
@@ -360,6 +440,10 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     });
     reg("toggle_grid", [this](const EditorCommandPayload&) {
         drawWorldGrid_ = !drawWorldGrid_;
+        if (externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected() && !ActiveRuntimeBridge().IsRunning()) {
+            (void)externalRuntimeBridge_->SyncPatchProperty(
+                0u, "__editor_world_grid", drawWorldGrid_ ? "true" : "false");
+        }
         SyncSceneViewportOverlaysToUi();
         return true;
     });
@@ -701,12 +785,27 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         SyncStatusBarToUi();
         return true;
     });
-    reg("cam_fly_fwd", [this](const EditorCommandPayload&) { cameraPos_.z -= 0.8f; cameraTarget_.z -= 0.8f; return true; });
-    reg("cam_fly_back", [this](const EditorCommandPayload&) { cameraPos_.z += 0.8f; cameraTarget_.z += 0.8f; return true; });
-    reg("cam_fly_left", [this](const EditorCommandPayload&) { cameraPos_.x -= 0.8f; cameraTarget_.x -= 0.8f; return true; });
-    reg("cam_fly_right", [this](const EditorCommandPayload&) { cameraPos_.x += 0.8f; cameraTarget_.x += 0.8f; return true; });
-    reg("cam_fly_up", [this](const EditorCommandPayload&) { cameraPos_.y += 0.8f; cameraTarget_.y += 0.8f; return true; });
-    reg("cam_fly_down", [this](const EditorCommandPayload&) { cameraPos_.y -= 0.8f; cameraTarget_.y -= 0.8f; return true; });
+    auto pan2dOrFly = [this](float dx2d, float dy2d, float dx3d, float dz3d) {
+        if (cameraOrtho2D_) {
+            const float step = std::max(0.25f, std::clamp(cameraOrthoHalfHeight_, 0.25f, 150.0f) * 0.16f);
+            cameraPos_.x += dx2d * step;
+            cameraTarget_.x += dx2d * step;
+            cameraPos_.y += dy2d * step;
+            cameraTarget_.y += dy2d * step;
+        } else {
+            cameraPos_.x += dx3d; cameraTarget_.x += dx3d;
+            cameraPos_.z += dz3d; cameraTarget_.z += dz3d;
+        }
+        SyncEditorCameraToExternalHost();
+        SyncHardwareGizmosToUi();
+        RenderSceneViewportAndPublishTexture();
+    };
+    reg("cam_fly_fwd", [this, pan2dOrFly](const EditorCommandPayload&) { pan2dOrFly(0.0f, 1.0f, 0.0f, -0.8f); return true; });
+    reg("cam_fly_back", [this, pan2dOrFly](const EditorCommandPayload&) { pan2dOrFly(0.0f, -1.0f, 0.0f, 0.8f); return true; });
+    reg("cam_fly_left", [this, pan2dOrFly](const EditorCommandPayload&) { pan2dOrFly(-1.0f, 0.0f, -0.8f, 0.0f); return true; });
+    reg("cam_fly_right", [this, pan2dOrFly](const EditorCommandPayload&) { pan2dOrFly(1.0f, 0.0f, 0.8f, 0.0f); return true; });
+    reg("cam_fly_up", [this](const EditorCommandPayload&) { cameraPos_.y += 0.8f; cameraTarget_.y += 0.8f; SyncEditorCameraToExternalHost(); SyncHardwareGizmosToUi(); RenderSceneViewportAndPublishTexture(); return true; });
+    reg("cam_fly_down", [this](const EditorCommandPayload&) { cameraPos_.y -= 0.8f; cameraTarget_.y -= 0.8f; SyncEditorCameraToExternalHost(); SyncHardwareGizmosToUi(); RenderSceneViewportAndPublishTexture(); return true; });
     reg("viewport_fly_state", [this](const EditorCommandPayload& payload) {
         SetViewportFlyInputState(static_cast<std::uint32_t>(payload.modifiers), payload.GetExtraBool("shift", false));
         return true;
@@ -1092,19 +1191,20 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         bool hasTilemap = false;
         if (activeEditorMode_ == EditorContextMode::Scene && selectedEntityId_ != 0u) {
             if (const auto* tn = schemaDoc_.FindTreeNode(selectedEntityId_)) {
-                hasTilemap = std::find(tn->attachedCardIds.begin(), tn->attachedCardIds.end(), "Tilemap2D") != tn->attachedCardIds.end();
+                hasTilemap = NodeHasCardId(tn, "Tilemap2D") ||
+                             NodeHasCardId(tn, "TilemapGrid") ||
+                             NodeHasCardId(tn, "TilemapLayer");
             }
         }
-        tilemapDrawerOpen_ = hasTilemap;
+        tilemapDrawerOpen_ = false;
         (void)appHost_.InvokeScriptMethod(
             rootObj, "HostSetTilemapDrawerOpen",
             {aero::UnifiedValue{hasTilemap}});
         if (!hasTilemap) {
-            AppendConsoleLog(ConsoleSeverity::Info, "Tilemap", "Select an entity with Tilemap2D to open Tilemap Brushes");
+            AppendConsoleLog(ConsoleSeverity::Info, "Tilemap", "Select a TilemapGrid, TilemapLayer, or Tilemap2D entity to use Tilemap Brushes in Inspector");
+            return true;
         }
-        return appHost_.InvokeScriptMethod(
-            rootObj, "HostActivateDockPane",
-            {aero::UnifiedValue{aero::StringValue{std::string_view{"document_stage"}}}});
+        return true;
     });
     reg("close_tilemap_brushes", [this](const EditorCommandPayload&) {
         tilemapDrawerOpen_ = false;
@@ -1248,8 +1348,175 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     });
 
     // Schema Node / Entity Creation
+    auto createTilemapLayerEntity = [this](
+                                        std::uint64_t preferredGridOrLayerId,
+                                        std::string_view layerKindStr,
+                                        std::string_view explicitName) -> bool {
+        if (!projectSettings_.HasCapability("scene3d") && !projectSettings_.HasCapability("scene2d")) {
+            return false;
+        }
+        std::uint64_t gridId = 0u;
+        if (preferredGridOrLayerId != 0u) {
+            if (const auto* ptn = schemaDoc_.FindTreeNode(preferredGridOrLayerId)) {
+                if (NodeHasCardId(ptn, "TilemapGrid")) {
+                    gridId = preferredGridOrLayerId;
+                } else if (NodeHasCardId(ptn, "TilemapLayer")) {
+                    gridId = FindAncestorTilemapGridId(schemaDoc_, preferredGridOrLayerId);
+                }
+            }
+        }
+        const std::string before = schemaDoc_.SerializeToText();
+        EditorTransactionBus tempTx;
+        bridge::SchemaDocumentModel working(tempTx, schemaRegistry_);
+        if (!working.ParseFromText(before, nullptr)) return false;
+
+        if (gridId == 0u) {
+            const std::string gridName = "TilemapGrid_" + std::to_string(working.NodeCount() + 1u);
+            gridId = working.CreateNode(gridName, 0u);
+            if (gridId == 0u) return false;
+            (void)working.AddComponentCard(gridId, "TilemapGrid");
+        }
+
+        const auto existingLayers = CollectGridTilemapLayerIds(working, gridId);
+        int maxSort = -1;
+        for (const auto lid : existingLayers) {
+            const std::string sp = working.GetPropertyValue(lid, "TilemapLayer", "SortingOrder");
+            const int sVal = sp.empty() ? 0 : std::atoi(sp.c_str());
+            maxSort = std::max(maxSort, sVal);
+        }
+
+        const int lk = ParseTilemapLayerKindIndex(layerKindStr);
+        std::string defaultName = "Layer_" + std::to_string(existingLayers.size());
+        bool colEnabled = false;
+        bool oneWay = false;
+        int sortOrd = existingLayers.empty() ? 0 : (maxSort + 1);
+        std::string tint = "#FFFFFFFF";
+        if (lk == 1) {
+            defaultName = existingLayers.empty() ? "Terrain" : ("Collision_" + std::to_string(existingLayers.size()));
+            colEnabled = true;
+            sortOrd = existingLayers.empty() ? 0 : (maxSort + 1);
+        } else if (lk == 2) {
+            defaultName = "OneWayPlatforms_" + std::to_string(existingLayers.size());
+            colEnabled = true;
+            oneWay = true;
+            sortOrd = std::max(1, maxSort + 1);
+        } else if (lk == 3) {
+            defaultName = "Nav_Walkable";
+            colEnabled = false;
+            sortOrd = 100;
+            tint = "#7336DA73";
+        } else if (lk == 4) {
+            defaultName = "FogOfWar";
+            colEnabled = false;
+            sortOrd = 110;
+            tint = "#A61F243D";
+        } else if (lk == 5) {
+            defaultName = "BuildGrid";
+            colEnabled = false;
+            sortOrd = 105;
+            tint = "#7338BDF8";
+        } else {
+            defaultName = existingLayers.empty() ? "Background" : ("Decor_" + std::to_string(existingLayers.size()));
+            colEnabled = false;
+        }
+        const std::string layerName = !explicitName.empty() ? std::string(explicitName) : defaultName;
+
+        const std::uint64_t layerId = working.CreateNode(layerName, gridId);
+        if (layerId == 0u) return false;
+        (void)working.AddComponentCard(layerId, "TilemapLayer");
+        static constexpr const char* kKindNames[6] = {"Visual", "Collision", "OneWayPlatform", "Navigation", "FogOfWar", "BuildGrid"};
+        (void)working.SetPropertyDirectWithoutUndo(layerId, "TilemapLayer", "LayerKind", kKindNames[std::clamp(lk, 0, 5)]);
+        (void)working.SetPropertyDirectWithoutUndo(layerId, "TilemapLayer", "SortingOrder", std::to_string(sortOrd));
+        (void)working.SetPropertyDirectWithoutUndo(layerId, "TilemapLayer", "CollisionEnabled", colEnabled ? "true" : "false");
+        (void)working.SetPropertyDirectWithoutUndo(layerId, "TilemapLayer", "OneWayPlatform", oneWay ? "true" : "false");
+        (void)working.SetPropertyDirectWithoutUndo(layerId, "TilemapLayer", "CollisionLayer", "1");
+        (void)working.SetPropertyDirectWithoutUndo(layerId, "TilemapLayer", "Color", tint);
+
+        const TilemapDocInfo gInfo = ReadTilemapDocInfo(working, gridId);
+        const std::vector<int> emptyCells(static_cast<std::size_t>(std::max(1, gInfo.width) * std::max(1, gInfo.height)), 0);
+        (void)working.SetPropertyDirectWithoutUndo(layerId, "TilemapLayer", "Cells", EncodeTilemapRle64(emptyCells));
+
+        const std::string after = working.SerializeToText();
+        if (!transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+                "Create TilemapLayer " + layerName,
+                before,
+                after,
+                [this](const std::string& txt) {
+                    (void)schemaDoc_.ParseFromText(txt, nullptr);
+                    if (!ActiveRuntimeBridge().IsRunning() && externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected()) {
+                        (void)externalRuntimeBridge_->SyncLoadScene(txt, true);
+                    }
+                }))) {
+            return false;
+        }
+        transactionBus_.BreakCoalesceChain();
+        selectedEntityId_ = layerId;
+        selectedEntityIds_ = {layerId};
+        SyncOutlinerToUi();
+        SyncInspectorToUi();
+        SyncSceneViewportOverlaysToUi();
+        RenderSceneViewportAndPublishTexture();
+        SyncUndoHistoryToUi();
+        SyncAutoSaveToUi();
+        SyncStatusBarToUi();
+        return true;
+    };
+
+    reg("create_tilemap_grid", [this](const EditorCommandPayload&) {
+        if (!projectSettings_.HasCapability("scene3d") && !projectSettings_.HasCapability("scene2d")) {
+            return false;
+        }
+        const std::string before = schemaDoc_.SerializeToText();
+        const std::string gridName = "TilemapGrid_" + std::to_string(schemaDoc_.NodeCount() + 1u);
+        EditorTransactionBus tempTx;
+        bridge::SchemaDocumentModel working(tempTx, schemaRegistry_);
+        (void)working.ParseFromText(before, nullptr);
+        const std::uint64_t gridId = working.CreateNode(gridName, 0u);
+        if (gridId == 0u) return false;
+        (void)working.AddComponentCard(gridId, "TilemapGrid");
+        const std::uint64_t layerId = working.CreateNode("Terrain", gridId);
+        if (layerId != 0u) {
+            (void)working.AddComponentCard(layerId, "TilemapLayer");
+            (void)working.SetPropertyDirectWithoutUndo(layerId, "TilemapLayer", "LayerKind", "Collision");
+            (void)working.SetPropertyDirectWithoutUndo(layerId, "TilemapLayer", "SortingOrder", "0");
+            (void)working.SetPropertyDirectWithoutUndo(layerId, "TilemapLayer", "CollisionEnabled", "true");
+            const std::vector<int> emptyCells(32u, 0);
+            (void)working.SetPropertyDirectWithoutUndo(layerId, "TilemapLayer", "Cells", EncodeTilemapRle64(emptyCells));
+        }
+        const std::string after = working.SerializeToText();
+        if (!transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+                "Create " + gridName, before, after,
+                [this](const std::string& txt) {
+                    (void)schemaDoc_.ParseFromText(txt, nullptr);
+                    if (!ActiveRuntimeBridge().IsRunning() && externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected()) {
+                        (void)externalRuntimeBridge_->SyncLoadScene(txt, true);
+                    }
+                }))) {
+            return false;
+        }
+        transactionBus_.BreakCoalesceChain();
+        const std::uint64_t selId = (layerId != 0u) ? layerId : gridId;
+        selectedEntityId_ = selId;
+        selectedEntityIds_ = {selId};
+        SyncOutlinerToUi();
+        SyncInspectorToUi();
+        SyncSceneViewportOverlaysToUi();
+        RenderSceneViewportAndPublishTexture();
+        SyncUndoHistoryToUi();
+        SyncStatusBarToUi();
+        return true;
+    });
+
+    reg("create_tilemap_layer", [this, createTilemapLayerEntity](const EditorCommandPayload& payload) {
+        const std::string kindStr = payload.GetExtraString("layerKind", "Visual");
+        return createTilemapLayerEntity(selectedEntityId_, kindStr, payload.textPayload);
+    });
+
     auto regCreateEntity = [this, &reg](std::string cmdId) {
-        reg(cmdId, [this, cmd = cmdId](const EditorCommandPayload&) {
+        reg(cmdId, [this, cmd = cmdId](const EditorCommandPayload& payload) {
+            if (cmd == "create_tilemap") {
+                return ExecuteCommand("create_tilemap_grid", payload);
+            }
             if (cmd != "create_empty" &&
                 !projectSettings_.HasCapability("scene3d") &&
                 !projectSettings_.HasCapability("scene2d")) {
@@ -1262,8 +1529,11 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             std::string meshPrim = "Cube";
 
             if (cmd == "create_empty") prefix = "Empty_";
-            else if (cmd == "create_sprite") { prefix = "Sprite_"; extraCard = "SpriteRenderer2D"; }
-            else if (cmd == "create_tilemap") { prefix = "Tilemap_"; extraCard = "Tilemap2D"; }
+            else if (cmd == "create_sprite" || cmd == "create_sprite_2d") { prefix = "Sprite2D_"; extraCard = "Sprite2D"; }
+            else if (cmd == "create_animated_sprite_2d") { prefix = "AnimatedSprite2D_"; extraCard = "AnimatedSprite2D"; }
+            else if (cmd == "create_animation_player") { prefix = "AnimationPlayer_"; extraCard = "AnimationPlayer"; }
+            else if (cmd == "create_animation_tree") { prefix = "AnimationTree_"; extraCard = "AnimationTree"; }
+            else if (cmd == "create_socket_2d") { prefix = "Socket2D_"; extraCard = "Socket2D"; }
             else if (cmd == "create_camera") { prefix = "Camera_"; extraCard = "CameraComponent"; }
             else if (cmd == "create_light") { prefix = "Light_"; extraCard = "DirectionalLight3D"; }
             else if (cmd == "create_point_light") { prefix = "PointLight_"; extraCard = "PointLight3D"; }
@@ -1276,7 +1546,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             else if (cmd == "create_world_space_ui") { prefix = "WorldSpaceUI_"; extraCard = "UiDocumentMount"; }
             else if (cmd == "create_point_light_2d") { prefix = "PointLight2D_"; extraCard = "PointLight2D"; }
             else if (cmd == "create_particle_2d") { prefix = "Particle2D_"; extraCard = "ParticleEmitter2D"; }
-            else if (cmd == "create_collider_2d") { prefix = "Collider2D_"; extraCard = "Collider2D"; }
+            else if (cmd == "create_collider_2d" || cmd == "create_collision_2d") { prefix = "Collision2D_"; extraCard = "Collision2D"; }
             else if (cmd == "create_character_2d") { prefix = "Character2D_"; extraCard = "CharacterBody2D"; }
             else {
                 extraCard = "MeshRenderer3D";
@@ -1287,11 +1557,22 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
 
             const std::string before = schemaDoc_.SerializeToText();
             const std::string baseName = prefix + std::to_string(schemaDoc_.NodeCount() + 1u);
+            std::uint64_t parentId = 0u;
+            if (payload.extras.count("parentId")) {
+                parentId = static_cast<std::uint64_t>(std::max<std::int64_t>(0, payload.GetExtraInt("parentId", 0)));
+            } else if (payload.parentEntityId != 0u) {
+                parentId = payload.parentEntityId;
+            } else if (payload.GetExtraBool("asChild", false) && selectedEntityId_ != 0u) {
+                parentId = selectedEntityId_;
+            }
 
             EditorTransactionBus tempTx;
             bridge::SchemaDocumentModel working(tempTx, schemaRegistry_);
             (void)working.ParseFromText(before, nullptr);
-            const std::uint64_t nid = working.CreateNode(baseName, 0u);
+            if (parentId != 0u && !working.FindTreeNode(parentId)) {
+                parentId = 0u;
+            }
+            const std::uint64_t nid = working.CreateNode(baseName, parentId);
             if (nid == 0u) return false;
             if (!extraCard.empty()) {
                 (void)working.AddComponentCard(nid, extraCard);
@@ -1348,7 +1629,9 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
              "create_empty", "create_cube", "create_sphere", "create_plane",
              "create_camera", "create_light", "create_point_light", "create_spot_light",
              "create_world_env", "create_audio_source", "create_character_3d", "create_particle_3d",
-             "create_nav_agent_3d", "create_world_space_ui", "create_sprite", "create_tilemap",
+             "create_nav_agent_3d", "create_world_space_ui", "create_sprite", "create_sprite_2d",
+             "create_animated_sprite_2d", "create_animation_player", "create_animation_tree",
+             "create_collision_2d", "create_socket_2d", "create_tilemap",
              "create_point_light_2d", "create_particle_2d", "create_collider_2d", "create_character_2d"}) {
         regCreateEntity(createId);
     }
@@ -1502,7 +1785,11 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             return ok;
         }
         if (const auto* tn = schemaDoc_.FindTreeNode(eid)) {
-            const bool ok = schemaDoc_.SetNodeActive(eid, !tn->active);
+            const bool nextActive = !tn->active;
+            const bool ok = schemaDoc_.SetNodeActive(eid, nextActive);
+            if (ok && externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected() && !ActiveRuntimeBridge().IsRunning()) {
+                (void)externalRuntimeBridge_->SyncPatchProperty(eid, "Entity/Active", nextActive ? "true" : "false");
+            }
             transactionBus_.BreakCoalesceChain();
             SyncOutlinerToUi();
             SyncInspectorToUi();
@@ -1534,6 +1821,22 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         if (trimmed.empty()) return false;
 
         if (payload.entityId == 0u && !inspectorLocked_ && activeEditorMode_ == EditorContextMode::Motion && motionEditor_.IsLoaded()) {
+            if (inspectorShowingMotionState_ || motionStageMode_ == MotionStageMode::StateMachine) {
+                const std::uint32_t layerIdx = motionEditor_.ActiveLayerIndex();
+                const std::uint32_t selSt = motionEditor_.SelectedStateIndex();
+                const auto states = motionEditor_.GetLayerStates(layerIdx);
+                if (selSt < states.size() && states[selSt].kind >= 3u) {
+                    const auto& curSt = states[selSt];
+                    const bool ok = motionEditor_.PatchState(layerIdx, selSt, trimmed, curSt.clipIndex, curSt.kind, false, {});
+                    if (ok) {
+                        transactionBus_.BreakCoalesceChain();
+                        SyncMotionToUi();
+                        SyncUndoHistoryToUi();
+                        SyncStatusBarToUi();
+                    }
+                    return ok;
+                }
+            }
             const std::uint32_t selNode = motionEditor_.SelectedNodeIndex();
             if (selNode != MOTION_EDITOR_INVALID_INDEX && !inspectorShowingMotionState_) {
                 const bool ok = motionEditor_.RenameNode(selNode, trimmed);
@@ -1829,25 +2132,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         if (selectedEntityId_ == 0u) return false;
         const auto* tn = schemaDoc_.FindTreeNode(selectedEntityId_);
         if (!tn || !tn->isPrefabInstance || tn->prefabPath.empty()) return false;
-        const auto* r = assetDb_.FindByRelativePath(tn->prefabPath);
-        if (!r) return false;
-        std::string isoText;
-        if (assetDb_.EnterDocumentIsolation(schemaDoc_.SerializeToText(), r->guid, isoText, nullptr) &&
-            schemaDoc_.ParseFromText(isoText, nullptr)) {
-            inspectorLocked_ = false;
-            lockedInspectorEntityIds_.clear();
-            std::vector<bridge::SchemaTreeNode> tree;
-            schemaDoc_.EnumerateTreeNodes(tree);
-            selectedEntityId_ = tree.empty() ? 0u : tree.front().nodeId;
-            selectedEntityIds_.clear();
-            if (selectedEntityId_ != 0u) selectedEntityIds_.push_back(selectedEntityId_);
-            SyncOutlinerToUi();
-            SyncInspectorToUi();
-            SyncAssetBrowserToUi();
-            SyncStatusBarToUi();
-            return true;
-        }
-        return false;
+        return EnterPrefabIsolationByPath(tn->prefabPath);
     });
 
     reg("connect_signal", [this](const EditorCommandPayload& payload) {
@@ -2010,32 +2295,18 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     });
 
     reg("code_hover", [this](const EditorCommandPayload& payload) {
-        const aero::ObjectRef rootObj = appHost_.RootScriptObject();
-        if (!rootObj.valid() || activeScriptPath_.empty()) return false;
         const int line0 = std::max(0, payload.codeLine);
         const int col0 = std::max(0, payload.codeCol);
-        const auto hov = langBridge_.HoverAt(
-            ToUtf8GenericStr(activeScriptPath_),
-            static_cast<std::size_t>(line0),
-            static_cast<std::size_t>(col0));
-        if (hov.has_value() && !hov->contents.empty()) {
-            const std::string flat = FlattenSingleLine(hov->contents);
-            const std::string bar = "Ln " + std::to_string(line0 + 1) + ", Col " + std::to_string(col0 + 1) +
-                " | " + flat;
-            if (bar == lastCodeHoverText_) return false;
-            lastCodeHoverText_ = bar;
-            (void)appHost_.InvokeScriptMethod(
-                rootObj, "HostSetCodeHoverText",
-                {aero::UnifiedValue{aero::StringValue{std::string_view{bar}}}});
-            return true;
+        const auto now = std::chrono::steady_clock::now();
+        if (lastCodeHoverEvalAt_.time_since_epoch().count() != 0 &&
+            (now - lastCodeHoverEvalAt_) < std::chrono::milliseconds(60)) {
+            pendingCodeHoverLine_ = line0;
+            pendingCodeHoverCol_ = col0;
+            hasPendingCodeHover_ = true;
+            return false;
         }
-        const std::string bar = "Ln " + std::to_string(line0 + 1) + ", Col " + std::to_string(col0 + 1);
-        if (bar == lastCodeHoverText_) return false;
-        lastCodeHoverText_ = bar;
-        (void)appHost_.InvokeScriptMethod(
-            rootObj, "HostSetCodeHoverText",
-            {aero::UnifiedValue{aero::StringValue{std::string_view{bar}}}});
-        return false;
+        hasPendingCodeHover_ = false;
+        return EvaluateCodeHoverAt(line0, col0);
     });
 
     auto regScriptTab = [this, &reg](std::string cmdId) {
@@ -2326,7 +2597,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                 return true;
             }
         }
-        HandleViewportPointerDown(nx, ny, payload.button, payload.modifiers);
+        HandleViewportPointerDownEx(nx, ny, payload.button, payload.modifiers, payload.GetExtraBool("spacePan", false));
         return true;
     });
     reg("viewport_double_click", [this](const EditorCommandPayload& payload) {
@@ -2349,11 +2620,18 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     reg("viewport_wheel", [this](const EditorCommandPayload& payload) {
         const float nx = payload.GetExtraBool("hasPointer", false) ? payload.pointerX : lastPointerNormX_;
         const float ny = payload.GetExtraBool("hasPointer", false) ? payload.pointerY : lastPointerNormY_;
-        HandleViewportWheel(payload.wheelDelta, nx, ny);
+        const float dx = static_cast<float>(payload.GetExtraDouble("wheelDeltaX", 0.0));
+        const bool fromUi = payload.GetExtraBool("fromUi", false);
+        if (fromUi || std::fabs(dx) > 1e-4f || payload.modifiers != 0) {
+            HandleViewportWheelEx(dx, payload.wheelDelta, payload.modifiers, fromUi, nx, ny);
+        } else {
+            HandleViewportWheel(payload.wheelDelta, nx, ny);
+        }
         return true;
     });
     reg("viewport_eyedropper_pick", [this](const EditorCommandPayload& payload) {
         if (payload.propPath.empty()) return false;
+        if (IsTilemapEditingLocked() && IsTilemapCardId(payload.propPath.substr(0u, payload.propPath.find('/')))) return false;
         const float nx = payload.GetExtraBool("hasPointer", false) ? payload.pointerX : 0.5f;
         const float ny = payload.GetExtraBool("hasPointer", false) ? payload.pointerY : 0.5f;
         const std::uint64_t picked = PickViewportEntityAtNorm(nx, ny);
@@ -2447,11 +2725,35 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     auto regMotionEditMode = [this](const EditorCommandPayload& payload) {
         std::string m = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("mode", "design");
         for (char& ch : m) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        motionStageMode_ = (m == "animate") ? MotionStageMode::Animate : MotionStageMode::Design;
-        if (motionStageMode_ == MotionStageMode::Animate && motionToolId_ == "select") {
-            motionToolId_ = "bone";
+        if (m == "statemachine" || m == "state_machine" || m == "sm") {
+            motionStageMode_ = MotionStageMode::StateMachine;
+            if (motionEditor_.IsAnim2d() && anim2dCanvasKind_ != "blendspace2d") {
+                anim2dCanvasKind_ = "tree";
+            }
+            if (motionEditor_.SelectedStateIndex() != MOTION_EDITOR_INVALID_INDEX) {
+                inspectorShowingMotionState_ = true;
+            }
+        } else if (m == "animate") {
+            motionStageMode_ = MotionStageMode::Animate;
+            if (motionEditor_.IsAnim2d()) {
+                anim2dCanvasKind_ = "clip";
+                anim2dSelectedFocusKind_ = "clip";
+            }
+            if (!motionEditor_.IsAnim2d() && motionToolId_ == "select") {
+                motionToolId_ = "bone";
+            }
+        } else {
+            motionStageMode_ = MotionStageMode::Design;
+            if (motionEditor_.IsAnim2d()) {
+                anim2dCanvasKind_ = "actor";
+                anim2dSelectedFocusKind_ = "actor";
+            }
         }
-        SyncMotionStageToUi();
+        if (motionStageMode_ != MotionStageMode::StateMachine) {
+            inspectorShowingMotionState_ = false;
+        }
+        SyncMotionToUi();
+        (void)RenderMotionViewportAndPublishTexture();
         return true;
     };
     reg("motion_set_edit_mode", regMotionEditMode);
@@ -2494,7 +2796,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         } else if (t == "rotate") {
             SetSelectToolOnly(false);
             SetGizmoMode(StudioGizmoMode::Rotate);
-        } else if (t == "bone" || t == "move" || t == "pen" || t == "mesh" || t == "weight" || t == "spring" || t == "collider") {
+        } else if (t == "bone" || t == "move" || t == "socket" || t == "pen" || t == "mesh" || t == "weight" || t == "spring" || t == "collider") {
             SetSelectToolOnly(false);
             SetGizmoMode(StudioGizmoMode::Translate);
         } else if (t == "scale") {
@@ -2509,7 +2811,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         std::string t = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("tool", "select");
         return applyMotionToolSelection(std::move(t));
     });
-    for (const char* mTool : {"select", "bone", "move", "rotate", "scale", "ik", "pen", "mesh", "weight", "spring", "collider", "pan"}) {
+    for (const char* mTool : {"select", "bone", "move", "socket", "rotate", "scale", "ik", "pen", "mesh", "weight", "spring", "collider", "pan"}) {
         reg(std::string("motion_tool_") + mTool, [applyMotionToolSelection, toolStr = std::string(mTool)](const EditorCommandPayload&) {
             return applyMotionToolSelection(toolStr);
         });
@@ -2533,6 +2835,54 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         else if (payload.entityId != 0u) rawNode = static_cast<std::int64_t>(payload.entityId);
         else if (motionEditor_.SelectedNodeIndex() != MOTION_EDITOR_INVALID_INDEX) {
             rawNode = static_cast<std::int64_t>(motionEditor_.SelectedNodeIndex());
+        }
+        if (rawNode == -1) return false;
+        if (motionEditor_.IsAnim2d() && rawNode >= 20000) {
+            if (const auto* a2 = motionEditor_.GetAnim2DAsset()) {
+                if (rawNode < 40000) {
+                    const auto si = static_cast<std::uint32_t>((rawNode - 20000) % 256);
+                    if (si < a2->defaultSockets.size()) {
+                        const auto& sk = a2->defaultSockets[si];
+                        if (motionEditor_.SetSocketFlagsAnim2D(si, sk.visible, !sk.locked)) {
+                            SyncMotionHierarchyToUi();
+                            return true;
+                        }
+                    }
+                } else if (rawNode < 60000) {
+                    const auto ci = static_cast<std::uint32_t>((rawNode - 40000) / 256);
+                    const auto oi = static_cast<std::uint32_t>((rawNode - 40000) % 256);
+                    if (ci < a2->clips.size() && oi < a2->clips[ci].overlays.size()) {
+                        auto ov = a2->clips[ci].overlays[oi];
+                        ov.locked = !ov.locked;
+                        if (motionEditor_.PatchOverlayAnim2D(ci, oi, ov)) {
+                            SyncMotionHierarchyToUi();
+                            return true;
+                        }
+                    }
+                } else if (rawNode < 80000) {
+                    const auto dci = static_cast<std::uint32_t>((rawNode - 60000) % 256);
+                    if (dci < a2->defaultColliders.size()) {
+                        auto col = a2->defaultColliders[dci];
+                        col.locked = !col.locked;
+                        if (motionEditor_.PatchColliderAnim2D(MOTION_EDITOR_INVALID_INDEX, dci, col)) {
+                            SyncMotionHierarchyToUi();
+                            return true;
+                        }
+                    }
+                } else {
+                    const auto ci = static_cast<std::uint32_t>((rawNode - 80000) / 256);
+                    const auto cci = static_cast<std::uint32_t>((rawNode - 80000) % 256);
+                    if (ci < a2->clips.size() && cci < a2->clips[ci].colliders.size()) {
+                        auto col = a2->clips[ci].colliders[cci];
+                        col.locked = !col.locked;
+                        if (motionEditor_.PatchColliderAnim2D(ci, cci, col)) {
+                            SyncMotionHierarchyToUi();
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
         }
         if (rawNode < 0) return false;
         const auto nodeIdx = static_cast<std::uint32_t>(rawNode);
@@ -2588,6 +2938,11 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             SelectEntity(0u);
             return true;
         }
+        if (payload.GetExtraBool("outlinerContext", false) &&
+            activeEditorMode_ == EditorContextMode::Scene && schemaDoc_.NodeExists(payload.entityId)) {
+            SelectSceneEntity(payload.entityId, true, true);
+            return true;
+        }
         const bool shiftRange = payload.GetExtraBool("shiftRange", false);
         if (shiftRange && selectedEntityId_ != 0u && selectedEntityId_ != payload.entityId &&
             (payload.entityId & kMotionOutlinerIdMask) == 0u) {
@@ -2626,7 +2981,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         std::vector<bridge::PropertyCardSchema> cards;
         if (schemaDoc_.GetNodePropertySchema(eid, cards)) {
             for (const auto& c : cards) {
-                if (c.cardId == "UiDocumentMount" || c.cardId == "MotionScene") {
+                if (c.cardId == "UiDocumentMount" || c.cardId == "MotionScene" || c.cardId == "Animator2D") {
                     EditorCommandPayload pl{};
                     pl.entityId = eid;
                     return ExecuteCommand("drill_down", pl);
@@ -2647,6 +3002,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             ? payload.componentName
             : payload.GetExtraString("cardKey", "");
         if (cardKey.empty() || cardKey == "Transform" || cardKey == "Entity") return false;
+        if (IsTilemapEditingLocked() && IsTilemapCardId(cardKey)) return false;
         const auto targetIds = EffectiveInspectorEntityIds();
         if (targetIds.empty()) return false;
         const bool nextEnabled = payload.GetExtraBool("hasBoolVal", false) ? payload.boolVal : true;
@@ -2752,17 +3108,239 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                 }
                 return ok;
             }
+            if (payload.propPath.rfind("Anim2D/", 0) == 0) {
+                if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+                const auto* a2 = motionEditor_.GetAnim2DAsset();
+                if (!a2) return false;
+                const std::string sub = payload.propPath.substr(7u);
+                const bool bv = payload.GetExtraBool("hasBoolVal", false)
+                    ? payload.boolVal
+                    : (payload.boolVal || payload.floatVal > 0.5f);
+                const std::int64_t iv = payload.GetExtraInt("intVal", static_cast<std::int64_t>(std::lround(payload.floatVal)));
+                bool ok = false;
+                if (sub == "Dir32") {
+                    ok = motionEditor_.SetAnim2DDirectionIndex(static_cast<std::int32_t>(iv));
+                    if (ok) {
+                        SyncMotionStageToUi();
+                        (void)RenderMotionViewportAndPublishTexture();
+                        return true;
+                    }
+                    return false;
+                }
+                if (sub.rfind("Actor/", 0) == 0) {
+                    const std::string f = sub.substr(6u);
+                    if (f == "ControllerScript") {
+                        ok = motionEditor_.SetControllerScriptAnim2D(payload.textPayload);
+                    } else {
+                        std::string nm = a2->name, ds = a2->defaultState, dm = a2->defaultMaterial;
+                        float ppu = a2->pixelsPerUnit, fps = a2->defaultFps;
+                        bool ys = a2->ySortDefault;
+                        if (f == "Name") nm = payload.textPayload;
+                        else if (f == "DefaultState") ds = payload.textPayload;
+                        else if (f == "DefaultMaterial") dm = payload.textPayload;
+                        else if (f == "PPU") ppu = payload.floatVal;
+                        else if (f == "DefaultFps") fps = payload.floatVal;
+                        else if (f == "YSort") ys = bv;
+                        ok = motionEditor_.PatchActorPropsAnim2D(nm, ds, dm, ppu, fps, ys);
+                    }
+                } else if (sub.rfind("Overlay/", 0) == 0) {
+                    const std::string rest = sub.substr(8u);
+                    const auto sl1 = rest.find('/');
+                    const auto sl2 = (sl1 != std::string::npos) ? rest.find('/', sl1 + 1u) : std::string::npos;
+                    if (sl1 != std::string::npos && sl2 != std::string::npos) {
+                        const std::uint32_t ci = static_cast<std::uint32_t>(std::strtoul(rest.substr(0, sl1).c_str(), nullptr, 10));
+                        const std::uint32_t oi = static_cast<std::uint32_t>(std::strtoul(rest.substr(sl1 + 1u, sl2 - sl1 - 1u).c_str(), nullptr, 10));
+                        const std::string f = rest.substr(sl2 + 1u);
+                        if (ci < a2->clips.size() && oi < a2->clips[ci].overlays.size()) {
+                            auto ov = a2->clips[ci].overlays[oi];
+                            if (f == "Name") ov.name = payload.textPayload;
+                            else if (f == "Socket") ov.socketName = payload.textPayload;
+                            else if (f == "Tex") ov.texturePath = payload.textPayload;
+                            else if (f == "Slice") ov.sliceName = payload.textPayload;
+                            else if (f == "Start") ov.startTimeSec = std::max(0.0f, payload.floatVal);
+                            else if (f == "End") ov.endTimeSec = payload.floatVal;
+                            else if (f == "Offset") { ov.offsetX = payload.floatVal; ov.offsetY = static_cast<float>(payload.GetExtraDouble("valY", 0.0)); }
+                            else if (f == "Size") { ov.width = std::max(0.02f, payload.floatVal); ov.height = std::max(0.02f, static_cast<float>(payload.GetExtraDouble("valY", 0.0))); }
+                            else if (f == "Visible") ov.visible = bv;
+                            ok = motionEditor_.PatchOverlayAnim2D(ci, oi, ov);
+                        }
+                    }
+                } else if (sub.rfind("Collider/", 0) == 0) {
+                    const std::string rest = sub.substr(9u);
+                    const auto sl1 = rest.find('/');
+                    const auto sl2 = (sl1 != std::string::npos) ? rest.find('/', sl1 + 1u) : std::string::npos;
+                    if (sl1 != std::string::npos && sl2 != std::string::npos) {
+                        const std::string scope = rest.substr(0, sl1);
+                        const std::uint32_t colIdx = static_cast<std::uint32_t>(std::strtoul(rest.substr(sl1 + 1u, sl2 - sl1 - 1u).c_str(), nullptr, 10));
+                        const std::string f = rest.substr(sl2 + 1u);
+                        const bool isDef = (scope == "default");
+                        const std::uint32_t ci = isDef ? MOTION_EDITOR_INVALID_INDEX
+                            : static_cast<std::uint32_t>(std::strtoul(scope.c_str(), nullptr, 10));
+                        const auto* colVec = isDef ? &a2->defaultColliders
+                            : (ci < a2->clips.size() ? &a2->clips[ci].colliders : nullptr);
+                        if (colVec && colIdx < colVec->size()) {
+                            auto col = (*colVec)[colIdx];
+                            if (f == "Name") col.name = payload.textPayload;
+                            else if (f == "Start") col.startTimeSec = std::max(0.0f, payload.floatVal);
+                            else if (f == "End") col.endTimeSec = payload.floatVal;
+                            else if (f == "Offset") { col.offsetX = payload.floatVal; col.offsetY = static_cast<float>(payload.GetExtraDouble("valY", 0.0)); }
+                            else if (f == "HalfSize") { col.halfW = std::max(0.01f, payload.floatVal); col.halfH = std::max(0.01f, static_cast<float>(payload.GetExtraDouble("valY", 0.0))); }
+                            else if (f == "Visible") col.visible = bv;
+                            ok = motionEditor_.PatchColliderAnim2D(ci, colIdx, col);
+                        }
+                    }
+                } else if (sub.rfind("Clip/", 0) == 0) {
+                    const std::string rest = sub.substr(5u);
+                    const auto sl = rest.find('/');
+                    if (sl != std::string::npos) {
+                        const std::uint32_t ci = static_cast<std::uint32_t>(std::strtoul(rest.substr(0, sl).c_str(), nullptr, 10));
+                        const std::string f = rest.substr(sl + 1u);
+                        if (ci < a2->clips.size()) {
+                            const auto& c = a2->clips[ci];
+                            std::string nm = c.name, grp = c.groupName, mat = c.materialName;
+                            auto dm = static_cast<std::uint8_t>(c.dirMode);
+                            auto lm = static_cast<std::uint8_t>(c.loopMode);
+                            float fps = c.fps;
+                            if (f == "Name") nm = payload.textPayload;
+                            else if (f == "Group") grp = payload.textPayload;
+                            else if (f == "Material") mat = payload.textPayload;
+                            else if (f == "DirMode") dm = static_cast<std::uint8_t>(std::clamp<std::int64_t>(iv, 0, 5));
+                            else if (f == "LoopMode") lm = static_cast<std::uint8_t>(std::clamp<std::int64_t>(iv, 0, 2));
+                            else if (f == "Fps") fps = payload.floatVal;
+                            ok = motionEditor_.PatchClipAnim2D(ci, nm, grp, mat, dm, lm, fps);
+                        }
+                    }
+                } else if (sub.rfind("Frame/", 0) == 0) {
+                    const std::string rest = sub.substr(6u);
+                    const auto sl1 = rest.find('/');
+                    const auto sl2 = (sl1 != std::string::npos) ? rest.find('/', sl1 + 1u) : std::string::npos;
+                    if (sl1 != std::string::npos && sl2 != std::string::npos) {
+                        const std::uint32_t ci = static_cast<std::uint32_t>(std::strtoul(rest.substr(0, sl1).c_str(), nullptr, 10));
+                        const std::uint32_t fi = static_cast<std::uint32_t>(std::strtoul(rest.substr(sl1 + 1u, sl2 - sl1 - 1u).c_str(), nullptr, 10));
+                        const std::string f = rest.substr(sl2 + 1u);
+                        if (ci < a2->clips.size() && fi < a2->clips[ci].frames.size()) {
+                            const auto& clip = a2->clips[ci];
+                            const auto& fr = clip.frames[fi];
+                            if (f == "Duration") {
+                                ok = motionEditor_.SetFrameDurationAnim2D(ci, fi, std::max(0.01f, payload.floatVal));
+                            } else {
+                                const std::uint32_t dirSlot = motionEditor_.Anim2dCurrentDirSlot(ci, fi);
+                                std::string slName;
+                                std::string matName = clip.materialName;
+                                bool fx = false, fy = false;
+                                float ww = 0.0f, wh = 0.0f;
+                                if (dirSlot < fr.dirs.size()) {
+                                    const auto& ds = fr.dirs[dirSlot];
+                                    slName = ds.sliceName;
+                                    if (!ds.materialName.empty()) matName = ds.materialName;
+                                    fx = ds.flipX;
+                                    fy = ds.flipY;
+                                    ww = ds.worldWidth;
+                                    wh = ds.worldHeight;
+                                }
+                                if (f == "Slice") slName = payload.textPayload;
+                                else if (f == "Material") matName = payload.textPayload;
+                                else if (f == "FlipX") fx = bv;
+                                else if (f == "FlipY") fy = bv;
+                                else if (f == "WorldW") ww = std::max(0.0f, payload.floatVal);
+                                else if (f == "WorldH") wh = std::max(0.0f, payload.floatVal);
+                                ok = motionEditor_.SetClipFrameSliceAnim2D(
+                                    ci, fi, dirSlot, slName, matName, fr.durationSec, fx, fy, ww, wh);
+                            }
+                        }
+                    }
+                } else if (sub.rfind("Event/", 0) == 0) {
+                    const std::string rest = sub.substr(6u);
+                    const auto sl1 = rest.find('/');
+                    const auto sl2 = (sl1 != std::string::npos) ? rest.find('/', sl1 + 1u) : std::string::npos;
+                    if (sl1 != std::string::npos && sl2 != std::string::npos) {
+                        const std::uint32_t ci = static_cast<std::uint32_t>(std::strtoul(rest.substr(0, sl1).c_str(), nullptr, 10));
+                        const std::uint32_t ei = static_cast<std::uint32_t>(std::strtoul(rest.substr(sl1 + 1u, sl2 - sl1 - 1u).c_str(), nullptr, 10));
+                        const std::string f = rest.substr(sl2 + 1u);
+                        if (ci < a2->clips.size() && ei < a2->clips[ci].events.size()) {
+                            const auto& src = a2->clips[ci].events[ei];
+                            motion_editor_event_key_t ev{};
+                            ev.time_sec = src.timeSec;
+                            ev.int_arg = src.intArg;
+                            ev.float_arg = src.floatArg;
+                            std::snprintf(ev.name, sizeof(ev.name), "%s", src.name.c_str());
+                            std::snprintf(ev.string_arg, sizeof(ev.string_arg), "%s", src.stringArg.c_str());
+                            if (f == "Name") std::snprintf(ev.name, sizeof(ev.name), "%s", payload.textPayload.c_str());
+                            else if (f == "Time") ev.time_sec = std::max(0.0f, payload.floatVal);
+                            else if (f == "IntArg") ev.int_arg = static_cast<std::int32_t>(iv);
+                            else if (f == "FloatArg") ev.float_arg = payload.floatVal;
+                            else if (f == "StringArg") std::snprintf(ev.string_arg, sizeof(ev.string_arg), "%s", payload.textPayload.c_str());
+                            ok = motionEditor_.Anim2dPatchEventKey(ci, ei, ev);
+                        }
+                    }
+                } else if (sub.rfind("Material/", 0) == 0) {
+                    const std::string rest = sub.substr(9u);
+                    const auto sl = rest.find('/');
+                    if (sl != std::string::npos && !a2->materials.empty()) {
+                        const std::string matName = rest.substr(0, sl);
+                        const std::string f = rest.substr(sl + 1u);
+                        const auto* m = &a2->materials[0];
+                        for (const auto& mm : a2->materials) {
+                            if (mm.name == matName) { m = &mm; break; }
+                        }
+                        std::string b = m->baseColorPath, n = m->normalMapPath, e = m->emissiveMapPath, mk = m->maskMapPath;
+                        bool pk = m->packedSpriteMaps, lt = m->lit2D, um = m->useMaskTint;
+                        if (f == "Base") b = payload.textPayload;
+                        else if (f == "Normal") n = payload.textPayload;
+                        else if (f == "Emissive") e = payload.textPayload;
+                        else if (f == "Packed") pk = bv;
+                        else if (f == "Lit2D") lt = bv;
+                        else if (f == "UseMaskTint") um = bv;
+                        ok = motionEditor_.AddOrPatchMaterialAnim2D(m->name, b, n, e, mk, pk, lt, um, static_cast<std::uint8_t>(m->blendMode));
+                    }
+                } else if (sub.rfind("Socket/", 0) == 0) {
+                    const std::string rest = sub.substr(7u);
+                    const auto sl = rest.find('/');
+                    if (sl != std::string::npos) {
+                        const std::uint32_t si = static_cast<std::uint32_t>(std::strtoul(rest.substr(0, sl).c_str(), nullptr, 10));
+                        const std::string f = rest.substr(sl + 1u);
+                        if (si < a2->defaultSockets.size()) {
+                            auto sk = a2->defaultSockets[si];
+                            if (f == "X") sk.x = payload.floatVal;
+                            else if (f == "Y") sk.y = payload.floatVal;
+                            else if (f == "RotDeg") sk.rotationDeg = payload.floatVal;
+                            else if (f == "Visible") sk.visible = bv;
+                            else if (f == "InheritFlipX") sk.inheritFlipX = bv;
+                            ok = motionEditor_.SetSocketKeyAnim2D(
+                                MOTION_EDITOR_INVALID_INDEX, sk.socketName, sk.frameIndex, sk.dirIndex,
+                                sk.x, sk.y, sk.rotationDeg, sk.scaleX, sk.scaleY, sk.sortingOrderOffset, sk.visible, sk.inheritFlipX);
+                        }
+                    }
+                }
+                if (ok) {
+                    SyncMotionToUi();
+                    SyncUndoHistoryToUi();
+                    SyncDocumentTabsToUi();
+                }
+                return ok;
+            }
             if (payload.propPath.rfind("MotionInput/", 0) == 0) {
                 if (!motionEditor_.IsLoaded()) return false;
                 const std::uint32_t inIdx = static_cast<std::uint32_t>(std::strtoul(payload.propPath.c_str() + 12u, nullptr, 10));
-                if (payload.valueKind != "bool" && !std::isfinite(payload.floatVal)) return false;
-                const float val = (payload.valueKind == "bool")
-                    ? ((payload.GetExtraBool("hasBoolVal", false) ? payload.boolVal : (payload.boolVal || payload.floatVal > 0.5f)) ? 1.0f : 0.0f)
-                    : payload.floatVal;
-                const bool ok = motionEditor_.SetInputFloat(inIdx, val);
+                const auto inputs = motionEditor_.GetInputs();
+                const bool isTrigger = (inIdx < inputs.size() && inputs[inIdx].kind == 3u && motionEditor_.IsAnim2d());
+                bool ok = false;
+                if (isTrigger) {
+                    ok = motionEditor_.FireTrigger(inIdx);
+                } else {
+                    if (payload.valueKind != "bool" && !std::isfinite(payload.floatVal)) return false;
+                    const float val = (payload.valueKind == "bool")
+                        ? ((payload.GetExtraBool("hasBoolVal", false) ? payload.boolVal : (payload.boolVal || payload.floatVal > 0.5f)) ? 1.0f : 0.0f)
+                        : payload.floatVal;
+                    ok = motionEditor_.SetInputFloat(inIdx, val);
+                }
                 if (ok) {
                     (void)motionEditor_.Step(1.0f / 60.0f, nullptr);
                     SyncMotionStateMachineToUi();
+                    if (motionEditor_.IsAnim2d()) {
+                        SyncMotionTimelineToUi();
+                        SyncMotionStageToUi();
+                    }
                     (void)RenderMotionViewportAndPublishTexture();
                 }
                 return ok;
@@ -2775,7 +3353,22 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                 const std::uint32_t colIdx = static_cast<std::uint32_t>(std::strtoul(rest.substr(0, slash2).c_str(), nullptr, 10));
                 const std::string field = rest.substr(slash2 + 1u);
                 motion_editor_collider_t col{};
-                if (MotionEditor_GetColliderInfo(motionEditor_.SessionHandle(), colIdx, &col) != MOTION_EDITOR_OK) {
+                if (motionEditor_.IsAnim2d()) {
+                    const auto cols = motionEditor_.GetColliders();
+                    if (colIdx >= cols.size()) return false;
+                    const auto& c = cols[colIdx];
+                    col.index = c.index;
+                    col.bone_node_index = c.boneNodeIndex;
+                    col.shape = c.shape;
+                    col.role = c.role;
+                    col.layer_mask = c.layerMask;
+                    col.offset_x = c.offsetX;
+                    col.offset_y = c.offsetY;
+                    col.half_w = c.halfW;
+                    col.half_h = c.halfH;
+                    col.rotation_rad = c.rotationRad;
+                    std::snprintf(col.name, sizeof(col.name), "%s", c.name.c_str());
+                } else if (MotionEditor_GetColliderInfo(motionEditor_.SessionHandle(), colIdx, &col) != MOTION_EDITOR_OK) {
                     return false;
                 }
                 constexpr float kDegToRad = 3.14159265f / 180.0f;
@@ -2956,6 +3549,168 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                 }
                 return ok;
             }
+            if (payload.propPath.rfind("MotionState/", 0) == 0) {
+                if (!motionEditor_.IsLoaded()) return false;
+                const std::uint32_t layerIdx = motionEditor_.ActiveLayerIndex();
+                const std::uint32_t selSt = motionEditor_.SelectedStateIndex();
+                const auto states = motionEditor_.GetLayerStates(layerIdx);
+                if (selSt >= states.size()) return false;
+                const auto& curSt = states[selSt];
+                const std::string field = payload.propPath.substr(12u);
+
+                std::string newName = curSt.name;
+                std::uint32_t newClip = curSt.clipIndex;
+                std::uint8_t newKind = curSt.kind;
+                bool makeEntry = false;
+
+                if (field == "Name") {
+                    if (!commitNow) return true;
+                    const std::string raw = !payload.textPayload.empty()
+                        ? payload.textPayload
+                        : payload.GetExtraString("value");
+                    if (raw.empty()) return false;
+                    newName = raw;
+                } else if (field == "Kind") {
+                    const int kv = static_cast<int>(payload.GetExtraInt("intVal", static_cast<std::int64_t>(std::lround(payload.floatVal))));
+                    newKind = static_cast<std::uint8_t>(std::clamp(kv, 3, 6));
+                } else if (field == "Clip") {
+                    const std::int64_t cv = payload.GetExtraInt("intVal", static_cast<std::int64_t>(std::lround(payload.floatVal)));
+                    newClip = (cv < 0) ? MOTION_EDITOR_INVALID_INDEX : static_cast<std::uint32_t>(cv);
+                } else if (field == "IsEntry") {
+                    const bool bv = payload.GetExtraBool("hasBoolVal", false)
+                        ? payload.boolVal
+                        : (payload.boolVal || payload.floatVal > 0.5f);
+                    if (!bv) return true;
+                    makeEntry = true;
+                } else {
+                    return false;
+                }
+
+                const std::string mKey = commitNow ? std::string{} : ("MotionState." + std::to_string(selSt) + "." + field);
+                const bool ok = motionEditor_.PatchState(layerIdx, selSt, newName, newClip, newKind, makeEntry, mKey);
+                if (ok) {
+                    if (field == "Clip" && newClip != MOTION_EDITOR_INVALID_INDEX) {
+                        (void)motionEditor_.SelectClip(newClip);
+                        motionScrubForceSeek_ = true;
+                    }
+                    if (commitNow) {
+                        transactionBus_.BreakCoalesceChain();
+                        SyncUndoHistoryToUi();
+                    }
+                    SyncMotionToUi();
+                    SyncMotionPlaybackTickToUi();
+                    SyncInspectorToUi();
+                    SyncStatusBarToUi();
+                }
+                return ok;
+            }
+            if (payload.propPath.rfind("MotionClip/", 0) == 0) {
+                if (!motionEditor_.IsLoaded()) return false;
+                const std::string rest = payload.propPath.substr(11u);
+                const std::size_t slash2 = rest.find('/');
+                if (slash2 == std::string::npos) return false;
+                const std::uint32_t clipIdx = static_cast<std::uint32_t>(std::strtoul(rest.substr(0, slash2).c_str(), nullptr, 10));
+                const std::string field = rest.substr(slash2 + 1u);
+                const auto clips = motionEditor_.GetClips();
+                if (clipIdx >= clips.size()) return false;
+                const auto& cur = clips[clipIdx];
+
+                std::string name = cur.name;
+                float dur = cur.durationSec;
+                float fps = cur.fps;
+                std::uint8_t loopMode = cur.loopMode;
+                std::string grp = cur.groupName;
+
+                if (field == "Name") {
+                    if (!commitNow) return true;
+                    const std::string raw = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("value");
+                    if (raw.empty()) return false;
+                    name = raw;
+                } else if (field == "Duration") {
+                    if (!std::isfinite(payload.floatVal)) return false;
+                    dur = std::clamp(payload.floatVal, 0.05f, 3600.0f);
+                } else if (field == "Fps") {
+                    if (!std::isfinite(payload.floatVal)) return false;
+                    fps = std::clamp(payload.floatVal, 1.0f, 240.0f);
+                } else if (field == "LoopMode") {
+                    const int lv = static_cast<int>(payload.GetExtraInt("intVal", static_cast<std::int64_t>(std::lround(payload.floatVal))));
+                    loopMode = static_cast<std::uint8_t>(std::clamp(lv, 0, 2));
+                } else if (field == "Group") {
+                    if (!commitNow) return true;
+                    grp = payload.textPayload;
+                } else {
+                    return false;
+                }
+
+                const std::string mKey = commitNow ? std::string{} : ("MotionClip." + std::to_string(clipIdx) + "." + field);
+                const bool ok = motionEditor_.PatchClip(clipIdx, name, dur, fps, loopMode, grp, mKey);
+                if (ok) {
+                    motionScrubForceSeek_ = true;
+                    if (commitNow) {
+                        transactionBus_.BreakCoalesceChain();
+                        SyncUndoHistoryToUi();
+                    }
+                    SyncMotionToUi();
+                    SyncMotionPlaybackTickToUi();
+                    SyncInspectorToUi();
+                    SyncStatusBarToUi();
+                }
+                return ok;
+            }
+            if (payload.propPath == "MotionSlot/ActiveFrame") {
+                if (!motionEditor_.IsLoaded()) return false;
+                const std::uint32_t frameIdx = static_cast<std::uint32_t>(std::max<std::int64_t>(
+                    0, payload.GetExtraInt("intVal", static_cast<std::int64_t>(std::lround(payload.floatVal)))));
+                const std::uint32_t clipIdx = motionEditor_.ActiveClipIndex();
+                if (motionEditor_.IsAnim2d()) {
+                    const float targetT = motionEditor_.Anim2dFrameStartTime(clipIdx, frameIdx);
+                    motionScrubForceSeek_ = true;
+                    const bool ok = motionEditor_.ScrubClip(clipIdx, targetT, nullptr);
+                    if (ok) {
+                        SyncMotionPlaybackTickToUi();
+                        SyncMotionTimelineToUi();
+                        SyncInspectorToUi();
+                        (void)RenderMotionViewportAndPublishTexture();
+                    }
+                    return ok;
+                }
+                const std::uint32_t selIdx = motionEditor_.SelectedNodeIndex();
+                const auto nodes = motionEditor_.GetNodes();
+                if (selIdx >= nodes.size()) return false;
+                const auto tracks = motionEditor_.GetClipTracks(clipIdx);
+                std::uint32_t slotTrGlobal = MOTION_EDITOR_INVALID_INDEX;
+                for (const auto& t : tracks) {
+                    if (t.targetNodeIndex == selIdx &&
+                        t.propTarget == static_cast<std::uint16_t>(aero::motion::MotionPropTarget::SlotAttachment)) {
+                        slotTrGlobal = t.globalIndex;
+                        break;
+                    }
+                }
+                if (slotTrGlobal == MOTION_EDITOR_INVALID_INDEX) {
+                    if (!motionEditor_.AddTrack(
+                            clipIdx, selIdx,
+                            static_cast<std::uint16_t>(aero::motion::MotionPropTarget::SlotAttachment),
+                            &slotTrGlobal)) {
+                        return false;
+                    }
+                }
+                motion_editor_keyframe_t kf{};
+                kf.time_sec = motionEditor_.CurrentTime();
+                kf.scalar_value = static_cast<float>(frameIdx);
+                kf.rgba_or_u32 = frameIdx;
+                kf.interp_kind = 1u; // Hold
+                const bool ok = motionEditor_.AddKeyframe(slotTrGlobal, kf, nullptr);
+                if (ok) {
+                    motionScrubForceSeek_ = true;
+                    transactionBus_.BreakCoalesceChain();
+                    SyncMotionToUi();
+                    SyncMotionPlaybackTickToUi();
+                    SyncInspectorToUi();
+                    SyncUndoHistoryToUi();
+                    SyncStatusBarToUi();
+                }
+                return ok;
+            }
             if (payload.propPath.rfind("GraphNode/", 0) == 0) {
                 const std::string nodeId = !payload.graphNodeId.empty()
                     ? payload.graphNodeId
@@ -3008,12 +3763,22 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                 return ok;
             }
 
+            if ((inspectorShowingTile_ || (inspectorShowingAsset_ && inspectedAssetKind_ == InspectedAssetKind::TileSet)) &&
+                (payload.propPath.rfind("Tile/", 0) == 0 || payload.propPath.rfind("Source/", 0) == 0)) {
+                if (!commitNow) return true;
+                const std::string trimmedProp = payload.propPath.rfind("Tile/", 0) == 0
+                    ? payload.propPath.substr(5u)
+                    : payload.propPath;
+                return MutateInspectedTilesMetadata(trimmedProp, payload);
+            }
+
             const std::vector<std::uint64_t> targetIds = EffectiveInspectorEntityIds();
             if (targetIds.empty() || payload.propPath.empty()) return false;
             const std::string& propPath = payload.propPath;
             const std::size_t slash = propPath.find('/');
             if (slash == std::string::npos) return false;
             const std::string cardId = propPath.substr(0, slash);
+            if (IsTilemapEditingLocked() && IsTilemapCardId(cardId)) return false;
             const std::string propKey = propPath.substr(slash + 1u);
 
             std::vector<std::uint64_t> editableIds;
@@ -3064,7 +3829,12 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                 formattedVal = std::to_string(iv);
             } else if (kind == "enum") {
                 if (!textVal.empty()) {
-                    formattedVal = textVal;
+                    if ((cardId == "Animator2D" && propKey == "InitialState" && textVal == "(Default)") ||
+                        ((cardId == "Socket2D" || cardId == "SocketMount") && propKey == "SocketName" && textVal == "(None)")) {
+                        formattedVal.clear();
+                    } else {
+                        formattedVal = textVal;
+                    }
                 } else {
                     const std::int64_t iv = payload.extras.count("intVal")
                         ? payload.GetExtraInt("intVal", static_cast<std::int64_t>(std::lround(fv)))
@@ -3169,8 +3939,37 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                         (void)TryAutoKeyPropertyCommit(eid, propPath, fv);
                     }
                 }
-                if (cardId == "Entity") {
+                if (cardId == "Entity" || cardId == "TilemapLayer" || cardId == "TilemapGrid") {
                     SyncOutlinerToUi();
+                }
+                if ((cardId == "TilemapLayer" || cardId == "TilemapGrid" || cardId == "Tilemap2D") &&
+                    propKey == "TilesetPath" && !formattedVal.empty()) {
+                    if (const AssetRecord* rec = assetDb_.FindByRelativePath(formattedVal)) {
+                        std::filesystem::path impPath = rec->absolutePath;
+                        impPath += ".import";
+                        TextureImportSettings imp{};
+                        if (SpriteSheetSlicer::LoadTextureImportSidecar(impPath, imp, nullptr)) {
+                            int infCols = 0;
+                            int infRows = 0;
+                            if (imp.gridCols >= 1 && imp.gridRows >= 1) {
+                                infCols = std::clamp(imp.gridCols, 1, 128);
+                                infRows = std::clamp(imp.gridRows, 1, 128);
+                            } else if (!imp.slices.empty() && imp.slices.front().pxW > 0 && imp.slices.front().pxH > 0 &&
+                                       imp.texW > 0 && imp.texH > 0) {
+                                infCols = std::clamp(imp.texW / imp.slices.front().pxW, 1, 128);
+                                infRows = std::clamp(imp.texH / imp.slices.front().pxH, 1, 128);
+                            }
+                            if (infCols > 0 && infRows > 0) {
+                                for (const auto eid : docEditableIds) {
+                                    (void)schemaDoc_.SetPropertyDirectWithoutUndo(eid, cardId, "TilesetCols", std::to_string(infCols));
+                                    (void)schemaDoc_.SetPropertyDirectWithoutUndo(eid, cardId, "TilesetRows", std::to_string(infRows));
+                                }
+                            }
+                        }
+                    }
+                }
+                if (cardId == "TilemapLayer" || cardId == "TilemapGrid" || cardId == "Tilemap2D") {
+                    SyncTilemapPaletteToUi();
                 }
                 SyncInspectorToUi();
                 SyncSceneViewportOverlaysToUi();
@@ -3195,6 +3994,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         const std::size_t slash = payload.propPath.find('/');
         if (slash == std::string::npos) return false;
         const std::string cardId = payload.propPath.substr(0u, slash);
+        if (IsTilemapEditingLocked() && IsTilemapCardId(cardId)) return false;
         const std::string propKey = payload.propPath.substr(slash + 1u);
 
         // Resolve original property value from source .ascene prefab on disk
@@ -3292,6 +4092,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         const std::size_t slash = payload.propPath.find('/');
         if (slash == std::string::npos) return false;
         const std::string cardId = payload.propPath.substr(0u, slash);
+        if (IsTilemapEditingLocked() && IsTilemapCardId(cardId)) return false;
         const std::string propKey = payload.propPath.substr(slash + 1u);
 
         std::string defVal;
@@ -3361,6 +4162,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         SyncDesignDataPresetToUi();
         SyncBreadcrumbsToUi();
         SyncMotionStageToUi();
+        SyncInspectorToUi();
         return true;
     });
 
@@ -3451,6 +4253,30 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         return false;
     });
 
+    reg("new_tileset", [this, resolveTargetFolderPrefix](const EditorCommandPayload& payload) {
+        if (assetDb_.ProjectRoot().empty()) return false;
+        const std::string idxStr = std::to_string(newAssetCounter_++);
+        const std::string relPath = resolveTargetFolderPrefix(payload, "tilesets") + "NewTileSet" + idxStr + ".atileset";
+        realscript::text::AssetGuid guid{};
+        std::string err;
+        const bool wasWatching = assetDb_.IsWatcherRunning();
+        if (wasWatching) assetDb_.StopBackgroundWatcher();
+        const bool ok = assetDb_.CreateNewAsset(AssetKind::TileSet, relPath, "", &guid, &err);
+        if (ok) {
+            if (assetDb_.BakeAssetThumbnailToCache(guid, nullptr)) ++bakedThumbnailCount_;
+        }
+        if (wasWatching) assetDb_.StartBackgroundWatcher();
+        if (ok) {
+            RefreshGitStatus();
+            SyncAssetBrowserToUi();
+            SyncStatusBarToUi();
+            AppendConsoleLog(ConsoleSeverity::Info, "Assets", "Created new TileSet: " + relPath);
+            return true;
+        }
+        if (!err.empty()) AppendConsoleLog(ConsoleSeverity::Error, "Assets", err);
+        return false;
+    });
+
     reg("new_sequencer", [this, resolveTargetFolderPrefix](const EditorCommandPayload& payload) {
         if (assetDb_.ProjectRoot().empty()) return false;
         const std::string idxStr = std::to_string(newAssetCounter_++);
@@ -3487,6 +4313,14 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         const float w = static_cast<float>(payload.GetExtraDouble("width", 512.0));
         const float h = static_cast<float>(payload.GetExtraDouble("height", 512.0));
         return CreateNewMotionAsset(folder, name, w, h, true, nullptr);
+    });
+    reg("new_anim2d", [this, resolveTargetFolderPrefix](const EditorCommandPayload& payload) {
+        std::string folder = resolveTargetFolderPrefix(payload, "anims");
+        while (!folder.empty() && folder.back() == '/') folder.pop_back();
+        const std::string name = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("name");
+        const float ppu = static_cast<float>(payload.GetExtraDouble("ppu", 100.0));
+        const float fps = static_cast<float>(payload.GetExtraDouble("fps", 12.0));
+        return CreateNewAnim2dAsset(folder, name, ppu, fps, true, nullptr);
     });
 
     reg("new_graph", [this, resolveTargetFolderPrefix](const EditorCommandPayload& payload) {
@@ -3541,6 +4375,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             if (HasExternalRuntimeConnected()) {
                 lastReloadStats_ = externalRuntimeBridge_->HotReloadScripts(allSources);
             }
+            ++scriptSchemaGenCounter_;
             RegisterScriptTypesIntoSchemaRegistry();
             RefreshDebugProgramBinding();
             ScanAndLoadEditorPlugins();
@@ -4091,6 +4926,11 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             if (rec->relativePath.find("prefab") != std::string::npos && !payload.GetExtraBool("openAsScene", false)) {
                 return ExecuteCommand("enter_prefab_isolation", payload);
             }
+            if (assetDb_.IsInPrefabIsolation()) {
+                std::string discardMain;
+                (void)assetDb_.ExitDocumentIsolation("", false, discardMain, nullptr);
+                preIsolationScenePath_.clear();
+            }
             SnapshotCurrentDocumentBuffer();
             if (schemaDoc_.LoadFromFile(rec->absolutePath, nullptr)) {
                 activeScenePath_ = rec->absolutePath;
@@ -4193,13 +5033,22 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             if (const auto bufIt = motionBuffersByPath_.find(mKey);
                 bufIt != motionBuffersByPath_.end() && !bufIt->second.empty()) {
                 motionEditor_.DetachLive();
-                if (motionEditor_.LoadAmobBytes(bufIt->second.data(), bufIt->second.size(), 0u, 0u, nullptr)) {
+                std::string ext = ToUtf8GenericStr(rec->absolutePath.extension());
+                for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                const bool loadedFromBuf = (ext == ".anim2d")
+                    ? motionEditor_.LoadAnim2dText(
+                          std::string(bufIt->second.begin(), bufIt->second.end()),
+                          nullptr)
+                    : motionEditor_.LoadAmobBytes(bufIt->second.data(), bufIt->second.size(), 0u, 0u, nullptr);
+                if (loadedFromBuf) {
                     activeMotionPath_ = rec->absolutePath;
                     inspectorShowingAsset_ = false;
                     inspectorShowingGraphNode_ = false;
                     inspectorShowingMotionState_ = false;
                     selectedSequencerKeys_.clear();
                     activeEditorMode_ = EditorContextMode::Motion;
+                    motionStageMode_ = motionEditor_.IsAnim2d() ? MotionStageMode::Animate : MotionStageMode::Design;
+                    if (motionEditor_.IsAnim2d()) motionToolId_ = "select";
                     AttachMotionPreviewWorld();
                     OpenOrFocusDocumentTab(rec->absolutePath, DocumentAssetKind::Motion, true);
                     SyncMotionToUi();
@@ -4216,7 +5065,8 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         if (rec->kind == AssetKind::Material ||
             rec->kind == AssetKind::Texture ||
             rec->kind == AssetKind::Audio ||
-            rec->kind == AssetKind::MeshGltf) {
+            rec->kind == AssetKind::MeshGltf ||
+            rec->kind == AssetKind::TileSet) {
             const std::filesystem::path absAsset = rec->absolutePath;
             if (!InspectAsset(rec->relativePath)) {
                 return false;
@@ -4273,48 +5123,11 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     });
 
     reg("enter_prefab_isolation", [this](const EditorCommandPayload& payload) {
-        if (payload.assetPath.empty()) return false;
-        const AssetRecord* rec = assetDb_.FindByRelativePath(payload.assetPath);
-        if (!rec || rec->kind != AssetKind::Scene) return false;
-        std::string isoText;
-        if (assetDb_.EnterDocumentIsolation(schemaDoc_.SerializeToText(), rec->guid, isoText, nullptr) &&
-            schemaDoc_.ParseFromText(isoText, nullptr)) {
-            std::vector<bridge::SchemaTreeNode> tree;
-            schemaDoc_.EnumerateTreeNodes(tree);
-            selectedEntityId_ = tree.empty() ? 0u : tree.front().nodeId;
-            selectedEntityIds_.clear();
-            if (selectedEntityId_ != 0u) selectedEntityIds_.push_back(selectedEntityId_);
-            SyncOutlinerToUi();
-            SyncInspectorToUi();
-            SyncAssetBrowserToUi();
-            SyncSceneViewportOverlaysToUi();
-            SyncStatusBarToUi();
-            return true;
-        }
-        return false;
+        return EnterPrefabIsolationByPath(payload.assetPath);
     });
 
     reg("exit_prefab_isolation", [this](const EditorCommandPayload&) {
-        if (!assetDb_.IsInPrefabIsolation()) return false;
-        const bool wasWatching = assetDb_.IsWatcherRunning();
-        if (wasWatching) assetDb_.StopBackgroundWatcher();
-        std::string restoredText;
-        const bool exited = assetDb_.ExitDocumentIsolation(schemaDoc_.SerializeToText(), true, restoredText, nullptr);
-        if (wasWatching) assetDb_.StartBackgroundWatcher();
-        if (exited && schemaDoc_.ParseFromText(restoredText, nullptr)) {
-            std::vector<bridge::SchemaTreeNode> tree;
-            schemaDoc_.EnumerateTreeNodes(tree);
-            selectedEntityId_ = tree.empty() ? 0u : tree.front().nodeId;
-            selectedEntityIds_.clear();
-            if (selectedEntityId_ != 0u) selectedEntityIds_.push_back(selectedEntityId_);
-            SyncOutlinerToUi();
-            SyncInspectorToUi();
-            SyncAssetBrowserToUi();
-            SyncSceneViewportOverlaysToUi();
-            SyncStatusBarToUi();
-            return true;
-        }
-        return false;
+        return ExitPrefabIsolation(true);
     });
 
     // Profiler & Snapshot Rewind
@@ -5030,7 +5843,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     reg("seq_play", [this](const EditorCommandPayload&) {
         if (activeEditorMode_ == EditorContextMode::Motion && motionEditor_.IsLoaded()) {
             motionEditor_.Play();
-            SyncMotionToUi();
+            SyncMotionPlaybackTickToUi();
             return true;
         }
         sequencerEditor_.Play();
@@ -5040,7 +5853,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     reg("seq_pause", [this](const EditorCommandPayload&) {
         if (activeEditorMode_ == EditorContextMode::Motion && motionEditor_.IsLoaded()) {
             motionEditor_.Pause();
-            SyncMotionToUi();
+            SyncMotionPlaybackTickToUi();
             return true;
         }
         sequencerEditor_.Pause();
@@ -5050,7 +5863,8 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     reg("seq_stop", [this](const EditorCommandPayload&) {
         if (activeEditorMode_ == EditorContextMode::Motion && motionEditor_.IsLoaded()) {
             motionEditor_.Stop();
-            SyncMotionToUi();
+            SyncMotionPlaybackTickToUi();
+            (void)RenderMotionViewportAndPublishTexture();
             return true;
         }
         sequencerEditor_.Stop();
@@ -5067,7 +5881,10 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             : payload.sequencerTime;
         if (activeEditorMode_ == EditorContextMode::Motion && motionEditor_.IsLoaded()) {
             const bool ok = motionEditor_.ScrubActiveClip(seekT, nullptr);
-            if (ok) SyncMotionToUi();
+            if (ok) {
+                SyncMotionPlaybackTickToUi();
+                (void)RenderMotionViewportAndPublishTexture();
+            }
             return ok;
         }
         const float targetTime = std::clamp(
@@ -5090,8 +5907,12 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         if (activeEditorMode_ == EditorContextMode::Motion && motionEditor_.IsLoaded()) {
             const auto tracks = motionEditor_.GetClipTracks(motionEditor_.ActiveClipIndex());
             if (tracks.empty()) return false;
-            const std::uint32_t trLocal = std::min<std::uint32_t>(
+            std::uint32_t trLocal = std::min<std::uint32_t>(
                 motionEditor_.ActiveLocalTrackIndex(), static_cast<std::uint32_t>(tracks.size() - 1u));
+            if (motionEditor_.IsAnim2d() && payload.extras.count("trackIndex")) {
+                trLocal = static_cast<std::uint32_t>(std::clamp<std::int64_t>(
+                    payload.GetExtraInt("trackIndex", 0), 0, static_cast<std::int64_t>(tracks.size() - 1u)));
+            }
             const auto& tr = tracks[trLocal];
             const float tSec = payload.extras.count("timeSec")
                 ? static_cast<float>(payload.GetExtraDouble("timeSec", motionEditor_.CurrentTime()))
@@ -5110,8 +5931,14 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             kf.time_sec = std::max(0.0f, tSec);
             kf.scalar_value = val;
             kf.interp_kind = static_cast<std::uint8_t>(payload.GetExtraInt("interpKind", 0));
-            const bool ok = motionEditor_.AddKeyframe(tr.globalIndex, kf, nullptr);
+            std::uint32_t addedGlobal = 0u;
+            const bool ok = motionEditor_.AddKeyframe(tr.globalIndex, kf, &addedGlobal);
             if (ok) {
+                if (motionEditor_.IsAnim2d() && trLocal == 0u) {
+                    const std::uint32_t insertedFr = addedGlobal & 0xFFFu;
+                    (void)motionEditor_.ScrubActiveClip(
+                        motionEditor_.Anim2dFrameStartTime(motionEditor_.ActiveClipIndex(), insertedFr), nullptr);
+                }
                 transactionBus_.BreakCoalesceChain();
                 SyncMotionToUi();
                 SyncUndoHistoryToUi();
@@ -5181,8 +6008,13 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             std::uint16_t propTarget = static_cast<std::uint16_t>(
                 std::max<std::int64_t>(0, payload.GetExtraInt("propTarget", 0)));
             if (propTarget == 0u) {
-                static constexpr std::uint16_t kMotionPropCandidates[] = {1u, 2u, 3u, 4u, 5u, 8u};
-                for (std::uint16_t cand : kMotionPropCandidates) {
+                const bool targetIsSlot = (targetNode < nodes.size() && nodes[targetNode].kind == 4u);
+                static constexpr std::uint16_t kMotionPropCandidatesDefault[] = {1u, 2u, 3u, 4u, 5u, 8u, 11u, 40u};
+                static constexpr std::uint16_t kMotionPropCandidatesSlot[] = {40u, 1u, 2u, 3u, 4u, 5u, 8u, 11u};
+                const std::uint16_t* cands = targetIsSlot ? kMotionPropCandidatesSlot : kMotionPropCandidatesDefault;
+                constexpr std::size_t kCandCount = 8u;
+                for (std::size_t ci = 0u; ci < kCandCount; ++ci) {
+                    const std::uint16_t cand = cands[ci];
                     const bool used = std::any_of(tracks.begin(), tracks.end(), [&](const MotionTrackView& t) {
                         return t.targetNodeIndex == targetNode && t.propTarget == cand;
                     });
@@ -5193,7 +6025,8 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                 }
                 if (propTarget == 0u) {
                     for (std::uint32_t ni = 0u; ni < static_cast<std::uint32_t>(nodes.size()); ++ni) {
-                        for (std::uint16_t cand : kMotionPropCandidates) {
+                        for (std::size_t ci = 0u; ci < kCandCount; ++ci) {
+                            const std::uint16_t cand = cands[ci];
                             const bool used = std::any_of(tracks.begin(), tracks.end(), [&](const MotionTrackView& t) {
                                 return t.targetNodeIndex == ni && t.propTarget == cand;
                             });
@@ -5206,7 +6039,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                         if (propTarget != 0u) break;
                     }
                 }
-                if (propTarget == 0u) propTarget = 1u;
+                if (propTarget == 0u) propTarget = targetIsSlot ? 40u : 1u;
             }
             std::uint32_t newGlobalIdx = MOTION_EDITOR_INVALID_INDEX;
             if (!motionEditor_.AddTrack(clipIdx, targetNode, propTarget, &newGlobalIdx)) {
@@ -5480,20 +6313,36 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     });
     reg("motion_play", [this](const EditorCommandPayload&) {
         if (!motionEditor_.IsLoaded()) return false;
+        if (motionEditor_.IsScrubPoseActive()) {
+            const auto clips = motionEditor_.GetClips();
+            const std::uint32_t clipIdx = motionEditor_.ScrubClipIndex();
+            if (clipIdx < clips.size() && clips[clipIdx].loopMode == 0u &&
+                clips[clipIdx].durationSec > 1e-4f &&
+                motionEditor_.CurrentTime() >= clips[clipIdx].durationSec - 1e-4f) {
+                (void)motionEditor_.ScrubClip(clipIdx, 0.0f, nullptr);
+            }
+            motionScrubForceSeek_ = true;
+        }
         motionEditor_.Play();
-        SyncMotionToUi();
+        SyncMotionScrubNodePlayback(false);
+        SyncMotionPlaybackTickToUi();
+        (void)RenderMotionViewportAndPublishTexture();
         return true;
     });
     reg("motion_pause", [this](const EditorCommandPayload&) {
         if (!motionEditor_.IsLoaded()) return false;
         motionEditor_.Pause();
-        SyncMotionToUi();
+        SyncMotionScrubNodePlayback(false);
+        SyncMotionPlaybackTickToUi();
         return true;
     });
     reg("motion_stop", [this](const EditorCommandPayload&) {
         if (!motionEditor_.IsLoaded()) return false;
         motionEditor_.Stop();
-        SyncMotionToUi();
+        motionScrubForceSeek_ = true;
+        SyncMotionScrubNodePlayback(true);
+        SyncMotionPlaybackTickToUi();
+        (void)RenderMotionViewportAndPublishTexture();
         return true;
     });
     reg("motion_scrub", [this](const EditorCommandPayload& payload) {
@@ -5505,16 +6354,38 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             : ((payload.sequencerTime != 0.0f || payload.floatVal == 0.0f)
                 ? payload.sequencerTime
                 : payload.floatVal);
+        const std::uint32_t prevFrame = motionEditor_.IsAnim2d()
+            ? motionEditor_.Anim2dFrameIndexAtTime(clipIdx, motionEditor_.CurrentTime())
+            : 0u;
+        motionScrubForceSeek_ = true;
         const bool ok = motionEditor_.ScrubClip(clipIdx, targetTime, nullptr);
-        if (ok) SyncMotionToUi();
+        if (ok) {
+            SyncMotionPlaybackTickToUi();
+            if (motionEditor_.IsAnim2d() &&
+                motionEditor_.Anim2dFrameIndexAtTime(clipIdx, motionEditor_.CurrentTime()) != prevFrame) {
+                SyncInspectorToUi();
+            }
+            (void)RenderMotionViewportAndPublishTexture();
+        }
         return ok;
     });
     reg("motion_select_clip", [this](const EditorCommandPayload& payload) {
         if (!motionEditor_.IsLoaded()) return false;
         const std::uint32_t clipIdx = static_cast<std::uint32_t>(
             std::max<std::int64_t>(0, payload.GetExtraInt("clipIndex", static_cast<std::int64_t>(std::lround(payload.floatVal)))));
+        motionScrubForceSeek_ = true;
         const bool ok = motionEditor_.SelectClip(clipIdx);
-        if (ok) SyncMotionToUi();
+        if (ok) {
+            if (motionEditor_.IsAnim2d() && !payload.GetExtraBool("keepStage", false)) {
+                motionStageMode_ = MotionStageMode::Animate;
+                anim2dCanvasKind_ = "clip";
+                anim2dSelectedFocusKind_ = "clip";
+                inspectorShowingMotionState_ = false;
+            }
+            SyncMotionToUi();
+            SyncMotionPlaybackTickToUi();
+            (void)RenderMotionViewportAndPublishTexture();
+        }
         return ok;
     });
     reg("motion_select_track", [this](const EditorCommandPayload& payload) {
@@ -5543,7 +6414,10 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             const std::uint32_t idx = static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("inputIndex", 0)));
             ok = motionEditor_.SetInputFloat(idx, payload.floatVal);
         }
-        if (ok) SyncMotionToUi();
+        if (ok) {
+            SyncMotionToUi();
+            (void)RenderMotionViewportAndPublishTexture();
+        }
         return ok;
     });
     reg("motion_fire_trigger", [this](const EditorCommandPayload& payload) {
@@ -5559,6 +6433,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         if (ok) {
             (void)motionEditor_.Step(1.0f / 60.0f, nullptr);
             SyncMotionToUi();
+            (void)RenderMotionViewportAndPublishTexture();
         }
         return ok;
     });
@@ -5566,11 +6441,18 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         if (!motionEditor_.IsLoaded()) return false;
         const std::uint32_t layerIdx = static_cast<std::uint32_t>(
             std::max<std::int64_t>(0, payload.GetExtraInt("layerIndex", static_cast<std::int64_t>(motionEditor_.ActiveLayerIndex()))));
-        const std::uint32_t stateIdx = static_cast<std::uint32_t>(
-            std::max<std::int64_t>(0, payload.GetExtraInt("stateIndex", 0)));
+        const std::uint32_t selFallback = (motionEditor_.SelectedStateIndex() != MOTION_EDITOR_INVALID_INDEX)
+            ? motionEditor_.SelectedStateIndex()
+            : 0u;
+        const std::uint32_t stateIdx = payload.extras.count("stateIndex")
+            ? static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("stateIndex", 0)))
+            : selFallback;
         const float blendSec = static_cast<float>(payload.GetExtraDouble("blendSec", 0.15));
         const bool ok = motionEditor_.ForceStateTransition(layerIdx, stateIdx, blendSec);
-        if (ok) SyncMotionToUi();
+        if (ok) {
+            SyncMotionToUi();
+            SyncMotionPlaybackTickToUi();
+        }
         return ok;
     });
     reg("motion_patch_keyframe", [this](const EditorCommandPayload& payload) {
@@ -5701,8 +6583,41 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         }
         return ok;
     });
+    reg("motion_remove_event", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded()) return false;
+        const std::uint32_t clipIdx = static_cast<std::uint32_t>(
+            std::max<std::int64_t>(0, payload.GetExtraInt("clipIndex", static_cast<std::int64_t>(motionEditor_.ActiveClipIndex()))));
+        const std::uint32_t evIdx = static_cast<std::uint32_t>(
+            std::max<std::int64_t>(0, payload.GetExtraInt("eventIndex", static_cast<std::int64_t>(std::lround(payload.floatVal)))));
+        const bool ok = motionEditor_.RemoveEventKey(clipIdx, evIdx);
+        if (ok) {
+            SyncMotionToUi();
+            SyncUndoHistoryToUi();
+            SyncStatusBarToUi();
+        }
+        return ok;
+    });
     reg("motion_add_collider", [this](const EditorCommandPayload& payload) {
         if (!motionEditor_.IsLoaded()) return false;
+        if (motionEditor_.IsAnim2d() && payload.GetExtraBool("isDefault", false)) {
+            aero_engine::anim2d::Anim2DColliderDef col{};
+            col.name = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("name", "hitbox_hurt");
+            col.role = static_cast<aero_engine::anim2d::Anim2DColliderRole>(std::clamp<std::int64_t>(payload.GetExtraInt("role", 1), 0, 2));
+            col.shape = aero_engine::anim2d::Anim2DColliderShape::Aabb;
+            col.halfW = static_cast<float>(payload.GetExtraDouble("halfW", 0.45));
+            col.halfH = static_cast<float>(payload.GetExtraDouble("halfH", 0.55));
+            std::uint32_t idx = 0u;
+            const bool ok = motionEditor_.AddDefaultColliderAnim2D(col, &idx);
+            if (ok) {
+                anim2dSelectedFocusKind_ = "collider";
+                anim2dSelectedColliderIsDefault_ = true;
+                anim2dSelectedColliderIdx_ = static_cast<std::int32_t>(idx);
+                SyncMotionToUi();
+                SyncUndoHistoryToUi();
+                SyncStatusBarToUi();
+            }
+            return ok;
+        }
         motion_editor_collider_t col{};
         col.bone_node_index = static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("boneNodeIndex", 0)));
         col.shape = static_cast<std::uint8_t>(payload.GetExtraInt("shape", 1)); // OBB default
@@ -5715,8 +6630,14 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         col.rotation_rad = static_cast<float>(payload.GetExtraDouble("rotationRad", 0.0));
         const std::string colName = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("name", "Hitbox");
         std::snprintf(col.name, sizeof(col.name), "%s", colName.c_str());
-        const bool ok = motionEditor_.AddCollider(col, nullptr);
+        std::uint32_t outColIdx = 0u;
+        const bool ok = motionEditor_.AddCollider(col, &outColIdx);
         if (ok) {
+            if (motionEditor_.IsAnim2d()) {
+                anim2dSelectedFocusKind_ = "collider";
+                anim2dSelectedColliderIsDefault_ = false;
+                anim2dSelectedColliderIdx_ = static_cast<std::int32_t>(outColIdx);
+            }
             SyncMotionToUi();
             SyncUndoHistoryToUi();
             SyncStatusBarToUi();
@@ -5741,13 +6662,90 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     });
     reg("motion_select_node", [this](const EditorCommandPayload& payload) {
         if (!motionEditor_.IsLoaded()) return false;
-        std::uint32_t nodeIdx = 0u;
+        std::int64_t rawNodeIdx = 0;
         if (payload.extras.count("nodeIndex")) {
-            nodeIdx = static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("nodeIndex", 0)));
+            rawNodeIdx = payload.GetExtraInt("nodeIndex", 0);
         } else if ((payload.entityId & kMotionOutlinerIdMask) != 0u) {
-            nodeIdx = static_cast<std::uint32_t>(payload.entityId & ~kMotionOutlinerIdMask);
+            rawNodeIdx = static_cast<std::int64_t>(payload.entityId & ~kMotionOutlinerIdMask);
         } else {
-            nodeIdx = static_cast<std::uint32_t>(std::max<std::int64_t>(0, static_cast<std::int64_t>(std::lround(payload.floatVal))));
+            rawNodeIdx = static_cast<std::int64_t>(std::lround(payload.floatVal));
+        }
+
+        if (motionEditor_.IsAnim2d()) {
+            inspectorShowingMotionState_ = false;
+            if (rawNodeIdx == -2000) {
+                anim2dSelectedFocusKind_ = "material";
+                (void)motionEditor_.SelectNode(0u);
+            } else if (rawNodeIdx == -2001) {
+                anim2dSelectedFocusKind_ = "controller";
+                (void)motionEditor_.SelectNode(0u);
+                if (const auto* a2 = motionEditor_.GetAnim2DAsset(); a2 && !a2->controllerScript.empty()) {
+                    EditorCommandPayload openPl;
+                    openPl.assetPath = a2->controllerScript;
+                    if (!ExecuteCommand("open_asset", openPl) && !assetDb_.ProjectRoot().empty()) {
+                        std::filesystem::path p = U8Path(a2->controllerScript);
+                        if (!p.is_absolute()) p = (assetDb_.ProjectRoot() / p).lexically_normal();
+                        std::error_code ec;
+                        if (std::filesystem::is_regular_file(p, ec)) {
+                            activeEditorMode_ = EditorContextMode::Script;
+                            OpenScriptInTab(p, true);
+                        }
+                    }
+                }
+            } else if (rawNodeIdx >= 80000) {
+                const auto ci = static_cast<std::uint32_t>((rawNodeIdx - 80000) / 256);
+                const auto cci = static_cast<std::int32_t>((rawNodeIdx - 80000) % 256);
+                if (ci != motionEditor_.ActiveClipIndex()) (void)motionEditor_.SelectClip(ci);
+                anim2dSelectedFocusKind_ = "collider";
+                anim2dSelectedColliderIsDefault_ = false;
+                anim2dSelectedColliderIdx_ = cci;
+                (void)motionEditor_.SelectNode(0u);
+            } else if (rawNodeIdx >= 60000) {
+                const auto ci = static_cast<std::uint32_t>((rawNodeIdx - 60000) / 256);
+                const auto dci = static_cast<std::int32_t>((rawNodeIdx - 60000) % 256);
+                if (ci != motionEditor_.ActiveClipIndex()) (void)motionEditor_.SelectClip(ci);
+                anim2dSelectedFocusKind_ = "collider";
+                anim2dSelectedColliderIsDefault_ = true;
+                anim2dSelectedColliderIdx_ = dci;
+                (void)motionEditor_.SelectNode(0u);
+            } else if (rawNodeIdx >= 40000) {
+                const auto ci = static_cast<std::uint32_t>((rawNodeIdx - 40000) / 256);
+                const auto oi = static_cast<std::int32_t>((rawNodeIdx - 40000) % 256);
+                if (ci != motionEditor_.ActiveClipIndex()) (void)motionEditor_.SelectClip(ci);
+                anim2dSelectedFocusKind_ = "overlay";
+                anim2dSelectedOverlayIdx_ = oi;
+                (void)motionEditor_.SelectNode(0u);
+            } else if (rawNodeIdx >= 20000) {
+                const auto ci = static_cast<std::uint32_t>((rawNodeIdx - 20000) / 256);
+                const auto si = static_cast<std::uint32_t>((rawNodeIdx - 20000) % 256);
+                if (ci != motionEditor_.ActiveClipIndex()) (void)motionEditor_.SelectClip(ci);
+                anim2dSelectedFocusKind_ = "socket";
+                (void)motionEditor_.SelectNode(1u + si);
+            } else if (rawNodeIdx >= 10000) {
+                const auto ci = static_cast<std::uint32_t>(rawNodeIdx - 10000);
+                if (ci != motionEditor_.ActiveClipIndex()) (void)motionEditor_.SelectClip(ci);
+                anim2dSelectedFocusKind_ = "clip";
+                (void)motionEditor_.SelectNode(0u);
+            } else {
+                anim2dSelectedFocusKind_.clear();
+                const std::uint32_t nodeIdx = static_cast<std::uint32_t>(std::max<std::int64_t>(0, rawNodeIdx));
+                (void)motionEditor_.SelectNode(nodeIdx);
+            }
+            SyncMotionToUi();
+            (void)RenderMotionViewportAndPublishTexture();
+            SyncStatusBarToUi();
+            return true;
+        }
+
+        std::uint32_t nodeIdx = 0u;
+        if (rawNodeIdx <= -1000) {
+            const std::uint32_t colIdx = static_cast<std::uint32_t>(-1000 - rawNodeIdx);
+            const auto cols = motionEditor_.GetColliders();
+            if (colIdx < cols.size()) {
+                nodeIdx = cols[colIdx].boneNodeIndex;
+            }
+        } else {
+            nodeIdx = static_cast<std::uint32_t>(std::max<std::int64_t>(0, rawNodeIdx));
         }
         const bool alreadySelected =
             (motionEditor_.SelectedNodeIndex() == nodeIdx) &&
@@ -5798,9 +6796,50 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     });
     reg("motion_toggle_node_hidden", [this](const EditorCommandPayload& payload) {
         if (!motionEditor_.IsLoaded()) return false;
-        const std::uint32_t nodeIdx = payload.extras.count("nodeIndex")
-            ? static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("nodeIndex", 0)))
-            : motionEditor_.SelectedNodeIndex();
+        const std::int64_t rawNode = payload.extras.count("nodeIndex")
+            ? payload.GetExtraInt("nodeIndex", -1)
+            : static_cast<std::int64_t>(motionEditor_.SelectedNodeIndex());
+        if (motionEditor_.IsAnim2d() && rawNode >= 20000) {
+            if (const auto* a2 = motionEditor_.GetAnim2DAsset()) {
+                bool ok = false;
+                if (rawNode < 40000) {
+                    const auto si = static_cast<std::uint32_t>((rawNode - 20000) % 256);
+                    if (si < a2->defaultSockets.size()) {
+                        ok = motionEditor_.SetSocketFlagsAnim2D(si, !a2->defaultSockets[si].visible, a2->defaultSockets[si].locked);
+                    }
+                } else if (rawNode < 60000) {
+                    const auto ci = static_cast<std::uint32_t>((rawNode - 40000) / 256);
+                    const auto oi = static_cast<std::uint32_t>((rawNode - 40000) % 256);
+                    if (ci < a2->clips.size() && oi < a2->clips[ci].overlays.size()) {
+                        auto ov = a2->clips[ci].overlays[oi];
+                        ov.visible = !ov.visible;
+                        ok = motionEditor_.PatchOverlayAnim2D(ci, oi, ov);
+                    }
+                } else if (rawNode < 80000) {
+                    const auto dci = static_cast<std::uint32_t>((rawNode - 60000) % 256);
+                    if (dci < a2->defaultColliders.size()) {
+                        auto col = a2->defaultColliders[dci];
+                        col.visible = !col.visible;
+                        ok = motionEditor_.PatchColliderAnim2D(MOTION_EDITOR_INVALID_INDEX, dci, col);
+                    }
+                } else {
+                    const auto ci = static_cast<std::uint32_t>((rawNode - 80000) / 256);
+                    const auto cci = static_cast<std::uint32_t>((rawNode - 80000) % 256);
+                    if (ci < a2->clips.size() && cci < a2->clips[ci].colliders.size()) {
+                        auto col = a2->clips[ci].colliders[cci];
+                        col.visible = !col.visible;
+                        ok = motionEditor_.PatchColliderAnim2D(ci, cci, col);
+                    }
+                }
+                if (ok) {
+                    SyncMotionToUi();
+                    (void)RenderMotionViewportAndPublishTexture();
+                    SyncUndoHistoryToUi();
+                }
+                return ok;
+            }
+        }
+        const std::uint32_t nodeIdx = static_cast<std::uint32_t>(std::max<std::int64_t>(0, rawNode));
         const auto nodes = motionEditor_.GetNodes();
         if (nodeIdx >= nodes.size()) return false;
         const auto& nd = nodes[nodeIdx];
@@ -5875,7 +6914,24 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                 ? static_cast<std::int64_t>(motionEditor_.SelectedNodeIndex())
                 : -1);
         bool ok = false;
-        if (rawIdx <= -1000) {
+        if (motionEditor_.IsAnim2d() && rawIdx >= 20000) {
+            if (rawIdx < 40000) {
+                ok = motionEditor_.RemoveNode(1u + static_cast<std::uint32_t>((rawIdx - 20000) % 256));
+            } else if (rawIdx < 60000) {
+                const auto ci = static_cast<std::uint32_t>((rawIdx - 40000) / 256);
+                const auto oi = static_cast<std::uint32_t>((rawIdx - 40000) % 256);
+                ok = motionEditor_.RemoveOverlayAnim2D(ci, oi);
+            } else if (rawIdx < 80000) {
+                const auto dci = static_cast<std::uint32_t>((rawIdx - 60000) % 256);
+                ok = motionEditor_.RemoveDefaultColliderAnim2D(dci);
+            } else {
+                const auto ci = static_cast<std::uint32_t>((rawIdx - 80000) / 256);
+                const auto cci = static_cast<std::uint32_t>((rawIdx - 80000) % 256);
+                if (ci == motionEditor_.ActiveClipIndex()) {
+                    ok = motionEditor_.RemoveCollider(cci);
+                }
+            }
+        } else if (rawIdx <= -1000) {
             const std::uint32_t colIdx = static_cast<std::uint32_t>(-1000 - rawIdx);
             ok = motionEditor_.RemoveCollider(colIdx);
         } else if (rawIdx >= 0) {
@@ -5884,11 +6940,13 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         if (ok) {
             transactionBus_.BreakCoalesceChain();
             inspectorShowingMotionState_ = false;
+            anim2dSelectedFocusKind_.clear();
             pruneSelectedSequencerKeys();
             SyncMotionToUi();
             SyncUndoHistoryToUi();
             SyncDocumentTabsToUi();
             SyncStatusBarToUi();
+            (void)RenderMotionViewportAndPublishTexture();
         }
         return ok;
     });
@@ -5907,7 +6965,27 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         if (rawIdx <= -1000) {
             const std::uint32_t colIdx = static_cast<std::uint32_t>(-1000 - rawIdx);
             motion_editor_collider_t col{};
-            if (MotionEditor_GetColliderInfo(motionEditor_.SessionHandle(), colIdx, &col) == MOTION_EDITOR_OK) {
+            bool gotCol = false;
+            if (motionEditor_.IsAnim2d()) {
+                const auto cols = motionEditor_.GetColliders();
+                if (colIdx < cols.size()) {
+                    const auto& c = cols[colIdx];
+                    col.index = c.index;
+                    col.bone_node_index = c.boneNodeIndex;
+                    col.shape = c.shape;
+                    col.role = c.role;
+                    col.layer_mask = c.layerMask;
+                    col.offset_x = c.offsetX;
+                    col.offset_y = c.offsetY;
+                    col.half_w = c.halfW;
+                    col.half_h = c.halfH;
+                    col.rotation_rad = c.rotationRad;
+                    gotCol = true;
+                }
+            } else {
+                gotCol = (MotionEditor_GetColliderInfo(motionEditor_.SessionHandle(), colIdx, &col) == MOTION_EDITOR_OK);
+            }
+            if (gotCol) {
                 std::snprintf(col.name, sizeof(col.name), "%s", nextName.c_str());
                 ok = motionEditor_.PatchCollider(colIdx, col);
             }
@@ -6125,10 +7203,12 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         const auto clips = motionEditor_.GetClips();
         if (clips.empty()) return false;
         const std::uint32_t nextIdx = (motionEditor_.ActiveClipIndex() + 1u) % static_cast<std::uint32_t>(clips.size());
+        motionScrubForceSeek_ = true;
         const bool ok = motionEditor_.SelectClip(nextIdx);
         if (ok) {
             selectedSequencerKeys_.clear();
             SyncMotionToUi();
+            SyncMotionPlaybackTickToUi();
             SyncStatusBarToUi();
         }
         return ok;
@@ -6196,21 +7276,33 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         if (parseMotionSmStateId(primary, lIdx, sIdx)) {
             (void)motionEditor_.SelectLayer(lIdx);
             if (motionEditor_.SelectState(sIdx)) {
+                motionScrubForceSeek_ = true;
                 inspectorShowingMotionState_ = true;
                 inspectorShowingAsset_ = false;
                 inspectorShowingGraphNode_ = false;
+                selectedSequencerKeys_.clear();
                 SyncMotionStateMachineToUi();
+                SyncMotionTimelineToUi();
+                SyncMotionPlaybackTickToUi();
                 SyncInspectorToUi();
+                (void)RenderMotionViewportAndPublishTexture();
+                SyncStatusBarToUi();
                 return true;
             }
         } else if (payload.extras.count("stateIndex")) {
             sIdx = static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("stateIndex", 0)));
             if (motionEditor_.SelectState(sIdx)) {
+                motionScrubForceSeek_ = true;
                 inspectorShowingMotionState_ = true;
                 inspectorShowingAsset_ = false;
                 inspectorShowingGraphNode_ = false;
+                selectedSequencerKeys_.clear();
                 SyncMotionStateMachineToUi();
+                SyncMotionTimelineToUi();
+                SyncMotionPlaybackTickToUi();
                 SyncInspectorToUi();
+                (void)RenderMotionViewportAndPublishTexture();
+                SyncStatusBarToUi();
                 return true;
             }
         }
@@ -6336,6 +7428,414 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         const bool openAfter = payload.GetExtraBool("openAfterCreate", true);
         return CreateNewMotionAsset(folder, name, w, h, openAfter, nullptr);
     });
+    reg("motion_create_anim2d", [this](const EditorCommandPayload& payload) {
+        const std::string folder = payload.GetExtraString("targetFolder", "anims");
+        const std::string name = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("name");
+        const float ppu = static_cast<float>(payload.GetExtraDouble("ppu", 100.0));
+        const float fps = static_cast<float>(payload.GetExtraDouble("fps", 12.0));
+        const bool openAfter = payload.GetExtraBool("openAfterCreate", true);
+        return CreateNewAnim2dAsset(folder, name, ppu, fps, openAfter, nullptr);
+    });
+    reg("motion_set_dir32", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::int32_t d = static_cast<std::int32_t>(payload.GetExtraInt("dir", static_cast<std::int64_t>(std::lround(payload.floatVal))));
+        if (!motionEditor_.SetAnim2DDirectionIndex(d)) return false;
+        SyncMotionStageToUi();
+        SyncMotionTimelineToUi();
+        SyncInspectorToUi();
+        (void)RenderMotionViewportAndPublishTexture();
+        return true;
+    });
+    reg("anim2d_set_frame_dur", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::uint32_t clipIdx = payload.extras.count("clipIndex")
+            ? static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("clipIndex", 0)))
+            : motionEditor_.ActiveClipIndex();
+        const std::uint32_t frameIdx = static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("frameIndex", 0)));
+        const float dur = std::max(0.01f, static_cast<float>(payload.GetExtraDouble("duration", payload.floatVal)));
+        if (!motionEditor_.SetFrameDurationAnim2D(clipIdx, frameIdx, dur)) return false;
+        SyncMotionToUi();
+        SyncUndoHistoryToUi();
+        return true;
+    });
+    reg("anim2d_append_slice_frame", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const auto* asset = motionEditor_.GetAnim2DAsset();
+        if (!asset || asset->clips.empty()) return false;
+        const std::uint32_t clipIdx = payload.extras.count("clipIndex")
+            ? static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("clipIndex", 0)))
+            : motionEditor_.ActiveClipIndex();
+        if (clipIdx >= asset->clips.size()) return false;
+        const auto slices = DecodeAtlasSliceSelection(payload);
+        if (slices.empty()) return false;
+        const bool replaceCur = payload.GetExtraBool("replace", payload.boolVal);
+        const float dur = static_cast<float>(payload.GetExtraDouble("duration", 0.0));
+        const auto& clip = asset->clips[clipIdx];
+        auto replaceIndex = replaceCur && !clip.frames.empty()
+            ? motionEditor_.Anim2dFrameIndexAtTime(clipIdx, motionEditor_.CurrentTime())
+            : MOTION_EDITOR_INVALID_INDEX;
+        if (replaceCur && payload.extras.count("replaceFrame") != 0u) {
+            const auto frame = payload.GetExtraInt("replaceFrame", -1);
+            if (frame < 0 || static_cast<std::size_t>(frame) >= clip.frames.size()) return false;
+            replaceIndex = static_cast<std::uint32_t>(frame);
+        }
+        std::string material = payload.GetExtraString("material");
+        if (material.empty() && clipIdx == motionEditor_.ActiveClipIndex() && !activeAtlasSlicerTexPath_.empty()) {
+            const std::string& preferred = clip.materialName.empty() ? asset->defaultMaterial : clip.materialName;
+            const auto preferredIndex = asset->FindMaterialIndex(preferred);
+            const auto matching = std::find_if(asset->materials.begin(), asset->materials.end(), [&](const auto& candidate) {
+                return candidate.baseColorPath == activeAtlasSlicerTexPath_;
+            });
+            if (preferredIndex < asset->materials.size() && asset->materials[preferredIndex].baseColorPath == activeAtlasSlicerTexPath_) {
+                material = preferred;
+            } else if (matching != asset->materials.end()) {
+                material = matching->name;
+            }
+        }
+        std::uint32_t lastFrame = 0u;
+        if (!motionEditor_.ApplyAtlasSlicesAnim2D(clipIdx, slices, replaceIndex, material, dur, &lastFrame)) return false;
+        if (!replaceCur && clipIdx == motionEditor_.ActiveClipIndex()) {
+            const float startSec = motionEditor_.Anim2dFrameStartTime(clipIdx, lastFrame);
+            (void)motionEditor_.ScrubActiveClip(startSec + 0.0005f, nullptr);
+        }
+        transactionBus_.BreakCoalesceChain();
+        SyncMotionToUi();
+        SyncUndoHistoryToUi();
+        return true;
+    });
+    reg("anim2d_move_frame", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::uint32_t clipIdx = payload.extras.count("clipIndex")
+            ? static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("clipIndex", 0)))
+            : motionEditor_.ActiveClipIndex();
+        const std::uint32_t fromIdx = static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("fromIndex", 0)));
+        const std::uint32_t toIdx = static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("toIndex", 0)));
+        if (!motionEditor_.MoveFrameAnim2D(clipIdx, fromIdx, toIdx)) return false;
+        const float startSec = motionEditor_.Anim2dFrameStartTime(clipIdx, toIdx);
+        (void)motionEditor_.ScrubActiveClip(startSec + 0.0005f, nullptr);
+        transactionBus_.BreakCoalesceChain();
+        SyncMotionToUi();
+        SyncUndoHistoryToUi();
+        (void)RenderMotionViewportAndPublishTexture();
+        return true;
+    });
+    reg("anim2d_add_overlay", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::uint32_t clipIdx = payload.extras.count("clipIndex")
+            ? static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("clipIndex", 0)))
+            : motionEditor_.ActiveClipIndex();
+        const auto* a2 = motionEditor_.GetAnim2DAsset();
+        if (!a2 || clipIdx >= a2->clips.size()) return false;
+        aero_engine::anim2d::Anim2DOverlayDef ov{};
+        ov.name = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("name", "fx_overlay");
+        ov.socketName = payload.GetExtraString("socket");
+        if (ov.socketName.empty() && !a2->defaultSockets.empty()) {
+            const std::uint32_t sel = motionEditor_.SelectedNodeIndex();
+            const std::uint32_t si = (sel >= 1u && (sel - 1u) < a2->defaultSockets.size()) ? (sel - 1u) : 0u;
+            ov.socketName = a2->defaultSockets[si].socketName;
+        }
+        ov.texturePath = payload.GetExtraString("tex");
+        ov.sliceName = payload.GetExtraString("slice");
+        ov.startTimeSec = static_cast<float>(payload.GetExtraDouble("start", motionEditor_.CurrentTime()));
+        ov.endTimeSec = static_cast<float>(payload.GetExtraDouble("end", ov.startTimeSec + 0.18f));
+        std::uint32_t oi = 0u;
+        const bool ok = motionEditor_.AddOverlayAnim2D(clipIdx, ov, &oi);
+        if (ok) {
+            anim2dSelectedFocusKind_ = "overlay";
+            anim2dSelectedOverlayIdx_ = static_cast<std::int32_t>(oi);
+            SyncMotionToUi();
+            (void)RenderMotionViewportAndPublishTexture();
+            SyncUndoHistoryToUi();
+        }
+        return ok;
+    });
+    reg("anim2d_select_overlay", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        anim2dSelectedFocusKind_ = "overlay";
+        anim2dSelectedOverlayIdx_ = static_cast<std::int32_t>(payload.GetExtraInt("overlayIndex", 0));
+        SyncMotionHierarchyToUi();
+        SyncInspectorToUi();
+        return true;
+    });
+    reg("anim2d_add_script_action", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::uint32_t clipIdx = payload.extras.count("clipIndex")
+            ? static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("clipIndex", 0)))
+            : motionEditor_.ActiveClipIndex();
+        aero_engine::anim2d::Anim2DScriptActionDef sa{};
+        sa.kind = static_cast<aero_engine::anim2d::Anim2DScriptActionKind>(std::clamp<std::int64_t>(payload.GetExtraInt("kind", 0), 0, 3));
+        sa.name = !payload.textPayload.empty()
+            ? payload.textPayload
+            : std::string(aero_engine::anim2d::ScriptActionKindToString(sa.kind));
+        sa.eventName = payload.GetExtraString("eventName");
+        sa.target = payload.GetExtraString("target");
+        sa.timeSec = static_cast<float>(payload.GetExtraDouble("timeSec", motionEditor_.CurrentTime()));
+        sa.argX = static_cast<float>(payload.GetExtraDouble("argX", sa.kind == aero_engine::anim2d::Anim2DScriptActionKind::PlaySound ? 1.0 : 0.0));
+        sa.argY = static_cast<float>(payload.GetExtraDouble("argY", 0.0));
+        sa.argStr = payload.GetExtraString("argStr");
+        std::uint32_t outIdx = 0u;
+        const bool ok = motionEditor_.AddScriptActionAnim2D(clipIdx, sa, &outIdx);
+        if (ok) {
+            anim2dSelectedScriptIdx_ = static_cast<std::int32_t>(outIdx);
+            SyncMotionToUi();
+            SyncUndoHistoryToUi();
+        }
+        return ok;
+    });
+    reg("anim2d_patch_script_action", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const auto* a2 = motionEditor_.GetAnim2DAsset();
+        const std::uint32_t clipIdx = motionEditor_.ActiveClipIndex();
+        const auto saIdx = static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("actionIndex", 0)));
+        if (!a2 || clipIdx >= a2->clips.size() || saIdx >= a2->clips[clipIdx].scriptActions.size()) return false;
+        auto sa = a2->clips[clipIdx].scriptActions[saIdx];
+        if (payload.extras.count("kind")) sa.kind = static_cast<aero_engine::anim2d::Anim2DScriptActionKind>(std::clamp<std::int64_t>(payload.GetExtraInt("kind", 0), 0, 3));
+        if (payload.extras.count("target")) sa.target = payload.GetExtraString("target");
+        if (payload.extras.count("eventName")) sa.eventName = payload.GetExtraString("eventName");
+        if (payload.extras.count("timeSec")) sa.timeSec = std::max(0.0f, static_cast<float>(payload.GetExtraDouble("timeSec", sa.timeSec)));
+        if (payload.extras.count("argX")) sa.argX = static_cast<float>(payload.GetExtraDouble("argX", sa.argX));
+        if (payload.extras.count("argY")) sa.argY = static_cast<float>(payload.GetExtraDouble("argY", sa.argY));
+        sa.name = aero_engine::anim2d::ScriptActionKindToString(sa.kind);
+        if (!motionEditor_.PatchScriptActionAnim2D(clipIdx, saIdx, sa)) return false;
+        SyncMotionToUi();
+        SyncUndoHistoryToUi();
+        return true;
+    });
+    reg("anim2d_remove_script_action", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::uint32_t clipIdx = motionEditor_.ActiveClipIndex();
+        const auto saIdx = static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("actionIndex", 0)));
+        if (!motionEditor_.RemoveScriptActionAnim2D(clipIdx, saIdx)) return false;
+        SyncMotionToUi();
+        SyncUndoHistoryToUi();
+        return true;
+    });
+    reg("anim2d_select_event", [this](const EditorCommandPayload& payload) {
+        anim2dSelectedEventIdx_ = static_cast<std::int32_t>(payload.GetExtraInt("eventIndex", 0));
+        SyncAnim2dEventScriptsToUi();
+        return true;
+    });
+    reg("anim2d_open_controller_script", [this](const EditorCommandPayload&) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const auto* a2 = motionEditor_.GetAnim2DAsset();
+        if (!a2 || a2->controllerScript.empty()) return false;
+        EditorCommandPayload openPl;
+        openPl.assetPath = a2->controllerScript;
+        if (ExecuteCommand("open_asset", openPl)) return true;
+        if (!assetDb_.ProjectRoot().empty()) {
+            std::filesystem::path p = U8Path(a2->controllerScript);
+            if (!p.is_absolute()) p = (assetDb_.ProjectRoot() / p).lexically_normal();
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(p, ec)) {
+                activeEditorMode_ = EditorContextMode::Script;
+                OpenScriptInTab(p, true);
+                return true;
+            }
+        }
+        return false;
+    });
+    reg("anim2d_select_nav_item", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::string kind = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("kind", "clip");
+        if (kind == "actor") {
+            motionStageMode_ = MotionStageMode::Design;
+            anim2dCanvasKind_ = "actor";
+            anim2dSelectedFocusKind_ = "actor";
+            inspectorShowingMotionState_ = false;
+            (void)motionEditor_.SelectNode(0u);
+        } else if (kind == "tree") {
+            const std::uint32_t li = static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("layerIndex", 0)));
+            (void)motionEditor_.SelectLayer(li);
+            motionStageMode_ = MotionStageMode::StateMachine;
+            anim2dCanvasKind_ = "tree";
+            anim2dSelectedBlendSpaceStateIdx_ = -1;
+            anim2dSelectedBlendPointIdx_ = -1;
+            inspectorShowingMotionState_ = true;
+        } else if (kind == "blendspace2d") {
+            const std::uint32_t li = static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("layerIndex", static_cast<std::int64_t>(motionEditor_.ActiveLayerIndex()))));
+            const std::int32_t si = static_cast<std::int32_t>(payload.GetExtraInt("stateIndex", -1));
+            (void)motionEditor_.SelectLayer(li);
+            if (si >= 0) {
+                (void)motionEditor_.SelectState(static_cast<std::uint32_t>(si));
+            }
+            motionStageMode_ = MotionStageMode::StateMachine;
+            anim2dCanvasKind_ = "blendspace2d";
+            anim2dSelectedBlendSpaceStateIdx_ = si;
+            anim2dSelectedBlendPointIdx_ = -1;
+            inspectorShowingMotionState_ = true;
+        } else {
+            const std::uint32_t ci = static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("clipIndex", 0)));
+            motionScrubForceSeek_ = true;
+            (void)motionEditor_.SelectClip(ci);
+            motionStageMode_ = MotionStageMode::Animate;
+            anim2dCanvasKind_ = "clip";
+            anim2dSelectedFocusKind_ = "clip";
+            inspectorShowingMotionState_ = false;
+        }
+        SyncMotionToUi();
+        SyncMotionPlaybackTickToUi();
+        (void)RenderMotionViewportAndPublishTexture();
+        return true;
+    });
+    reg("anim2d_set_layer_config", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::uint32_t li = static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("layerIndex", 1)));
+        const auto* a2 = motionEditor_.GetAnim2DAsset();
+        if (!a2 || li >= a2->layers.size()) return false;
+        const auto& cur = a2->layers[li];
+        const bool en = payload.extras.count("enabled") ? payload.GetExtraBool("enabled", cur.enabled) : cur.enabled;
+        const float w = payload.extras.count("weight") ? static_cast<float>(payload.GetExtraDouble("weight", cur.defaultWeight)) : cur.defaultWeight;
+        const auto bm = static_cast<std::uint8_t>(payload.extras.count("blendMode")
+            ? std::clamp<std::int64_t>(payload.GetExtraInt("blendMode", static_cast<int>(cur.blendMode)), 0, 1)
+            : static_cast<std::uint8_t>(cur.blendMode));
+        if (!motionEditor_.SetLayerConfigAnim2D(li, en, w, bm)) return false;
+        SyncMotionToUi();
+        (void)RenderMotionViewportAndPublishTexture();
+        SyncUndoHistoryToUi();
+        return true;
+    });
+    reg("anim2d_add_blendspace2d", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::uint32_t li = static_cast<std::uint32_t>(std::max<std::int64_t>(
+            0, payload.GetExtraInt("layerIndex", static_cast<std::int64_t>(motionEditor_.ActiveLayerIndex()))));
+        const std::string name = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("name", "Locomotion2D");
+        const std::string px = payload.GetExtraString("paramX", "MoveX");
+        const std::string py = payload.GetExtraString("paramY", "MoveY");
+        const float ex = static_cast<float>(payload.GetExtraDouble("x", 240.0));
+        const float ey = static_cast<float>(payload.GetExtraDouble("y", 140.0));
+        std::uint32_t outIdx = 0u;
+        if (!motionEditor_.AddBlendSpace2DStateAnim2D(li, name, px, py, ex, ey, &outIdx)) return false;
+        (void)motionEditor_.SelectLayer(li);
+        (void)motionEditor_.SelectState(outIdx);
+        motionStageMode_ = MotionStageMode::StateMachine;
+        anim2dCanvasKind_ = "blendspace2d";
+        anim2dSelectedBlendSpaceStateIdx_ = static_cast<std::int32_t>(outIdx);
+        anim2dSelectedBlendPointIdx_ = -1;
+        inspectorShowingMotionState_ = true;
+        transactionBus_.BreakCoalesceChain();
+        SyncMotionToUi();
+        SyncUndoHistoryToUi();
+        return true;
+    });
+    reg("anim2d_set_blendspace_params", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::uint32_t li = static_cast<std::uint32_t>(std::max<std::int64_t>(
+            0, payload.GetExtraInt("layerIndex", static_cast<std::int64_t>(motionEditor_.ActiveLayerIndex()))));
+        const std::uint32_t si = static_cast<std::uint32_t>(std::max<std::int64_t>(
+            0, payload.GetExtraInt("stateIndex", std::max(0, anim2dSelectedBlendSpaceStateIdx_))));
+        const std::string px = payload.GetExtraString("paramX");
+        const std::string py = payload.GetExtraString("paramY");
+        if (!motionEditor_.SetBlendSpace2DParamsAnim2D(li, si, px, py)) return false;
+        SyncMotionToUi();
+        SyncUndoHistoryToUi();
+        return true;
+    });
+    reg("anim2d_set_blend_point", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::uint32_t li = static_cast<std::uint32_t>(std::max<std::int64_t>(
+            0, payload.GetExtraInt("layerIndex", static_cast<std::int64_t>(motionEditor_.ActiveLayerIndex()))));
+        const std::uint32_t si = static_cast<std::uint32_t>(std::max<std::int64_t>(
+            0, payload.GetExtraInt("stateIndex", std::max(0, anim2dSelectedBlendSpaceStateIdx_))));
+        const std::int32_t pi = static_cast<std::int32_t>(payload.GetExtraInt("pointIndex", -1));
+        if (payload.GetExtraBool("selectOnly", false)) {
+            anim2dSelectedBlendPointIdx_ = pi;
+            SyncAnim2dBlendSpaceToUi();
+            return true;
+        }
+        const std::string clipName = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("clip");
+        const float x = static_cast<float>(payload.GetExtraDouble("x", 0.0));
+        const float y = static_cast<float>(payload.GetExtraDouble("y", 0.0));
+        const bool flipX = payload.GetExtraBool("flipX", false);
+        if (!motionEditor_.AddOrPatchBlendPoint2DAnim2D(li, si, pi, clipName, x, y, flipX)) return false;
+        if (pi >= 0) anim2dSelectedBlendPointIdx_ = pi;
+        else if (const auto* a2 = motionEditor_.GetAnim2DAsset(); a2 && li < a2->layers.size() && si < a2->layers[li].states.size()) {
+            anim2dSelectedBlendPointIdx_ = static_cast<std::int32_t>(a2->layers[li].states[si].blendPoints.size()) - 1;
+        }
+        SyncMotionToUi();
+        (void)RenderMotionViewportAndPublishTexture();
+        SyncUndoHistoryToUi();
+        return true;
+    });
+    reg("anim2d_remove_blend_point", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::uint32_t li = static_cast<std::uint32_t>(std::max<std::int64_t>(
+            0, payload.GetExtraInt("layerIndex", static_cast<std::int64_t>(motionEditor_.ActiveLayerIndex()))));
+        const std::uint32_t si = static_cast<std::uint32_t>(std::max<std::int64_t>(
+            0, payload.GetExtraInt("stateIndex", std::max(0, anim2dSelectedBlendSpaceStateIdx_))));
+        const std::uint32_t pi = static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("pointIndex", 0)));
+        if (!motionEditor_.RemoveBlendPoint2DAnim2D(li, si, pi)) return false;
+        anim2dSelectedBlendPointIdx_ = -1;
+        SyncMotionToUi();
+        SyncUndoHistoryToUi();
+        return true;
+    });
+    reg("anim2d_apply_blend_preset", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::uint32_t li = static_cast<std::uint32_t>(std::max<std::int64_t>(
+            0, payload.GetExtraInt("layerIndex", static_cast<std::int64_t>(motionEditor_.ActiveLayerIndex()))));
+        const std::uint32_t si = static_cast<std::uint32_t>(std::max<std::int64_t>(
+            0, payload.GetExtraInt("stateIndex", std::max(0, anim2dSelectedBlendSpaceStateIdx_))));
+        const auto preset = static_cast<std::uint8_t>(std::clamp<std::int64_t>(payload.GetExtraInt("presetKind", 0), 0, 2));
+        if (!motionEditor_.ApplyBlendSpace2DPresetAnim2D(li, si, preset)) return false;
+        anim2dSelectedBlendPointIdx_ = -1;
+        SyncMotionToUi();
+        (void)RenderMotionViewportAndPublishTexture();
+        SyncUndoHistoryToUi();
+        return true;
+    });
+    reg("anim2d_duplicate_clip", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::uint32_t ci = payload.extras.count("clipIndex")
+            ? static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("clipIndex", 0)))
+            : motionEditor_.ActiveClipIndex();
+        std::uint32_t outIdx = 0u;
+        if (!motionEditor_.DuplicateClipAnim2D(ci, &outIdx)) return false;
+        (void)motionEditor_.SelectClip(outIdx);
+        motionStageMode_ = MotionStageMode::Animate;
+        anim2dCanvasKind_ = "clip";
+        anim2dSelectedFocusKind_ = "clip";
+        transactionBus_.BreakCoalesceChain();
+        SyncMotionToUi();
+        SyncUndoHistoryToUi();
+        return true;
+    });
+    reg("anim2d_drop_clip_to_sm", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::uint32_t ci = static_cast<std::uint32_t>(std::max<std::int64_t>(
+            0, payload.GetExtraInt("clipIndex", static_cast<std::int64_t>(motionEditor_.ActiveClipIndex()))));
+        const auto clips = motionEditor_.GetClips();
+        if (ci >= clips.size()) return false;
+        const std::uint32_t li = motionEditor_.ActiveLayerIndex();
+        std::uint32_t outStateIdx = MOTION_EDITOR_INVALID_INDEX;
+        if (!motionEditor_.AddState(li, clips[ci].name, ci, 3u, &outStateIdx)) return false;
+        const float nx = static_cast<float>(payload.GetExtraDouble("x", 220.0));
+        const float ny = static_cast<float>(payload.GetExtraDouble("y", 140.0));
+        motionEditor_.SetStateGraphNodePosition(li, outStateIdx, nx, ny);
+        (void)motionEditor_.SelectState(outStateIdx);
+        inspectorShowingMotionState_ = true;
+        transactionBus_.BreakCoalesceChain();
+        SyncMotionToUi();
+        SyncUndoHistoryToUi();
+        return true;
+    });
+    reg("anim2d_drop_clip_to_blend", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::uint32_t ci = static_cast<std::uint32_t>(std::max<std::int64_t>(
+            0, payload.GetExtraInt("clipIndex", static_cast<std::int64_t>(motionEditor_.ActiveClipIndex()))));
+        const auto clips = motionEditor_.GetClips();
+        if (ci >= clips.size()) return false;
+        const std::uint32_t li = motionEditor_.ActiveLayerIndex();
+        if (anim2dSelectedBlendSpaceStateIdx_ < 0) return false;
+        const std::uint32_t si = static_cast<std::uint32_t>(anim2dSelectedBlendSpaceStateIdx_);
+        const float bx = static_cast<float>(payload.GetExtraDouble("x", 0.0));
+        const float by = static_cast<float>(payload.GetExtraDouble("y", 0.0));
+        const bool flipX = payload.GetExtraBool("flipX", false);
+        if (!motionEditor_.AddOrPatchBlendPoint2DAnim2D(li, si, -1, clips[ci].name, bx, by, flipX)) return false;
+        SyncMotionToUi();
+        (void)RenderMotionViewportAndPublishTexture();
+        SyncUndoHistoryToUi();
+        return true;
+    });
     reg("motion_add_clip", [this](const EditorCommandPayload& payload) {
         if (!motionEditor_.IsLoaded()) return false;
         const auto clips = motionEditor_.GetClips();
@@ -6348,6 +7848,12 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         const bool ok = motionEditor_.AddClip(name, dur, loopMode, &newClipIdx);
         if (ok) {
             (void)motionEditor_.SelectClip(newClipIdx);
+            if (motionEditor_.IsAnim2d()) {
+                motionStageMode_ = MotionStageMode::Animate;
+                anim2dCanvasKind_ = "clip";
+                anim2dSelectedFocusKind_ = "clip";
+                inspectorShowingMotionState_ = false;
+            }
             transactionBus_.BreakCoalesceChain();
             SyncMotionToUi();
             SyncUndoHistoryToUi();
@@ -6369,6 +7875,152 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         }
         return ok;
     });
+    reg("motion_set_clip_group", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded()) return false;
+        const std::uint32_t cIdx = payload.extras.count("clipIndex")
+            ? static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("clipIndex", 0)))
+            : motionEditor_.ActiveClipIndex();
+        const std::string grp = !payload.textPayload.empty()
+            ? payload.textPayload
+            : payload.GetExtraString("groupName");
+        const float fps = static_cast<float>(payload.GetExtraDouble("fps", payload.floatVal > 0.5f ? payload.floatVal : 0.0));
+        const bool ok = motionEditor_.SetClipGroupAndFps(cIdx, grp, fps);
+        if (ok) {
+            SyncMotionToUi();
+            SyncUndoHistoryToUi();
+            SyncDocumentTabsToUi();
+        }
+        return ok;
+    });
+    reg("motion_import_atlas_slices", [this](const EditorCommandPayload& payload) {
+        std::string texRel = !payload.textPayload.empty()
+            ? payload.textPayload
+            : payload.GetExtraString("texturePath");
+        std::vector<SpriteSliceRect> slices;
+        if (texRel.empty() && activeTextureLoaded_ && !inspectedAssetPath_.empty()) {
+            texRel = inspectedAssetPath_;
+            slices = activeTextureImport_.slices;
+        }
+        if (slices.empty() && !texRel.empty()) {
+            std::filesystem::path absTex = U8Path(texRel);
+            if (!absTex.is_absolute() && !assetDb_.ProjectRoot().empty()) {
+                absTex = assetDb_.ProjectRoot() / absTex;
+            }
+            TextureImportSettings imp{};
+            const std::filesystem::path impPath = U8Path(ToUtf8GenericStr(absTex) + ".import");
+            if (SpriteSheetSlicer::LoadTextureImportSidecar(impPath, imp, nullptr)) {
+                slices = std::move(imp.slices);
+            }
+            if (!assetDb_.ProjectRoot().empty()) {
+                std::error_code ec;
+                const auto rel = std::filesystem::relative(absTex, assetDb_.ProjectRoot(), ec);
+                if (!ec) texRel = ToUtf8GenericStr(rel);
+            }
+        }
+        if (slices.empty()) {
+            AppendConsoleLog(ConsoleSeverity::Warn, "Motion", "No sprite slices found in texture .import to build frame clip");
+            return false;
+        }
+        const std::string prefix = payload.GetExtraString("prefix");
+        const std::string slicesCsv = payload.GetExtraString("slicesCsv");
+        std::vector<std::string> selectedNames;
+        if (!slicesCsv.empty()) {
+            std::size_t pos = 0u;
+            while (pos <= slicesCsv.size()) {
+                const std::size_t sep = slicesCsv.find_first_of("|,", pos);
+                const std::string part = (sep == std::string::npos) ? slicesCsv.substr(pos) : slicesCsv.substr(pos, sep - pos);
+                if (!part.empty()) selectedNames.push_back(part);
+                if (sep == std::string::npos) break;
+                pos = sep + 1u;
+            }
+        } else {
+            for (const auto& s : slices) {
+                if (prefix.empty() || s.name.rfind(prefix, 0) == 0) {
+                    selectedNames.push_back(s.name);
+                }
+            }
+            if (selectedNames.empty() && !prefix.empty()) {
+                std::string lowPref = prefix;
+                for (char& ch : lowPref) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                for (const auto& s : slices) {
+                    std::string lowName = s.name;
+                    for (char& ch : lowName) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    if (lowName.find(lowPref) != std::string::npos) {
+                        selectedNames.push_back(s.name);
+                    }
+                }
+            }
+        }
+        if (selectedNames.empty()) return false;
+
+        if (!motionEditor_.IsLoaded() || payload.GetExtraBool("createNew", false)) {
+            const std::string baseName = std::filesystem::path(texRel).stem().string();
+            std::filesystem::path createdPath;
+            const std::string fmt = payload.GetExtraString("format", "anim2d");
+            if (fmt == "amob") {
+                if (!CreateNewMotionAsset("animations", baseName.empty() ? "SpriteMotion" : baseName, 256.0f, 256.0f, true, &createdPath)) {
+                    return false;
+                }
+            } else {
+                const float fpsInit = static_cast<float>(payload.GetExtraDouble("fps", 12.0));
+                if (!CreateNewAnim2dAsset("anims", baseName.empty() ? "SpriteActor2D" : baseName, 100.0f, fpsInit, true, &createdPath)) {
+                    return false;
+                }
+            }
+        }
+        const std::string slotName = payload.GetExtraString("slotName", motionEditor_.IsAnim2d() ? "body" : "BodySprite");
+        const std::string clipName = payload.GetExtraString("clipName", prefix.empty() ? "SpriteAction" : prefix);
+        const std::string groupName = payload.GetExtraString("groupName", "SpriteActions");
+        const float fps = static_cast<float>(payload.GetExtraDouble("fps", 12.0));
+        const std::uint32_t holdFrames = static_cast<std::uint32_t>(std::max<std::int64_t>(1, payload.GetExtraInt("holdFrames", 1)));
+        const bool loop = payload.GetExtraBool("loop", true);
+
+        std::uint32_t outIdx = 0u;
+        bool ok = false;
+        if (motionEditor_.IsAnim2d()) {
+            const std::string nrm = payload.GetExtraString("normalPath");
+            const std::string ems = payload.GetExtraString("emissivePath");
+            const std::int32_t dmOverride = static_cast<std::int32_t>(payload.GetExtraInt("dirMode", -1));
+            ok = motionEditor_.AutoGroupSlicesToClipsAnim2D(slotName, texRel, nrm, ems, selectedNames, dmOverride, fps, &outIdx);
+        } else {
+            ok = motionEditor_.AppendSpriteFramesToClip(
+                slotName, clipName, groupName, texRel, selectedNames, fps, holdFrames, loop, &outIdx);
+        }
+        if (ok) {
+            if (payload.GetExtraBool("addState", false)) {
+                if (motionEditor_.GetSummary().stateMachineCount == 0u) {
+                    (void)motionEditor_.AddStateMachine("MainSM", nullptr);
+                }
+                const std::uint32_t lIdx = motionEditor_.ActiveLayerIndex();
+                const auto existingStates = motionEditor_.GetLayerStates(lIdx);
+                std::uint32_t existingSt = MOTION_EDITOR_INVALID_INDEX;
+                for (const auto& st : existingStates) {
+                    if (st.name == clipName || st.clipIndex == outIdx) {
+                        existingSt = st.localIndex;
+                        break;
+                    }
+                }
+                if (existingSt == MOTION_EDITOR_INVALID_INDEX) {
+                    (void)motionEditor_.AddState(lIdx, clipName, outIdx, 3u, &existingSt);
+                }
+                if (existingSt != MOTION_EDITOR_INVALID_INDEX) {
+                    (void)motionEditor_.SelectState(existingSt);
+                    inspectorShowingMotionState_ = true;
+                }
+            }
+            motionScrubForceSeek_ = true;
+            transactionBus_.BreakCoalesceChain();
+            SyncMotionToUi();
+            SyncMotionPlaybackTickToUi();
+            SyncInspectorToUi();
+            SyncUndoHistoryToUi();
+            SyncDocumentTabsToUi();
+            SyncStatusBarToUi();
+            AppendConsoleLog(ConsoleSeverity::Info, "Motion",
+                "Imported " + std::to_string(selectedNames.size()) + " sprite frames into '" + groupName + "/" + clipName + "'");
+        }
+        return ok;
+    });
     reg("motion_add_sm_state", [this](const EditorCommandPayload& payload) {
         if (!motionEditor_.IsLoaded()) return false;
         if (motionEditor_.GetSummary().stateMachineCount == 0u) {
@@ -6379,17 +8031,25 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         std::string stName = !payload.textPayload.empty()
             ? payload.textPayload
             : payload.GetExtraString("name", "State_" + std::to_string(states.size() + 1u));
-        const auto clips = motionEditor_.GetClips();
-        const std::uint32_t clipIdx = payload.extras.count("clipIndex")
-            ? static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("clipIndex", 0)))
-            : (!clips.empty() ? motionEditor_.ActiveClipIndex() : MOTION_EDITOR_INVALID_INDEX);
+        std::uint32_t clipIdx = MOTION_EDITOR_INVALID_INDEX;
+        if (payload.extras.count("clipIndex")) {
+            clipIdx = static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("clipIndex", 0)));
+        } else if (payload.GetExtraBool("createClip", false)) {
+            const float dur = std::max(0.1f, static_cast<float>(payload.GetExtraDouble("duration", 1.0)));
+            (void)motionEditor_.AddClip(stName, dur, 1u, &clipIdx);
+        } else {
+            const auto clips = motionEditor_.GetClips();
+            clipIdx = !clips.empty() ? motionEditor_.ActiveClipIndex() : MOTION_EDITOR_INVALID_INDEX;
+        }
         std::uint32_t newStIdx = 0u;
         const bool ok = motionEditor_.AddState(layerIdx, stName, clipIdx, 3u, &newStIdx);
         if (ok) {
+            motionScrubForceSeek_ = true;
             (void)motionEditor_.SelectState(newStIdx);
             inspectorShowingMotionState_ = true;
             transactionBus_.BreakCoalesceChain();
             SyncMotionToUi();
+            SyncMotionPlaybackTickToUi();
             SyncInspectorToUi();
             SyncUndoHistoryToUi();
             SyncStatusBarToUi();
@@ -6417,7 +8077,8 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     reg("motion_add_input", [this](const EditorCommandPayload& payload) {
         if (!motionEditor_.IsLoaded()) return false;
         const std::string name = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("name", "Param");
-        const std::uint8_t kind = static_cast<std::uint8_t>(std::clamp<std::int64_t>(payload.GetExtraInt("kind", 0), 0, 2));
+        const std::int64_t maxKind = motionEditor_.IsAnim2d() ? 3 : 2;
+        const std::uint8_t kind = static_cast<std::uint8_t>(std::clamp<std::int64_t>(payload.GetExtraInt("kind", 0), 0, maxKind));
         const float defVal = static_cast<float>(payload.GetExtraDouble("defaultValue", payload.floatVal));
         const bool ok = motionEditor_.AddInput(name, kind, defVal, nullptr);
         if (ok) {
@@ -6496,6 +8157,20 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         if (activeEditorMode_ == EditorContextMode::Motion && motionEditor_.IsLoaded()) {
             if (!selectedSequencerKeys_.empty()) {
                 (void)motionEditor_.SelectLocalTrack(static_cast<std::uint32_t>(selectedSequencerKeys_.front().trackIdx));
+                if (motionEditor_.IsAnim2d()) {
+                    const auto tracks = motionEditor_.GetClipTracks(motionEditor_.ActiveClipIndex());
+                    const auto& selRef = selectedSequencerKeys_.front();
+                    if (selRef.trackIdx < tracks.size()) {
+                        const auto keys = motionEditor_.GetTrackKeyframes(tracks[selRef.trackIdx].globalIndex);
+                        if (selRef.keyIdx < keys.size()) {
+                            motionScrubForceSeek_ = true;
+                            (void)motionEditor_.ScrubActiveClip(keys[selRef.keyIdx].timeSec, nullptr);
+                            SyncMotionPlaybackTickToUi();
+                            SyncInspectorToUi();
+                            (void)RenderMotionViewportAndPublishTexture();
+                        }
+                    }
+                }
             }
             SyncMotionTimelineToUi();
         } else {
@@ -6529,6 +8204,9 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             }
             if (anyOk) {
                 selectedSequencerKeys_.clear();
+                if (motionEditor_.IsAnim2d()) {
+                    (void)motionEditor_.ScrubActiveClip(motionEditor_.CurrentTime(), nullptr);
+                }
                 transactionBus_.BreakCoalesceChain();
                 SyncMotionToUi();
                 SyncUndoHistoryToUi();
@@ -7220,6 +8898,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                     if (HasExternalRuntimeConnected()) {
                         lastReloadStats_ = externalRuntimeBridge_->HotReloadScripts(allSources);
                     }
+                    ++scriptSchemaGenCounter_;
                     RegisterScriptTypesIntoSchemaRegistry();
                     RefreshDebugProgramBinding();
                 }
@@ -7278,6 +8957,445 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         SyncSceneViewportOverlaysToUi();
         return true;
     });
+    reg("tilemap_mode_line", [this](const EditorCommandPayload&) {
+        tilemapBrushEnabled_ = true;
+        tilemapBrushMode_ = 5;
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    });
+    reg("tilemap_mode_terrain", [this](const EditorCommandPayload&) {
+        tilemapBrushEnabled_ = true;
+        tilemapBrushMode_ = 6;
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    });
+    reg("tilemap_mode_scatter", [this](const EditorCommandPayload&) {
+        tilemapBrushEnabled_ = true;
+        tilemapBrushMode_ = 7;
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    });
+    reg("tilemap_mode_doodad", [this](const EditorCommandPayload&) {
+        tilemapBrushEnabled_ = true;
+        tilemapBrushMode_ = 8;
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    });
+    reg("tilemap_mode_elevation", [this](const EditorCommandPayload&) {
+        tilemapBrushEnabled_ = true;
+        tilemapBrushMode_ = 9;
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    });
+    reg("tilemap_mode_pick", [this](const EditorCommandPayload&) {
+        tilemapBrushEnabled_ = true;
+        tilemapBrushMode_ = 11;
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    });
+    reg("tilemap_select_cell", [this](const EditorCommandPayload& payload) {
+        if (selectedEntityId_ == 0u) return false;
+        tilemapEditCellTx_ = static_cast<int>(payload.GetExtraInt("tx", tilemapEditCellTx_));
+        tilemapEditCellTy_ = static_cast<int>(payload.GetExtraInt("ty", tilemapEditCellTy_));
+        tilemapHasEditCell_ = true;
+        tilemapPolyDragVertex_ = -1;
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    });
+    reg("tilemap_clear_selected_cell", [this](const EditorCommandPayload&) {
+        tilemapHasEditCell_ = false;
+        tilemapPolyDragVertex_ = -1;
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    });
+    reg("tilemap_edit_selected_cell", [this](const EditorCommandPayload& payload) {
+        const std::string op = payload.GetExtraString("op", payload.textPayload);
+        return ApplySelectedTilemapCellEdit(op, payload);
+    });
+    reg("tilemap_mode_poly", [this](const EditorCommandPayload&) {
+        tilemapBrushEnabled_ = true;
+        tilemapBrushMode_ = 10;
+        tilemapNavShape_ = 5;
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    });
+    reg("tilemap_set_nav_shape", [this](const EditorCommandPayload& payload) {
+        tilemapNavShape_ = std::clamp(static_cast<int>(payload.GetExtraInt("navShape", 0)), 0, 5);
+        if (payload.extras.count("invert")) {
+            tilemapNavInvert_ = payload.GetExtraBool("invert", tilemapNavInvert_);
+        }
+        tilemapBrushEnabled_ = true;
+        if (tilemapNavShape_ == 5) {
+            tilemapBrushMode_ = 11;
+        } else if (tilemapBrushMode_ == 10 || tilemapBrushMode_ == 1 || tilemapBrushMode_ == 4) {
+            tilemapBrushMode_ = 0;
+        }
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    });
+    reg("tilemap_toggle_nav_invert", [this](const EditorCommandPayload& payload) {
+        tilemapNavInvert_ = payload.extras.count("invert")
+            ? payload.GetExtraBool("invert", !tilemapNavInvert_)
+            : !tilemapNavInvert_;
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    });
+    reg("tilemap_edit_nav_override", [this](const EditorCommandPayload&) {
+        if (selectedEntityId_ == 0u) return false;
+        std::uint64_t targetLayerId = ResolveTilemapPaintTargetId(schemaDoc_, selectedEntityId_);
+        if (targetLayerId == 0u) targetLayerId = selectedEntityId_;
+        const TilemapDocInfo curInfo = ReadTilemapDocInfo(schemaDoc_, targetLayerId);
+        if (!curInfo.present) return false;
+        const std::uint64_t gridId = curInfo.isGridEntity ? targetLayerId : curInfo.gridEntityId;
+        if (gridId == 0u) return false;
+
+        const int targetKind = (curInfo.isLayerEntity && curInfo.layerKind > 0) ? curInfo.layerKind : 3;
+        std::uint64_t existingOvId = 0u;
+        const auto siblingIds = CollectGridTilemapLayerIds(schemaDoc_, gridId);
+        for (const auto lid : siblingIds) {
+            const TilemapDocInfo li = ReadTilemapDocInfo(schemaDoc_, lid);
+            if (li.layerKind == targetKind && li.layerMode == 2) {
+                existingOvId = lid;
+                break;
+            }
+        }
+
+        const std::string before = schemaDoc_.SerializeToText();
+        EditorTransactionBus tempTx;
+        bridge::SchemaDocumentModel working(tempTx, schemaRegistry_);
+        if (!working.ParseFromText(before, nullptr)) return false;
+
+        // Ensure the Derived Navigation layer is visible so user sees merged result
+        if (curInfo.isLayerEntity && curInfo.layerMode == 1) {
+            for (auto& nr : working.NodesMutable()) {
+                if (nr.meta.nodeId == targetLayerId) {
+                    nr.meta.active = true;
+                    break;
+                }
+            }
+        }
+
+        std::uint64_t ovId = existingOvId;
+        if (ovId == 0u) {
+            const std::string ovName = (targetKind == 3)
+                ? "NavWalkabilityOverride"
+                : ((targetKind == 1) ? "CollisionOverride" : "BuildGridOverride");
+            ovId = working.CreateNode(ovName, gridId);
+            if (ovId == 0u) return false;
+            (void)working.AddComponentCard(ovId, "TilemapLayer");
+            static constexpr const char* kKindNames[6] = {"Visual", "Collision", "OneWayPlatform", "Navigation", "FogOfWar", "BuildGrid"};
+            (void)working.SetPropertyDirectWithoutUndo(ovId, "TilemapLayer", "LayerKind", kKindNames[std::clamp(targetKind, 0, 5)]);
+            (void)working.SetPropertyDirectWithoutUndo(ovId, "TilemapLayer", "LayerMode", "Override");
+            (void)working.SetPropertyDirectWithoutUndo(ovId, "TilemapLayer", "SortingOrder", std::to_string(curInfo.sortingOrder + 1));
+            (void)working.SetPropertyDirectWithoutUndo(ovId, "TilemapLayer", "CollisionEnabled", "false");
+            (void)working.SetPropertyDirectWithoutUndo(ovId, "TilemapLayer", "OneWayPlatform", "false");
+            (void)working.SetPropertyDirectWithoutUndo(ovId, "TilemapLayer", "Color",
+                targetKind == 3 ? "0.2000,0.8500,0.4500,0.3500" : "0.9600,0.6800,0.1600,0.4000");
+        } else {
+            for (auto& nr : working.NodesMutable()) {
+                if (nr.meta.nodeId == ovId) {
+                    nr.meta.active = true;
+                    nr.meta.locked = false;
+                    break;
+                }
+            }
+        }
+
+        const std::string after = working.SerializeToText();
+        if (after != before) {
+            if (!transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+                    "Edit Navigation Override Layer",
+                    before,
+                    after,
+                    [this](const std::string& txt) {
+                        (void)schemaDoc_.ParseFromText(txt, nullptr);
+                        if (externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected() && !ActiveRuntimeBridge().IsRunning()) {
+                            (void)externalRuntimeBridge_->SyncLoadScene(txt, true);
+                        }
+                    }))) {
+                return false;
+            }
+            transactionBus_.BreakCoalesceChain();
+        }
+        selectedEntityId_ = ovId;
+        selectedEntityIds_ = {ovId};
+        tilemapBrushEnabled_ = true;
+        if (tilemapBrushMode_ == 1 || tilemapBrushMode_ == 4) tilemapBrushMode_ = 11;
+        if (tilemapActiveTileId_ <= 0 || tilemapActiveTileId_ > 2) tilemapActiveTileId_ = 2;
+        tilemapStampCols_ = 1;
+        tilemapStampRows_ = 1;
+        tilemapStampCsv_ = std::to_string(tilemapActiveTileId_);
+        SyncOutlinerToUi();
+        SyncInspectorToUi();
+        SyncSceneViewportOverlaysToUi();
+        RenderSceneViewportAndPublishTexture();
+        SyncUndoHistoryToUi();
+        SyncAutoSaveToUi();
+        SyncStatusBarToUi();
+        return true;
+    });
+    reg("tilemap_convert_nav_manual", [this](const EditorCommandPayload&) {
+        if (selectedEntityId_ == 0u) return false;
+        const std::uint64_t targetId = ResolveTilemapPaintTargetId(schemaDoc_, selectedEntityId_);
+        const std::uint64_t effId = (targetId != 0u) ? targetId : selectedEntityId_;
+        const TilemapDocInfo info = ReadTilemapDocInfo(schemaDoc_, effId);
+        if (!info.present || !info.isLayerEntity) return false;
+
+        const std::string before = schemaDoc_.SerializeToText();
+        EditorTransactionBus tempTx;
+        bridge::SchemaDocumentModel working(tempTx, schemaRegistry_);
+        if (!working.ParseFromText(before, nullptr)) return false;
+        (void)working.SetPropertyDirectWithoutUndo(effId, "TilemapLayer", "LayerMode", "Manual");
+        for (auto& nr : working.NodesMutable()) {
+            if (nr.meta.nodeId == effId) {
+                nr.meta.locked = false;
+                break;
+            }
+        }
+        const std::string after = working.SerializeToText();
+        if (after != before) {
+            if (!transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+                    "Convert TilemapLayer to Manual",
+                    before,
+                    after,
+                    [this](const std::string& txt) {
+                        (void)schemaDoc_.ParseFromText(txt, nullptr);
+                        if (externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected() && !ActiveRuntimeBridge().IsRunning()) {
+                            (void)externalRuntimeBridge_->SyncLoadScene(txt, true);
+                        }
+                    }))) {
+                return false;
+            }
+            transactionBus_.BreakCoalesceChain();
+        }
+        tilemapBrushEnabled_ = true;
+        if (tilemapActiveTileId_ <= 0 || tilemapActiveTileId_ > 2) tilemapActiveTileId_ = 1;
+        tilemapStampCols_ = 1;
+        tilemapStampRows_ = 1;
+        tilemapStampCsv_ = std::to_string(tilemapActiveTileId_);
+        SyncOutlinerToUi();
+        SyncInspectorToUi();
+        SyncSceneViewportOverlaysToUi();
+        RenderSceneViewportAndPublishTexture();
+        SyncUndoHistoryToUi();
+        SyncAutoSaveToUi();
+        SyncStatusBarToUi();
+        return true;
+    });
+    reg("tilemap_set_cell_polygon", [this](const EditorCommandPayload& payload) {
+        if (selectedEntityId_ == 0u) return false;
+        std::uint64_t effId = ResolveTilemapPaintTargetId(schemaDoc_, selectedEntityId_);
+        if (effId == 0u) effId = selectedEntityId_;
+        TilemapDocInfo info = ReadTilemapDocInfo(schemaDoc_, effId);
+        if (!info.present || !info.isLayerEntity) return false;
+        const bool convertedToManual = (info.layerMode == 1);
+        const int ptx = payload.extras.count("tx")
+            ? static_cast<int>(payload.GetExtraInt("tx", tilemapEditCellTx_))
+            : tilemapEditCellTx_;
+        const int pty = payload.extras.count("ty")
+            ? static_cast<int>(payload.GetExtraInt("ty", tilemapEditCellTy_))
+            : tilemapEditCellTy_;
+        tilemapEditCellTx_ = ptx;
+        tilemapEditCellTy_ = pty;
+        tilemapHasEditCell_ = true;
+
+        const bool invert = payload.extras.count("invert")
+            ? payload.GetExtraBool("invert", false)
+            : (payload.GetExtraString("mode", "walk") == "block");
+        const std::string csv = payload.GetExtraString("polyCsv", payload.textPayload);
+        std::vector<float> verts;
+        std::size_t pos = 0u;
+        while (pos <= csv.size()) {
+            const std::size_t cm = csv.find(',', pos);
+            const std::string tok = (cm == std::string::npos) ? csv.substr(pos) : csv.substr(pos, cm - pos);
+            if (!tok.empty()) verts.push_back(std::clamp(std::strtof(tok.c_str(), nullptr), 0.0f, 1.0f));
+            if (cm == std::string::npos) break;
+            pos = cm + 1u;
+        }
+        if (verts.size() < 6u || (verts.size() % 2u) != 0u) return false;
+
+        NavCellPolyData p{};
+        p.tx = ptx;
+        p.ty = pty;
+        p.invert = invert;
+        p.normVerts = std::move(verts);
+        const std::string polyVal = FormatNavPolyValue(p);
+        const std::string polyKey = NavPolyPropKey(ptx, pty);
+
+        BeginTilemapChunkStroke();
+        auto* deltas = &tilemapStrokeDeltas_;
+        if (convertedToManual) {
+            (void)RecordTilemapStrokeProp(
+                schemaDoc_, externalRuntimeBridge_.get(), ActiveRuntimeBridge().IsRunning(),
+                deltas, effId, "TilemapLayer", "LayerMode", "Manual");
+        }
+        const int cx = FloorDiv16(ptx), cy = FloorDiv16(pty);
+        const std::string chunkKey = "Chunk." + std::to_string(cx) + "." + std::to_string(cy);
+        TileChunk16Data ch{};
+        ch.cx = cx; ch.cy = cy;
+        const std::string rawCh = schemaDoc_.GetPropertyValue(effId, "TilemapLayer", chunkKey);
+        if (!rawCh.empty()) (void)ParseTilemapChunkValue(rawCh, ch);
+        const std::size_t ci = static_cast<std::size_t>(FloorMod16(pty) * 16 + FloorMod16(ptx));
+        const int writeTid = (info.layerMode == 2 && invert) ? 2 : 1;
+        ch.tileIds[ci] = writeTid;
+        ch.flags[ci] = TileCellFlagBits::PackWithNav(false, false, 0u, 0, 0, 5, invert);
+
+        (void)RecordTilemapStrokeProp(
+            schemaDoc_, externalRuntimeBridge_.get(), ActiveRuntimeBridge().IsRunning(),
+            deltas, effId, "TilemapLayer", chunkKey, FormatTilemapChunkValue(ch));
+        (void)RecordTilemapStrokeProp(
+            schemaDoc_, externalRuntimeBridge_.get(), ActiveRuntimeBridge().IsRunning(),
+            deltas, effId, "TilemapLayer", polyKey, polyVal);
+        ReevaluateDerivedTilemapLayers(effId);
+        CommitTilemapChunkStroke("Edit Nav Cell Polygon", convertedToManual);
+        lastSoftwareSceneHash_ = 0u;
+        SyncSceneViewportOverlaysToUi();
+        SyncHardwareGizmosToUi();
+        RenderSceneViewportAndPublishTexture();
+        return true;
+    });
+    reg("tilemap_clear_cell_polygon", [this](const EditorCommandPayload& payload) {
+        if (selectedEntityId_ == 0u) return false;
+        std::uint64_t effId = ResolveTilemapPaintTargetId(schemaDoc_, selectedEntityId_);
+        if (effId == 0u) effId = selectedEntityId_;
+        const TilemapDocInfo info = ReadTilemapDocInfo(schemaDoc_, effId);
+        if (!info.present || !info.isLayerEntity) return false;
+        const bool convertedToManual = (info.layerMode == 1);
+        const int ptx = payload.extras.count("tx")
+            ? static_cast<int>(payload.GetExtraInt("tx", tilemapEditCellTx_))
+            : tilemapEditCellTx_;
+        const int pty = payload.extras.count("ty")
+            ? static_cast<int>(payload.GetExtraInt("ty", tilemapEditCellTy_))
+            : tilemapEditCellTy_;
+
+        BeginTilemapChunkStroke();
+        auto* deltas = &tilemapStrokeDeltas_;
+        if (convertedToManual) {
+            (void)RecordTilemapStrokeProp(
+                schemaDoc_, externalRuntimeBridge_.get(), ActiveRuntimeBridge().IsRunning(),
+                deltas, effId, "TilemapLayer", "LayerMode", "Manual");
+        }
+        const int cx = FloorDiv16(ptx), cy = FloorDiv16(pty);
+        const std::string chunkKey = "Chunk." + std::to_string(cx) + "." + std::to_string(cy);
+        TileChunk16Data ch{};
+        ch.cx = cx; ch.cy = cy;
+        const std::string rawCh = schemaDoc_.GetPropertyValue(effId, "TilemapLayer", chunkKey);
+        if (!rawCh.empty()) (void)ParseTilemapChunkValue(rawCh, ch);
+        const std::size_t ci = static_cast<std::size_t>(FloorMod16(pty) * 16 + FloorMod16(ptx));
+        if (info.layerMode == 2) {
+            ch.tileIds[ci] = 0;
+            ch.flags[ci] = 0u;
+        } else {
+            ch.flags[ci] = TileCellFlagBits::PackWithNav(false, false, 0u, 0, 0, 0, false);
+        }
+        (void)RecordTilemapStrokeProp(
+            schemaDoc_, externalRuntimeBridge_.get(), ActiveRuntimeBridge().IsRunning(),
+            deltas, effId, "TilemapLayer", chunkKey, FormatTilemapChunkValue(ch));
+        (void)RecordTilemapStrokeProp(
+            schemaDoc_, externalRuntimeBridge_.get(), ActiveRuntimeBridge().IsRunning(),
+            deltas, effId, "TilemapLayer", NavPolyPropKey(ptx, pty), "");
+        ReevaluateDerivedTilemapLayers(effId);
+        CommitTilemapChunkStroke("Clear Nav Cell Polygon", convertedToManual);
+        lastSoftwareSceneHash_ = 0u;
+        SyncSceneViewportOverlaysToUi();
+        SyncHardwareGizmosToUi();
+        RenderSceneViewportAndPublishTexture();
+        return true;
+    });
+    reg("tilemap_rotate_90", [this](const EditorCommandPayload&) {
+        tilemapPlaceRot90_ = (tilemapPlaceRot90_ + 1) & 3;
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    });
+    reg("tilemap_flip_h", [this](const EditorCommandPayload&) {
+        tilemapPlaceFlipH_ = !tilemapPlaceFlipH_;
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    });
+    reg("tilemap_flip_v", [this](const EditorCommandPayload&) {
+        tilemapPlaceFlipV_ = !tilemapPlaceFlipV_;
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    });
+    reg("tilemap_elev_up", [this](const EditorCommandPayload&) {
+        tilemapPlaceElevation_ = std::clamp(tilemapPlaceElevation_ + 1, -32, 32);
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    });
+    reg("tilemap_elev_down", [this](const EditorCommandPayload&) {
+        tilemapPlaceElevation_ = std::clamp(tilemapPlaceElevation_ - 1, -32, 32);
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    });
+    reg("tilemap_toggle_dim_layers", [this](const EditorCommandPayload&) {
+        tilemapDimInactiveLayers_ = !tilemapDimInactiveLayers_;
+        if (HasExternalRuntimeConnected()) {
+            (void)externalRuntimeBridge_->SetTilemapRenderOptions(tilemapDimInactiveLayers_, tilemapDebugOverlayMode_);
+        }
+        SyncTilemapPaletteToUi();
+        RenderSceneViewportAndPublishTexture();
+        return true;
+    });
+    reg("tilemap_cycle_debug_overlay", [this](const EditorCommandPayload& payload) {
+        if (payload.extras.count("mode")) {
+            tilemapDebugOverlayMode_ = std::clamp(static_cast<int>(payload.GetExtraInt("mode", 0)), 0, 4);
+        } else {
+            tilemapDebugOverlayMode_ = (tilemapDebugOverlayMode_ + 1) % 5;
+        }
+        if (HasExternalRuntimeConnected()) {
+            (void)externalRuntimeBridge_->SetTilemapRenderOptions(tilemapDimInactiveLayers_, tilemapDebugOverlayMode_);
+        }
+        SyncTilemapPaletteToUi();
+        SyncHardwareGizmosToUi();
+        RenderSceneViewportAndPublishTexture();
+        return true;
+    });
+    reg("tilemap_set_source", [this](const EditorCommandPayload& payload) {
+        tilemapActiveSourceId_ = std::max(0, static_cast<int>(payload.GetExtraInt("sourceId", static_cast<std::int64_t>(std::lround(payload.floatVal)))));
+        SyncTilemapPaletteToUi();
+        return true;
+    });
+    reg("tilemap_set_terrain", [this](const EditorCommandPayload& payload) {
+        tilemapActiveTerrainId_ = std::max(0, static_cast<int>(payload.GetExtraInt("terrainId", static_cast<std::int64_t>(std::lround(payload.floatVal)))));
+        if (payload.extras.count("terrainSetId")) {
+            tilemapActiveTerrainSetId_ = std::max(1, static_cast<int>(payload.GetExtraInt("terrainSetId", 1)));
+        }
+        tilemapBrushEnabled_ = true;
+        tilemapBrushMode_ = 6;
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    });
+    reg("tilemap_set_doodad", [this](const EditorCommandPayload& payload) {
+        tilemapActiveDoodadId_ = std::max(1, static_cast<int>(payload.GetExtraInt("doodadId", static_cast<std::int64_t>(std::lround(payload.floatVal)))));
+        tilemapBrushEnabled_ = true;
+        tilemapBrushMode_ = 8;
+        SyncSceneViewportOverlaysToUi();
+        return true;
+    });
+    reg("tilemap_set_search", [this](const EditorCommandPayload& payload) {
+        tilemapSearchFilter_ = payload.textPayload;
+        SyncTilemapPaletteToUi();
+        return true;
+    });
+    reg("tilemap_set_tag_filter", [this](const EditorCommandPayload& payload) {
+        tilemapTagFilter_ = payload.textPayload;
+        SyncTilemapPaletteToUi();
+        return true;
+    });
+    reg("tilemap_minimap_pan", [this](const EditorCommandPayload& payload) {
+        const float wx = static_cast<float>(payload.GetExtraDouble("worldX", cameraTarget_.x));
+        const float wy = static_cast<float>(payload.GetExtraDouble("worldY", cameraTarget_.y));
+        const float dx = wx - cameraTarget_.x;
+        const float dy = wy - cameraTarget_.y;
+        cameraTarget_.x = wx;
+        cameraTarget_.y = wy;
+        cameraPos_.x += dx;
+        cameraPos_.y += dy;
+        SyncEditorCameraToExternalHost();
+        SyncHardwareGizmosToUi();
+        RenderSceneViewportAndPublishTexture();
+        return true;
+    });
     reg("tilemap_tile_1", [this](const EditorCommandPayload&) {
         tilemapActiveTileId_ = 1;
         tilemapStampCols_ = 1;
@@ -7296,6 +9414,9 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     });
     reg("tilemap_set_tile", [this](const EditorCommandPayload& payload) {
         tilemapActiveTileId_ = std::max(1, static_cast<int>(payload.GetExtraInt("activeTileId", 1)));
+        if (tilemapBrushMode_ == 1 || tilemapBrushMode_ == 4) {
+            tilemapBrushMode_ = 0;
+        }
         SyncSceneViewportOverlaysToUi();
         return true;
     });
@@ -7306,18 +9427,113 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         const std::string csv = payload.GetExtraString("tileIds", "1");
         if (!csv.empty()) tilemapStampCsv_ = csv;
         tilemapBrushEnabled_ = true;
+        if (tilemapBrushMode_ == 1 || tilemapBrushMode_ == 4) {
+            tilemapBrushMode_ = 0;
+        }
         SyncSceneViewportOverlaysToUi();
         return true;
     });
+    reg("tilemap_inspect_tile", [this](const EditorCommandPayload& payload) {
+        if (activeEditorMode_ != EditorContextMode::Scene) return false;
+        std::uint64_t effTmId = ResolveTilemapPaintTargetId(schemaDoc_, selectedEntityId_);
+        if (effTmId == 0u && selectedEntityId_ != 0u && ReadTilemapDocInfo(schemaDoc_, selectedEntityId_).present) {
+            effTmId = selectedEntityId_;
+        }
+        if (effTmId == 0u) {
+            effTmId = FindPrimaryTilemapEntityId(schemaDoc_);
+            if (effTmId == 0u) return false;
+            selectedEntityId_ = effTmId;
+            selectedEntityIds_ = {effTmId};
+        } else if (selectedEntityId_ == 0u) {
+            selectedEntityId_ = effTmId;
+            selectedEntityIds_ = {effTmId};
+        }
+        const int tid = static_cast<int>(payload.GetExtraInt("activeTileId", static_cast<std::int64_t>(tilemapActiveTileId_)));
+        if (tid <= 0) {
+            inspectorShowingTile_ = false;
+            SyncInspectorToUi();
+            return true;
+        }
+        inspectedTileId_ = tid;
+        inspectedTileStampCols_ = std::max(1, static_cast<int>(payload.GetExtraInt("stampCols", 1)));
+        inspectedTileStampRows_ = std::max(1, static_cast<int>(payload.GetExtraInt("stampRows", 1)));
+        inspectedTileIds_.clear();
+        std::string csv = payload.GetExtraString("tileIds", "");
+        if (!csv.empty()) {
+            std::size_t pos = 0u;
+            while (pos <= csv.size()) {
+                const std::size_t cm = csv.find(',', pos);
+                const std::string tok = (cm == std::string::npos) ? csv.substr(pos) : csv.substr(pos, cm - pos);
+                if (!tok.empty()) {
+                    const int v = std::atoi(tok.c_str());
+                    if (v > 0 && std::find(inspectedTileIds_.begin(), inspectedTileIds_.end(), v) == inspectedTileIds_.end()) {
+                        inspectedTileIds_.push_back(v);
+                    }
+                }
+                if (cm == std::string::npos) break;
+                pos = cm + 1u;
+            }
+        }
+        if (inspectedTileIds_.empty()) inspectedTileIds_.push_back(tid);
+        inspectorShowingAsset_ = false;
+        inspectorShowingGraphNode_ = false;
+        inspectorShowingTile_ = true;
+        SyncInspectorToUi();
+        return true;
+    });
+    reg("tilemap_inspect_back", [this](const EditorCommandPayload&) {
+        inspectorShowingTile_ = false;
+        if (inspectorShowingAsset_ && inspectedAssetKind_ == InspectedAssetKind::TileSet) {
+            ShowEntityInspectorMode();
+            return true;
+        }
+        SyncInspectorToUi();
+        return true;
+    });
+    reg("tilemap_tile_set_prop", [this](const EditorCommandPayload& payload) {
+        if (!inspectorShowingTile_ && tilemapActiveTileId_ > 0) {
+            inspectorShowingTile_ = true;
+            inspectedTileId_ = tilemapActiveTileId_;
+            inspectedTileIds_.assign(1u, inspectedTileId_);
+        }
+        std::string prop = payload.propPath;
+        if (prop.rfind("Tile/", 0) == 0) prop = prop.substr(5u);
+        if (prop.empty()) prop = payload.GetExtraString("prop", "");
+        return MutateInspectedTilesMetadata(prop, payload);
+    });
     reg("tilemap_set_layer", [this](const EditorCommandPayload& payload) {
+        const std::uint64_t explicitEntityId = static_cast<std::uint64_t>(std::max<std::int64_t>(0, payload.GetExtraInt("layerEntityId", 0)));
+        if (explicitEntityId != 0u && NodeHasCardId(schemaDoc_.FindTreeNode(explicitEntityId), "TilemapLayer")) {
+            SelectEntity(explicitEntityId);
+            return true;
+        }
+        const std::uint64_t selGridId = (selectedEntityId_ != 0u)
+            ? (NodeHasCardId(schemaDoc_.FindTreeNode(selectedEntityId_), "TilemapGrid")
+                ? selectedEntityId_
+                : FindAncestorTilemapGridId(schemaDoc_, selectedEntityId_))
+            : 0u;
+        if (selGridId != 0u) {
+            const std::int64_t rawTok = payload.GetExtraInt("layerIdx", 0);
+            if (rawTok > 0 && NodeHasCardId(schemaDoc_.FindTreeNode(static_cast<std::uint64_t>(rawTok)), "TilemapLayer")) {
+                SelectEntity(static_cast<std::uint64_t>(rawTok));
+                return true;
+            }
+            const auto layers = CollectGridTilemapLayerIds(schemaDoc_, selGridId);
+            if (!layers.empty() && rawTok >= 0 && static_cast<std::size_t>(rawTok) < layers.size()) {
+                SelectEntity(layers[static_cast<std::size_t>(rawTok)]);
+                return true;
+            }
+        }
         tilemapActiveLayer_ = std::max(0, static_cast<int>(payload.GetExtraInt("layerIdx", 0)));
         SyncSceneViewportOverlaysToUi();
         return true;
     });
     reg("tilemap_toggle_autotile", [this](const EditorCommandPayload& payload) {
         if (selectedEntityId_ == 0u) return false;
-        const TilemapDocInfo info = ReadTilemapDocInfo(schemaDoc_, selectedEntityId_);
-        if (!info.present) return false;
+        const std::uint64_t targetId = ResolveTilemapPaintTargetId(schemaDoc_, selectedEntityId_);
+        const std::uint64_t effId = (targetId != 0u) ? targetId : selectedEntityId_;
+        const TilemapDocInfo info = ReadTilemapDocInfo(schemaDoc_, effId);
+        if (!info.present || info.isGridEntity) return false;
         const bool nextAuto = payload.extras.count("enabled")
             ? payload.GetExtraBool("enabled", !info.autoTile)
             : !info.autoTile;
@@ -7325,13 +9541,14 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         EditorTransactionBus tempTx;
         bridge::SchemaDocumentModel working(tempTx, schemaRegistry_);
         if (!working.ParseFromText(before, nullptr)) return false;
-        (void)working.SetPropertyDirectWithoutUndo(
-            selectedEntityId_, "Tilemap2D", "AutoTile", nextAuto ? "true" : "false");
+        const std::string compName = info.isLayerEntity ? "TilemapLayer" : "Tilemap2D";
+        (void)working.SetPropertyDirectWithoutUndo(effId, compName, "AutoTile", nextAuto ? "true" : "false");
         if (nextAuto) {
-            std::vector<int> grid = ReadTilemapLayerCells(working, selectedEntityId_, tilemapActiveLayer_, info.width * info.height);
+            const int effLayer = info.isLayerEntity ? 0 : tilemapActiveLayer_;
+            std::vector<int> grid = ReadTilemapLayerCells(working, effId, effLayer, info.width * info.height);
             RecomputeTilemapAutoTilesRect(grid, info.width, info.height, 0, 0, info.width - 1, info.height - 1, 1);
-            const std::string propName = (tilemapActiveLayer_ <= 0) ? "Cells" : ("Layer" + std::to_string(tilemapActiveLayer_) + "Cells");
-            (void)working.SetPropertyDirectWithoutUndo(selectedEntityId_, "Tilemap2D", propName, EncodeTilemapRle64(grid));
+            const std::string propName = (info.isLayerEntity || effLayer <= 0) ? "Cells" : ("Layer" + std::to_string(effLayer) + "Cells");
+            (void)working.SetPropertyDirectWithoutUndo(effId, compName, propName, EncodeTilemapRle64(grid));
         }
         const std::string after = working.SerializeToText();
         if (after != before) {
@@ -7358,10 +9575,15 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         SyncStatusBarToUi();
         return true;
     });
-    reg("tilemap_add_layer", [this](const EditorCommandPayload& payload) {
+    reg("tilemap_add_layer", [this, createTilemapLayerEntity](const EditorCommandPayload& payload) {
         if (selectedEntityId_ == 0u) return false;
         const TilemapDocInfo info = ReadTilemapDocInfo(schemaDoc_, selectedEntityId_);
-        if (!info.present || info.layerCount >= 8) return false;
+        if (!info.present) return false;
+        if (info.isGridEntity || info.isLayerEntity) {
+            const std::string kindStr = payload.GetExtraString("layerKind", "Visual");
+            return createTilemapLayerEntity(selectedEntityId_, kindStr, payload.textPayload);
+        }
+        if (info.layerCount >= 8) return false;
         const int newIdx = info.layerCount;
         const int nextCount = info.layerCount + 1;
         const std::string layerName = !payload.textPayload.empty()
@@ -7403,10 +9625,232 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         SyncStatusBarToUi();
         return true;
     });
+    reg("tilemap_add_nav_layer", [this](const EditorCommandPayload&) {
+        EditorCommandPayload p{};
+        p.textPayload = "Nav_Walkable";
+        p.extras["layerKind"] = "Navigation";
+        return ExecuteCommand("tilemap_add_layer", p);
+    });
+    reg("tilemap_mark_nav_layer", [this](const EditorCommandPayload& payload) {
+        if (selectedEntityId_ == 0u) return false;
+        const std::uint64_t explicitEid = static_cast<std::uint64_t>(std::max<std::int64_t>(0, payload.GetExtraInt("layerEntityId", payload.GetExtraInt("layerIdx", 0))));
+        const std::uint64_t layerTargetId = (explicitEid != 0u && NodeHasCardId(schemaDoc_.FindTreeNode(explicitEid), "TilemapLayer"))
+            ? explicitEid
+            : ResolveTilemapPaintTargetId(schemaDoc_, selectedEntityId_);
+        const TilemapDocInfo targetInfo = (layerTargetId != 0u) ? ReadTilemapDocInfo(schemaDoc_, layerTargetId) : TilemapDocInfo{};
+        if (targetInfo.present && targetInfo.isLayerEntity) {
+            const bool isNav = (targetInfo.layerKind == 3);
+            const std::string nextKind = isNav ? "Visual" : "Navigation";
+            const std::string before = schemaDoc_.SerializeToText();
+            EditorTransactionBus tempTx;
+            bridge::SchemaDocumentModel working(tempTx, schemaRegistry_);
+            if (!working.ParseFromText(before, nullptr)) return false;
+            (void)working.SetPropertyDirectWithoutUndo(layerTargetId, "TilemapLayer", "LayerKind", nextKind);
+            if (!isNav) {
+                (void)working.SetPropertyDirectWithoutUndo(layerTargetId, "TilemapLayer", "CollisionEnabled", "false");
+                (void)working.SetPropertyDirectWithoutUndo(layerTargetId, "TilemapLayer", "SortingOrder", "100");
+            }
+            const std::string after = working.SerializeToText();
+            if (after != before && transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+                    "Toggle Tilemap Nav Layer", before, after,
+                    [this](const std::string& txt) {
+                        (void)schemaDoc_.ParseFromText(txt, nullptr);
+                        if (externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected() && !ActiveRuntimeBridge().IsRunning()) {
+                            (void)externalRuntimeBridge_->SyncLoadScene(txt, true);
+                        }
+                    }))) {
+                transactionBus_.BreakCoalesceChain();
+            }
+            SyncOutlinerToUi();
+            SyncInspectorToUi();
+            SyncSceneViewportOverlaysToUi();
+            RenderSceneViewportAndPublishTexture();
+            SyncUndoHistoryToUi();
+            SyncAutoSaveToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        const TilemapDocInfo info = ReadTilemapDocInfo(schemaDoc_, selectedEntityId_);
+        if (!info.present || !info.isLegacyTilemap2D) return false;
+        const int li = std::clamp(static_cast<int>(payload.GetExtraInt("layerIdx", tilemapActiveLayer_)), 0, std::max(0, info.layerCount - 1));
+        std::string curName = schemaDoc_.GetPropertyValue(selectedEntityId_, "Tilemap2D", "Layer" + std::to_string(li) + "Name");
+        if (curName.empty()) curName = "Layer " + std::to_string(li);
+        std::string low = curName;
+        for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        const bool isNav = (low.find("nav") != std::string::npos || low.find("walk") != std::string::npos ||
+                            low.find("path") != std::string::npos || low.find("block") != std::string::npos ||
+                            low.find("collision") != std::string::npos);
+        const std::string nextName = isNav ? ("Layer " + std::to_string(li)) : "Nav_Walkable";
+        const std::string before = schemaDoc_.SerializeToText();
+        EditorTransactionBus tempTx;
+        bridge::SchemaDocumentModel working(tempTx, schemaRegistry_);
+        if (!working.ParseFromText(before, nullptr)) return false;
+        (void)working.SetPropertyDirectWithoutUndo(selectedEntityId_, "Tilemap2D", "Layer" + std::to_string(li) + "Name", nextName);
+        if (!isNav) {
+            (void)working.SetPropertyDirectWithoutUndo(selectedEntityId_, "Tilemap2D", "Layer" + std::to_string(li) + "SortingOrder", "100");
+        }
+        const std::string after = working.SerializeToText();
+        if (after != before) {
+            if (!transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+                    "Toggle Tilemap Nav Layer",
+                    before,
+                    after,
+                    [this](const std::string& txt) {
+                        (void)schemaDoc_.ParseFromText(txt, nullptr);
+                        if (externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected() && !ActiveRuntimeBridge().IsRunning()) {
+                            (void)externalRuntimeBridge_->SyncLoadScene(txt, true);
+                        }
+                    }))) {
+                return false;
+            }
+            transactionBus_.BreakCoalesceChain();
+        }
+        SyncInspectorToUi();
+        SyncSceneViewportOverlaysToUi();
+        RenderSceneViewportAndPublishTexture();
+        SyncUndoHistoryToUi();
+        SyncAutoSaveToUi();
+        SyncStatusBarToUi();
+        return true;
+    });
+    reg("tilemap_layer_sort_delta", [this](const EditorCommandPayload& payload) {
+        if (selectedEntityId_ == 0u) return false;
+        const int delta = static_cast<int>(payload.GetExtraInt("sortDelta", 1));
+        const std::uint64_t explicitEid = static_cast<std::uint64_t>(std::max<std::int64_t>(0, payload.GetExtraInt("layerEntityId", payload.GetExtraInt("layerIdx", 0))));
+        const std::uint64_t layerTargetId = (explicitEid != 0u && NodeHasCardId(schemaDoc_.FindTreeNode(explicitEid), "TilemapLayer"))
+            ? explicitEid
+            : ResolveTilemapPaintTargetId(schemaDoc_, selectedEntityId_);
+        const TilemapDocInfo targetInfo = (layerTargetId != 0u) ? ReadTilemapDocInfo(schemaDoc_, layerTargetId) : TilemapDocInfo{};
+        if (targetInfo.present && targetInfo.isLayerEntity) {
+            const int nextSort = std::clamp(targetInfo.sortingOrder + delta, -500, 500);
+            if (!schemaDoc_.ApplyPropertyMutation(layerTargetId, "TilemapLayer", "SortingOrder", std::to_string(nextSort))) {
+                return false;
+            }
+            transactionBus_.BreakCoalesceChain();
+            SyncInspectorToUi();
+            SyncSceneViewportOverlaysToUi();
+            RenderSceneViewportAndPublishTexture();
+            SyncUndoHistoryToUi();
+            SyncAutoSaveToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        const TilemapDocInfo info = ReadTilemapDocInfo(schemaDoc_, selectedEntityId_);
+        if (!info.present || !info.isLegacyTilemap2D) return false;
+        const int li = std::clamp(static_cast<int>(payload.GetExtraInt("layerIdx", tilemapActiveLayer_)), 0, std::max(0, info.layerCount - 1));
+        std::string sortProp = schemaDoc_.GetPropertyValue(selectedEntityId_, "Tilemap2D", "Layer" + std::to_string(li) + "SortingOrder");
+        if (sortProp.empty() && li == 0) {
+            sortProp = schemaDoc_.GetPropertyValue(selectedEntityId_, "Tilemap2D", "SortingOrder");
+        }
+        const int curSort = !sortProp.empty() ? std::atoi(sortProp.c_str()) : li;
+        const int nextSort = std::clamp(curSort + delta, -500, 500);
+        const std::string before = schemaDoc_.SerializeToText();
+        EditorTransactionBus tempTx;
+        bridge::SchemaDocumentModel working(tempTx, schemaRegistry_);
+        if (!working.ParseFromText(before, nullptr)) return false;
+        (void)working.SetPropertyDirectWithoutUndo(selectedEntityId_, "Tilemap2D", "Layer" + std::to_string(li) + "SortingOrder", std::to_string(nextSort));
+        if (li == 0) {
+            (void)working.SetPropertyDirectWithoutUndo(selectedEntityId_, "Tilemap2D", "SortingOrder", std::to_string(nextSort));
+        }
+        const std::string after = working.SerializeToText();
+        if (after != before) {
+            if (!transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+                    "Change Tilemap Layer Order",
+                    before,
+                    after,
+                    [this](const std::string& txt) {
+                        (void)schemaDoc_.ParseFromText(txt, nullptr);
+                        if (externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected() && !ActiveRuntimeBridge().IsRunning()) {
+                            (void)externalRuntimeBridge_->SyncLoadScene(txt, true);
+                        }
+                    }))) {
+                return false;
+            }
+            transactionBus_.BreakCoalesceChain();
+        }
+        SyncInspectorToUi();
+        SyncSceneViewportOverlaysToUi();
+        RenderSceneViewportAndPublishTexture();
+        SyncUndoHistoryToUi();
+        SyncAutoSaveToUi();
+        SyncStatusBarToUi();
+        return true;
+    });
+    reg("unlock_selected_tilemap", [this](const EditorCommandPayload&) {
+        if (selectedEntityId_ == 0u) return false;
+        const std::uint64_t targetId = ResolveTilemapPaintTargetId(schemaDoc_, selectedEntityId_);
+        const std::uint64_t effId = (targetId != 0u) ? targetId : selectedEntityId_;
+        if (!IsNodeOrAncestorLocked(schemaDoc_, effId)) return false;
+        const std::string before = schemaDoc_.SerializeToText();
+        EditorTransactionBus tempTx;
+        bridge::SchemaDocumentModel working(tempTx, schemaRegistry_);
+        if (!working.ParseFromText(before, nullptr)) return false;
+        std::uint64_t cur = effId;
+        int guard = 0;
+        while (cur != 0u && guard++ < 64) {
+            std::uint64_t nextParent = 0u;
+            for (auto& nr : working.NodesMutable()) {
+                if (nr.meta.nodeId == cur) {
+                    nr.meta.locked = false;
+                    nextParent = nr.meta.parentId;
+                    break;
+                }
+            }
+            cur = nextParent;
+        }
+        const std::string after = working.SerializeToText();
+        if (after != before) {
+            if (!transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+                    "Unlock Tilemap Entity",
+                    before,
+                    after,
+                    [this](const std::string& txt) {
+                        (void)schemaDoc_.ParseFromText(txt, nullptr);
+                        if (externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected() && !ActiveRuntimeBridge().IsRunning()) {
+                            (void)externalRuntimeBridge_->SyncLoadScene(txt, true);
+                        }
+                    }))) {
+                return false;
+            }
+            transactionBus_.BreakCoalesceChain();
+        }
+        SyncOutlinerToUi();
+        SyncInspectorToUi();
+        SyncSceneViewportOverlaysToUi();
+        RenderSceneViewportAndPublishTexture();
+        SyncStatusBarToUi();
+        return true;
+    });
     reg("tilemap_remove_layer", [this](const EditorCommandPayload& payload) {
         if (selectedEntityId_ == 0u) return false;
+        const std::uint64_t explicitEid = static_cast<std::uint64_t>(std::max<std::int64_t>(0, payload.GetExtraInt("layerEntityId", payload.GetExtraInt("layerIdx", 0))));
+        const std::uint64_t layerTargetId = (explicitEid != 0u && NodeHasCardId(schemaDoc_.FindTreeNode(explicitEid), "TilemapLayer"))
+            ? explicitEid
+            : ResolveTilemapPaintTargetId(schemaDoc_, selectedEntityId_);
+        const TilemapDocInfo targetInfo = (layerTargetId != 0u) ? ReadTilemapDocInfo(schemaDoc_, layerTargetId) : TilemapDocInfo{};
+        if (targetInfo.present && targetInfo.isLayerEntity) {
+            const std::uint64_t parentGridId = targetInfo.gridEntityId;
+            if (!schemaDoc_.DeleteNode(layerTargetId)) return false;
+            transactionBus_.BreakCoalesceChain();
+            std::uint64_t nextSel = parentGridId;
+            if (parentGridId != 0u) {
+                const auto rem = CollectGridTilemapLayerIds(schemaDoc_, parentGridId);
+                if (!rem.empty()) nextSel = rem.front();
+            }
+            selectedEntityId_ = nextSel;
+            selectedEntityIds_.clear();
+            if (nextSel != 0u) selectedEntityIds_.push_back(nextSel);
+            SyncOutlinerToUi();
+            SyncInspectorToUi();
+            SyncSceneViewportOverlaysToUi();
+            RenderSceneViewportAndPublishTexture();
+            SyncUndoHistoryToUi();
+            SyncAutoSaveToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
         const TilemapDocInfo info = ReadTilemapDocInfo(schemaDoc_, selectedEntityId_);
-        if (!info.present || info.layerCount <= 1) return false;
+        if (!info.present || !info.isLegacyTilemap2D || info.layerCount <= 1) return false;
         const int remIdx = payload.extras.count("layerIdx")
             ? static_cast<int>(payload.GetExtraInt("layerIdx", tilemapActiveLayer_))
             : tilemapActiveLayer_;
@@ -7465,6 +9909,44 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         return true;
     });
     reg("tilemap_toggle_layer_visible", [this](const EditorCommandPayload& payload) {
+        const std::uint64_t explicitEid = static_cast<std::uint64_t>(std::max<std::int64_t>(0, payload.GetExtraInt("layerEntityId", payload.GetExtraInt("layerIdx", 0))));
+        if (explicitEid != 0u && NodeHasCardId(schemaDoc_.FindTreeNode(explicitEid), "TilemapLayer")) {
+            const auto* ltn = schemaDoc_.FindTreeNode(explicitEid);
+            const bool nextActive = !ltn->active;
+            (void)schemaDoc_.SetNodeActive(explicitEid, nextActive);
+            if (externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected() && !ActiveRuntimeBridge().IsRunning()) {
+                (void)externalRuntimeBridge_->SyncPatchProperty(explicitEid, "Entity/Active", nextActive ? "true" : "false");
+            }
+            transactionBus_.BreakCoalesceChain();
+            SyncOutlinerToUi();
+            SyncInspectorToUi();
+            SyncSceneViewportOverlaysToUi();
+            RenderSceneViewportAndPublishTexture();
+            SyncUndoHistoryToUi();
+            SyncStatusBarToUi();
+            return true;
+        }
+        if (selectedEntityId_ != 0u) {
+            const TilemapDocInfo selInfo = ReadTilemapDocInfo(schemaDoc_, selectedEntityId_);
+            if (selInfo.isLayerEntity || selInfo.isGridEntity) {
+                const std::uint64_t targetLayer = ResolveTilemapPaintTargetId(schemaDoc_, selectedEntityId_);
+                if (const auto* ltn = schemaDoc_.FindTreeNode(targetLayer)) {
+                    const bool nextActive = !ltn->active;
+                    (void)schemaDoc_.SetNodeActive(targetLayer, nextActive);
+                    if (externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected() && !ActiveRuntimeBridge().IsRunning()) {
+                        (void)externalRuntimeBridge_->SyncPatchProperty(targetLayer, "Entity/Active", nextActive ? "true" : "false");
+                    }
+                    transactionBus_.BreakCoalesceChain();
+                    SyncOutlinerToUi();
+                    SyncInspectorToUi();
+                    SyncSceneViewportOverlaysToUi();
+                    RenderSceneViewportAndPublishTexture();
+                    SyncUndoHistoryToUi();
+                    SyncStatusBarToUi();
+                    return true;
+                }
+            }
+        }
         const int lIdx = payload.extras.count("layerIdx")
             ? std::max(0, static_cast<int>(payload.GetExtraInt("layerIdx", tilemapActiveLayer_)))
             : tilemapActiveLayer_;
@@ -7483,7 +9965,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         tilemapLayerVisibleByIdx_[lIdx] = nextVis;
         if (lIdx == 0) tilemapLayerVisible_ = nextVis;
 
-        if (selectedEntityId_ != 0u && ReadTilemapDocInfo(schemaDoc_, selectedEntityId_).present) {
+        if (selectedEntityId_ != 0u && ReadTilemapDocInfo(schemaDoc_, selectedEntityId_).isLegacyTilemap2D) {
             (void)schemaDoc_.ApplyPropertyMutation(
                 selectedEntityId_, "Tilemap2D", "Layer" + std::to_string(lIdx) + "Visible", nextVis ? "true" : "false");
             transactionBus_.BreakCoalesceChain();
@@ -7494,9 +9976,9 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         return true;
     });
     reg("tilemap_set_tileset", [this](const EditorCommandPayload& payload) {
-        if (selectedEntityId_ == 0u || !ReadTilemapDocInfo(schemaDoc_, selectedEntityId_).present) {
-            return false;
-        }
+        if (selectedEntityId_ == 0u) return false;
+        const TilemapDocInfo selInfo = ReadTilemapDocInfo(schemaDoc_, selectedEntityId_);
+        if (!selInfo.present) return false;
         std::string rawPath = !payload.assetPath.empty() ? payload.assetPath : payload.textPayload;
         while (!rawPath.empty() && (rawPath.front() == ' ' || rawPath.front() == '"')) rawPath.erase(rawPath.begin());
         while (!rawPath.empty() && (rawPath.back() == ' ' || rawPath.back() == '"')) rawPath.pop_back();
@@ -7504,12 +9986,15 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             ? std::string{}
             : realscript::text::AssetGuid::normalizeAssetPath(rawPath);
 
+        const std::string compName = selInfo.isGridEntity
+            ? "TilemapGrid"
+            : (selInfo.isLayerEntity ? "TilemapLayer" : "Tilemap2D");
         const std::string before = schemaDoc_.SerializeToText();
         EditorTransactionBus tempTx;
         bridge::SchemaDocumentModel working(tempTx, schemaRegistry_);
         if (!working.ParseFromText(before, nullptr)) return false;
-        (void)working.SetPropertyDirectWithoutUndo(selectedEntityId_, "Tilemap2D", "TilesetPath", normPath);
-        if (!working.GetPropertyValue(selectedEntityId_, "Tilemap2D", "tileset").empty()) {
+        (void)working.SetPropertyDirectWithoutUndo(selectedEntityId_, compName, "TilesetPath", normPath);
+        if (selInfo.isLegacyTilemap2D && !working.GetPropertyValue(selectedEntityId_, "Tilemap2D", "tileset").empty()) {
             (void)working.SetPropertyDirectWithoutUndo(selectedEntityId_, "Tilemap2D", "tileset", normPath);
         }
         if (!normPath.empty()) {
@@ -7522,8 +10007,8 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                     imp.texW > 0 && imp.texH > 0) {
                     const int infCols = std::max(1, imp.texW / imp.slices.front().pxW);
                     const int infRows = std::max(1, imp.texH / imp.slices.front().pxH);
-                    (void)working.SetPropertyDirectWithoutUndo(selectedEntityId_, "Tilemap2D", "TilesetCols", std::to_string(infCols));
-                    (void)working.SetPropertyDirectWithoutUndo(selectedEntityId_, "Tilemap2D", "TilesetRows", std::to_string(infRows));
+                    (void)working.SetPropertyDirectWithoutUndo(selectedEntityId_, compName, "TilesetCols", std::to_string(infCols));
+                    (void)working.SetPropertyDirectWithoutUndo(selectedEntityId_, compName, "TilesetRows", std::to_string(infRows));
                 }
             }
         }
@@ -7551,7 +10036,91 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         SyncStatusBarToUi();
         return true;
     });
+    reg("convert_tilemap2d_to_grid", [this](const EditorCommandPayload&) {
+        if (selectedEntityId_ == 0u) return false;
+        const TilemapDocInfo info = ReadTilemapDocInfo(schemaDoc_, selectedEntityId_);
+        if (!info.present || !info.isLegacyTilemap2D) return false;
+        const auto* tn = schemaDoc_.FindTreeNode(selectedEntityId_);
+        if (!tn) return false;
+
+        const std::string before = schemaDoc_.SerializeToText();
+        EditorTransactionBus tempTx;
+        bridge::SchemaDocumentModel working(tempTx, schemaRegistry_);
+        if (!working.ParseFromText(before, nullptr)) return false;
+
+        const std::string gridName = tn->name + "_Grid";
+        const std::uint64_t gridId = working.CreateNode(gridName, tn->parentId);
+        if (gridId == 0u) return false;
+        (void)working.SetPropertyDirectWithoutUndo(gridId, "Transform", "Position",
+            working.GetPropertyValue(selectedEntityId_, "Transform", "Position"));
+        (void)working.SetPropertyDirectWithoutUndo(gridId, "Transform", "Rotation",
+            working.GetPropertyValue(selectedEntityId_, "Transform", "Rotation"));
+        (void)working.SetPropertyDirectWithoutUndo(gridId, "Transform", "Scale",
+            working.GetPropertyValue(selectedEntityId_, "Transform", "Scale"));
+        (void)working.AddComponentCard(gridId, "TilemapGrid");
+        (void)working.SetPropertyDirectWithoutUndo(gridId, "TilemapGrid", "Width", std::to_string(info.width));
+        (void)working.SetPropertyDirectWithoutUndo(gridId, "TilemapGrid", "Height", std::to_string(info.height));
+        (void)working.SetPropertyDirectWithoutUndo(gridId, "TilemapGrid", "TileSize", std::to_string(info.tileSize));
+        (void)working.SetPropertyDirectWithoutUndo(gridId, "TilemapGrid", "TilesetPath", info.tilesetPath);
+        (void)working.SetPropertyDirectWithoutUndo(gridId, "TilemapGrid", "TilesetCols", std::to_string(info.tilesetCols));
+        (void)working.SetPropertyDirectWithoutUndo(gridId, "TilemapGrid", "TilesetRows", std::to_string(info.tilesetRows));
+
+        std::uint64_t firstLayerId = 0u;
+        const std::string colEnabledStr = working.GetPropertyValue(selectedEntityId_, "Tilemap2D", "CollisionEnabled");
+        const std::string oneWayStr = working.GetPropertyValue(selectedEntityId_, "Tilemap2D", "OneWayPlatform");
+        const std::string colLayerStr = working.GetPropertyValue(selectedEntityId_, "Tilemap2D", "CollisionLayer");
+        const std::string colorStr = working.GetPropertyValue(selectedEntityId_, "Tilemap2D", "Color");
+
+        for (int li = 0; li < info.layerCount; ++li) {
+            std::string lName = working.GetPropertyValue(selectedEntityId_, "Tilemap2D", "Layer" + std::to_string(li) + "Name");
+            if (lName.empty()) lName = (info.layerCount == 1) ? tn->name : ("Layer " + std::to_string(li));
+            const std::string sortProp = working.GetPropertyValue(selectedEntityId_, "Tilemap2D", "Layer" + std::to_string(li) + "SortingOrder");
+            const int sortOrd = !sortProp.empty() ? std::atoi(sortProp.c_str()) : li;
+            const std::vector<int> lCells = ReadTilemapLayerCells(working, selectedEntityId_, li, info.width * info.height);
+            const bool isOneWay = (oneWayStr == "true" || oneWayStr == "1");
+            const bool isCol = (colEnabledStr.empty() || colEnabledStr == "true" || colEnabledStr == "1") && li == 0;
+            const std::string lkStr = isOneWay ? "OneWayPlatform" : (isCol ? "Collision" : "Visual");
+
+            const std::uint64_t lid = working.CreateNode(lName, gridId);
+            if (lid == 0u) continue;
+            if (firstLayerId == 0u) firstLayerId = lid;
+            (void)working.AddComponentCard(lid, "TilemapLayer");
+            (void)working.SetPropertyDirectWithoutUndo(lid, "TilemapLayer", "LayerKind", lkStr);
+            (void)working.SetPropertyDirectWithoutUndo(lid, "TilemapLayer", "SortingOrder", std::to_string(sortOrd));
+            (void)working.SetPropertyDirectWithoutUndo(lid, "TilemapLayer", "AutoTile", info.autoTile ? "true" : "false");
+            (void)working.SetPropertyDirectWithoutUndo(lid, "TilemapLayer", "CollisionEnabled", isCol ? "true" : "false");
+            (void)working.SetPropertyDirectWithoutUndo(lid, "TilemapLayer", "OneWayPlatform", isOneWay ? "true" : "false");
+            if (!colLayerStr.empty()) (void)working.SetPropertyDirectWithoutUndo(lid, "TilemapLayer", "CollisionLayer", colLayerStr);
+            if (!colorStr.empty()) (void)working.SetPropertyDirectWithoutUndo(lid, "TilemapLayer", "Color", colorStr);
+            (void)working.SetPropertyDirectWithoutUndo(lid, "TilemapLayer", "Cells", EncodeTilemapRle64(lCells));
+        }
+        (void)working.DeleteNode(selectedEntityId_);
+        const std::string after = working.SerializeToText();
+        if (!transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+                "Convert Tilemap2D to TilemapGrid + Layers", before, after,
+                [this](const std::string& txt) {
+                    (void)schemaDoc_.ParseFromText(txt, nullptr);
+                    if (externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected() && !ActiveRuntimeBridge().IsRunning()) {
+                        (void)externalRuntimeBridge_->SyncLoadScene(txt, true);
+                    }
+                }))) {
+            return false;
+        }
+        transactionBus_.BreakCoalesceChain();
+        const std::uint64_t nextSel = (firstLayerId != 0u) ? firstLayerId : gridId;
+        selectedEntityId_ = nextSel;
+        selectedEntityIds_ = {nextSel};
+        SyncOutlinerToUi();
+        SyncInspectorToUi();
+        SyncSceneViewportOverlaysToUi();
+        RenderSceneViewportAndPublishTexture();
+        SyncUndoHistoryToUi();
+        SyncAutoSaveToUi();
+        SyncStatusBarToUi();
+        return true;
+    });
     auto handlePaintCellCmd = [this](std::string_view inlineArgs, const EditorCommandPayload& payload) -> bool {
+        if (IsTilemapEditingLocked()) return false;
         const std::uint64_t eid = payload.entityId != 0u ? payload.entityId : selectedEntityId_;
         if (eid == 0u) return false;
         int tx = static_cast<int>(payload.GetExtraInt("tx", payload.GetExtraInt("x", payload.codeCol)));
@@ -8355,18 +10924,10 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         const aero::ObjectRef rootObj = appHost_.RootScriptObject();
         if (!aero::XamlDomDocument::Parse(nextText, probeDoc, &parseErr)) {
             if (rootObj.valid()) {
+                CancelPendingXamlValidation();
                 const auto diags = xamlLanguageService_.ValidateXaml(
                     nextText, xamlTemplateService_.ResourceIndex().AllKeys());
-                (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlDiagnostics");
-                for (const auto& d : diags) {
-                    (void)appHost_.InvokeScriptMethod(
-                        rootObj, "HostAddXamlDiagnostic",
-                        {aero::UnifiedValue{static_cast<std::int64_t>(d.line1Based)},
-                         aero::UnifiedValue{static_cast<std::int64_t>(d.col1Based)},
-                         aero::UnifiedValue{static_cast<std::int64_t>(d.length)},
-                         aero::UnifiedValue{static_cast<std::int64_t>(d.severity)},
-                         aero::UnifiedValue{aero::StringValue{std::string_view{d.message}}}});
-                }
+                PublishXamlDiagnostics(diags);
                 (void)appHost_.InvokeScriptMethod(
                     rootObj, "HostSetXamlLiveParseStatus",
                     {aero::UnifiedValue{false},
@@ -9606,8 +12167,8 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         std::string ext = ToUtf8GenericStr(outAbs.extension());
         for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         if (ext == ".xaml") outKind = DocumentAssetKind::Xaml;
-        else if (ext == ".amob" || ext == ".riv") outKind = DocumentAssetKind::Motion;
-        else if (ext == ".ascene") outKind = DocumentAssetKind::Scene;
+        else if (ext == ".anim2d" || ext == ".amob" || ext == ".riv") outKind = DocumentAssetKind::Motion;
+        else if (ext == ".ascene" || ext == ".aprefab") outKind = DocumentAssetKind::Scene;
         else if (ext == ".aseq") outKind = DocumentAssetKind::Sequencer;
         else if (ext == ".agraph") outKind = DocumentAssetKind::Graph;
         else if (ext == ".rs" || ext == ".cs") outKind = DocumentAssetKind::Script;
@@ -9649,6 +12210,12 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                 if (c.cardId == "UiDocumentMount" || c.cardId == "UIHost" || c.cardId == "WorldUI") {
                     for (const auto& f : c.fields) {
                         if ((f.path == "XamlPath" || f.path == "Source") && resolveAssetAbsAndKind(f.currentValue, targetAbs, targetKind)) {
+                            return PushDrillDown(targetAbs, targetKind, eid, -1);
+                        }
+                    }
+                } else if (c.cardId == "Animator2D") {
+                    for (const auto& f : c.fields) {
+                        if (f.path == "ControllerPath" && resolveAssetAbsAndKind(f.currentValue, targetAbs, targetKind)) {
                             return PushDrillDown(targetAbs, targetKind, eid, -1);
                         }
                     }
@@ -10501,6 +13068,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                     }
                     case AssetKind::MeshGltf: dp.assetKind = "Gltf"; break;
                     case AssetKind::Material: dp.assetKind = "Material"; break;
+                    case AssetKind::TileSet: dp.assetKind = "TileSet"; break;
                     case AssetKind::RealScript: dp.assetKind = "Script"; break;
                     case AssetKind::Texture: dp.assetKind = "Texture"; break;
                     case AssetKind::Audio: dp.assetKind = "Audio"; break;
@@ -10755,13 +13323,13 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                 }
                 char szBuf[64]{};
                 std::snprintf(szBuf, sizeof(szBuf), "%.4f,%.4f", sizeW, sizeH);
-                (void)working.AddComponentCard(newId, "SpriteRenderer2D");
+                (void)working.AddComponentCard(newId, "Sprite2D");
                 if (!texRel.empty()) {
-                    (void)working.SetPropertyDirectWithoutUndo(newId, "SpriteRenderer2D", "TexturePath", texRel);
+                    (void)working.SetPropertyDirectWithoutUndo(newId, "Sprite2D", "TexturePath", texRel);
                 }
-                (void)working.SetPropertyDirectWithoutUndo(newId, "SpriteRenderer2D", "SliceName", sliceName);
-                (void)working.SetPropertyDirectWithoutUndo(newId, "SpriteRenderer2D", "Size", szBuf);
-                (void)working.SetPropertyDirectWithoutUndo(newId, "SpriteRenderer2D", "PixelSnap", pixelSnap ? "true" : "false");
+                (void)working.SetPropertyDirectWithoutUndo(newId, "Sprite2D", "SliceName", sliceName);
+                (void)working.SetPropertyDirectWithoutUndo(newId, "Sprite2D", "Size", szBuf);
+                (void)working.SetPropertyDirectWithoutUndo(newId, "Sprite2D", "PixelSnap", pixelSnap ? "true" : "false");
             } else if (normKind == "Gltf") {
                 const std::string meshRel = rec ? rec->relativePath : assetPath;
                 (void)working.AddComponentCard(newId, "MeshRenderer3D");
@@ -10800,13 +13368,36 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                 (void)working.SetPropertyDirectWithoutUndo(newId, "SequencerPlayer", "PlayOnStart", "true");
                 (void)working.SetPropertyDirectWithoutUndo(newId, "SequencerPlayer", "Loop", "true");
             } else if (normKind == "Texture" || normKind == "Sprite") {
-                (void)working.AddComponentCard(newId, "SpriteRenderer2D");
+                (void)working.AddComponentCard(newId, "Sprite2D");
                 (void)working.SetPropertyDirectWithoutUndo(
-                    newId, "SpriteRenderer2D", "TexturePath", rec ? rec->relativePath : assetPath);
+                    newId, "Sprite2D", "TexturePath", rec ? rec->relativePath : assetPath);
             } else if (normKind == "Motion") {
-                (void)working.AddComponentCard(newId, "MotionScene");
-                (void)working.SetPropertyDirectWithoutUndo(
-                    newId, "MotionScene", "Source", rec ? rec->relativePath : assetPath);
+                const std::string mRel = rec ? rec->relativePath : assetPath;
+                std::string mLow = mRel;
+                for (char& ch : mLow) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                if (mLow.size() >= 7u && mLow.substr(mLow.size() - 7u) == ".anim2d") {
+                    (void)working.AddComponentCard(newId, "Sprite2D");
+                    (void)working.AddComponentCard(newId, "Animator2D");
+                    (void)working.SetPropertyDirectWithoutUndo(newId, "Animator2D", "ControllerPath", mRel);
+                    const std::filesystem::path mFs = U8Path(mRel);
+                    const std::filesystem::path pairedRs = mFs.parent_path() / (ToUtf8GenericStr(mFs.stem()) + ".rs");
+                    const std::string pairedRel = ToUtf8GenericStr(pairedRs);
+                    RegisterScriptTypesIntoSchemaRegistry();
+                    const std::string pairedScriptType = ResolveScriptTypeForAssetPath(pairedRel);
+                    if (!pairedScriptType.empty()) {
+                        for (auto& nr : working.NodesMutable()) {
+                            if (nr.meta.nodeId == newId) {
+                                nr.cardOrder.push_back(pairedScriptType);
+                                nr.meta.attachedCardIds = nr.cardOrder;
+                                nr.scriptCardEnabled[pairedScriptType] = true;
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    (void)working.AddComponentCard(newId, "MotionScene");
+                    (void)working.SetPropertyDirectWithoutUndo(newId, "MotionScene", "Source", mRel);
+                }
             } else if (normKind == "Script") {
                 for (auto& nr : working.NodesMutable()) {
                     if (nr.meta.nodeId == newId) {
@@ -10842,11 +13433,53 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         if (committed.kind == DragPayloadKind::Entity) {
             if (finalState.targetKind == DragDropTargetKind::OutlinerRoot ||
                 finalState.targetKind == DragDropTargetKind::OutlinerEntity) {
-                const std::uint64_t newParent =
-                    (finalState.targetKind == DragDropTargetKind::OutlinerEntity) ? finalState.targetEntityId : 0u;
+                const std::string dropZone = payload.GetExtraString("dropZone", "inside");
+                const std::uint64_t newParent = payload.extras.count("newParentId")
+                    ? static_cast<std::uint64_t>(std::max<std::int64_t>(0, payload.GetExtraInt("newParentId", 0)))
+                    : ((finalState.targetKind == DragDropTargetKind::OutlinerEntity) ? finalState.targetEntityId : 0u);
+                const std::uint64_t insertBeforeId = static_cast<std::uint64_t>(std::max<std::int64_t>(0, payload.GetExtraInt("insertBeforeId", 0)));
+                const std::uint64_t insertAfterId = static_cast<std::uint64_t>(std::max<std::int64_t>(0, payload.GetExtraInt("insertAfterId", 0)));
+                const bool hasSiblingOrder = (dropZone == "above" || dropZone == "below") &&
+                                             (insertBeforeId != 0u || insertAfterId != 0u);
                 for (const auto eid : committed.entityIds) {
-                    if (schemaDoc_.ReparentNode(eid, newParent)) {
+                    if (hasSiblingOrder) {
+                        if (schemaDoc_.MoveNode(eid, newParent, insertBeforeId, insertAfterId)) {
+                            ok = true;
+                        }
+                    } else if (schemaDoc_.ReparentNode(eid, newParent)) {
                         ok = true;
+                    }
+                }
+                if (ok && hasSiblingOrder && !committed.entityIds.empty() && newParent != 0u &&
+                    NodeHasCardId(schemaDoc_.FindTreeNode(newParent), "TilemapGrid")) {
+                    // Keep TilemapLayer SortingOrder aligned with dragged sibling order under TilemapGrid
+                    const auto siblings = CollectGridTilemapLayerIds(schemaDoc_, newParent);
+                    const std::uint64_t movedId = committed.entityIds.front();
+                    if (NodeHasCardId(schemaDoc_.FindTreeNode(movedId), "TilemapLayer") && siblings.size() > 1u) {
+                        for (std::size_t si = 0u; si < siblings.size(); ++si) {
+                            if (siblings[si] != movedId) continue;
+                            const int prevSort = (si > 0u)
+                                ? std::atoi(schemaDoc_.GetPropertyValue(siblings[si - 1u], "TilemapLayer", "SortingOrder").c_str())
+                                : 0;
+                            const int nextSort = (si + 1u < siblings.size())
+                                ? std::atoi(schemaDoc_.GetPropertyValue(siblings[si + 1u], "TilemapLayer", "SortingOrder").c_str())
+                                : 0;
+                            int targetSort = std::atoi(schemaDoc_.GetPropertyValue(movedId, "TilemapLayer", "SortingOrder").c_str());
+                            if (si == 0u && targetSort >= nextSort) {
+                                targetSort = nextSort - 1;
+                            } else if (si + 1u == siblings.size() && targetSort <= prevSort) {
+                                targetSort = prevSort + 1;
+                            } else if (si > 0u && si + 1u < siblings.size()) {
+                                if (prevSort < nextSort - 1) {
+                                    targetSort = (prevSort + nextSort) / 2;
+                                } else {
+                                    targetSort = prevSort + 1;
+                                }
+                            }
+                            (void)schemaDoc_.ApplyPropertyMutation(
+                                movedId, "TilemapLayer", "SortingOrder", std::to_string(targetSort), "reorder_layer_sort");
+                            break;
+                        }
                     }
                 }
                 if (ok) {
@@ -11087,6 +13720,12 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                                             assetDb_.FindByRelativePath(firstPath) == nullptr;
                     if (ext == ".riv" || isExternal) {
                         ok = ImportExternalMotionFile(firstFs, "Motion", true, nullptr);
+                        if (ok) {
+                            SyncStatusBarToUi();
+                        }
+                        return ok;
+                    } else if (ext == ".anim2d") {
+                        ok = spawnAssetEntity(firstPath, normKind, 0u, dropWorldPos);
                     } else {
                         std::filesystem::path absP = firstFs;
                         if (const auto* rec = assetDb_.FindByRelativePath(firstPath)) {
@@ -11095,13 +13734,12 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                             absP = assetDb_.ProjectRoot() / absP;
                         }
                         ok = OpenMotionAssetFile(absP, true);
+                        if (ok) {
+                            SyncStatusBarToUi();
+                        }
+                        return ok;
                     }
-                    if (ok) {
-                        SyncStatusBarToUi();
-                    }
-                    return ok;
-                }
-                if (normKind == "SpriteSlice") {
+                } else if (normKind == "SpriteSlice") {
                     ok = spawnAssetEntity(firstPath, normKind, 0u, dropWorldPos);
                 } else {
                     const std::uint64_t bridgeDropped = ActiveViewportBridge().CommitAssetDrop();
@@ -11113,8 +13751,9 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                         const std::uint64_t hitId = PickViewportEntityAtNorm(dropNormX, dropNormY);
                         if (hitId != 0u && nodeHasCard(hitId, "MeshRenderer3D")) {
                             ok = applyTargetPropMutation(hitId, "MeshRenderer3D/MaterialPath", firstPath, "dnd_mat");
-                        } else if (hitId != 0u && nodeHasCard(hitId, "SpriteRenderer2D")) {
-                            ok = applyTargetPropMutation(hitId, "SpriteRenderer2D/MaterialPath", firstPath, "dnd_mat");
+                        } else if (hitId != 0u && (nodeHasCard(hitId, "Sprite2D") || nodeHasCard(hitId, "SpriteRenderer2D"))) {
+                            const std::string spC = nodeHasCard(hitId, "Sprite2D") ? "Sprite2D" : "SpriteRenderer2D";
+                            ok = applyTargetPropMutation(hitId, spC + "/MaterialPath", firstPath, "dnd_mat");
                         }
                     } else if (normKind == "Script") {
                         const std::uint64_t hitId = PickViewportEntityAtNorm(dropNormX, dropNormY);
@@ -11127,10 +13766,12 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                     } else if (normKind == "Texture" || normKind == "Sprite") {
                         const std::uint64_t hitId = PickViewportEntityAtNorm(dropNormX, dropNormY);
                         if (hitId != 0u &&
-                            nodeHasCard(hitId, "SpriteRenderer2D") &&
+                            (nodeHasCard(hitId, "Sprite2D") || nodeHasCard(hitId, "AnimatedSprite2D") || nodeHasCard(hitId, "SpriteRenderer2D")) &&
                             !nodeHasCard(hitId, "Tilemap2D") &&
                             !nodeHasCard(hitId, "MeshRenderer3D")) {
-                            ok = applyTargetPropMutation(hitId, "SpriteRenderer2D/TexturePath", firstPath, "dnd_tex");
+                            const std::string spC = nodeHasCard(hitId, "AnimatedSprite2D") ? "AnimatedSprite2D" : (nodeHasCard(hitId, "Sprite2D") ? "Sprite2D" : "SpriteRenderer2D");
+                            const std::string propP = (spC == "AnimatedSprite2D") ? "AnimatedSprite2D/AtlasPath" : (spC + "/TexturePath");
+                            ok = applyTargetPropMutation(hitId, propP, firstPath, "dnd_tex");
                         } else {
                             ok = spawnAssetEntity(firstPath, normKind, 0u, dropWorldPos);
                         }
@@ -11190,15 +13831,17 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                         if (finalState.targetPath.find("Slice") != std::string::npos ||
                             finalState.targetPath.find("slice") != std::string::npos) {
                             ok = applyTargetPropMutation(selectedEntityId_, finalState.targetPath, slName, "dnd_slice_slot");
-                            if (!texPath.empty() && nodeHasCard(selectedEntityId_, "SpriteRenderer2D")) {
-                                (void)applyTargetPropMutation(selectedEntityId_, "SpriteRenderer2D/TexturePath", texPath, "dnd_slice_tex");
+                            if (!texPath.empty() && (nodeHasCard(selectedEntityId_, "Sprite2D") || nodeHasCard(selectedEntityId_, "SpriteRenderer2D"))) {
+                                const std::string spC = nodeHasCard(selectedEntityId_, "Sprite2D") ? "Sprite2D" : "SpriteRenderer2D";
+                                (void)applyTargetPropMutation(selectedEntityId_, spC + "/TexturePath", texPath, "dnd_slice_tex");
                             }
                         } else {
                             if (!texPath.empty()) {
                                 ok = applyTargetPropMutation(selectedEntityId_, finalState.targetPath, texPath, "dnd_asset_slot");
                             }
-                            if (!slName.empty() && nodeHasCard(selectedEntityId_, "SpriteRenderer2D")) {
-                                ok = applyTargetPropMutation(selectedEntityId_, "SpriteRenderer2D/SliceName", slName, "dnd_slice_slot") || ok;
+                            if (!slName.empty() && (nodeHasCard(selectedEntityId_, "Sprite2D") || nodeHasCard(selectedEntityId_, "SpriteRenderer2D"))) {
+                                const std::string spC = nodeHasCard(selectedEntityId_, "Sprite2D") ? "Sprite2D" : "SpriteRenderer2D";
+                                ok = applyTargetPropMutation(selectedEntityId_, spC + "/SliceName", slName, "dnd_slice_slot") || ok;
                             }
                         }
                     } else {
@@ -11687,7 +14330,8 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         if (rec->kind == AssetKind::Material ||
             rec->kind == AssetKind::Texture ||
             rec->kind == AssetKind::Audio ||
-            rec->kind == AssetKind::MeshGltf) {
+            rec->kind == AssetKind::MeshGltf ||
+            rec->kind == AssetKind::TileSet) {
             const bool ok = InspectAsset(rec->relativePath);
             if (ok && rootObj.valid()) {
                 (void)appHost_.InvokeScriptMethod(
@@ -11713,7 +14357,8 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         if (rec->kind == AssetKind::Material ||
             rec->kind == AssetKind::Texture ||
             rec->kind == AssetKind::Audio ||
-            rec->kind == AssetKind::MeshGltf) {
+            rec->kind == AssetKind::MeshGltf ||
+            rec->kind == AssetKind::TileSet) {
             const bool ok = InspectAsset(rec->relativePath);
             if (ok) {
                 if (const aero::ObjectRef rootObj = appHost_.RootScriptObject(); rootObj.valid()) {
@@ -12268,9 +14913,16 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         activeTexSliceRows_ = rows;
         activeTexSlicePad_ = pad;
         activeTexSliceMargin_ = margin;
+        activeTextureImport_.gridCols = cols;
+        activeTextureImport_.gridRows = rows;
         activeTextureImport_.texW = static_cast<int>(activeTextureW_);
         activeTextureImport_.texH = static_cast<int>(activeTextureH_);
         activeTextureImport_.slices = std::move(slices);
+        activeTexSelectedSliceIdx_ = activeTextureImport_.slices.empty() ? -1 : 0;
+        if (!activeTextureImport_.slices.empty()) {
+            activeTexSliceCellW_ = activeTextureImport_.slices[0].pxW;
+            activeTexSliceCellH_ = activeTextureImport_.slices[0].pxH;
+        }
         SyncAssetInspectorToUi();
         AppendConsoleLog(ConsoleSeverity::Info, "Texture",
             "Generated " + std::to_string(activeTextureImport_.slices.size()) + " grid slices");
@@ -12285,6 +14937,245 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     commandBus_.RegisterPrefixHandler("texture_slice_grid:", [executeSliceGrid](std::string_view cmdId, const EditorCommandPayload& payload) {
         if (cmdId.size() <= 19u) return false;
         return executeSliceGrid(cmdId.substr(19u), payload);
+    });
+
+    auto executeSliceCellSize = [this, parseIntStr](const EditorCommandPayload& payload) -> bool {
+        if (!activeTextureLoaded_ || activeTextureW_ == 0u || activeTextureH_ == 0u) return false;
+        int cellW = activeTexSliceCellW_ > 0 ? activeTexSliceCellW_ : 64;
+        int cellH = activeTexSliceCellH_ > 0 ? activeTexSliceCellH_ : 64;
+        int pad = activeTexSlicePad_;
+        int margin = activeTexSliceMargin_;
+        bool skipEmpty = true;
+        if (!payload.textPayload.empty()) {
+            int vals[5] = {cellW, cellH, pad, margin, 1};
+            int idx = 0;
+            std::size_t pos = 0u;
+            while (pos <= payload.textPayload.size() && idx < 5) {
+                const std::size_t cm = payload.textPayload.find(',', pos);
+                const std::string_view part = (cm == std::string_view::npos) ? std::string_view(payload.textPayload).substr(pos) : std::string_view(payload.textPayload).substr(pos, cm - pos);
+                bool ok = false;
+                const int iv = parseIntStr(part, 0, ok);
+                if (!ok) return false;
+                vals[idx++] = iv;
+                if (cm == std::string_view::npos) break;
+                pos = cm + 1u;
+            }
+            if (idx >= 1) cellW = vals[0];
+            if (idx >= 2) cellH = vals[1];
+            if (idx >= 3) pad = vals[2];
+            if (idx >= 4) margin = vals[3];
+            if (idx >= 5) skipEmpty = (vals[4] != 0);
+        } else {
+            cellW = static_cast<int>(payload.GetExtraInt("cellW", cellW));
+            cellH = static_cast<int>(payload.GetExtraInt("cellH", cellH));
+            pad = static_cast<int>(payload.GetExtraInt("padding", pad));
+            margin = static_cast<int>(payload.GetExtraInt("margin", margin));
+            skipEmpty = payload.GetExtraBool("skipEmpty", true);
+        }
+        const std::string prefix = payload.GetExtraString("prefix", "sprite_");
+        auto slices = SpriteSheetSlicer::SliceByCellSize(
+            static_cast<int>(activeTextureW_),
+            static_cast<int>(activeTextureH_),
+            cellW, cellH, pad, margin, 0, 0, skipEmpty,
+            activeTextureRgba_.empty() ? nullptr : activeTextureRgba_.data(),
+            static_cast<std::uint8_t>(std::clamp(activeTexAlphaThresh_, 0, 254)),
+            prefix);
+        if (slices.empty()) {
+            AppendConsoleLog(ConsoleSeverity::Warn, "Texture",
+                "Cell-size slicer produced 0 non-empty slices (" + std::to_string(cellW) + "x" + std::to_string(cellH) + ")");
+            return false;
+        }
+        activeTexSliceCellW_ = cellW;
+        activeTexSliceCellH_ = cellH;
+        activeTexSlicePad_ = pad;
+        activeTexSliceMargin_ = margin;
+        activeTextureImport_.texW = static_cast<int>(activeTextureW_);
+        activeTextureImport_.texH = static_cast<int>(activeTextureH_);
+        activeTextureImport_.gridCols = std::max(1, (static_cast<int>(activeTextureW_) - 2 * margin + pad) / std::max(1, cellW + pad));
+        activeTextureImport_.gridRows = std::max(1, (static_cast<int>(activeTextureH_) - 2 * margin + pad) / std::max(1, cellH + pad));
+        activeTextureImport_.slices = std::move(slices);
+        activeTexSelectedSliceIdx_ = 0;
+        SyncAssetInspectorToUi();
+        AppendConsoleLog(ConsoleSeverity::Info, "Texture",
+            "Generated " + std::to_string(activeTextureImport_.slices.size()) + " cell-size slices (" + std::to_string(cellW) + "x" + std::to_string(cellH) + ")");
+        return true;
+    };
+    reg("tex_slice_cellsize", executeSliceCellSize);
+    reg("texture_slice_cellsize", executeSliceCellSize);
+
+    auto executeSliceAuto = [this, parseIntStr](const EditorCommandPayload& payload) -> bool {
+        if (!activeTextureLoaded_ || activeTextureW_ == 0u || activeTextureH_ == 0u || activeTextureRgba_.empty()) return false;
+        int alphaThresh = activeTexAlphaThresh_;
+        int minSize = 4;
+        int mergeGap = 1;
+        if (!payload.textPayload.empty()) {
+            int vals[3] = {alphaThresh, minSize, mergeGap};
+            int idx = 0;
+            std::size_t pos = 0u;
+            while (pos <= payload.textPayload.size() && idx < 3) {
+                const std::size_t cm = payload.textPayload.find(',', pos);
+                const std::string_view part = (cm == std::string_view::npos) ? std::string_view(payload.textPayload).substr(pos) : std::string_view(payload.textPayload).substr(pos, cm - pos);
+                bool ok = false;
+                const int iv = parseIntStr(part, 0, ok);
+                if (ok) vals[idx++] = iv;
+                if (cm == std::string_view::npos) break;
+                pos = cm + 1u;
+            }
+            if (idx >= 1) alphaThresh = std::clamp(vals[0], 0, 254);
+            if (idx >= 2) minSize = std::max(1, vals[1]);
+            if (idx >= 3) mergeGap = std::clamp(vals[2], 0, 16);
+        } else {
+            alphaThresh = std::clamp(static_cast<int>(payload.GetExtraInt("alpha", alphaThresh)), 0, 254);
+            minSize = std::max(1, static_cast<int>(payload.GetExtraInt("minSize", 4)));
+            mergeGap = std::clamp(static_cast<int>(payload.GetExtraInt("mergeGap", 1)), 0, 16);
+        }
+        const std::string prefix = payload.GetExtraString("prefix", "sprite_");
+        auto slices = SpriteSheetSlicer::AutoSliceByAlpha(
+            activeTextureRgba_.data(),
+            static_cast<int>(activeTextureW_),
+            static_cast<int>(activeTextureH_),
+            static_cast<std::uint8_t>(alphaThresh),
+            minSize,
+            mergeGap,
+            prefix);
+        if (slices.empty()) {
+            AppendConsoleLog(ConsoleSeverity::Warn, "Texture", "Auto-slice found 0 alpha islands");
+            return false;
+        }
+        activeTexAlphaThresh_ = alphaThresh;
+        activeTextureImport_.texW = static_cast<int>(activeTextureW_);
+        activeTextureImport_.texH = static_cast<int>(activeTextureH_);
+        activeTextureImport_.gridCols = 0;
+        activeTextureImport_.gridRows = 0;
+        activeTextureImport_.slices = std::move(slices);
+        activeTexSelectedSliceIdx_ = 0;
+        SyncAssetInspectorToUi();
+        AppendConsoleLog(ConsoleSeverity::Info, "Texture",
+            "Auto-sliced " + std::to_string(activeTextureImport_.slices.size()) + " alpha islands");
+        return true;
+    };
+    reg("tex_slice_auto", executeSliceAuto);
+    reg("texture_slice_auto", executeSliceAuto);
+
+    reg("tex_slice_select", [this](const EditorCommandPayload& payload) {
+        if (!activeTextureLoaded_) return false;
+        if (activeTextureImport_.slices.empty()) {
+            activeTexSelectedSliceIdx_ = -1;
+            SyncAssetInspectorToUi();
+            return true;
+        }
+        if (payload.extras.count("index") || !payload.textPayload.empty()) {
+            int idx = static_cast<int>(payload.GetExtraInt("index", -1));
+            if (!payload.textPayload.empty() && !payload.extras.count("index")) {
+                idx = std::atoi(payload.textPayload.c_str());
+            }
+            if (idx < 0) {
+                activeTexSelectedSliceIdx_ = -1;
+            } else {
+                activeTexSelectedSliceIdx_ = std::clamp(idx, 0, static_cast<int>(activeTextureImport_.slices.size()) - 1);
+            }
+            SyncAssetInspectorToUi();
+            return true;
+        }
+        // Select by normalized UV pointer click
+        const float u = static_cast<float>(payload.GetExtraDouble("u", payload.pointerX));
+        const float v = static_cast<float>(payload.GetExtraDouble("v", payload.pointerY));
+        int found = -1;
+        float bestArea = 1e9f;
+        for (std::size_t i = 0u; i < activeTextureImport_.slices.size(); ++i) {
+            const auto& sl = activeTextureImport_.slices[i];
+            if (u >= sl.u0 && u <= sl.u1 && v >= sl.v0 && v <= sl.v1) {
+                const float area = (sl.u1 - sl.u0) * (sl.v1 - sl.v0);
+                if (area < bestArea) {
+                    bestArea = area;
+                    found = static_cast<int>(i);
+                }
+            }
+        }
+        activeTexSelectedSliceIdx_ = found;
+        SyncAssetInspectorToUi();
+        return true;
+    });
+
+    reg("tex_slice_update", [this](const EditorCommandPayload& payload) {
+        if (!activeTextureLoaded_ || activeTextureW_ == 0u || activeTextureH_ == 0u) return false;
+        const int idx = static_cast<int>(payload.GetExtraInt("index", activeTexSelectedSliceIdx_));
+        if (idx < 0 || idx >= static_cast<int>(activeTextureImport_.slices.size())) return false;
+        auto& sl = activeTextureImport_.slices[static_cast<std::size_t>(idx)];
+        if (payload.extras.count("name")) {
+            const std::string nm = payload.GetExtraString("name");
+            if (!nm.empty()) sl.name = nm;
+        }
+        if (payload.extras.count("pxX")) sl.pxX = static_cast<int>(payload.GetExtraInt("pxX", sl.pxX));
+        if (payload.extras.count("pxY")) sl.pxY = static_cast<int>(payload.GetExtraInt("pxY", sl.pxY));
+        if (payload.extras.count("pxW")) sl.pxW = static_cast<int>(payload.GetExtraInt("pxW", sl.pxW));
+        if (payload.extras.count("pxH")) sl.pxH = static_cast<int>(payload.GetExtraInt("pxH", sl.pxH));
+        if (payload.extras.count("pivotX")) sl.pivotX = static_cast<float>(payload.GetExtraDouble("pivotX", sl.pivotX));
+        if (payload.extras.count("pivotY")) sl.pivotY = static_cast<float>(payload.GetExtraDouble("pivotY", sl.pivotY));
+        SpriteSheetSlicer::RecomputeSliceUvs(sl, static_cast<int>(activeTextureW_), static_cast<int>(activeTextureH_));
+        activeTexSelectedSliceIdx_ = idx;
+        SyncAssetInspectorToUi();
+        return true;
+    });
+
+    reg("tex_slice_add", [this](const EditorCommandPayload& payload) {
+        if (!activeTextureLoaded_ || activeTextureW_ == 0u || activeTextureH_ == 0u) return false;
+        const int w = static_cast<int>(activeTextureW_);
+        const int h = static_cast<int>(activeTextureH_);
+        const int defW = std::clamp(activeTexSliceCellW_ > 0 ? activeTexSliceCellW_ : 64, 4, w);
+        const int defH = std::clamp(activeTexSliceCellH_ > 0 ? activeTexSliceCellH_ : 64, 4, h);
+        SpriteSliceRect sl{};
+        sl.name = payload.GetExtraString("name", "sprite_" + std::to_string(activeTextureImport_.slices.size()));
+        sl.pxW = static_cast<int>(payload.GetExtraInt("pxW", defW));
+        sl.pxH = static_cast<int>(payload.GetExtraInt("pxH", defH));
+        sl.pxX = static_cast<int>(payload.GetExtraInt("pxX", std::max(0, (w - sl.pxW) / 2)));
+        sl.pxY = static_cast<int>(payload.GetExtraInt("pxY", std::max(0, (h - sl.pxH) / 2)));
+        sl.pivotX = static_cast<float>(payload.GetExtraDouble("pivotX", 0.5));
+        sl.pivotY = static_cast<float>(payload.GetExtraDouble("pivotY", 0.5));
+        SpriteSheetSlicer::RecomputeSliceUvs(sl, w, h);
+        activeTextureImport_.texW = w;
+        activeTextureImport_.texH = h;
+        activeTextureImport_.slices.push_back(std::move(sl));
+        activeTexSelectedSliceIdx_ = static_cast<int>(activeTextureImport_.slices.size()) - 1;
+        SyncAssetInspectorToUi();
+        return true;
+    });
+
+    reg("tex_slice_delete", [this](const EditorCommandPayload& payload) {
+        if (!activeTextureLoaded_ || activeTextureImport_.slices.empty()) return false;
+        const int idx = static_cast<int>(payload.GetExtraInt("index", activeTexSelectedSliceIdx_));
+        if (idx < 0 || idx >= static_cast<int>(activeTextureImport_.slices.size())) return false;
+        activeTextureImport_.slices.erase(activeTextureImport_.slices.begin() + idx);
+        if (activeTextureImport_.slices.empty()) {
+            activeTexSelectedSliceIdx_ = -1;
+        } else {
+            activeTexSelectedSliceIdx_ = std::min(idx, static_cast<int>(activeTextureImport_.slices.size()) - 1);
+        }
+        SyncAssetInspectorToUi();
+        return true;
+    });
+
+    reg("tex_slice_clear", [this](const EditorCommandPayload&) {
+        if (!activeTextureLoaded_) return false;
+        activeTextureImport_.slices.clear();
+        activeTexSelectedSliceIdx_ = -1;
+        SyncAssetInspectorToUi();
+        return true;
+    });
+
+    reg("tex_slice_set_all_pivots", [this](const EditorCommandPayload& payload) {
+        if (!activeTextureLoaded_ || activeTextureImport_.slices.empty()) return false;
+        const float px = std::clamp(static_cast<float>(payload.GetExtraDouble("pivotX", 0.5)), 0.0f, 1.0f);
+        const float py = std::clamp(static_cast<float>(payload.GetExtraDouble("pivotY", 0.5)), 0.0f, 1.0f);
+        for (auto& sl : activeTextureImport_.slices) {
+            sl.pivotX = px;
+            sl.pivotY = py;
+        }
+        SyncAssetInspectorToUi();
+        AppendConsoleLog(ConsoleSeverity::Info, "Texture",
+            "Applied pivot (" + std::to_string(px) + ", " + std::to_string(py) + ") to all " +
+            std::to_string(activeTextureImport_.slices.size()) + " slices");
+        return true;
     });
 
     auto executeSliceNinePatch = [this, parseIntStr](std::string_view csvArgs, const EditorCommandPayload& payload) -> bool {
@@ -12889,6 +15780,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
 
     // Tilemap Prefix Handlers (stamp selection & direct cell paint)
     commandBus_.RegisterPrefixHandler("tilemap_palette_select_stamp:", [this](std::string_view cmdId, const EditorCommandPayload&) {
+        if (IsTilemapEditingLocked()) return false;
         if (cmdId.size() <= 29u) return false;
         const std::string_view args = cmdId.substr(29u);
         int vals[4] = {0, 0, 1, 1};
@@ -13008,6 +15900,689 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         SyncStatusBarToUi();
         return true;
     });
+
+    reg("anim2d_add_part", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::string kindStr = payload.GetExtraString("kind", "AnimatedSprite2D");
+        aero_engine::anim2d::Anim2DPartKind pk = aero_engine::anim2d::Anim2DPartKind::AnimatedSprite;
+        if (kindStr == "Sprite2D" || kindStr == "Sprite") pk = aero_engine::anim2d::Anim2DPartKind::Sprite;
+        else if (kindStr == "Socket2D" || kindStr == "Socket") pk = aero_engine::anim2d::Anim2DPartKind::Socket;
+        else if (kindStr == "Collision2D" || kindStr == "Hitbox") pk = aero_engine::anim2d::Anim2DPartKind::Hitbox;
+        else if (kindStr == "AnimationPlayer") pk = aero_engine::anim2d::Anim2DPartKind::AnimationPlayer;
+        else if (kindStr == "AnimationTree") pk = aero_engine::anim2d::Anim2DPartKind::AnimationTree;
+        const auto* a2 = motionEditor_.GetAnim2DAsset();
+        std::string name = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("name");
+        if (name.empty()) {
+            std::size_t nextIndex = a2 ? a2->parts.size() + 1u : 2u;
+            do {
+                name = kindStr + "_" + std::to_string(nextIndex++);
+            } while (a2 && a2->FindPartIndex(name) < a2->parts.size());
+        }
+        if (a2 && a2->FindPartIndex(name) < a2->parts.size()) return false;
+        std::string parentName = payload.GetExtraString("parentName");
+        if (parentName.empty() && a2 && !a2->parts.empty()) {
+            const std::uint32_t sel = motionEditor_.SelectedNodeIndex();
+            parentName = (sel < a2->parts.size()) ? a2->parts[sel].name : a2->parts[0].name;
+        }
+        std::uint32_t outIdx = 0u;
+        if (!motionEditor_.AddPartAnim2D(name, parentName, static_cast<std::uint8_t>(pk), {}, 0.0f, 0.0f, &outIdx)) {
+            return false;
+        }
+        transactionBus_.BreakCoalesceChain();
+        SyncMotionToUi();
+        SyncUndoHistoryToUi();
+        return true;
+    });
+
+    reg("anim2d_remove_part", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::uint32_t idx = payload.extras.count("partIndex")
+            ? static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("partIndex", 0)))
+            : motionEditor_.SelectedNodeIndex();
+        if (!motionEditor_.RemovePartAnim2D(idx)) return false;
+        transactionBus_.BreakCoalesceChain();
+        SyncMotionToUi();
+        SyncUndoHistoryToUi();
+        return true;
+    });
+
+    reg("anim2d_select_part", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const std::int64_t idx = payload.GetExtraInt("partIndex", 0);
+        const std::string kindStr = payload.GetExtraString("kind");
+        if (kindStr == "ActorRoot" || idx == 0) {
+            anim2dSelectedFocusKind_ = "actor";
+        } else {
+            anim2dSelectedFocusKind_ = kindStr;
+        }
+        const auto* a2 = motionEditor_.GetAnim2DAsset();
+        if (a2 && !a2->parts.empty() && idx >= 0 && static_cast<std::size_t>(idx) < a2->parts.size()) {
+            (void)motionEditor_.SelectNode(static_cast<std::uint32_t>(idx));
+        } else if (idx == 0) {
+            (void)motionEditor_.SelectNode(0u);
+        }
+        inspectorShowingMotionState_ = false;
+        SyncMotionToUi();
+        return true;
+    });
+
+    reg("anim2d_toggle_part_visible", [this](const EditorCommandPayload& payload) {
+        if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return false;
+        const auto* a2 = motionEditor_.GetAnim2DAsset();
+        if (!a2 || a2->parts.empty()) return false;
+        const std::uint32_t idx = static_cast<std::uint32_t>(std::max<std::int64_t>(0, payload.GetExtraInt("partIndex", 0)));
+        if (idx >= a2->parts.size()) return false;
+        const bool nextVis = payload.extras.count("visible") ? payload.GetExtraBool("visible", !a2->parts[idx].visible) : !a2->parts[idx].visible;
+        if (!motionEditor_.SetPartVisibleAnim2D(idx, nextVis)) return false;
+        transactionBus_.BreakCoalesceChain();
+        SyncMotionToUi();
+        SyncUndoHistoryToUi();
+        return true;
+    });
+
+    reg("atlas_slicer_apply", [this](const EditorCommandPayload& payload) {
+        std::string texPath = payload.GetExtraString("texPath", activeAtlasSlicerTexPath_);
+        if (texPath.empty()) return false;
+        const AssetRecord* rec = assetDb_.FindByRelativePath(texPath);
+        if (!rec) return false;
+        const SoftwareViewportTexCacheEntry* cached = LoadCachedViewportTexture(texPath);
+        if (!cached || !cached->img.Valid() || cached->img.width == 0u || cached->img.height == 0u) return false;
+        TextureImportSettings imp = cached->imp;
+        imp.guid = rec->guid.toString();
+        if (imp.importer.empty()) imp.importer = "texture2d";
+        imp.texW = static_cast<int>(cached->img.width);
+        imp.texH = static_cast<int>(cached->img.height);
+        const std::string mode = payload.GetExtraString("mode", "grid");
+        std::vector<SpriteSliceRect> slices;
+        if (mode == "auto") {
+            const int alphaT = std::clamp(static_cast<int>(payload.GetExtraInt("alpha", 10)), 0, 254);
+            slices = SpriteSheetSlicer::AutoSliceByAlpha(cached->img.rgba.data(), imp.texW, imp.texH, static_cast<std::uint8_t>(alphaT), 4, 1, "slice_");
+        } else if (mode == "cell") {
+            const int cw = std::max(4, static_cast<int>(payload.GetExtraInt("cellW", 32)));
+            const int ch = std::max(4, static_cast<int>(payload.GetExtraInt("cellH", 32)));
+            const int pad = std::max(0, static_cast<int>(payload.GetExtraInt("pad", 0)));
+            const int margin = std::max(0, static_cast<int>(payload.GetExtraInt("margin", 0)));
+            slices = SpriteSheetSlicer::SliceByCellSize(imp.texW, imp.texH, cw, ch, pad, margin, 0, 0, true, cached->img.rgba.data(), 10u, "slice_");
+        } else {
+            const int cols = std::clamp(static_cast<int>(payload.GetExtraInt("cols", 4)), 1, 128);
+            const int rows = std::clamp(static_cast<int>(payload.GetExtraInt("rows", 4)), 1, 128);
+            const int pad = std::max(0, static_cast<int>(payload.GetExtraInt("pad", 0)));
+            const int margin = std::max(0, static_cast<int>(payload.GetExtraInt("margin", 0)));
+            imp.gridCols = cols;
+            imp.gridRows = rows;
+            slices = SpriteSheetSlicer::SliceGrid(imp.texW, imp.texH, cols, rows, pad, margin, "slice_");
+        }
+        if (slices.empty()) return false;
+        imp.slices = std::move(slices);
+        std::filesystem::path importPath = rec->absolutePath;
+        importPath += ".import";
+        const std::string beforeText = ReadFileUtf8(importPath);
+        const std::string afterText = SpriteSheetSlicer::SerializeTextureImportToText(imp);
+        if (!transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+                "Slice Atlas " + rec->relativePath, beforeText, afterText,
+                [importPath](const std::string& txt) { (void)WriteFileUtf8(importPath, txt); }))) {
+            return false;
+        }
+        transactionBus_.BreakCoalesceChain();
+        const bool wasWatching = assetDb_.IsWatcherRunning();
+        if (wasWatching) assetDb_.StopBackgroundWatcher();
+        (void)assetDb_.ScanWorkspace();
+        if (wasWatching) assetDb_.StartBackgroundWatcher();
+        if (activeEditorMode_ == EditorContextMode::Motion && motionEditor_.IsAnim2d()) {
+            SyncAnim2dAtlasSlicesToUi();
+            (void)RenderMotionViewportAndPublishTexture();
+        } else {
+            SyncInspectorToUi();
+            RenderSceneViewportAndPublishTexture();
+        }
+        SyncUndoHistoryToUi();
+        SyncStatusBarToUi();
+        return true;
+    });
+
+    reg("scene_pick_sprite_slice", [this](const EditorCommandPayload& payload) {
+        if (activeEditorMode_ != EditorContextMode::Scene) return false;
+        const auto targets = EffectiveInspectorEntityIds();
+        if (targets.size() != 1u) return false;
+        const auto target = targets.front();
+        if (payload.entityId != 0u && payload.entityId != target) return false;
+        const auto slices = DecodeAtlasSliceSelection(payload);
+        if (slices.empty()) return false;
+        const auto* tn = schemaDoc_.FindTreeNode(target);
+        if (!tn) return false;
+        const std::string before = schemaDoc_.SerializeToText();
+        EditorTransactionBus tempTx;
+        bridge::SchemaDocumentModel working(tempTx, schemaRegistry_);
+        if (!working.ParseFromText(before, nullptr)) return false;
+        if (NodeHasCardId(tn, "AnimatedSprite2D")) {
+            if (std::any_of(slices.begin(), slices.end(), [](const auto& name) {
+                    return name.find_first_of(";|\r\n") != std::string::npos;
+                })) return false;
+            if (!activeAtlasSlicerTexPath_.empty() && working.GetPropertyValue(target, "AnimatedSprite2D", "AtlasPath").empty()) {
+                (void)working.SetPropertyDirectWithoutUndo(target, "AnimatedSprite2D", "AtlasPath", activeAtlasSlicerTexPath_);
+            }
+            std::string seqName = working.GetPropertyValue(target, "AnimatedSprite2D", "Animation");
+            if (seqName.empty()) {
+                seqName = "default";
+                (void)working.SetPropertyDirectWithoutUndo(target, "AnimatedSprite2D", "Animation", seqName);
+            }
+            auto sequences = aero_engine::scene_animation::ParseSequences(
+                working.GetPropertyValue(target, "AnimatedSprite2D", "SpriteFramesSpec"));
+            const auto selected = std::find_if(sequences.begin(), sequences.end(), [&](const auto& sequence) {
+                return sequence.name == seqName;
+            });
+            const auto sequenceIndex = static_cast<std::size_t>(selected - sequences.begin());
+            if (sequenceIndex == sequences.size()) {
+                auto& sequence = sequences.emplace_back();
+                sequence.name = seqName;
+                sequence.fps = 10.0f;
+            }
+            auto& frames = sequences[sequenceIndex].frames;
+            const bool replacing = payload.GetExtraBool("replace", false) && !frames.empty();
+            std::size_t index = frames.size();
+            if (replacing) {
+                const std::string frame = working.GetPropertyValue(target, "AnimatedSprite2D", "Frame");
+                index = static_cast<std::size_t>(std::clamp<std::int64_t>(std::strtoll(frame.c_str(), nullptr, 10), 0,
+                    static_cast<std::int64_t>(frames.size() - 1u)));
+                if (payload.extras.count("replaceFrame") != 0u) {
+                    const auto dropIndex = payload.GetExtraInt("replaceFrame", -1);
+                    if (dropIndex < 0 || static_cast<std::size_t>(dropIndex) >= frames.size()) return false;
+                    index = static_cast<std::size_t>(dropIndex);
+                }
+            }
+            const auto first = index;
+            if (index + slices.size() > frames.size()) frames.resize(index + slices.size());
+            for (const auto& name : slices) {
+                auto& frame = frames[index++];
+                frame.sliceName = name;
+                frame.atlasPathOverride.clear();
+            }
+            (void)working.SetPropertyDirectWithoutUndo(target, "AnimatedSprite2D", "Frame", std::to_string(replacing ? first : index - 1u));
+            (void)working.SetPropertyDirectWithoutUndo(target, "AnimatedSprite2D", "SpriteFramesSpec",
+                aero_engine::scene_animation::SerializeSequences(sequences));
+        } else if (NodeHasCardId(tn, "Sprite2D") || NodeHasCardId(tn, "SpriteRenderer2D")) {
+            if (slices.size() != 1u) return false;
+            const std::string spC = NodeHasCardId(tn, "Sprite2D") ? "Sprite2D" : "SpriteRenderer2D";
+            if (!activeAtlasSlicerTexPath_.empty() && working.GetPropertyValue(target, spC, "TexturePath").empty()) {
+                (void)working.SetPropertyDirectWithoutUndo(target, spC, "TexturePath", activeAtlasSlicerTexPath_);
+            }
+            (void)working.SetPropertyDirectWithoutUndo(target, spC, "SliceName", slices.front());
+        } else {
+            return false;
+        }
+        const std::string after = working.SerializeToText();
+        if (before == after) return true;
+        if (!transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+                 slices.size() == 1u ? "Pick Slice " + slices.front() : "Pick Atlas Slices", before, after,
+                [this](const std::string& txt) {
+                    (void)schemaDoc_.ParseFromText(txt, nullptr);
+                    if (externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected() && !ActiveRuntimeBridge().IsRunning()) {
+                        (void)externalRuntimeBridge_->SyncLoadScene(txt, true);
+                    }
+                }))) {
+            return false;
+        }
+        transactionBus_.BreakCoalesceChain();
+        SyncInspectorToUi();
+        RenderSceneViewportAndPublishTexture();
+        SyncUndoHistoryToUi();
+        return true;
+    });
+
+    reg("scene_pin_anim_dock", [this](const EditorCommandPayload& payload) {
+        if (activeEditorMode_ != EditorContextMode::Scene) return false;
+        const bool pin = payload.GetExtraBool("pinned", pinnedSceneAnimEntityId_ == 0u);
+        if (pin) {
+            const auto* node = schemaDoc_.FindTreeNode(selectedEntityId_);
+            if (!NodeHasCardId(node, "AnimatedSprite2D") && !NodeHasCardId(node, "AnimationPlayer") &&
+                !NodeHasCardId(node, "AnimationTree")) return false;
+            pinnedSceneAnimEntityId_ = selectedEntityId_;
+            pinnedSceneAnimScenePath_ = activeScenePath_;
+        } else {
+            pinnedSceneAnimEntityId_ = 0u;
+            pinnedSceneAnimScenePath_.clear();
+        }
+        SyncSceneAnimDockToUi();
+        return true;
+    });
+
+    reg("scene_anim_sprite_add_seq", [this](const EditorCommandPayload& payload) {
+        const std::uint64_t tid = (pinnedSceneAnimEntityId_ != 0u) ? pinnedSceneAnimEntityId_ : selectedEntityId_;
+        if (!NodeHasCardId(schemaDoc_.FindTreeNode(tid), "AnimatedSprite2D")) return false;
+        std::string seqName = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("name");
+        if (seqName.find_first_of(";|") != std::string::npos) return false;
+        const std::string before = schemaDoc_.SerializeToText();
+        EditorTransactionBus tempTx;
+        bridge::SchemaDocumentModel working(tempTx, schemaRegistry_);
+        (void)working.ParseFromText(before, nullptr);
+        auto sequences = aero_engine::scene_animation::ParseSequences(
+            working.GetPropertyValue(tid, "AnimatedSprite2D", "SpriteFramesSpec"));
+        const auto hasSequence = [&](std::string_view name) {
+            return std::any_of(sequences.begin(), sequences.end(), [&](const auto& sequence) { return sequence.name == name; });
+        };
+        if (seqName.empty()) {
+            std::size_t index = 1u;
+            do { seqName = "Animation_" + std::to_string(index++); } while (hasSequence(seqName));
+        } else if (hasSequence(seqName)) {
+            return false;
+        }
+        auto& sequence = sequences.emplace_back();
+        sequence.name = seqName;
+        sequence.fps = 10.0f;
+        (void)working.SetPropertyDirectWithoutUndo(tid, "AnimatedSprite2D", "SpriteFramesSpec",
+            aero_engine::scene_animation::SerializeSequences(sequences));
+        (void)working.SetPropertyDirectWithoutUndo(tid, "AnimatedSprite2D", "Animation", seqName);
+        (void)working.SetPropertyDirectWithoutUndo(tid, "AnimatedSprite2D", "Frame", "0");
+        const std::string after = working.SerializeToText();
+        if (!transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+                "Add Sequence " + seqName, before, after,
+                [this](const std::string& txt) { (void)schemaDoc_.ParseFromText(txt, nullptr); }))) {
+            return false;
+        }
+        transactionBus_.BreakCoalesceChain();
+        SyncInspectorToUi();
+        return true;
+    });
+
+    reg("scene_anim_sprite_select_seq", [this](const EditorCommandPayload& payload) {
+        const std::uint64_t tid = (pinnedSceneAnimEntityId_ != 0u) ? pinnedSceneAnimEntityId_ : selectedEntityId_;
+        if (!NodeHasCardId(schemaDoc_.FindTreeNode(tid), "AnimatedSprite2D")) return false;
+        const std::string seqName = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("name");
+        if (seqName.empty()) return false;
+        const auto sequences = aero_engine::scene_animation::ParseSequences(
+            schemaDoc_.GetPropertyValue(tid, "AnimatedSprite2D", "SpriteFramesSpec"));
+        if (std::none_of(sequences.begin(), sequences.end(), [&](const auto& sequence) { return sequence.name == seqName; })) return false;
+        if (schemaDoc_.GetPropertyValue(tid, "AnimatedSprite2D", "Animation") == seqName) return true;
+        const std::string before = schemaDoc_.SerializeToText();
+        EditorTransactionBus tempTx;
+        bridge::SchemaDocumentModel working(tempTx, schemaRegistry_);
+        (void)working.ParseFromText(before, nullptr);
+        if (!working.SetPropertyDirectWithoutUndo(tid, "AnimatedSprite2D", "Animation", seqName)) return false;
+        (void)working.SetPropertyDirectWithoutUndo(tid, "AnimatedSprite2D", "Frame", "0");
+        const std::string after = working.SerializeToText();
+        if (!transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+                "Select Sequence " + seqName, before, after,
+                [this](const std::string& txt) { (void)schemaDoc_.ParseFromText(txt, nullptr); }))) {
+            return false;
+        }
+        SyncInspectorToUi();
+        return true;
+    });
+
+    reg("scene_anim_sprite_select_frame", [this](const EditorCommandPayload& payload) {
+        const std::uint64_t target = pinnedSceneAnimEntityId_ != 0u ? pinnedSceneAnimEntityId_ : selectedEntityId_;
+        const auto index = payload.GetExtraInt("index", -1);
+        if (activeEditorMode_ != EditorContextMode::Scene || index < 0 ||
+            !NodeHasCardId(schemaDoc_.FindTreeNode(target), "AnimatedSprite2D")) return false;
+        const auto sequences = aero_engine::scene_animation::ParseSequences(
+            schemaDoc_.GetPropertyValue(target, "AnimatedSprite2D", "SpriteFramesSpec"));
+        const std::string animation = schemaDoc_.GetPropertyValue(target, "AnimatedSprite2D", "Animation");
+        const auto selected = std::find_if(sequences.begin(), sequences.end(), [&](const auto& sequence) {
+            return sequence.name == animation;
+        });
+        if (selected == sequences.end() || static_cast<std::size_t>(index) >= selected->frames.size()) return false;
+        if (!schemaDoc_.ApplyPropertyMutation(target, "AnimatedSprite2D", "Frame", std::to_string(index))) return false;
+        SyncInspectorToUi();
+        RenderSceneViewportAndPublishTexture();
+        SyncUndoHistoryToUi();
+        return true;
+    });
+
+    reg("scene_anim_player_add_clip", [this](const EditorCommandPayload& payload) {
+        const std::uint64_t tid = (pinnedSceneAnimEntityId_ != 0u) ? pinnedSceneAnimEntityId_ : selectedEntityId_;
+        if (!NodeHasCardId(schemaDoc_.FindTreeNode(tid), "AnimationPlayer")) return false;
+        const std::string clipName = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("name", "AnimClip");
+        if (clipName.empty() || clipName.find_first_of(";|") != std::string::npos) return false;
+        const std::string before = schemaDoc_.SerializeToText();
+        EditorTransactionBus tempTx;
+        bridge::SchemaDocumentModel working(tempTx, schemaRegistry_);
+        (void)working.ParseFromText(before, nullptr);
+        auto clips = aero_engine::scene_animation::ParseClips(
+            working.GetPropertyValue(tid, "AnimationPlayer", "AnimationsSpec"));
+        if (std::any_of(clips.begin(), clips.end(), [&](const auto& clip) { return clip.name == clipName; })) return false;
+        clips.emplace_back().name = clipName;
+        (void)working.SetPropertyDirectWithoutUndo(tid, "AnimationPlayer", "AnimationsSpec",
+            aero_engine::scene_animation::SerializeClips(clips));
+        (void)working.SetPropertyDirectWithoutUndo(tid, "AnimationPlayer", "AssignedAnimation", clipName);
+        const std::string after = working.SerializeToText();
+        if (!transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+                "Add AnimationPlayer Clip " + clipName, before, after,
+                [this](const std::string& txt) { (void)schemaDoc_.ParseFromText(txt, nullptr); }))) {
+            return false;
+        }
+        SyncInspectorToUi();
+        return true;
+    });
+
+    reg("scene_anim_tree_add_state", [this](const EditorCommandPayload& payload) {
+        const std::uint64_t tid = (pinnedSceneAnimEntityId_ != 0u) ? pinnedSceneAnimEntityId_ : selectedEntityId_;
+        if (!NodeHasCardId(schemaDoc_.FindTreeNode(tid), "AnimationTree")) return false;
+        const std::string stName = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("name", "State");
+        const std::string clipName = payload.GetExtraString("clip", stName);
+        if (stName.empty() || stName.find_first_of(";|") != std::string::npos ||
+            clipName.find_first_of(";|") != std::string::npos) return false;
+        const std::string before = schemaDoc_.SerializeToText();
+        EditorTransactionBus tempTx;
+        bridge::SchemaDocumentModel working(tempTx, schemaRegistry_);
+        (void)working.ParseFromText(before, nullptr);
+        std::string spec = working.GetPropertyValue(tid, "AnimationTree", "TreeSpec");
+        if ((";" + spec).find(";state:" + stName + "|") != std::string::npos) return false;
+        if (!spec.empty()) spec += ";";
+        spec += "state:" + stName + "|Clip|" + clipName;
+        (void)working.SetPropertyDirectWithoutUndo(tid, "AnimationTree", "TreeSpec", spec);
+        const std::string after = working.SerializeToText();
+        if (!transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
+                "Add AnimationTree State " + stName, before, after,
+                [this](const std::string& txt) { (void)schemaDoc_.ParseFromText(txt, nullptr); }))) {
+            return false;
+        }
+        SyncInspectorToUi();
+        return true;
+    });
+}
+
+bool StudioWorkbenchSession::ApplySelectedTilemapCellEdit(std::string_view op, const EditorCommandPayload& payload) {
+    if (IsTilemapEditingLocked() || selectedEntityId_ == 0u) return false;
+    std::uint64_t effId = ResolveTilemapPaintTargetId(schemaDoc_, selectedEntityId_);
+    if (effId == 0u) effId = selectedEntityId_;
+    TilemapDocInfo info = ReadTilemapDocInfo(schemaDoc_, effId);
+    if (!info.present || info.isGridEntity) return false;
+
+    if (payload.extras.count("tx") && payload.extras.count("ty")) {
+        tilemapEditCellTx_ = static_cast<int>(payload.GetExtraInt("tx", tilemapEditCellTx_));
+        tilemapEditCellTy_ = static_cast<int>(payload.GetExtraInt("ty", tilemapEditCellTy_));
+        tilemapHasEditCell_ = true;
+    }
+    if (!tilemapHasEditCell_) return false;
+    const int tx = tilemapEditCellTx_;
+    const int ty = tilemapEditCellTy_;
+
+    if (op == "inspect_tile") {
+        int curTid = 0;
+        std::uint32_t curFlg = 0u;
+        const int effLayer = info.isLayerEntity ? 0 : std::clamp(tilemapActiveLayer_, 0, std::max(0, info.layerCount - 1));
+        ReadTilemapLayerCellAndFlags(schemaDoc_, effId, effLayer, info.width, info.height, tx, ty, curTid, curFlg);
+        if (curTid <= 0) return false;
+        EditorCommandPayload insp{};
+        insp.extras["activeTileId"] = std::to_string(curTid);
+        insp.extras["tileIds"] = std::to_string(curTid);
+        insp.extras["stampCols"] = "1";
+        insp.extras["stampRows"] = "1";
+        return ExecuteCommand("tilemap_inspect_tile", insp);
+    }
+
+    if (IsNodeOrAncestorLocked(schemaDoc_, effId)) return false;
+
+    const bool convertDerivedToManual = (info.isLayerEntity && info.layerMode == 1);
+
+    if (!info.isLayerEntity) {
+        if (op == "clear_cell") {
+            return PaintTilemapCellsAtGrid(effId, tilemapActiveLayer_, tx, ty, 1, true);
+        }
+        if (op == "apply_brush_tile") {
+            return PaintTilemapCellsAtGrid(effId, tilemapActiveLayer_, tx, ty, 0, true);
+        }
+        return false;
+    }
+
+    int curTid = 0;
+    std::uint32_t curFlg = 0u;
+    ReadTilemapLayerCellAndFlags(schemaDoc_, effId, 0, info.width, info.height, tx, ty, curTid, curFlg);
+
+    const std::string npKey = NavPolyPropKey(tx, ty);
+    const std::string rawPoly = schemaDoc_.GetPropertyValue(effId, "TilemapLayer", npKey);
+    NavCellPolyData polyData{};
+    const bool hadPoly = !rawPoly.empty() && ParseNavPolyValue(rawPoly, polyData);
+    int curShape = hadPoly ? 5 : TileCellFlagBits::NavShape(curFlg);
+    bool curInv = hadPoly ? polyData.invert : TileCellFlagBits::NavInvert(curFlg);
+    bool curFlipH = TileCellFlagBits::FlipH(curFlg);
+    bool curFlipV = TileCellFlagBits::FlipV(curFlg);
+    int curRot = TileCellFlagBits::Rot90(curFlg);
+    int curElev = TileCellFlagBits::Elevation(curFlg);
+    int curSrc = TileCellFlagBits::SourceId(curFlg);
+
+    int nextTid = curTid;
+    int nextShape = curShape;
+    bool nextInv = curInv;
+    bool nextFlipH = curFlipH;
+    bool nextFlipV = curFlipV;
+    int nextRot = curRot;
+    int nextElev = curElev;
+    int nextSrc = curSrc;
+    std::string nextPolyVal = rawPoly;
+    bool writePoly = false;
+    const bool isSemantic = (info.layerKind != 0 || info.layerMode == 2);
+
+    if (op == "clear_cell") {
+        nextTid = 0;
+        nextShape = 0;
+        nextInv = false;
+        nextFlipH = false;
+        nextFlipV = false;
+        nextRot = 0;
+        nextElev = 0;
+        nextSrc = 0;
+        nextPolyVal.clear();
+        writePoly = hadPoly;
+    } else if (op == "set_value") {
+        const int val = static_cast<int>(payload.GetExtraInt("value", 1));
+        if (val <= 0) {
+            nextTid = 0;
+            nextShape = 0;
+            nextInv = false;
+            nextPolyVal.clear();
+            writePoly = hadPoly;
+        } else if (val == 1) {
+            nextTid = 1;
+            nextInv = false;
+            tilemapActiveTileId_ = 1;
+            tilemapNavInvert_ = false;
+            if (curTid <= 0) {
+                nextShape = std::clamp(tilemapNavShape_, 0, 5);
+                nextFlipH = tilemapPlaceFlipH_;
+                nextFlipV = tilemapPlaceFlipV_;
+                nextRot = tilemapPlaceRot90_ & 3;
+            }
+            if (hadPoly && polyData.invert) {
+                polyData.invert = false;
+                nextPolyVal = FormatNavPolyValue(polyData);
+                writePoly = true;
+            }
+        } else {
+            tilemapActiveTileId_ = 2;
+            if (info.layerMode == 2 || info.layerKind == 5) {
+                nextTid = 2;
+                if (curTid <= 0) {
+                    nextShape = std::clamp(tilemapNavShape_, 0, 5);
+                    nextFlipH = tilemapPlaceFlipH_;
+                    nextFlipV = tilemapPlaceFlipV_;
+                    nextRot = tilemapPlaceRot90_ & 3;
+                }
+                nextInv = (nextShape != 0) || hadPoly;
+                if (hadPoly && !polyData.invert) {
+                    polyData.invert = true;
+                    nextPolyVal = FormatNavPolyValue(polyData);
+                    writePoly = true;
+                }
+            } else {
+                if (curShape != 0 || hadPoly) {
+                    nextTid = 1;
+                    nextInv = true;
+                    if (hadPoly) {
+                        polyData.invert = true;
+                        nextPolyVal = FormatNavPolyValue(polyData);
+                        writePoly = true;
+                    }
+                } else {
+                    nextTid = 0;
+                    nextShape = 0;
+                    nextInv = false;
+                }
+            }
+        }
+    } else if (op == "set_shape") {
+        const int sh = std::clamp(static_cast<int>(payload.GetExtraInt("navShape", 0)), 0, 5);
+        tilemapNavShape_ = sh;
+        nextShape = sh;
+        if (nextTid <= 0) {
+            nextTid = (info.layerMode == 2 && tilemapActiveTileId_ == 2) ? 2 : 1;
+        }
+        if (sh == 5) {
+            if (!hadPoly) {
+                bool invOut = curInv;
+                const auto pts = ReadCellEffectiveNavPolygon(schemaDoc_, effId, tx, ty, curFlg, invOut);
+                polyData = NavCellPolyData{};
+                polyData.tx = tx;
+                polyData.ty = ty;
+                polyData.invert = invOut || tilemapNavInvert_ || (info.layerMode == 2 && nextTid == 2);
+                for (const auto& pt : pts) {
+                    polyData.normVerts.push_back(pt.x);
+                    polyData.normVerts.push_back(pt.y);
+                }
+                nextPolyVal = FormatNavPolyValue(polyData);
+                writePoly = true;
+                nextInv = polyData.invert;
+            }
+            nextFlipH = false;
+            nextFlipV = false;
+            nextRot = 0;
+        } else if (hadPoly) {
+            nextPolyVal.clear();
+            writePoly = true;
+        }
+    } else if (op == "rotate_90") {
+        tilemapPlaceRot90_ = (tilemapPlaceRot90_ + 1) & 3;
+        if (nextTid <= 0) nextTid = 1;
+        if (hadPoly) {
+            for (std::size_t vi = 0u; vi + 1u < polyData.normVerts.size(); vi += 2u) {
+                const float ox = polyData.normVerts[vi];
+                const float oy = polyData.normVerts[vi + 1u];
+                polyData.normVerts[vi] = oy;
+                polyData.normVerts[vi + 1u] = 1.0f - ox;
+            }
+            nextPolyVal = FormatNavPolyValue(polyData);
+            writePoly = true;
+        } else {
+            nextRot = (curRot + 1) & 3;
+        }
+    } else if (op == "flip_h") {
+        tilemapPlaceFlipH_ = !tilemapPlaceFlipH_;
+        if (nextTid <= 0) nextTid = 1;
+        if (hadPoly) {
+            for (std::size_t vi = 0u; vi + 1u < polyData.normVerts.size(); vi += 2u) {
+                polyData.normVerts[vi] = 1.0f - polyData.normVerts[vi];
+            }
+            nextPolyVal = FormatNavPolyValue(polyData);
+            writePoly = true;
+        } else {
+            nextFlipH = !curFlipH;
+        }
+    } else if (op == "flip_v") {
+        tilemapPlaceFlipV_ = !tilemapPlaceFlipV_;
+        if (nextTid <= 0) nextTid = 1;
+        if (hadPoly) {
+            for (std::size_t vi = 0u; vi + 1u < polyData.normVerts.size(); vi += 2u) {
+                polyData.normVerts[vi + 1u] = 1.0f - polyData.normVerts[vi + 1u];
+            }
+            nextPolyVal = FormatNavPolyValue(polyData);
+            writePoly = true;
+        } else {
+            nextFlipV = !curFlipV;
+        }
+    } else if (op == "toggle_invert") {
+        tilemapNavInvert_ = !tilemapNavInvert_;
+        if (nextTid <= 0) nextTid = 1;
+        nextInv = !curInv;
+        if (hadPoly) {
+            polyData.invert = nextInv;
+            nextPolyVal = FormatNavPolyValue(polyData);
+            writePoly = true;
+        }
+        if (info.layerMode == 2) {
+            nextTid = nextInv ? 2 : 1;
+        }
+    } else if (op == "apply_brush_tile") {
+        nextTid = std::max(1, tilemapActiveTileId_);
+        nextFlipH = tilemapPlaceFlipH_;
+        nextFlipV = tilemapPlaceFlipV_;
+        nextRot = tilemapPlaceRot90_ & 3;
+        nextElev = tilemapPlaceElevation_;
+        nextSrc = tilemapActiveSourceId_;
+        nextShape = isSemantic ? std::clamp(tilemapNavShape_, 0, 4) : 0;
+        nextInv = isSemantic && tilemapNavInvert_;
+        if (hadPoly) {
+            nextPolyVal.clear();
+            writePoly = true;
+        }
+    } else {
+        return false;
+    }
+
+    const std::uint32_t nextFlg = (nextTid > 0)
+        ? TileCellFlagBits::PackWithNav(nextFlipH, nextFlipV, static_cast<std::uint8_t>(nextRot & 3), nextElev, nextSrc, nextShape, nextInv)
+        : 0u;
+
+    BeginTilemapChunkStroke();
+    auto* deltas = &tilemapStrokeDeltas_;
+    if (convertDerivedToManual) {
+        (void)RecordTilemapStrokeProp(
+            schemaDoc_, externalRuntimeBridge_.get(), ActiveRuntimeBridge().IsRunning(),
+            deltas, effId, "TilemapLayer", "LayerMode", "Manual");
+    }
+    const int cx = FloorDiv16(tx), cy = FloorDiv16(ty);
+    const std::string chunkKey = "Chunk." + std::to_string(cx) + "." + std::to_string(cy);
+    TileChunk16Data ch{};
+    ch.cx = cx;
+    ch.cy = cy;
+    const std::string rawCh = schemaDoc_.GetPropertyValue(effId, "TilemapLayer", chunkKey);
+    if (!rawCh.empty()) {
+        (void)ParseTilemapChunkValue(rawCh, ch);
+    } else {
+        const std::size_t denseTotal = static_cast<std::size_t>(info.width) * static_cast<std::size_t>(info.height);
+        if (denseTotal <= 65536u) {
+            const std::vector<int> dg = ReadTilemapLayerCells(schemaDoc_, effId, 0, static_cast<int>(denseTotal));
+            for (int ly = 0; ly < 16; ++ly) {
+                const int gy = cy * 16 + ly;
+                if (gy < 0 || gy >= info.height) continue;
+                for (int lx = 0; lx < 16; ++lx) {
+                    const int gx = cx * 16 + lx;
+                    if (gx < 0 || gx >= info.width) continue;
+                    ch.tileIds[static_cast<std::size_t>(ly * 16 + lx)] = dg[static_cast<std::size_t>(gy * info.width + gx)];
+                }
+            }
+        }
+    }
+    const std::size_t ci = static_cast<std::size_t>(FloorMod16(ty) * 16 + FloorMod16(tx));
+    ch.tileIds[ci] = nextTid;
+    ch.flags[ci] = nextFlg;
+    (void)RecordTilemapStrokeProp(
+        schemaDoc_, externalRuntimeBridge_.get(), ActiveRuntimeBridge().IsRunning(),
+        deltas, effId, "TilemapLayer", chunkKey, FormatTilemapChunkValue(ch));
+
+    const std::size_t denseTotal = static_cast<std::size_t>(info.width) * static_cast<std::size_t>(info.height);
+    if (denseTotal <= 65536u && tx >= 0 && tx < info.width && ty >= 0 && ty < info.height) {
+        std::vector<int> dg = ReadTilemapLayerCells(schemaDoc_, effId, 0, static_cast<int>(denseTotal));
+        if (dg.size() == denseTotal) {
+            dg[static_cast<std::size_t>(ty * info.width + tx)] = nextTid;
+            (void)RecordTilemapStrokeProp(
+                schemaDoc_, externalRuntimeBridge_.get(), ActiveRuntimeBridge().IsRunning(),
+                deltas, effId, "TilemapLayer", "Cells", EncodeTilemapRle64(dg));
+        }
+    }
+    if (writePoly) {
+        (void)RecordTilemapStrokeProp(
+            schemaDoc_, externalRuntimeBridge_.get(), ActiveRuntimeBridge().IsRunning(),
+            deltas, effId, "TilemapLayer", npKey, nextPolyVal);
+    }
+    ReevaluateDerivedTilemapLayers(effId);
+    CommitTilemapChunkStroke("Edit Selected Tilemap Cell");
+    lastSoftwareSceneHash_ = 0u;
+    SyncSceneViewportOverlaysToUi();
+    SyncHardwareGizmosToUi();
+    RenderSceneViewportAndPublishTexture();
+    SyncUndoHistoryToUi();
+    SyncStatusBarToUi();
+    return true;
 }
 
 bool StudioWorkbenchSession::ExecuteCommand(std::string_view cmd) {
@@ -13071,6 +16646,7 @@ bool StudioWorkbenchSession::ProcessPendingUiMailbox() {
              items[idx].cmd == "sequencer_viewport_pointer_move" ||
              items[idx].cmd == "xaml_preview_pointer_move" ||
              items[idx].cmd == "motion_scrub_time" ||
+             items[idx].cmd == "motion_scrub" ||
              items[idx].cmd == "sequencer_scrub_time" ||
              items[idx].cmd == "xaml_code_hover" ||
              items[idx].cmd == "code_hover") &&

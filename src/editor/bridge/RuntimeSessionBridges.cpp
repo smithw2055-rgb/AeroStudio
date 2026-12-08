@@ -921,7 +921,7 @@ bool StandaloneUiPreviewRunner::BuildSandboxCompileInput(
         }
     } else if (!projectRoot_.empty()) {
         std::error_code ec;
-        for (const char* sub : {"ui", "scripts"}) {
+        for (const char* sub : {"ui", "scripts", "anims", "animations"}) {
             const auto dir = projectRoot_ / sub;
             if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) continue;
             for (const auto& entry : std::filesystem::recursive_directory_iterator(dir, ec)) {
@@ -1261,7 +1261,7 @@ bool StandaloneUiPreviewRunner::Start(std::string* outError) {
         std::vector<realscript::compiler::SourceFile> initialSources = latestScripts_;
         if (initialSources.empty() && !projectRoot_.empty()) {
             std::error_code ec;
-            for (const char* sub : {"scripts", "ui"}) {
+            for (const char* sub : {"scripts", "anims", "animations", "ui"}) {
                 const auto dir = projectRoot_ / sub;
                 if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) continue;
                 for (const auto& entry : std::filesystem::recursive_directory_iterator(dir, ec)) {
@@ -1692,13 +1692,6 @@ bool QueryExternalBridgeLiveTelemetry(
     return true;
 }
 
-ExternalProcessRuntimeBridge::ExternalProcessRuntimeBridge() = default;
-
-ExternalProcessRuntimeBridge::~ExternalProcessRuntimeBridge() {
-    DisconnectAndTerminate();
-    UnregisterBridgeShmHeader(this, true);
-}
-
 void ExternalProcessRuntimeBridge::ReleaseSharedD3dResources() noexcept {
 #ifdef _WIN32
     if (sharedD3dSrv_) {
@@ -1743,33 +1736,91 @@ bool ExternalProcessRuntimeBridge::TryOpenSharedD3dTexture(std::uintptr_t rawSha
 #endif
 }
 
+struct ExternalProcessRuntimeBridge::PipeRequest {
+#ifdef _WIN32
+    PipeRequest(HANDLE pipe, std::string_view line) : pipe_(pipe), message_(line) {
+        message_.push_back('\n');
+        io_.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    }
+    ~PipeRequest() {
+        if (pending_) {
+            CancelIoEx(pipe_, &io_);
+            DWORD ignored = 0;
+            GetOverlappedResult(pipe_, &io_, &ignored, TRUE);
+        }
+        if (io_.hEvent) CloseHandle(io_.hEvent);
+    }
+
+    // One request owns the byte stream until its complete newline-delimited response.
+    bool Advance(bool wait) {
+        started = true;
+        if (!io_.hEvent) return true;
+        for (;;) {
+            DWORD bytes = 0;
+            if (!pending_) {
+                ResetEvent(io_.hEvent);
+                const bool writing = sent_ < message_.size();
+                const BOOL ok = writing
+                    ? WriteFile(pipe_, message_.data() + sent_,
+                          static_cast<DWORD>(std::min<std::size_t>(message_.size() - sent_, sizeof(chunk_))),
+                          nullptr, &io_)
+                    : ReadFile(pipe_, chunk_, sizeof(chunk_), nullptr, &io_);
+                if (!ok && GetLastError() != ERROR_IO_PENDING) return true;
+                pending_ = true;
+            }
+            if (!GetOverlappedResult(pipe_, &io_, &bytes, wait ? TRUE : FALSE)) {
+                if (GetLastError() == ERROR_IO_INCOMPLETE) return false;
+                pending_ = false;
+                return true;
+            }
+            pending_ = false;
+            if (bytes == 0) return true;
+            if (sent_ < message_.size()) {
+                sent_ += bytes;
+                continue;
+            }
+            const auto* newline = static_cast<const char*>(std::memchr(chunk_, '\n', bytes));
+            response.append(chunk_, newline ? static_cast<std::size_t>(newline - chunk_) : bytes);
+            if (newline) {
+                if (!response.empty() && response.back() == '\r') response.pop_back();
+                succeeded = true;
+                return true;
+            }
+        }
+    }
+
+    std::string response;
+    bool succeeded = false;
+    bool started = false;
+    const std::chrono::steady_clock::time_point startedAt = std::chrono::steady_clock::now();
+
+private:
+    HANDLE pipe_;
+    OVERLAPPED io_{};
+    bool pending_ = false;
+    std::size_t sent_ = 0;
+    std::string message_;
+    char chunk_[65536];
+#endif
+};
+
+ExternalProcessRuntimeBridge::ExternalProcessRuntimeBridge() = default;
+
+ExternalProcessRuntimeBridge::~ExternalProcessRuntimeBridge() {
+    DisconnectAndTerminate();
+    UnregisterBridgeShmHeader(this, true);
+}
+
 std::string ExternalProcessRuntimeBridge::SendRpcRequest(std::string_view jsonLine) {
 #ifdef _WIN32
-    if (!connected_ || !pipeHandle_ || pipeHandle_ == INVALID_HANDLE_VALUE) return {};
-    HANDLE hPipe = static_cast<HANDLE>(pipeHandle_);
-    std::string msg(jsonLine);
-    msg.push_back('\n');
-    DWORD written = 0;
-    if (!WriteFile(hPipe, msg.data(), static_cast<DWORD>(msg.size()), &written, nullptr)) {
+    if (!connected_ || playRequest_) return {};
+    PipeRequest request(static_cast<HANDLE>(pipeHandle_), jsonLine);
+    (void)request.Advance(true);
+    if (!request.succeeded) {
         connected_ = false;
         return {};
     }
-    std::string resp;
-    resp.reserve(4096u);
-    char chunk[65536];
-    DWORD readBytes = 0;
-    while (ReadFile(hPipe, chunk, sizeof(chunk), &readBytes, nullptr) && readBytes > 0) {
-        const char* nl = static_cast<const char*>(std::memchr(chunk, '\n', readBytes));
-        const std::size_t take = nl ? static_cast<std::size_t>(nl - chunk) : static_cast<std::size_t>(readBytes);
-        resp.append(chunk, take);
-        if (nl) {
-            break;
-        }
-    }
-    if (!resp.empty() && resp.back() == '\r') {
-        resp.pop_back();
-    }
-    return resp;
+    return std::move(request.response);
 #else
     (void)jsonLine;
     return {};
@@ -1843,13 +1894,24 @@ bool ExternalProcessRuntimeBridge::AttachToPipe(
         ? std::string(pipeName)
         : ("\\\\.\\pipe\\" + std::string(pipeName));
     HANDLE hPipe = INVALID_HANDLE_VALUE;
-    for (int i = 0; i < 240; ++i) {
-        hPipe = CreateFileA(fullPipe.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    bool childExited = false;
+    for (int i = 0; i < 440; ++i) {
+        hPipe = CreateFileA(fullPipe.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED, nullptr);
         if (hPipe != INVALID_HANDLE_VALUE) break;
+        if (childProcessHandle_ && (i % 4) == 0 &&
+            WaitForSingleObject(static_cast<HANDLE>(childProcessHandle_), 0) == WAIT_OBJECT_0) {
+            childExited = true;
+            break;
+        }
         Sleep(i < 40 ? 2 : 15);
     }
     if (hPipe == INVALID_HANDLE_VALUE) {
-        if (outError) *outError = "Timed out connecting to runtime IPC pipe: " + fullPipe;
+        if (outError) {
+            *outError = childExited
+                ? ("Runtime host process exited before opening IPC pipe: " + fullPipe)
+                : ("Timed out connecting to runtime IPC pipe: " + fullPipe);
+        }
         return false;
     }
     pipeHandle_ = hPipe;
@@ -1900,11 +1962,16 @@ bool ExternalProcessRuntimeBridge::AttachToPipe(
 }
 
 void ExternalProcessRuntimeBridge::DisconnectAndTerminate() noexcept {
+    const bool interruptedPlay = IsStartingPlay();
+    playRequest_.reset();
+    cancelPlayStart_ = false;
+    stopRestoreSceneText_.clear();
+    pendingViewportResize_ = false;
     ReleaseSharedD3dResources();
     UnregisterBridgeShmHeader(this, false);
     shmChannel_.Close();
 #ifdef _WIN32
-    if (connected_ && pipeHandle_ && pipeHandle_ != INVALID_HANDLE_VALUE) {
+    if (connected_ && !interruptedPlay && pipeHandle_ && pipeHandle_ != INVALID_HANDLE_VALUE) {
         (void)SendRpcRequest("{\"id\":999999,\"method\":\"shutdown\"}");
     }
     if (pipeHandle_ && pipeHandle_ != INVALID_HANDLE_VALUE) {
@@ -1915,7 +1982,7 @@ void ExternalProcessRuntimeBridge::DisconnectAndTerminate() noexcept {
 
     if (childProcessHandle_) {
         HANDLE hProc = static_cast<HANDLE>(childProcessHandle_);
-        if (WaitForSingleObject(hProc, 1500) == WAIT_TIMEOUT) {
+        if (interruptedPlay || WaitForSingleObject(hProc, 1500) == WAIT_TIMEOUT) {
             TerminateProcess(hProc, 0);
         }
         CloseHandle(hProc);
@@ -1933,16 +2000,20 @@ std::uint64_t ExternalProcessRuntimeBridge::ProcessedSharedMemoryCommands() cons
     return 0u;
 }
 
+bool ExternalProcessRuntimeBridge::NeedsDaemonRecovery() const noexcept {
+#ifdef _WIN32
+    return !IsStartingPlay() && runMode_ == RuntimeRunMode::LaunchExternalHost &&
+           childProcessHandle_ && !launchedHostExe_.empty() &&
+           (!connected_ || WaitForSingleObject(static_cast<HANDLE>(childProcessHandle_), 0) == WAIT_OBJECT_0);
+#else
+    return false;
+#endif
+}
+
 bool ExternalProcessRuntimeBridge::CheckAndRecoverDaemon(std::string_view fallbackSceneText) {
 #ifdef _WIN32
-    if (runMode_ != RuntimeRunMode::LaunchExternalHost || !childProcessHandle_ || launchedHostExe_.empty()) {
-        return false;
-    }
+    if (!NeedsDaemonRecovery()) return false;
     HANDLE hProc = static_cast<HANDLE>(childProcessHandle_);
-    const DWORD waitRes = WaitForSingleObject(hProc, 0);
-    if (waitRes != WAIT_OBJECT_0 && connected_) {
-        return false;
-    }
 
     CachedBridgeCameraState savedCam = LoadBridgeCameraState(this);
     if (const auto* hdr = shmChannel_.Header()) {
@@ -1971,6 +2042,7 @@ bool ExternalProcessRuntimeBridge::CheckAndRecoverDaemon(std::string_view fallba
     }
     pipeHandle_ = nullptr;
     connected_ = false;
+    if (WaitForSingleObject(hProc, 0) == WAIT_TIMEOUT) TerminateProcess(hProc, 0);
     CloseHandle(hProc);
     childProcessHandle_ = nullptr;
     childProcessId_ = 0u;
@@ -2019,7 +2091,7 @@ bool ExternalProcessRuntimeBridge::CheckAndRecoverDaemon(std::string_view fallba
 }
 
 bool ExternalProcessRuntimeBridge::SyncLoadScene(std::string_view sceneRelOrText, bool isRawText) {
-    if (!connected_) return false;
+    if (!connected_ || IsStartingPlay()) return false;
     lastLoadedSceneArg_ = std::string(sceneRelOrText);
     lastLoadedSceneWasRawText_ = isRawText;
     const std::string field = isRawText ? "sceneText" : "path";
@@ -2035,7 +2107,7 @@ bool ExternalProcessRuntimeBridge::SyncPatchBinaryField(
     std::uint16_t fieldOffset,
     const void* bytes,
     std::uint16_t byteSize) {
-    if (!connected_ || !shmChannel_.IsOpen() || !bytes || byteSize == 0u || byteSize > 256u) {
+    if (!connected_ || IsStartingPlay() || !shmChannel_.IsOpen() || !bytes || byteSize == 0u || byteSize > 256u) {
         return false;
     }
     aero_bridge::shm::ShmPatchFieldBinaryPayload hdr{};
@@ -2100,7 +2172,7 @@ bool ExternalProcessRuntimeBridge::SyncPaintTileChunk(
     int chunkSize,
     const int* cells,
     std::size_t count) {
-    if (!connected_ || !shmChannel_.IsOpen() || !cells || chunkSize <= 0 || chunkSize > 64) {
+    if (!connected_ || IsStartingPlay() || !shmChannel_.IsOpen() || !cells || chunkSize <= 0 || chunkSize > 64) {
         return false;
     }
     const std::size_t expected = static_cast<std::size_t>(chunkSize) * static_cast<std::size_t>(chunkSize);
@@ -2227,10 +2299,132 @@ bool ExternalProcessRuntimeBridge::Start(std::string* outError) {
         if (outError) *outError = "External runtime play failed: " + resp;
         return false;
     }
+    SetPlayRunning();
+    return true;
+}
+
+void ExternalProcessRuntimeBridge::SetPlayRunning() noexcept {
     state_ = RuntimeSessionState::Running;
     cameraEjected_ = false;
     keptPlaySceneText_.clear();
+}
+
+bool ExternalProcessRuntimeBridge::BeginPlay(std::string_view sceneText) {
+#ifdef _WIN32
+    if (!connected_ || IsStartingPlay() || IsRunning()) return false;
+    cancelPlayStart_ = false;
+    auto pipe = static_cast<HANDLE>(pipeHandle_);
+    if (sceneText.empty()) {
+        playRequestPhase_ = PlayRequestPhase::Play;
+        playRequest_ = std::make_unique<PipeRequest>(pipe,
+            "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"play\",\"previewScriptOptLevel\":\"O0\"}");
+    } else {
+        playRequestPhase_ = PlayRequestPhase::LoadScene;
+        lastLoadedSceneArg_ = sceneText;
+        lastLoadedSceneWasRawText_ = true;
+        playRequest_ = std::make_unique<PipeRequest>(pipe,
+            "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"load_scene\",\"sceneText\":\"" +
+            JsonEscapeSimple(sceneText) + "\"}");
+    }
     return true;
+#else
+    (void)sceneText;
+    return false;
+#endif
+}
+
+bool ExternalProcessRuntimeBridge::BeginStop(bool keepChanges, std::string_view restoreSceneText) {
+#ifdef _WIN32
+    if (!connected_ || playRequest_ || !IsRunning()) return false;
+    cancelPlayStart_ = false;
+    keepChangesOnStop_ = keepChanges;
+    stopRestoreSceneText_ = restoreSceneText;
+    playRequestPhase_ = PlayRequestPhase::Stop;
+    playRequest_ = std::make_unique<PipeRequest>(static_cast<HANDLE>(pipeHandle_),
+        "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"stop\",\"keepChanges\":" +
+        (keepChanges ? "true" : "false") + "}");
+    return true;
+#else
+    (void)keepChanges;
+    (void)restoreSceneText;
+    return false;
+#endif
+}
+
+ExternalProcessRuntimeBridge::PlayStartResult ExternalProcessRuntimeBridge::PollPlayStart(std::string& error) {
+#ifdef _WIN32
+    if (!playRequest_) return PlayStartResult::Pending;
+    if (cancelPlayStart_ && !playRequest_->started && playRequestPhase_ != PlayRequestPhase::Stop) {
+        playRequest_.reset();
+        return PlayStartResult::Cancelled;
+    }
+    const bool stopping = playRequestPhase_ == PlayRequestPhase::Stop ||
+                          playRequestPhase_ == PlayRequestPhase::RestoreScene;
+    if (!playRequest_->Advance(false)) {
+        const auto timeout = std::chrono::seconds(stopping ? 5 : 45);
+        if (std::chrono::steady_clock::now() - playRequest_->startedAt < timeout) {
+            return PlayStartResult::Pending;
+        }
+        error = stopping ? "Runtime stop request timed out" : "Runtime Play request timed out";
+        playRequest_.reset();
+        connected_ = false;
+        if (stopping) FinishStop({}, false);
+        stopRestoreSceneText_.clear();
+        return PlayStartResult::Failed;
+    }
+
+    const auto phase = playRequestPhase_;
+    const bool received = playRequest_->succeeded;
+    const std::string response = std::move(playRequest_->response);
+    playRequest_.reset();
+    if (!received || response.find("\"ok\":true") == std::string::npos) {
+        if (!received || stopping) connected_ = false;
+        error = (phase == PlayRequestPhase::LoadScene ? "Runtime scene load failed" :
+            stopping ? "Runtime stop or scene restore failed" : "Runtime Play failed");
+        if (stopping) FinishStop({}, false);
+        stopRestoreSceneText_.clear();
+        if (!response.empty()) error += ": " + response;
+        return PlayStartResult::Failed;
+    }
+
+    auto pipe = static_cast<HANDLE>(pipeHandle_);
+    if (phase == PlayRequestPhase::LoadScene && !cancelPlayStart_) {
+        playRequestPhase_ = PlayRequestPhase::Play;
+        playRequest_ = std::make_unique<PipeRequest>(pipe,
+            "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"play\",\"previewScriptOptLevel\":\"O0\"}");
+        return PlayStartResult::Pending;
+    }
+    if (phase == PlayRequestPhase::Play && cancelPlayStart_) {
+        playRequestPhase_ = PlayRequestPhase::Stop;
+        playRequest_ = std::make_unique<PipeRequest>(pipe,
+            "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"stop\",\"keepChanges\":false}");
+        return PlayStartResult::Pending;
+    }
+    if (phase == PlayRequestPhase::Play) {
+        SetPlayRunning();
+        return PlayStartResult::Started;
+    }
+    if (stopping && !cancelPlayStart_) {
+        if (phase == PlayRequestPhase::Stop) {
+            FinishStop(response, keepChangesOnStop_);
+            if (!stopRestoreSceneText_.empty()) {
+                playRequestPhase_ = PlayRequestPhase::RestoreScene;
+                lastLoadedSceneArg_ = std::move(stopRestoreSceneText_);
+                stopRestoreSceneText_.clear();
+                lastLoadedSceneWasRawText_ = true;
+                playRequest_ = std::make_unique<PipeRequest>(pipe,
+                    "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"load_scene\",\"sceneText\":\"" +
+                    JsonEscapeSimple(lastLoadedSceneArg_) + "\"}");
+                return PlayStartResult::Pending;
+            }
+        }
+        return PlayStartResult::Stopped;
+    }
+    return PlayStartResult::Cancelled;
+#else
+    (void)error;
+    return PlayStartResult::Pending;
+#endif
 }
 
 void ExternalProcessRuntimeBridge::Pause(bool paused) {
@@ -2246,18 +2440,24 @@ void ExternalProcessRuntimeBridge::StepSingleFrame(float dtSeconds) {
 }
 
 void ExternalProcessRuntimeBridge::Stop(bool keepChanges) {
-    keptPlaySceneText_.clear();
-    cameraEjected_ = false;
+    if (playRequest_) return;
+    std::string response;
     if (connected_) {
-        const std::string resp = SendRpcRequest(
+        response = SendRpcRequest(
             "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"stop\",\"keepChanges\":" +
             (keepChanges ? "true" : "false") + "}");
-        if (keepChanges) {
-            std::string err;
-            if (const auto parsed = realscript::tooling::Json::parse(resp, err); parsed.has_value() && parsed->isObject()) {
-                if (const auto* ks = parsed->find("keptSceneText"); ks && ks->isString()) {
-                    keptPlaySceneText_ = ks->stringValue();
-                }
+    }
+    FinishStop(response, keepChanges);
+}
+
+void ExternalProcessRuntimeBridge::FinishStop(const std::string& response, bool keepChanges) {
+    keptPlaySceneText_.clear();
+    cameraEjected_ = false;
+    if (keepChanges) {
+        std::string err;
+        if (const auto parsed = realscript::tooling::Json::parse(response, err); parsed && parsed->isObject()) {
+            if (const auto* ks = parsed->find("keptSceneText"); ks && ks->isString()) {
+                keptPlaySceneText_ = ks->stringValue();
             }
         }
     }
@@ -2266,6 +2466,7 @@ void ExternalProcessRuntimeBridge::Stop(bool keepChanges) {
 
 void ExternalProcessRuntimeBridge::Tick(float dtSeconds) {
     (void)dtSeconds;
+    FlushPendingViewportResize();
 }
 
 bool ExternalProcessRuntimeBridge::BakeNavMesh3D(std::size_t& outWalkableCells) {
@@ -2297,6 +2498,16 @@ bool ExternalProcessRuntimeBridge::SetNavMeshGizmos(bool enabled) {
         "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"toggle_navmesh_gizmos\",\"enabled\":" +
         (enabled ? "true" : "false") + "}");
     return fb.find("\"ok\":true") != std::string::npos;
+}
+
+bool ExternalProcessRuntimeBridge::SetTilemapRenderOptions(bool dimInactive, int debugOverlay) {
+    if (!connected_) return false;
+    const std::string resp = SendRpcRequest(
+        "{\"id\":" + std::to_string(++nextRpcId_) +
+        ",\"method\":\"set_tilemap_render_options\",\"dimInactive\":" +
+        (dimInactive ? "true" : "false") +
+        ",\"debugOverlay\":" + std::to_string(debugOverlay) + "}");
+    return resp.find("\"ok\":true") != std::string::npos;
 }
 
 void ExternalProcessRuntimeBridge::SendPointerEvent(const ViewportInputEvent& ev) {
@@ -2377,7 +2588,13 @@ void ExternalProcessRuntimeBridge::OnViewportResized(const ViewportResizeDesc& d
     width_ = nw;
     height_ = nh;
     ReleaseSharedD3dResources();
-    if (connected_) {
+    pendingViewportResize_ = true;
+    FlushPendingViewportResize();
+}
+
+void ExternalProcessRuntimeBridge::FlushPendingViewportResize() {
+    if (pendingViewportResize_ && connected_ && !IsStartingPlay()) {
+        pendingViewportResize_ = false;
         (void)SendRpcRequest(
             "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"resize_viewport\",\"width\":" +
             std::to_string(width_) + ",\"height\":" + std::to_string(height_) + "}");

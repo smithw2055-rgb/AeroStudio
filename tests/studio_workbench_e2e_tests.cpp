@@ -1,13 +1,17 @@
 #include "aero_studio/bindings/StudioWorkbenchSession.hpp"
 #include "aero_studio/bridge/IAssetPreviewProvider.hpp"
 #include "aero_studio/bridge/IViewportSurfaceBridge.hpp"
+#include "aero/render/ImageAtlas.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -93,6 +97,420 @@ int RunProcessExitCode(const std::wstring& cmdLine) {
     (void)cmdLine;
     return 0;
 #endif
+}
+
+int BenchmarkUiLatency(aero::RequestedBackend backend, int warmSamples, bool tilemapOnly = false) {
+    using namespace aero_studio;
+    using Clock = std::chrono::steady_clock;
+    const ScopedTempDir workspace("ui_latency");
+    if (tilemapOnly) {
+        std::filesystem::path projectPath;
+        std::string error;
+        CHECK_TRUE(ProjectHubService{}.CreateProjectFromTemplate(
+            workspace.path, "TilemapLatency", TemplateKind::Platformer2D, &projectPath, &error));
+    } else {
+        std::error_code ec;
+        std::filesystem::copy(std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/3d_physics_playground",
+                              workspace.path, std::filesystem::copy_options::recursive |
+                                                  std::filesystem::copy_options::overwrite_existing, ec);
+        CHECK_TRUE(!ec);
+    }
+    constexpr std::string_view diagnosticA = "ui/LatencyDiagnosticA.xaml";
+    constexpr std::string_view diagnosticB = "ui/LatencyDiagnosticB.xaml";
+    const auto writeDiagnosticFixture = [&](std::string_view path, std::string_view attribute) {
+        std::ofstream file(workspace.path / path, std::ios::binary);
+        file << "<TextBlock xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" "
+             << attribute << "=\"1\" Text=\"Latency fixture\"/>";
+        file.close();
+        return file.good();
+    };
+    if (!tilemapOnly) {
+        CHECK_TRUE(writeDiagnosticFixture(diagnosticA, "LatencyMarkerA"));
+        CHECK_TRUE(writeDiagnosticFixture(diagnosticB, "LatencyMarkerB"));
+    }
+
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.windowWidth = 1280u;
+    cfg.windowHeight = 800u;
+    cfg.enableHighDpi = false;
+    cfg.dpiScale = 1.0f;
+    cfg.uiBackend = backend;
+    cfg.preferSoftwareRasterizer = backend == aero::RequestedBackend::Software;
+    cfg.autoSpawnEngineDaemon = false;
+    StudioWorkbenchSession session(cfg);
+    std::string error;
+    if (!session.InitializeUI(&error) || !session.OpenProject(workspace.path, &error)) {
+        std::cerr << "[FAIL] UI latency fixture: " << error << '\n';
+        return 1;
+    }
+
+    auto& host = session.AppHost();
+    auto& window = host.WindowHost();
+    CHECK_TRUE(window.IsInitialized() && !window.IsHeadless());
+    // Match RunDesktopLoop, which presents without retaining readback buffers.
+    if (auto* renderer = window.RenderContext()) {
+        renderer->SetRetainPresentedBackbuffer(false);
+    }
+    const auto root = host.RootScriptObject();
+    const auto str = [](std::string_view s) { return aero::UnifiedValue{aero::StringValue{s}}; };
+    const auto object = [](const aero::UnifiedValue& value) {
+        const auto* ref = std::get_if<aero::ObjectRef>(&value);
+        return ref ? *ref : aero::ObjectRef{};
+    };
+    const auto member = [&](std::string_view name) {
+        aero::UnifiedValue value{};
+        (void)host.ReadScriptMember(root, name, value);
+        return object(value);
+    };
+    const auto namedBool = [&](aero::ObjectRef owner, std::string_view method) {
+        aero::UnifiedValue value{};
+        return owner.valid() && host.InvokeScriptMethod(owner, method, {}, &value) &&
+               std::get_if<bool>(&value) && *std::get_if<bool>(&value);
+    };
+    const auto step = [&] {
+        return window.PumpPlatformEvents(0) && (session.StepFrame(0.016f), !window.ShouldClose());
+    };
+    const auto settle = [&] { return step() && step() && step(); };
+    const auto escape = [&] {
+        host.InjectKey(aero::KeyCode::Escape, true);
+        host.InjectKey(aero::KeyCode::Escape, false);
+        return settle();
+    };
+    const auto click = [&](aero::ObjectRef element, aero::PointerButton button) {
+        aero::UnifiedValue handleValue{};
+        aero::NativeHandle handle{};
+        if (!element.valid() || !host.ReadScriptMember(element, "__nativeHandle", handleValue) ||
+            !handleValue.tryGetNativeHandle(handle)) return false;
+        const auto id = host.World().ResolveHandle(handle);
+        if (!id.IsValid() || !host.World().IsAlive(id)) return false;
+        const auto rect = [&](aero::VisualLayoutRectQuery query) {
+            return host.World().GetLayoutRectScalar(id, query);
+        };
+        const float w = rect(aero::VisualLayoutRectQuery::ViewportWidth);
+        const float h = rect(aero::VisualLayoutRectQuery::ViewportHeight);
+        if (w < 2.0f || h < 2.0f) return false;
+        host.InjectClick(rect(aero::VisualLayoutRectQuery::ViewportX) + w * 0.5f,
+                         rect(aero::VisualLayoutRectQuery::ViewportY) + h * 0.5f, button);
+        return true;
+    };
+
+    struct Sample {
+        double wallMs = 0.0;
+        double simMs = 0.0;
+        double worldMs = 0.0;
+        double uiMs = 0.0;
+        double presents = 0.0;
+    };
+    const auto run = [&](std::string_view name, auto prepare, auto inject, auto ready) {
+        std::vector<Sample> samples;
+        samples.reserve(static_cast<std::size_t>(warmSamples + 1));
+        for (int i = 0; i <= warmSamples; ++i) {
+            if (!prepare() || ready()) {
+                std::cerr << "[FAIL] " << name << " preparation, sample " << i << '\n';
+                return false;
+            }
+            const auto start = Clock::now();
+            if (!inject()) {
+                std::cerr << "[FAIL] " << name << " input target, sample " << i << '\n';
+                return false;
+            }
+            Sample sample;
+            bool presented = false;
+            for (int frame = 0; frame < 16; ++frame) {
+                const auto originalFrame = window.Telemetry().framesRendered;
+                if (!step()) break;
+                const auto now = Clock::now();
+                const auto profile = session.Profiler().LatestProfile();
+                sample.simMs += profile.cpuSimMs;
+                sample.worldMs += profile.cpuWorldRenderMs;
+                sample.uiMs += profile.cpuUiRenderMs;
+                sample.presents += static_cast<double>(window.Telemetry().framesRendered - originalFrame);
+                if (window.Telemetry().framesRendered > originalFrame && ready()) {
+                    sample.wallMs = std::chrono::duration<double, std::milli>(now - start).count();
+                    samples.push_back(sample);
+                    presented = true;
+                    break;
+                }
+            }
+            if (!presented) {
+                std::cerr << "[FAIL] " << name << " presented state, sample " << i << '\n';
+                return false;
+            }
+        }
+        const auto percentile = [&](double Sample::* field, double rank) {
+            std::vector<double> values;
+            for (std::size_t i = 1; i < samples.size(); ++i) values.push_back(samples[i].*field);
+            std::sort(values.begin(), values.end());
+            return values[static_cast<std::size_t>(std::ceil(rank * values.size())) - 1u];
+        };
+        std::cout << std::fixed << std::setprecision(2)
+                  << name << " first_ms=" << samples.front().wallMs
+                  << " warm_n=" << warmSamples
+                  << " warm_p50_ms=" << percentile(&Sample::wallMs, 0.50)
+                  << " warm_p95_ms=" << percentile(&Sample::wallMs, 0.95)
+                  << " sim_p95_ms=" << percentile(&Sample::simMs, 0.95)
+                  << " world_p95_ms=" << percentile(&Sample::worldMs, 0.95)
+                  << " ui_p95_ms=" << percentile(&Sample::uiMs, 0.95)
+                  << " presents_p95=" << percentile(&Sample::presents, 0.95) << std::endl;
+        return true;
+    };
+
+    std::cout << "window=" << window.ModeName() << " ui=" << session.ActiveUiBackendName()
+              << " width=" << window.Width() << " height=" << window.Height()
+              << " sample_end=first_step_with_target_state_and_native_frame" << std::endl;
+    CHECK_TRUE(settle());
+    if (tilemapOnly) {
+        const auto menu = [&] { return member("_outlinerQuickAddMenu"); };
+        aero::ObjectRef firstMenu{};
+        CHECK_TRUE(run("tilemap_quick_add_menu", escape, [&] {
+            return click(member("_btnOutlinerAddMenu"), aero::PointerButton::Left);
+        }, [&] {
+            const auto current = menu();
+            if (!namedBool(current, "get_IsOpen")) return false;
+            if (!firstMenu.valid()) firstMenu = current;
+            return current == firstMenu;
+        }));
+        const auto layerId = session.SchemaDoc().FindNodeByName("GroundTerrain");
+        const auto otherId = session.SchemaDoc().FindNodeByName("PlayerHero");
+        CHECK_TRUE(layerId != 0u && otherId != 0u);
+        const auto layerHeader = [&] {
+            aero::UnifiedValue value{};
+            (void)host.InvokeScriptMethod(root, "OutlinerRowHeaderForEntity",
+                {aero::UnifiedValue{static_cast<std::int64_t>(layerId)}}, &value);
+            return object(value);
+        };
+        const auto outlinerMenuOpen = [&] {
+            return namedBool(member("OutlinerContextMenu"), "get_IsOpen");
+        };
+        CHECK_TRUE(run("outliner_tilemap_right_click", [&] {
+            if (!escape()) return false;
+            session.SelectEntity(otherId);
+            return settle();
+        }, [&] {
+            return click(layerHeader(), aero::PointerButton::Right);
+        }, [&] {
+            return outlinerMenuOpen() && session.SelectedEntityId() == layerId;
+        }));
+        CHECK_TRUE(run("outliner_selected_tilemap_right_click", escape, [&] {
+            return click(layerHeader(), aero::PointerButton::Right);
+        }, [&] {
+            return outlinerMenuOpen() && session.SelectedEntityId() == layerId;
+        }));
+        const auto selectedRow = layerHeader();
+        CHECK_TRUE(escape() && selectedRow == layerHeader());
+        return 0;
+    }
+    CHECK_TRUE(session.ExecuteCommand("create_cube"));
+    CHECK_TRUE(session.ExecuteCommand("focus_selected"));
+    CHECK_TRUE(session.ExecuteCommand("toggle_2d_3d"));
+    CHECK_TRUE(run("viewport_right_click", [&] {
+        session.SelectEntity(0u);
+        return escape();
+    }, [&] {
+        return click(member("SceneViewport"), aero::PointerButton::Right);
+    }, [&] {
+        return session.SelectedEntityId() != 0u && namedBool(root, "IsViewportContextMenuOpen");
+    }));
+    CHECK_TRUE(escape());
+    CHECK_TRUE(session.ExecuteCommand("toggle_2d_3d"));
+
+    const auto drawerOpen = [&] {
+        aero::UnifiedValue value{};
+        return host.ReadScriptMember(root, "_overlayContentDrawerOpen", value) &&
+               std::get_if<bool>(&value) && *std::get_if<bool>(&value);
+    };
+    CHECK_TRUE(run("open_asset_drawer", [&] {
+        return host.InvokeScriptMethod(root, "CloseOverlayContentDrawer") && settle();
+    }, [&] {
+        return click(member("BtnStatusContentDrawer"), aero::PointerButton::Left);
+    }, drawerOpen));
+
+    constexpr std::string_view xaml = "ui/DebugHud.xaml";
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostSetProjectViewMode", {str("grid")}));
+    CHECK_TRUE(host.InvokeScriptMethod(root, "SelectAssetFolder", {str("ui")}));
+    const auto assetRow = [&] {
+        aero::UnifiedValue value{};
+        (void)host.InvokeScriptMethod(root, "AssetRowHeaderForPath", {str(xaml)}, &value);
+        return object(value);
+    };
+    CHECK_TRUE(run("asset_right_click", [&] {
+        return escape() && host.InvokeScriptMethod(root, "OpenOverlayContentDrawer") &&
+               host.InvokeScriptMethod(root, "HostSelectAssetPath", {str("")}) && settle();
+    }, [&] {
+        return click(assetRow(), aero::PointerButton::Right);
+    }, [&] {
+        return namedBool(member("_activeAssetDynamicMenu"), "get_IsOpen");
+    }));
+    CHECK_TRUE(escape());
+    CHECK_TRUE(run("open_xaml_editor", [&] {
+        EditorCommandPayload payload{};
+        payload.assetPath = "scenes/Playground3D.ascene";
+        return session.ExecuteCommand("open_asset", payload) &&
+               host.InvokeScriptMethod(root, "OpenOverlayContentDrawer") && settle();
+    }, [&] {
+        return click(assetRow(), aero::PointerButton::Middle);
+    }, [&] {
+        return session.ActiveDocumentRelPath() == xaml && session.ActiveEditorContextMode() == EditorContextMode::Xaml;
+    }));
+
+    // Let A start validation, then switch before the main loop can publish A's result.
+    EditorCommandPayload openXaml{};
+    openXaml.assetPath = diagnosticA;
+    CHECK_TRUE(session.ExecuteCommand("open_asset", openXaml));
+    CHECK_TRUE(step());
+    openXaml.assetPath = diagnosticB;
+    CHECK_TRUE(session.ExecuteCommand("open_asset", openXaml));
+    const auto hasDiagnostic = [&](std::string_view marker) {
+        aero::UnifiedValue result{};
+        return host.InvokeScriptMethod(root, "HostHasXamlDiagnostic", {str(marker)}, &result) &&
+               std::get_if<bool>(&result) && *std::get_if<bool>(&result);
+    };
+    bool latestDiagnosticSeen = false;
+    const auto deadline = Clock::now() + std::chrono::seconds(5);
+    while (!latestDiagnosticSeen && Clock::now() < deadline) {
+        CHECK_TRUE(step());
+        CHECK_TRUE(!hasDiagnostic("LatencyMarkerA"));
+        latestDiagnosticSeen = hasDiagnostic("LatencyMarkerB");
+    }
+    CHECK_TRUE(latestDiagnosticSeen);
+    std::cout << "[PASS] Desktop XAML diagnostics discarded the superseded result.\n";
+    return 0;
+}
+
+int BenchmarkFullScenePlay(int sampleCount, aero::RequestedBackend backend, bool splitView,
+                           const std::filesystem::path& projectPath) {
+    using namespace aero_studio;
+    using Clock = std::chrono::steady_clock;
+    const ScopedTempDir workspace("studio_play_latency");
+    std::error_code ec;
+    std::filesystem::copy(projectPath, workspace.path,
+        std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
+    CHECK_TRUE(!ec);
+    WorkbenchConfig config{};
+    config.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    config.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    config.autoSpawnEngineDaemon = true;
+    config.windowWidth = 1280u;
+    config.windowHeight = 800u;
+    config.enableHighDpi = false;
+    config.dpiScale = 1.0f;
+    config.uiBackend = backend;
+    config.preferSoftwareRasterizer = backend == aero::RequestedBackend::Software;
+    StudioWorkbenchSession session(config);
+    std::string error;
+    if (!session.InitializeUI(&error) || !session.OpenProject(workspace.path, &error)) {
+        std::cerr << "[FAIL] Full-scene fixture: " << error << '\n';
+        return 1;
+    }
+    CHECK_TRUE(session.HasExternalRuntimeConnected());
+    auto& window = session.AppHost().WindowHost();
+    CHECK_TRUE(window.IsInitialized() && !window.IsHeadless());
+    if (auto* renderer = window.RenderContext()) renderer->SetRetainPresentedBackbuffer(false);
+    const auto step = [&] {
+        if (!window.PumpPlatformEvents(0)) return false;
+        session.StepFrame(1.0f / 60.0f);
+        return !window.ShouldClose();
+    };
+    for (int i = 0; i < 5; ++i) CHECK_TRUE(step());
+    CHECK_TRUE(session.ExecuteCommand("play"));
+    const auto deadline = Clock::now() + std::chrono::seconds(20);
+    while (!session.ActiveRuntimeBridge().IsRunning() && Clock::now() < deadline) CHECK_TRUE(step());
+    CHECK_TRUE(session.ActiveRuntimeBridge().IsRunning());
+    CHECK_TRUE(session.ExecuteCommand("focus_pane_profiler"));
+    if (splitView) CHECK_TRUE(session.ExecuteCommand("toggle_split_game_view"));
+    for (int i = 0; i < 30; ++i) CHECK_TRUE(step());
+    const auto resources = session.AppHost().ResourceStore();
+    CHECK_TRUE(resources && resources->Images().FindLoaded("viewport://game_main"));
+    bridge::ViewportFrameOutput frame{};
+    CHECK_TRUE(session.ActiveViewportBridge().PollFrameOutput(frame));
+    std::cout << "window=" << window.ModeName() << " ui=" << session.ActiveUiBackendName()
+              << " view=" << (splitView ? "split" : "game_only")
+              << " transport=" << frame.overlayBadgeText << " frame=" << frame.gpuTexture.width
+              << "x" << frame.gpuTexture.height << std::endl;
+
+    const auto percentile = [](std::vector<double> values, double rank) {
+        if (values.empty()) return 0.0;
+        std::sort(values.begin(), values.end());
+        return values[static_cast<std::size_t>(std::ceil(rank * values.size())) - 1u];
+    };
+    for (const std::string mode : {"remote", "local"}) {
+        EditorCommandPayload outlinerMode{};
+        outlinerMode.textPayload = mode;
+        CHECK_TRUE(session.ExecuteCommand("set_outliner_pie_mode", outlinerMode));
+        for (int i = 0; i < 5; ++i) CHECK_TRUE(step());
+        std::vector<double> wall, sim, render, ui, tail, treeSample, otherSample;
+        CHECK_TRUE(session.ActiveViewportBridge().PollFrameOutput(frame));
+        const auto firstRevision = frame.frameRevision;
+        const auto firstPresent = window.Telemetry().framesRendered;
+        const auto start = Clock::now();
+        for (int i = 0; i < sampleCount; ++i) {
+            const auto begin = Clock::now();
+            CHECK_TRUE(step());
+            const double ms = std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
+            const auto profile = session.Profiler().LatestProfile();
+            wall.push_back(ms);
+            sim.push_back(profile.cpuSimMs);
+            render.push_back(profile.cpuWorldRenderMs);
+            ui.push_back(profile.cpuUiRenderMs);
+            tail.push_back(ms - profile.cpuSimMs - profile.cpuWorldRenderMs - profile.cpuUiRenderMs);
+            (profile.frameNumber % 15u == 0u ? treeSample : otherSample).push_back(ms);
+        }
+        const double elapsed = std::chrono::duration<double>(Clock::now() - start).count();
+        CHECK_TRUE(session.ActiveViewportBridge().PollFrameOutput(frame));
+        const auto revisions = frame.frameRevision >= firstRevision ? frame.frameRevision - firstRevision : 0u;
+        const auto presents = window.Telemetry().framesRendered - firstPresent;
+        CHECK_TRUE(revisions > 0u && presents > 0u);
+        std::cout << std::fixed << std::setprecision(2) << "outliner=" << mode << " n=" << sampleCount
+                  << " p50_ms=" << percentile(wall, 0.50) << " p95_ms=" << percentile(wall, 0.95)
+                  << " worst_ms=" << percentile(wall, 1.0) << " sim_p95_ms=" << percentile(sim, 0.95)
+                  << " viewport_p95_ms=" << percentile(render, 0.95) << " ui_p95_ms=" << percentile(ui, 0.95)
+                  << " after_profile_p95_ms=" << percentile(tail, 0.95)
+                  << " interval_15_p50_ms=" << percentile(treeSample, 0.50)
+                  << " other_p50_ms=" << percentile(otherSample, 0.50)
+                  << " producer_fps=" << revisions / elapsed << " presents_per_sec=" << presents / elapsed << std::endl;
+    }
+    auto& host = session.AppHost();
+    const auto root = host.RootScriptObject();
+    const auto isInPlacePlay = [&] {
+        aero::UnifiedValue state{};
+        bool active = false;
+        return host.InvokeScriptMethod(root, "IsInPlacePlayActive", {}, &state) && state.tryGetBool(active) && active;
+    };
+    CHECK_TRUE(isInPlacePlay());
+    const auto stopAt = Clock::now();
+    CHECK_TRUE(session.ExecuteCommand("stop"));
+    for (int i = 0; i < 120 && isInPlacePlay(); ++i) CHECK_TRUE(step());
+    CHECK_TRUE(!isInPlacePlay() && !session.ActiveRuntimeBridge().IsRunning());
+    CHECK_TRUE(step());
+    const double stoppedMs = std::chrono::duration<double, std::milli>(Clock::now() - stopAt).count();
+
+    aero::UnifiedValue menu{}, handleValue{};
+    aero::NativeHandle handle{};
+    CHECK_TRUE(host.ReadScriptMember(root, "_miFile", menu));
+    const auto* fileMenu = std::get_if<aero::ObjectRef>(&menu);
+    CHECK_TRUE(fileMenu && host.ReadScriptMember(*fileMenu, "__nativeHandle", handleValue));
+    CHECK_TRUE(handleValue.tryGetNativeHandle(handle));
+    const auto menuNode = host.World().ResolveHandle(handle);
+    CHECK_TRUE(menuNode.IsValid() && host.World().IsAlive(menuNode));
+    const auto rect = [&](aero::VisualLayoutRectQuery query) {
+        return host.World().GetLayoutRectScalar(menuNode, query);
+    };
+    const auto clickAt = Clock::now();
+    host.InjectClick(rect(aero::VisualLayoutRectQuery::ViewportX) + rect(aero::VisualLayoutRectQuery::ViewportWidth) * 0.5f,
+                     rect(aero::VisualLayoutRectQuery::ViewportY) + rect(aero::VisualLayoutRectQuery::ViewportHeight) * 0.5f,
+                     aero::PointerButton::Left);
+    bool menuOpened = false;
+    for (int i = 0; i < 16 && !menuOpened; ++i) {
+        CHECK_TRUE(step());
+        aero::UnifiedValue state{};
+        CHECK_TRUE(host.InvokeScriptMethod(*fileMenu, "get_IsSubmenuOpen", {}, &state) && state.tryGetBool(menuOpened));
+    }
+    CHECK_TRUE(menuOpened);
+    std::cout << "stop_ms=" << stoppedMs << " file_menu_after_stop_ms="
+              << std::chrono::duration<double, std::milli>(Clock::now() - clickAt).count() << std::endl;
+    return 0;
 }
 
 int TestSelfHostedWorkbenchHeadlessSession() {
@@ -1043,15 +1461,22 @@ int TestM1UnifiedWorkbenchPhase1() {
     CHECK_TRUE(session.ExecuteCommand("focus_pane_viewport"));
     session.StepFrame(0.016f);
 
-    // 3. Tilemap Brushes contextual floating drawer on examples/2d_platformer (GroundTilemap id=2 vs PlayerHero id=3)
-    const aero::ObjectRef tmDrawer = readObjMember(rootObj, "TilemapBrushesDrawer");
-    CHECK_TRUE(tmDrawer.valid());
+    // 3. Tilemap Brushes contextual Inspector card on examples/2d_platformer (GroundTilemap id=2 vs PlayerHero id=3)
+    auto hasCustomHost = [&](const char* cid) -> bool {
+        aero::UnifiedValue out{};
+        std::vector<aero::UnifiedValue> argv{aero::UnifiedValue{aero::StringValue{std::string_view{cid}}}};
+        bool bv = false;
+        return host.InvokeScriptMethod(rootObj, "HasCustomHostContent", argv, &out) && out.tryGetBool(bv) && bv;
+    };
     session.SelectEntity(2u); // GroundTilemap
     session.StepFrame(0.016f);
-    CHECK_TRUE(session.IsTilemapDrawerOpen());
+    CHECK_TRUE(hasCustomHost("tilemap_brushes_card"));
+    CHECK_TRUE(!invokeBool(mainDock, "HasPane", {strVal("tilemap_palette")}));
     session.SelectEntity(3u); // PlayerHero
     session.StepFrame(0.016f);
+    CHECK_TRUE(!hasCustomHost("tilemap_brushes_card"));
     CHECK_TRUE(!session.IsTilemapDrawerOpen());
+    CHECK_TRUE(!invokeBool(rootObj, "IsTilemapDrawerVisible"));
 
     // 4. In-Place Play + Split Game View + On-Demand Debugger/Profiler
     CHECK_TRUE(session.ExecuteCommand("play"));
@@ -1061,9 +1486,26 @@ int TestM1UnifiedWorkbenchPhase1() {
     session.StepFrame(0.016f);
     CHECK_TRUE(session.IsSplitGameViewEnabled());
     CHECK_TRUE(invokeBool(rootObj, "IsSplitGameViewActive"));
+
+    const auto outlinerHeader = [&] {
+        aero::UnifiedValue header{};
+        if (!host.InvokeScriptMethod(
+                rootObj, "OutlinerRowHeaderForEntity", {aero::UnifiedValue{std::int64_t{3}}}, &header)) {
+            return aero::ObjectRef{};
+        }
+        const auto* ref = std::get_if<aero::ObjectRef>(&header);
+        return ref ? *ref : aero::ObjectRef{};
+    };
+    const auto playHeader = outlinerHeader();
+    CHECK_TRUE(playHeader.valid());
+    const auto retainedPlayHeader = host.Domains().uiHeap().retain(playHeader);
     CHECK_TRUE(session.ExecuteCommand("stop"));
     session.StepFrame(0.016f);
     CHECK_TRUE(!invokeBool(rootObj, "IsInPlacePlayActive"));
+    CHECK_TRUE(invokeBool(playHeader, "get_IsDisposed"));
+    const auto editHeader = outlinerHeader();
+    CHECK_TRUE(editHeader.valid() && editHeader != playHeader);
+    CHECK_TRUE(!invokeBool(editHeader, "get_IsDisposed"));
 
     // Play auto-revealed profiler in bottom deck; toggle_profiler_tab toggles it off then back on
     CHECK_TRUE(invokeBool(mainDock, "HasPane", {strVal("profiler")}));
@@ -1183,7 +1625,7 @@ int TestM1UnifiedWorkbenchPhase1() {
         CHECK_TRUE(!invokeBool(rootObj, "IsInPlacePlayActive"));
     }
 
-    // 5D. Bug 5: focus_pane_tilemap_palette keeps IsTilemapDrawerOpen() == IsTilemapDrawerVisible()
+    // 5D. Bug 5: focus_pane_tilemap_palette focuses Inspector for Tilemap entities and never leaves stale bottom drawer open
     {
         CHECK_TRUE(session.ExecuteCommand("focus_pane_viewport"));
         session.StepFrame(0.016f);
@@ -1193,19 +1635,15 @@ int TestM1UnifiedWorkbenchPhase1() {
         session.StepFrame(0.016f);
         CHECK_TRUE(!session.IsTilemapDrawerOpen());
         CHECK_TRUE(!invokeBool(rootObj, "IsTilemapDrawerVisible"));
+        CHECK_TRUE(!hasCustomHost("tilemap_brushes_card"));
 
         session.SelectEntity(2u); // GroundTilemap (has Tilemap2D)
         session.StepFrame(0.016f);
-        CHECK_TRUE(session.IsTilemapDrawerOpen());
-        CHECK_TRUE(invokeBool(rootObj, "IsTilemapDrawerVisible"));
-        CHECK_TRUE(session.ExecuteCommand("close_tilemap_brushes"));
-        session.StepFrame(0.016f);
-        CHECK_TRUE(!session.IsTilemapDrawerOpen());
-        CHECK_TRUE(!invokeBool(rootObj, "IsTilemapDrawerVisible"));
+        CHECK_TRUE(hasCustomHost("tilemap_brushes_card"));
         CHECK_TRUE(session.ExecuteCommand("focus_pane_tilemap_palette"));
         session.StepFrame(0.016f);
-        CHECK_TRUE(session.IsTilemapDrawerOpen());
-        CHECK_TRUE(invokeBool(rootObj, "IsTilemapDrawerVisible"));
+        CHECK_TRUE(session.IsTilemapDrawerOpen() == invokeBool(rootObj, "IsTilemapDrawerVisible"));
+        CHECK_TRUE(!invokeBool(mainDock, "HasPane", {strVal("tilemap_palette")}));
     }
 
     // 5E. Clicking '+' (_btnNewDocTab) opens the new-asset ContextMenu (_newDocTabMenu)
@@ -3143,6 +3581,83 @@ int TestM4CapabilityPruningAndPlayDebug() {
     return 0;
 }
 
+int TestAssetBrowserRetainsControlsAcrossSelectionAndDrawerToggle() {
+    using namespace aero_studio;
+
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+    cfg.uiBackend = aero::RequestedBackend::Software;
+
+    StudioWorkbenchSession session(cfg);
+    std::string initError;
+    if (!session.InitializeUI(&initError)) {
+        std::cerr << initError << '\n';
+        return 1;
+    }
+    session.StepFrame(0.016f);
+    auto& host = session.AppHost();
+    const auto root = host.RootScriptObject();
+    const auto str = [](std::string_view value) { return aero::UnifiedValue{aero::StringValue{value}}; };
+    const auto object = [](const aero::UnifiedValue& value) {
+        const auto* ref = std::get_if<aero::rs_rt::ObjectRef>(&value);
+        return ref ? *ref : aero::ObjectRef{};
+    };
+    const auto row = [&](std::string_view path) {
+        aero::UnifiedValue value{};
+        (void)host.InvokeScriptMethod(root, "AssetRowHeaderForPath", {str(path)}, &value);
+        return object(value);
+    };
+
+    constexpr std::string_view firstPath = "First.rs";
+    constexpr std::string_view secondPath = "Second.rs";
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostClearAssets"));
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostAddAsset", {str(firstPath), str("Script"), aero::UnifiedValue{false}}));
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostAddAsset", {str(secondPath), str("Script"), aero::UnifiedValue{false}}));
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostCommitAssets"));
+
+    for (const std::string_view mode : {"tree", "grid", "list"}) {
+        CHECK_TRUE(host.InvokeScriptMethod(root, "HostSetProjectViewMode", {str(mode)}));
+        const auto firstRow = row(firstPath);
+        const auto secondRow = row(secondPath);
+        CHECK_TRUE(firstRow.valid() && secondRow.valid());
+        CHECK_TRUE(host.InvokeScriptMethod(root, "HostSelectAssetPath", {str(firstPath)}));
+        CHECK_TRUE(host.InvokeScriptMethod(root, "HostSelectAssetPath", {str(secondPath)}));
+        CHECK_TRUE(row(firstPath) == firstRow && row(secondPath) == secondRow);
+    }
+
+    const auto openMenu = [&](std::string_view path) {
+        const aero::UnifiedValue coord{aero::FloatValue{24.0f}};
+        if (!host.InvokeScriptMethod(root, "OpenAssetContextMenu",
+                                     {str(path), aero::UnifiedValue{false}, aero::UnifiedValue{false}, coord, coord})) {
+            return aero::ObjectRef{};
+        }
+        aero::UnifiedValue value{};
+        (void)host.ReadScriptMember(root, "_activeAssetDynamicMenu", value);
+        return object(value);
+    };
+    const auto menu = openMenu(firstPath);
+    CHECK_TRUE(menu.valid() && openMenu(secondPath) == menu);
+    aero::UnifiedValue menuTarget{};
+    CHECK_TRUE(host.ReadScriptMember(root, "_assetContextPath", menuTarget));
+    const auto* target = std::get_if<aero::StringValue>(&menuTarget);
+    CHECK_TRUE(target != nullptr && target->str() == secondPath);
+    CHECK_TRUE(host.InvokeScriptMethod(root, "InvalidateAssetContextMenu"));
+
+    const auto listRow = row(secondPath);
+    CHECK_TRUE(listRow.valid());
+    CHECK_TRUE(host.InvokeScriptMethod(root, "OpenOverlayContentDrawer"));
+    CHECK_TRUE(row(secondPath) == listRow);
+    session.StepFrame(0.016f);
+    CHECK_TRUE(row(secondPath) == listRow);
+    CHECK_TRUE(host.InvokeScriptMethod(root, "CloseOverlayContentDrawer"));
+    session.StepFrame(0.016f);
+    CHECK_TRUE(row(secondPath) == listRow);
+    return 0;
+}
+
 int TestM5WorkbenchErgonomicsAndGizmoRayParity() {
     using namespace aero_studio;
 
@@ -3211,6 +3726,32 @@ int TestM5WorkbenchErgonomicsAndGizmoRayParity() {
         p.SetExtraBool("hasPointer", true);
         return p;
     };
+
+    // The standalone viewport provides software picking in 2D.
+    CHECK_TRUE(session.ExecuteCommand("toggle_2d_3d"));
+    session.SelectEntity(0u);
+    const auto rightClick = makePtrPayload(0.5f, 0.5f, 1);
+    CHECK_TRUE(session.ExecuteCommand("viewport_pointer_down", rightClick));
+    CHECK_TRUE(session.ExecuteCommand("viewport_pointer_up", rightClick));
+    const auto menuTarget = session.SelectedEntityId();
+    CHECK_TRUE(menuTarget != 0u);
+    aero::UnifiedValue menuOpen{};
+    CHECK_TRUE(host.InvokeScriptMethod(rootObj, "IsViewportContextMenuOpen", {}, &menuOpen));
+    CHECK_TRUE(std::get_if<bool>(&menuOpen) && *std::get_if<bool>(&menuOpen));
+    const auto outlinerShowsMenuTarget = [&]() {
+        aero::UnifiedValue selected{};
+        return host.InvokeScriptMethod(rootObj, "IsEntitySelectedInOutliner",
+                                       {aero::UnifiedValue{static_cast<std::int64_t>(menuTarget)}}, &selected) &&
+               std::get_if<bool>(&selected) && *std::get_if<bool>(&selected);
+    };
+    CHECK_TRUE(!outlinerShowsMenuTarget());
+    session.StepFrame(0.016f);
+    CHECK_TRUE(outlinerShowsMenuTarget());
+    host.InjectKey(aero::KeyCode::Escape, true);
+    host.InjectKey(aero::KeyCode::Escape, false);
+    session.StepFrame(0.016f);
+    CHECK_TRUE(session.ExecuteCommand("toggle_2d_3d"));
+    session.SelectEntity(cubeId);
 
     // Probe along +X right of screen center (0.5, 0.5) to grab the +X gizmo shaft
     const std::size_t undoBeforeCancel = session.TransactionBus().UndoCount();
@@ -3347,16 +3888,1706 @@ int TestM5WorkbenchErgonomicsAndGizmoRayParity() {
     return 0;
 }
 
+int TestTilemapPolygonDrag() {
+    using namespace aero_studio;
+    const ScopedTempDir workspace("tilemap_polygon_drag");
+    std::filesystem::path projectPath;
+    std::string error;
+    CHECK_TRUE(ProjectHubService{}.CreateProjectFromTemplate(
+        workspace.path, "TilemapPolygonDrag", TemplateKind::Platformer2D, &projectPath, &error));
+
+    WorkbenchConfig config{};
+    config.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    config.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    config.headless = true;
+    config.autoSpawnEngineDaemon = false;
+    config.preferSoftwareRasterizer = true;
+    config.uiBackend = aero::RequestedBackend::Software;
+    config.windowWidth = 1280u;
+    config.windowHeight = 1080u;
+    StudioWorkbenchSession session(config);
+    CHECK_TRUE(session.InitializeUI(&error) && session.OpenProject(workspace.path, &error));
+    auto& host = session.AppHost();
+    const auto root = host.RootScriptObject();
+    const auto gridId = session.SchemaDoc().FindNodeByName("LevelTilemapGrid");
+    CHECK_TRUE(gridId != 0u);
+    const auto step = [&] { session.StepFrame(0.016f); };
+    const auto canvas = [&] {
+        aero::UnifiedValue value{};
+        (void)host.ReadScriptMember(root, "_tmNavPolyCanvas", value);
+        const auto* ref = std::get_if<aero::ObjectRef>(&value);
+        return ref ? *ref : aero::ObjectRef{};
+    };
+
+    for (const std::string kind : {"Collision", "Navigation"}) {
+        session.SelectEntity(gridId);
+        EditorCommandPayload add{};
+        add.textPayload = kind + "DragLayer";
+        add.extras["layerKind"] = kind;
+        CHECK_TRUE(session.ExecuteCommand("tilemap_add_layer", add));
+        const auto layerId = session.SchemaDoc().FindNodeByName(add.textPayload);
+        CHECK_TRUE(layerId != 0u);
+        session.SelectEntity(layerId);
+        CHECK_TRUE(session.ExecuteCommand("focus_pane_tilemap_palette"));
+        CHECK_TRUE(session.ExecuteCommand("tilemap_mode_pick"));
+        EditorCommandPayload cell{};
+        cell.extras["tx"] = "2";
+        cell.extras["ty"] = "1";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_select_cell", cell));
+        cell.extras["polyCsv"] = "0.25,0.25,0.75,0.25,0.5,0.75";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_set_cell_polygon", cell));
+        step();
+        step();
+
+        const auto originalCanvas = canvas();
+        aero::UnifiedValue handleValue{};
+        aero::NativeHandle handle{};
+        CHECK_TRUE(originalCanvas.valid() && host.ReadScriptMember(originalCanvas, "__nativeHandle", handleValue) &&
+                   handleValue.tryGetNativeHandle(handle));
+        const auto id = host.World().ResolveHandle(handle);
+        CHECK_TRUE(id.IsValid() && host.World().IsAlive(id));
+        const auto rect = [&](aero::VisualLayoutRectQuery query) {
+            return host.World().GetLayoutRectScalar(id, query);
+        };
+        const float x = rect(aero::VisualLayoutRectQuery::ViewportX);
+        const float y = rect(aero::VisualLayoutRectQuery::ViewportY);
+        CHECK_TRUE(rect(aero::VisualLayoutRectQuery::ViewportWidth) >= 159.0f);
+        CHECK_TRUE(rect(aero::VisualLayoutRectQuery::ViewportHeight) >= 159.0f);
+        const auto polygon = [&] {
+            return session.SchemaDoc().GetPropertyValue(layerId, "TilemapLayer", "NavPoly.2.1");
+        };
+        const auto undoCount = session.TransactionBus().UndoCount();
+        const auto before = polygon();
+        CHECK_TRUE(!before.empty());
+
+        host.InjectClick(x + 40.0f, y + 120.0f, aero::PointerButton::Left);
+        step();
+        CHECK_TRUE(polygon() == before && session.TransactionBus().UndoCount() == undoCount);
+        host.InjectPointerButton(x + 40.0f, y + 120.0f, aero::PointerButton::Left, true);
+        step();
+        host.InjectPointerMove(x + 80.0f, y + 100.0f);
+        step();
+        CHECK_TRUE(polygon() == before && session.TransactionBus().UndoCount() == undoCount);
+        host.InjectPointerButton(x - 4.0f, y + 100.0f, aero::PointerButton::Left, false);
+        step();
+        step();
+        CHECK_TRUE(polygon() != before && session.TransactionBus().UndoCount() == undoCount + 1u);
+        const auto after = polygon();
+        CHECK_TRUE(canvas() == originalCanvas);
+        CHECK_TRUE(session.ExecuteCommand("undo") && polygon() == before);
+        CHECK_TRUE(session.ExecuteCommand("redo") && polygon() == after);
+
+        // Drive the viewport through its normal command entry point using visible edit handles.
+        const auto handleCoord = [&](int index, bool horizontal) {
+            aero::UnifiedValue out{};
+            float value = -1.0f;
+            if (host.InvokeScriptMethod(root, "TestTilemapPolygonHandleCoord",
+                    {aero::UnifiedValue{static_cast<std::int64_t>(index)}, aero::UnifiedValue{horizontal}}, &out)) {
+                (void)out.tryGetFloat(value);
+            }
+            return value;
+        };
+        EditorCommandPayload pointer{};
+        pointer.pointerX = handleCoord(0, true);
+        pointer.pointerY = handleCoord(0, false);
+        const float nextX = handleCoord(1, true);
+        CHECK_TRUE(pointer.pointerX > 0.0f && pointer.pointerX < 1.0f &&
+                   pointer.pointerY > 0.0f && pointer.pointerY < 1.0f && nextX > pointer.pointerX);
+        pointer.SetExtraBool("hasPointer", true);
+        const auto viewportUndoCount = session.TransactionBus().UndoCount();
+        CHECK_TRUE(session.ExecuteCommand("viewport_pointer_down", pointer));
+        pointer.pointerX += (nextX - pointer.pointerX) * 0.5f;
+        CHECK_TRUE(session.ExecuteCommand("viewport_pointer_move", pointer));
+        CHECK_TRUE(polygon() != after && session.TransactionBus().UndoCount() == viewportUndoCount);
+        const auto viewportAfter = polygon();
+        CHECK_TRUE(session.ExecuteCommand("viewport_pointer_move", pointer) && polygon() == viewportAfter);
+        CHECK_TRUE(session.ExecuteCommand("viewport_pointer_up", pointer));
+        CHECK_TRUE(session.TransactionBus().UndoCount() == viewportUndoCount + 1u);
+        CHECK_TRUE(session.ExecuteCommand("undo") && polygon() == after);
+        CHECK_TRUE(session.ExecuteCommand("redo") && polygon() == viewportAfter);
+
+        CHECK_TRUE(session.ExecuteCommand("tilemap_mode_off"));
+        std::cout << "[PASS] " << kind << " polygon drags commit once in the Inspector and viewport.\n";
+    }
+    return 0;
+}
+
+int TestTilemapGridAndLayersArchitecture() {
+    using namespace aero_studio;
+
+    const ScopedTempDir projGuard("tilemap_grid_layer_test");
+    std::filesystem::path aeroProjPath;
+    std::string createErr;
+    ProjectHubService hub;
+    CHECK_TRUE(hub.CreateProjectFromTemplate(
+        projGuard.path, "TilemapGridTest", TemplateKind::Platformer2D, &aeroProjPath, &createErr));
+
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+    cfg.uiBackend = aero::RequestedBackend::Software;
+    cfg.windowWidth = 1440u;
+    cfg.windowHeight = 900u;
+
+    StudioWorkbenchSession session(cfg);
+    std::string initErr;
+    CHECK_TRUE(session.InitializeUI(&initErr));
+    std::string openErr;
+    CHECK_TRUE(session.OpenProject(projGuard.path, &openErr));
+    session.StepFrame(0.016f);
+
+    // 1) Platformer2D template spawns TilemapGrid parent + TilemapLayer child
+    const std::uint64_t gridId = session.SchemaDoc().FindNodeByName("LevelTilemapGrid");
+    const std::uint64_t terrainId = session.SchemaDoc().FindNodeByName("GroundTerrain");
+    CHECK_TRUE(gridId != 0u && terrainId != 0u);
+    const auto* terrainNode = session.SchemaDoc().FindTreeNode(terrainId);
+    CHECK_TRUE(terrainNode != nullptr && terrainNode->parentId == gridId);
+
+    // 2) Add differentiated TilemapLayer children (FogOfWar + OneWayPlatform)
+    session.SelectEntity(gridId);
+    session.StepFrame(0.016f);
+    {
+        auto& host = session.AppHost();
+        const aero::ObjectRef rootObj = host.RootScriptObject();
+        aero::UnifiedValue out{};
+        std::vector<aero::UnifiedValue> argv{aero::UnifiedValue{aero::StringValue{std::string_view{"tilemap_brushes_card"}}}};
+        bool hasBrushes = false;
+        CHECK_TRUE(host.InvokeScriptMethod(rootObj, "HasCustomHostContent", argv, &out) && out.tryGetBool(hasBrushes) && hasBrushes);
+    }
+    {
+        EditorCommandPayload addFog{};
+        addFog.textPayload = "FogOfWar";
+        addFog.extras["layerKind"] = "FogOfWar";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_add_layer", addFog));
+    }
+    const std::uint64_t fogId = session.SchemaDoc().FindNodeByName("FogOfWar");
+    CHECK_TRUE(fogId != 0u);
+    CHECK_TRUE(session.SchemaDoc().FindTreeNode(fogId)->parentId == gridId);
+    CHECK_TRUE(session.SchemaDoc().GetPropertyValue(fogId, "TilemapLayer", "LayerKind") == "FogOfWar");
+    CHECK_TRUE(session.SchemaDoc().GetPropertyValue(fogId, "TilemapLayer", "CollisionEnabled") == "false");
+
+    // 3) Hierarchy visibility, lock, and drag-reorder (MoveNode) on TilemapLayer entities
+    {
+        EditorCommandPayload visP{};
+        visP.entityId = fogId;
+        CHECK_TRUE(session.ExecuteCommand("toggle_entity_active", visP));
+        CHECK_TRUE(!session.SchemaDoc().FindTreeNode(fogId)->active);
+        CHECK_TRUE(session.ExecuteCommand("toggle_entity_active", visP));
+        CHECK_TRUE(session.SchemaDoc().FindTreeNode(fogId)->active);
+
+        EditorCommandPayload lckP{};
+        lckP.entityId = fogId;
+        CHECK_TRUE(session.ExecuteCommand("toggle_entity_locked", lckP));
+        CHECK_TRUE(session.SchemaDoc().FindTreeNode(fogId)->locked);
+        CHECK_TRUE(session.ExecuteCommand("toggle_entity_locked", lckP));
+        CHECK_TRUE(!session.SchemaDoc().FindTreeNode(fogId)->locked);
+
+        CHECK_TRUE(session.SchemaDoc().MoveNode(fogId, gridId, terrainId, 0u));
+        std::vector<bridge::SchemaTreeNode> treeAfterMove;
+        session.SchemaDoc().EnumerateTreeNodes(treeAfterMove);
+        std::size_t fogPos = 999u, terrainPos = 999u;
+        for (std::size_t i = 0u; i < treeAfterMove.size(); ++i) {
+            if (treeAfterMove[i].nodeId == fogId) fogPos = i;
+            if (treeAfterMove[i].nodeId == terrainId) terrainPos = i;
+        }
+        CHECK_TRUE(fogPos < terrainPos);
+    }
+
+    // 4) Paint on TilemapLayer entity + Undo/Redo
+    session.SelectEntity(terrainId);
+    {
+        EditorCommandPayload paintP{};
+        paintP.extras["tx"] = "1";
+        paintP.extras["ty"] = "1";
+        paintP.extras["tileId"] = "3";
+        const std::string cellsBefore = session.SchemaDoc().GetPropertyValue(terrainId, "TilemapLayer", "Cells");
+        CHECK_TRUE(session.ExecuteCommand("tilemap_paint_cell", paintP));
+        const std::string cellsAfter = session.SchemaDoc().GetPropertyValue(terrainId, "TilemapLayer", "Cells");
+        CHECK_TRUE(cellsAfter != cellsBefore);
+        CHECK_TRUE(session.ExecuteCommand("undo"));
+        CHECK_TRUE(session.SchemaDoc().GetPropertyValue(terrainId, "TilemapLayer", "Cells") == cellsBefore);
+
+        CHECK_TRUE(session.ExecuteCommand("redo"));
+        const std::string beforePlay = session.SchemaDoc().SerializeToText();
+        const auto revisionBeforePlay = session.TransactionBus().Revision();
+        paintP.extras["tileId"] = "4";
+        EditorCommandPayload editLayer{};
+        editLayer.propPath = "TilemapLayer/SortingOrder";
+        editLayer.valueKind = "int";
+        editLayer.extras["intVal"] = "42";
+        CHECK_TRUE(session.ExecuteCommand("play"));
+        CHECK_TRUE(session.ExecuteCommand("pause"));
+        CHECK_TRUE(!session.ExecuteCommand("tilemap_paint_cell", paintP));
+        CHECK_TRUE(!session.ExecuteCommand("tilemap_paint_cell:1,1,4", paintP));
+        CHECK_TRUE(!session.ExecuteCommand("commit_prop", editLayer));
+        CHECK_TRUE(!session.ExecuteCommand("undo"));
+        CHECK_TRUE(!session.ExecuteCommand("redo"));
+        CHECK_TRUE(session.SchemaDoc().SerializeToText() == beforePlay);
+        CHECK_TRUE(session.TransactionBus().Revision() == revisionBeforePlay);
+        CHECK_TRUE(session.ExecuteCommand("stop"));
+        CHECK_TRUE(session.ExecuteCommand("tilemap_paint_cell", paintP));
+        CHECK_TRUE(session.SchemaDoc().GetPropertyValue(terrainId, "TilemapLayer", "Cells") != cellsAfter);
+    }
+
+    // 5) Large tileset palette (>32x32): 39x38 preserved without clamping, IDs off by default, explicit ScrollViewer canvas bounds
+    session.SelectEntity(gridId);
+    {
+        EditorCommandPayload colP{};
+        colP.propPath = "TilemapGrid/TilesetCols";
+        colP.valueKind = "int";
+        colP.extras["intVal"] = "39";
+        CHECK_TRUE(session.ExecuteCommand("commit_prop", colP));
+        EditorCommandPayload rowP{};
+        rowP.propPath = "TilemapGrid/TilesetRows";
+        rowP.valueKind = "int";
+        rowP.extras["intVal"] = "38";
+        CHECK_TRUE(session.ExecuteCommand("commit_prop", rowP));
+    }
+    session.SelectEntity(terrainId);
+    session.StepFrame(0.016f);
+    {
+        auto& host = session.AppHost();
+        const aero::ObjectRef rootObj = host.RootScriptObject();
+        CHECK_TRUE(rootObj.valid());
+        auto readIntMember = [&](const aero::ObjectRef& obj, const char* nm) -> int {
+            aero::UnifiedValue v{};
+            if (!host.ReadScriptMember(obj, nm, v)) return -1;
+            std::int64_t iv = -1;
+            if (v.tryGetInt64(iv)) return static_cast<int>(iv);
+            return -1;
+        };
+        auto readBoolMember = [&](const aero::ObjectRef& obj, const char* nm) -> bool {
+            aero::UnifiedValue v{};
+            bool bv = false;
+            return host.ReadScriptMember(obj, nm, v) && v.tryGetBool(bv) && bv;
+        };
+        auto readObjMember = [&](const aero::ObjectRef& obj, const char* nm) -> aero::ObjectRef {
+            aero::UnifiedValue v{};
+            if (!host.ReadScriptMember(obj, nm, v)) return {};
+            if (const auto* orf = std::get_if<aero::rs_rt::ObjectRef>(&v)) return *orf;
+            return {};
+        };
+        auto invokeFloatProp = [&](const aero::ObjectRef& obj, const char* getter) -> float {
+            aero::UnifiedValue v{};
+            if (!host.InvokeScriptMethod(obj, getter, {}, &v)) return -1.0f;
+            float fv = -1.0f;
+            if (v.tryGetFloat(fv)) return fv;
+            double dv = -1.0;
+            if (v.tryGetDouble(dv)) return static_cast<float>(dv);
+            return -1.0f;
+        };
+        CHECK_TRUE(readIntMember(rootObj, "_tmCols") == 39);
+        CHECK_TRUE(readIntMember(rootObj, "_tmRows") == 38);
+        CHECK_TRUE(!readBoolMember(rootObj, "_tmShowTileIds"));
+        const aero::ObjectRef tmCanvas = readObjMember(rootObj, "TilemapPaletteCanvas");
+        CHECK_TRUE(tmCanvas.valid());
+        CHECK_TRUE(invokeFloatProp(tmCanvas, "get_Width") >= 39.0f * 32.0f);
+        CHECK_TRUE(invokeFloatProp(tmCanvas, "get_Height") >= 38.0f * 32.0f);
+    }
+
+    // 5b) Per-Tile Inspector: inspect tile -> edit collision box & RTS flags -> save .import & undo/redo -> back
+    {
+        {
+            std::filesystem::create_directories(projGuard.path / "textures");
+            {
+                std::ofstream f(projGuard.path / "textures/TileAtlas.png", std::ios::binary | std::ios::trunc);
+                f << "stub";
+            }
+            EditorCommandPayload tsP{};
+            tsP.propPath = "TilemapLayer/TilesetPath";
+            tsP.valueKind = "asset";
+            tsP.textPayload = "textures/TileAtlas.png";
+            CHECK_TRUE(session.ExecuteCommand("commit_prop", tsP));
+        }
+        EditorCommandPayload inspP{};
+        inspP.extras["activeTileId"] = "5";
+        inspP.extras["tileIds"] = "5,6";
+        inspP.extras["stampCols"] = "2";
+        inspP.extras["stampRows"] = "1";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_inspect_tile", inspP));
+        session.StepFrame(0.016f);
+
+        EditorCommandPayload boxP{};
+        boxP.propPath = "Tile/Box";
+        boxP.extras["colBoxX"] = "0.125";
+        boxP.extras["colBoxY"] = "0.25";
+        boxP.extras["colBoxW"] = "0.75";
+        boxP.extras["colBoxH"] = "0.50";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_tile_set_prop", boxP));
+
+        EditorCommandPayload walkP{};
+        walkP.propPath = "Tile/Walkable";
+        walkP.extras["hasBoolVal"] = "1";
+        walkP.boolVal = false;
+        CHECK_TRUE(session.ExecuteCommand("tilemap_tile_set_prop", walkP));
+
+        EditorCommandPayload tagP{};
+        tagP.propPath = "Tile/TerrainTag";
+        tagP.textPayload = "HighCliff";
+        CHECK_TRUE(session.ExecuteCommand("commit_prop", tagP));
+
+        TextureImportSettings verifiedImp{};
+        CHECK_TRUE(SpriteSheetSlicer::LoadTextureImportSidecar(
+            projGuard.path / "textures/TileAtlas.png.import", verifiedImp, nullptr));
+        const TileMetadataEntry* t5 = verifiedImp.FindTile(5);
+        const TileMetadataEntry* t6 = verifiedImp.FindTile(6);
+        CHECK_TRUE(t5 != nullptr && t6 != nullptr);
+        CHECK_TRUE(t5->collisionShape == TileCollisionShapeKind::CustomRect);
+        CHECK_TRUE(!t5->walkable && t5->terrainTag == "HighCliff");
+        CHECK_TRUE(t6->collisionShape == TileCollisionShapeKind::CustomRect);
+        CHECK_TRUE(session.ExecuteCommand("undo", {}));
+        CHECK_TRUE(session.ExecuteCommand("redo", {}));
+        CHECK_TRUE(session.ExecuteCommand("tilemap_inspect_back", {}));
+    }
+
+    // 5c) UX polish checks: Polygon collision, stamp auto-exits eraser, local brush grid, dock stability, and tileset QuickOpen
+    {
+        auto& host = session.AppHost();
+        const aero::ObjectRef rootObj = host.RootScriptObject();
+        CHECK_TRUE(rootObj.valid());
+        auto invokeIntNoArg = [&](const char* method) -> std::int64_t {
+            aero::UnifiedValue out{};
+            if (!host.InvokeScriptMethod(rootObj, method, {}, &out)) return -1;
+            std::int64_t iv = -1;
+            if (out.tryGetInt64(iv)) return iv;
+            double dv = -1.0;
+            if (out.tryGetDouble(dv)) return static_cast<std::int64_t>(dv);
+            return -1;
+        };
+        auto invokeBoolStr = [&](const char* method, std::string_view arg) -> bool {
+            aero::UnifiedValue out{};
+            std::vector<aero::UnifiedValue> argv{aero::UnifiedValue{aero::StringValue{arg}}};
+            bool bv = false;
+            return host.InvokeScriptMethod(rootObj, method, argv, &out) && out.tryGetBool(bv) && bv;
+        };
+
+        // Polygon collision shape persistence
+        session.SelectEntity(terrainId);
+        EditorCommandPayload inspPoly{};
+        inspPoly.extras["activeTileId"] = "7";
+        inspPoly.extras["tileIds"] = "7";
+        inspPoly.extras["stampCols"] = "1";
+        inspPoly.extras["stampRows"] = "1";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_inspect_tile", inspPoly));
+
+        EditorCommandPayload shapePoly{};
+        shapePoly.propPath = "Tile/CollisionShape";
+        shapePoly.extras["hasIntVal"] = "1";
+        shapePoly.extras["intVal"] = "6";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_tile_set_prop", shapePoly));
+
+        EditorCommandPayload polyPts{};
+        polyPts.propPath = "Tile/Polygon";
+        polyPts.textPayload = "0.10,0.10,0.90,0.10,0.50,0.90";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_tile_set_prop", polyPts));
+
+        TextureImportSettings polyImp{};
+        CHECK_TRUE(SpriteSheetSlicer::LoadTextureImportSidecar(
+            projGuard.path / "textures/TileAtlas.png.import", polyImp, nullptr));
+        const TileMetadataEntry* t7 = polyImp.FindTile(7);
+        CHECK_TRUE(t7 != nullptr);
+        CHECK_TRUE(t7->collisionShape == TileCollisionShapeKind::Polygon);
+        CHECK_TRUE(t7->colPolygon.size() == 6u);
+        session.StepFrame(0.016f);
+        CHECK_TRUE(invokeBoolStr("HasCustomHostContent", "tile_preview_card"));
+        {
+            aero::UnifiedValue hwOut{}, hhOut{};
+            std::vector<aero::UnifiedValue> cidArg{aero::UnifiedValue{aero::StringValue{std::string_view{"tile_preview_card"}}}};
+            float cw = 0.0f, ch = 0.0f;
+            CHECK_TRUE(host.InvokeScriptMethod(rootObj, "GetCustomHostActualWidth", cidArg, &hwOut) && hwOut.tryGetFloat(cw));
+            CHECK_TRUE(host.InvokeScriptMethod(rootObj, "GetCustomHostActualHeight", cidArg, &hhOut) && hhOut.tryGetFloat(ch));
+            CHECK_TRUE(cw > 120.0f && ch > 120.0f);
+        }
+        // Inspecting a Col=None tile (empty polyCsv) must also build full card height (catches script array init crash)
+        {
+            EditorCommandPayload inspNone{};
+            inspNone.extras["activeTileId"] = "3";
+            inspNone.extras["tileIds"] = "3";
+            inspNone.extras["stampCols"] = "1";
+            inspNone.extras["stampRows"] = "1";
+            CHECK_TRUE(session.ExecuteCommand("tilemap_inspect_tile", inspNone));
+            session.StepFrame(0.016f);
+            CHECK_TRUE(invokeBoolStr("HasCustomHostContent", "tile_preview_card"));
+            aero::UnifiedValue nhOut{};
+            float nh = 0.0f;
+            std::vector<aero::UnifiedValue> cidArg{aero::UnifiedValue{aero::StringValue{std::string_view{"tile_preview_card"}}}};
+            CHECK_TRUE(host.InvokeScriptMethod(rootObj, "GetCustomHostActualHeight", cidArg, &nhOut) && nhOut.tryGetFloat(nh));
+            CHECK_TRUE(nh > 200.0f);
+        }
+        // Inspecting tile must also succeed even if selection was cleared (selectedEntityId_ == 0)
+        session.SelectEntity(0u);
+        CHECK_TRUE(session.ExecuteCommand("tilemap_inspect_tile", inspPoly));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(invokeBoolStr("HasCustomHostContent", "tile_preview_card"));
+        CHECK_TRUE(session.ExecuteCommand("tilemap_inspect_back", {}));
+
+        // Floating Tilemap Brushes must be hosted on LayoutRoot (not clipped to SceneViewport) and roam across window
+        {
+            aero::UnifiedValue hostedOut{};
+            bool hosted = false;
+            CHECK_TRUE(host.InvokeScriptMethod(rootObj, "IsTilemapDrawerHostedAtWindowRoot", {}, &hostedOut) &&
+                       hostedOut.tryGetBool(hosted) && hosted);
+            aero::UnifiedValue posOut{};
+            float placedX = 0.0f;
+            std::vector<aero::UnifiedValue> posArgs{
+                aero::UnifiedValue{aero::FloatValue{860.0f}},
+                aero::UnifiedValue{aero::FloatValue{12.0f}}};
+            CHECK_TRUE(host.InvokeScriptMethod(rootObj, "TestSetTilemapDrawerFloatingPos", posArgs, &posOut) &&
+                       posOut.tryGetFloat(placedX));
+            CHECK_TRUE(placedX > 700.0f);
+            std::vector<aero::UnifiedValue> dockArgs{aero::UnifiedValue{false}};
+            CHECK_TRUE(host.InvokeScriptMethod(rootObj, "HostSetTilemapDrawerFloating", dockArgs, nullptr));
+        }
+        session.SelectEntity(terrainId);
+
+        // Reference grid only renders during active brush mode around cursor
+        CHECK_TRUE(session.ExecuteCommand("tilemap_mode_off", {}));
+        session.StepFrame(0.016f);
+        const std::int64_t gizmoCountOff = invokeIntNoArg("HardwareGizmoPrimCount");
+
+        CHECK_TRUE(session.ExecuteCommand("tilemap_mode_eraser", {}));
+        EditorCommandPayload stampP{};
+        stampP.extras["activeTileId"] = "4";
+        stampP.extras["tileIds"] = "4";
+        stampP.extras["stampCols"] = "1";
+        stampP.extras["stampRows"] = "1";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_set_stamp", stampP));
+
+        EditorCommandPayload ptrP{};
+        ptrP.pointerX = 0.50f;
+        ptrP.pointerY = 0.77f;
+        ptrP.button = 0;
+        ptrP.SetExtraBool("hasPointer", true);
+        CHECK_TRUE(session.ExecuteCommand("viewport_pointer_move", ptrP));
+        session.StepFrame(0.016f);
+        const std::int64_t gizmoCountBrush = invokeIntNoArg("HardwareGizmoPrimCount");
+        CHECK_TRUE(gizmoCountOff >= 0 && gizmoCountBrush > gizmoCountOff);
+
+        const std::string cellsBeforePtr = session.SchemaDoc().GetPropertyValue(terrainId, "TilemapLayer", "Cells");
+        CHECK_TRUE(session.ExecuteCommand("viewport_pointer_down", ptrP));
+        CHECK_TRUE(session.ExecuteCommand("viewport_pointer_up", ptrP));
+        const std::string cellsAfterPtr = session.SchemaDoc().GetPropertyValue(terrainId, "TilemapLayer", "Cells");
+        CHECK_TRUE(cellsAfterPtr != cellsBeforePtr);
+        CHECK_TRUE(!invokeBoolStr("IsPaneRegisteredInDock", "tilemap_palette"));
+        CHECK_TRUE(invokeBoolStr("HasCustomHostContent", "tilemap_brushes_card"));
+        CHECK_TRUE(session.ExecuteCommand("tilemap_mode_off", {}));
+
+        // Pick-in-Scene + Edit-in-Inspector workflow on Navigation / Collision layers
+        {
+            EditorCommandPayload addColLayer{};
+            addColLayer.textPayload = "ManualColLayer";
+            addColLayer.extras["layerKind"] = "Collision";
+            CHECK_TRUE(session.ExecuteCommand("tilemap_add_layer", addColLayer));
+            const std::uint64_t colLayerId = session.SchemaDoc().FindNodeByName("ManualColLayer");
+            CHECK_TRUE(colLayerId != 0u);
+            session.SelectEntity(colLayerId);
+            session.StepFrame(0.016f);
+            CHECK_TRUE(invokeBoolStr("HasCustomHostContent", "tilemap_brushes_card"));
+            {
+                aero::UnifiedValue shpOut{};
+                bool shpVis = false;
+                CHECK_TRUE(host.InvokeScriptMethod(rootObj, "IsTilemapShapeEditorVisible", {}, &shpOut) &&
+                           shpOut.tryGetBool(shpVis) && shpVis);
+            }
+
+            // Selecting different shapes and rotating in Brush mode updates graphic preview immediately
+            EditorCommandPayload brushTri{};
+            brushTri.extras["navShape"] = "1";
+            CHECK_TRUE(session.ExecuteCommand("tilemap_set_nav_shape", brushTri));
+            {
+                aero::UnifiedValue cntOut{};
+                std::int64_t cnt = 0;
+                CHECK_TRUE(host.InvokeScriptMethod(rootObj, "GetTilemapShapePreviewVertexCount", {}, &cntOut) &&
+                           cntOut.tryGetInt64(cnt) && cnt == 3);
+            }
+            auto readStrOut = [&](const aero::UnifiedValue& u) -> std::string {
+                if (const auto* sv = std::get_if<aero::StringValue>(&u)) return sv->str();
+                if (const auto* sp = std::get_if<std::string>(&u)) return *sp;
+                if (const auto* ref = std::get_if<aero::rs_rt::ObjectRef>(&u);
+                    ref && ref->valid() && ref->kind == aero::rs_rt::ObjectKind::String) {
+                    if (const auto sv = host.Domains().stringViewAcrossDomains(*ref)) {
+                        return std::string(*sv);
+                    }
+                }
+                return {};
+            };
+            std::string preRotSig;
+            {
+                aero::UnifiedValue sigOut{};
+                CHECK_TRUE(host.InvokeScriptMethod(rootObj, "GetTilemapShapePreviewSignature", {}, &sigOut));
+                preRotSig = readStrOut(sigOut);
+                CHECK_TRUE(!preRotSig.empty());
+            }
+            CHECK_TRUE(session.ExecuteCommand("tilemap_rotate_90", {}));
+            {
+                aero::UnifiedValue sigOut2{};
+                CHECK_TRUE(host.InvokeScriptMethod(rootObj, "GetTilemapShapePreviewSignature", {}, &sigOut2));
+                const std::string postRotSig = readStrOut(sigOut2);
+                CHECK_TRUE(!postRotSig.empty() && postRotSig != preRotSig);
+            }
+
+            CHECK_TRUE(session.ExecuteCommand("tilemap_mode_pick", {}));
+            EditorCommandPayload selCell{};
+            selCell.extras["tx"] = "2";
+            selCell.extras["ty"] = "1";
+            CHECK_TRUE(session.ExecuteCommand("tilemap_select_cell", selCell));
+            {
+                aero::UnifiedValue v{};
+                bool bv = false;
+                CHECK_TRUE(host.ReadScriptMember(rootObj, "_tmSelHasCell", v) && v.tryGetBool(bv) && bv);
+            }
+
+            EditorCommandPayload setVal{};
+            setVal.extras["op"] = "set_value";
+            setVal.extras["value"] = "1";
+            CHECK_TRUE(session.ExecuteCommand("tilemap_edit_selected_cell", setVal));
+
+            EditorCommandPayload setShp{};
+            setShp.extras["op"] = "set_shape";
+            setShp.extras["navShape"] = "1"; // Tri
+            CHECK_TRUE(session.ExecuteCommand("tilemap_edit_selected_cell", setShp));
+
+            EditorCommandPayload rotCell{};
+            rotCell.extras["op"] = "rotate_90";
+            CHECK_TRUE(session.ExecuteCommand("tilemap_edit_selected_cell", rotCell));
+
+            CHECK_TRUE(!session.SchemaDoc().GetPropertyValue(colLayerId, "TilemapLayer", "Chunk.0.0").empty());
+            CHECK_TRUE(session.ExecuteCommand("undo", {}));
+            CHECK_TRUE(session.ExecuteCommand("redo", {}));
+            CHECK_TRUE(session.ExecuteCommand("tilemap_mode_off", {}));
+        }
+
+        // Inspector AssetRef QuickOpen filters project assets cleanly
+        std::vector<aero::UnifiedValue> openArgs{aero::UnifiedValue{aero::StringValue{std::string_view{"TilemapLayer/TilesetPath"}}}};
+        CHECK_TRUE(host.InvokeScriptMethod(rootObj, "HostOpenQuickOpenForAssetSlot", openArgs, nullptr));
+        CHECK_TRUE(invokeIntNoArg("QuickOpenResultCount") >= 1);
+        CHECK_TRUE(host.InvokeScriptMethod(rootObj, "HostCloseQuickOpen", {}, nullptr));
+
+        // Toggling entity/grid visibility updates SchemaDoc active state and restores cleanly
+        {
+            EditorCommandPayload visP{};
+            visP.entityId = terrainId;
+            CHECK_TRUE(session.ExecuteCommand("toggle_entity_active", visP));
+            CHECK_TRUE(session.SchemaDoc().FindTreeNode(terrainId) != nullptr &&
+                       !session.SchemaDoc().FindTreeNode(terrainId)->active);
+            CHECK_TRUE(session.ExecuteCommand("toggle_entity_active", visP));
+            CHECK_TRUE(session.SchemaDoc().FindTreeNode(terrainId) != nullptr &&
+                       session.SchemaDoc().FindTreeNode(terrainId)->active);
+        }
+    }
+
+    // 6) Sparse negative chunks, cell transforms/elevation, Derived Collision/Nav sync & .atileset Inspector workflow
+    {
+        // Add a Derived Collision layer referencing GroundTerrain
+        session.SelectEntity(gridId);
+        EditorCommandPayload addCol{};
+        addCol.textPayload = "DerivedCliffCol";
+        addCol.extras["layerKind"] = "Collision";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_add_layer", addCol));
+        const std::uint64_t colLayerId = session.SchemaDoc().FindNodeByName("DerivedCliffCol");
+        CHECK_TRUE(colLayerId != 0u);
+
+        // Save/assign a dedicated .atileset with cliff tile 5 (walkable=false) and verify Inspector metadata edits
+        const std::filesystem::path tsAbs = projGuard.path / "tilesets/LevelSet.atileset";
+        std::filesystem::create_directories(tsAbs.parent_path());
+        {
+            std::ofstream ofs(tsAbs, std::ios::binary);
+            ofs << "@aero-tileset-asset guid=a1b2c3d4-0001-4000-8000-000000000002 version=1 name=\"LevelSet\"\n"
+                << "tile_px=16,16\n\n"
+                << "[source id=0]\npath=\"textures/HeroSheet.png\"\ncols=4\nrows=4\ntile_w=16\ntile_h=16\n\n"
+                << "[terrain_set id=1 name=\"Ground\" mode=\"Blob47\"]\n"
+                << "terrain id=0 name=\"Dirt\" color=\"#806040FF\" base_tile=1 elevation=0\n"
+                << "terrain id=1 name=\"Plateau\" color=\"#C0A060FF\" base_tile=5 elevation=1 cliff_tile=5\n\n"
+                << "[tile id=1 source=0 col=0 row=0]\ncol=\"None\"\nwalk=true\nbuild=true\n\n"
+                << "[tile id=5 source=0 col=0 row=1]\ncol=\"FullRect\"\nwalk=false\nbuild=false\nvis=true\nelevation=1\n";
+        }
+        CHECK_TRUE(session.ExecuteCommand("refresh_assets", {}));
+        CHECK_TRUE(session.SchemaDoc().SetPropertyDirectWithoutUndo(gridId, "TilemapGrid", "TileSetPath", "tilesets/LevelSet.atileset"));
+        CHECK_TRUE(session.SchemaDoc().SetPropertyDirectWithoutUndo(terrainId, "TilemapLayer", "LayerKind", "Visual"));
+        CHECK_TRUE(session.SchemaDoc().SetPropertyDirectWithoutUndo(colLayerId, "TilemapLayer", "LayerMode", "Derived"));
+        CHECK_TRUE(session.SchemaDoc().SetPropertyDirectWithoutUndo(colLayerId, "TilemapLayer", "SourceVisualLayerId", std::to_string(terrainId)));
+
+        // Inspect .atileset & mutate Tile 5 MoveCost + TerrainTag via right-side Inspector command
+        EditorCommandPayload inspTs{};
+        inspTs.assetPath = "tilesets/LevelSet.atileset";
+        CHECK_TRUE(session.ExecuteCommand("inspect_asset", inspTs));
+        session.SelectEntity(terrainId);
+        EditorCommandPayload stampCliff{};
+        stampCliff.extras["activeTileId"] = "5";
+        stampCliff.extras["tileIds"] = "5";
+        stampCliff.extras["stampCols"] = "1";
+        stampCliff.extras["stampRows"] = "1";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_set_stamp", stampCliff));
+
+        EditorCommandPayload editCost{};
+        editCost.propPath = "Tile/MoveCost";
+        editCost.floatVal = 3.5f;
+        CHECK_TRUE(session.ExecuteCommand("tilemap_tile_set_prop", editCost));
+        EditorCommandPayload editTag{};
+        editTag.propPath = "Tile/TerrainTag";
+        editTag.textPayload = "CliffWall";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_tile_set_prop", editTag));
+
+        // Verify mutated .atileset roundtrips via TileSetDocument
+        {
+            TileSetDocument checkTs;
+            CHECK_TRUE(checkTs.LoadFromFile(tsAbs));
+            const TileSetTileDef* t5 = checkTs.FindTile(5);
+            CHECK_TRUE(t5 != nullptr && t5->moveCost > 3.4f && t5->terrainTag == "CliffWall");
+        }
+
+        // Paint cell at negative coords (-2, -3) with Rotate90 + FlipH + Elev+1
+        session.SelectEntity(terrainId);
+        CHECK_TRUE(session.ExecuteCommand("tilemap_rotate_90", {}));
+        CHECK_TRUE(session.ExecuteCommand("tilemap_flip_h", {}));
+        CHECK_TRUE(session.ExecuteCommand("tilemap_elev_up", {}));
+        CHECK_TRUE(session.ExecuteCommand("tilemap_toggle_dim_layers", {}));
+        CHECK_TRUE(session.ExecuteCommand("tilemap_cycle_debug_overlay", {}));
+
+        EditorCommandPayload negPaint{};
+        negPaint.extras["tx"] = "-2";
+        negPaint.extras["ty"] = "-3";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_paint_cell", negPaint));
+
+        const std::string negChunk = session.SchemaDoc().GetPropertyValue(terrainId, "TilemapLayer", "Chunk.-1.-1");
+        CHECK_TRUE(!negChunk.empty());
+        // Derived Collision layer should also have produced Chunk.-1.-1 with collider tile 1
+        const std::string derivedColChunk = session.SchemaDoc().GetPropertyValue(colLayerId, "TilemapLayer", "Chunk.-1.-1");
+        CHECK_TRUE(!derivedColChunk.empty());
+
+        // Single Undo removes the painted chunk entry cleanly
+        CHECK_TRUE(session.ExecuteCommand("undo", {}));
+        CHECK_TRUE(session.SchemaDoc().GetPropertyValue(terrainId, "TilemapLayer", "Chunk.-1.-1") != negChunk);
+        CHECK_TRUE(session.ExecuteCommand("redo", {}));
+        CHECK_TRUE(session.SchemaDoc().GetPropertyValue(terrainId, "TilemapLayer", "Chunk.-1.-1") == negChunk);
+
+        // Reset modes back cleanly before prefab extraction
+        CHECK_TRUE(session.ExecuteCommand("tilemap_mode_off", {}));
+
+        // 6b) Derived Navigation -> Edit Nav Override + Single-Cell Tri / Custom Polygon
+        EditorCommandPayload addNavDerived{};
+        addNavDerived.extras["layerKind"] = "3";
+        addNavDerived.textPayload = "NavWalkabilityLayer";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_add_layer", addNavDerived));
+        const std::uint64_t derivedNavId = session.SchemaDoc().FindNodeByName("NavWalkabilityLayer");
+        CHECK_TRUE(derivedNavId != 0u);
+        CHECK_TRUE(session.SchemaDoc().SetPropertyDirectWithoutUndo(derivedNavId, "TilemapLayer", "LayerMode", "Derived"));
+        CHECK_TRUE(session.SchemaDoc().SetPropertyDirectWithoutUndo(derivedNavId, "TilemapLayer", "SourceVisualLayerId", std::to_string(terrainId)));
+        session.SelectEntity(derivedNavId);
+
+        CHECK_TRUE(session.ExecuteCommand("tilemap_edit_nav_override", {}));
+        const std::uint64_t ovNavId = session.SchemaDoc().FindNodeByName("NavWalkabilityOverride");
+        CHECK_TRUE(ovNavId != 0u);
+        CHECK_TRUE(session.SchemaDoc().GetPropertyValue(ovNavId, "TilemapLayer", "LayerKind") == "Navigation");
+        CHECK_TRUE(session.SchemaDoc().GetPropertyValue(ovNavId, "TilemapLayer", "LayerMode") == "Override");
+
+        EditorCommandPayload navShapeTri{};
+        navShapeTri.extras["navShape"] = "1";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_set_nav_shape", navShapeTri));
+        EditorCommandPayload navPaint{};
+        navPaint.extras["tx"] = "2";
+        navPaint.extras["ty"] = "3";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_paint_cell", navPaint));
+        CHECK_TRUE(!session.SchemaDoc().GetPropertyValue(ovNavId, "TilemapLayer", "Chunk.0.0").empty());
+        CHECK_TRUE(!session.SchemaDoc().GetPropertyValue(derivedNavId, "TilemapLayer", "Chunk.0.0").empty());
+
+        EditorCommandPayload navPolySet{};
+        navPolySet.extras["tx"] = "4";
+        navPolySet.extras["ty"] = "5";
+        navPolySet.extras["polyCsv"] = "0.0,0.0,1.0,0.0,0.5,1.0";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_set_cell_polygon", navPolySet));
+        CHECK_TRUE(!session.SchemaDoc().GetPropertyValue(ovNavId, "TilemapLayer", "NavPoly.4.5").empty());
+        CHECK_TRUE(!session.SchemaDoc().GetPropertyValue(derivedNavId, "TilemapLayer", "NavPoly.4.5").empty());
+
+        EditorCommandPayload navPolyClr{};
+        navPolyClr.extras["tx"] = "4";
+        navPolyClr.extras["ty"] = "5";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_clear_cell_polygon", navPolyClr));
+        CHECK_TRUE(session.SchemaDoc().GetPropertyValue(ovNavId, "TilemapLayer", "NavPoly.4.5").empty());
+        CHECK_TRUE(session.ExecuteCommand("tilemap_mode_off", {}));
+
+        // 6c) Direct edit on a Derived layer auto-converts to Manual (no Override layer) + respects Outliner visibility
+        {
+            EditorCommandPayload addAutoNav{};
+            addAutoNav.extras["layerKind"] = "3";
+            addAutoNav.textPayload = "AutoManualNavLayer";
+            CHECK_TRUE(session.ExecuteCommand("tilemap_add_layer", addAutoNav));
+            const std::uint64_t autoNavId = session.SchemaDoc().FindNodeByName("AutoManualNavLayer");
+            CHECK_TRUE(autoNavId != 0u);
+            CHECK_TRUE(session.SchemaDoc().SetPropertyDirectWithoutUndo(autoNavId, "TilemapLayer", "LayerMode", "Derived"));
+            CHECK_TRUE(session.SchemaDoc().SetPropertyDirectWithoutUndo(autoNavId, "TilemapLayer", "SourceVisualLayerId", std::to_string(terrainId)));
+            session.SelectEntity(autoNavId);
+            session.StepFrame(0.016f);
+
+            CHECK_TRUE(session.ExecuteCommand("tilemap_mode_pick", {}));
+            EditorCommandPayload selC{};
+            selC.extras["tx"] = "1";
+            selC.extras["ty"] = "1";
+            CHECK_TRUE(session.ExecuteCommand("tilemap_select_cell", selC));
+            EditorCommandPayload edC{};
+            edC.extras["op"] = "set_value";
+            edC.extras["value"] = "1";
+            CHECK_TRUE(session.ExecuteCommand("tilemap_edit_selected_cell", edC));
+            CHECK_TRUE(session.SchemaDoc().GetPropertyValue(autoNavId, "TilemapLayer", "LayerMode") == "Manual");
+            CHECK_TRUE(session.SchemaDoc().FindNodeByName("AutoManualNavLayerOverride") == 0u);
+
+            // Hiding layer in Outliner suppresses tilemap brush/selection gizmos and blocks viewport painting
+            const auto gizmoCount = [&] {
+                auto& host = session.AppHost();
+                aero::UnifiedValue value{};
+                std::int64_t count = -1;
+                if (host.InvokeScriptMethod(host.RootScriptObject(), "HardwareGizmoPrimCount", {}, &value)) {
+                    (void)value.tryGetInt64(count);
+                }
+                return count;
+            };
+            session.StepFrame(0.016f);
+            const std::int64_t gizmoBeforeHide = gizmoCount();
+            EditorCommandPayload hideAutoNav{};
+            hideAutoNav.entityId = autoNavId;
+            CHECK_TRUE(session.ExecuteCommand("toggle_entity_active", hideAutoNav));
+            session.StepFrame(0.016f);
+            CHECK_TRUE(!session.SchemaDoc().FindTreeNode(autoNavId)->active);
+            const std::int64_t gizmoWhileHidden = gizmoCount();
+            CHECK_TRUE(gizmoWhileHidden >= 0 && gizmoWhileHidden < gizmoBeforeHide);
+
+            const std::string chunkWhileHiddenBefore = session.SchemaDoc().GetPropertyValue(autoNavId, "TilemapLayer", "Chunk.0.0");
+            CHECK_TRUE(session.ExecuteCommand("tilemap_mode_brush", {}));
+            EditorCommandPayload ptrHidden{};
+            ptrHidden.pointerX = 0.50f;
+            ptrHidden.pointerY = 0.50f;
+            ptrHidden.button = 0;
+            ptrHidden.SetExtraBool("hasPointer", true);
+            CHECK_TRUE(session.ExecuteCommand("viewport_pointer_down", ptrHidden));
+            CHECK_TRUE(session.ExecuteCommand("viewport_pointer_up", ptrHidden));
+            CHECK_TRUE(session.SchemaDoc().GetPropertyValue(autoNavId, "TilemapLayer", "Chunk.0.0") == chunkWhileHiddenBefore);
+
+            // Undo active toggle restores visibility cleanly
+            CHECK_TRUE(session.ExecuteCommand("undo", {}));
+            CHECK_TRUE(session.SchemaDoc().FindTreeNode(autoNavId)->active);
+            CHECK_TRUE(session.ExecuteCommand("tilemap_mode_off", {}));
+        }
+    }
+
+    // 7) Extract TilemapGrid subtree to Prefab
+    session.SelectEntity(gridId);
+    CHECK_TRUE(session.ExecuteCommand("extract_prefab", {}));
+    std::error_code ec;
+    CHECK_TRUE(std::filesystem::exists(projGuard.path / "prefabs/LevelTilemapGridPrefab.ascene", ec));
+
+    std::cout << "[PASS] TestTilemapGridAndLayersArchitecture passed.\n";
+    return 0;
+}
+
+int TestMotionPreviewPlaybackEvents() {
+    using namespace aero_studio;
+    const ScopedTempDir workspace("motion_playback");
+    CHECK_TRUE(SeedBlankAmobInTempWorkspace(workspace.path));
+
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+    cfg.uiBackend = aero::RequestedBackend::Software;
+    cfg.windowWidth = 1440u;
+    cfg.windowHeight = 900u;
+    StudioWorkbenchSession session(cfg);
+    CHECK_TRUE(session.InitializeUI(nullptr));
+
+    EditorCommandPayload openMotion{};
+    openMotion.assetPath = (workspace.path / "animations/NewMotion1.amob").string();
+    CHECK_TRUE(session.ExecuteCommand("motion_open", openMotion));
+    CHECK_TRUE(session.MotionEditor().GetSummary().isAttachedLive);
+
+    EditorCommandPayload playbackEvent{};
+    playbackEvent.textPayload = "PreviewPlaybackEvent";
+    playbackEvent.SetExtraDouble("timeSec", 0.04);
+    CHECK_TRUE(session.ExecuteCommand("seq_add_event", playbackEvent));
+    CHECK_TRUE(session.ExecuteCommand("motion_play"));
+    for (int i = 0; i < 8; ++i) {
+        session.StepFrame(0.016f);
+    }
+    CHECK_TRUE(session.ExecuteCommand("motion_pause"));
+    CHECK_TRUE(!session.MotionEditor().IsPlaying());
+    const float pausedTime = session.MotionEditor().CurrentTime();
+    session.StepFrame(0.016f);
+    CHECK_TRUE(session.MotionEditor().CurrentTime() == pausedTime);
+    const auto& logs = session.ConsoleEntries();
+    CHECK_TRUE(std::count_if(logs.begin(), logs.end(), [](const auto& entry) {
+        return entry.source == "Motion" && entry.message.find("Event 'PreviewPlaybackEvent'") == 0;
+    }) == 1);
+
+    auto& host = session.AppHost();
+    const auto root = host.RootScriptObject();
+    const auto visibleConsoleRows = [&]() {
+        aero::UnifiedValue result{};
+        std::int64_t count = -1;
+        if (host.InvokeScriptMethod(root, "ConsoleVisibleRowCount", {}, &result)) {
+            (void)result.tryGetInt64(count);
+        }
+        return count;
+    };
+    CHECK_TRUE(host.InvokeScriptMethod(
+        root, "HostSetConsoleFilter",
+        {aero::UnifiedValue{std::int64_t{0}}, aero::UnifiedValue{true},
+         aero::UnifiedValue{aero::StringValue{std::string_view{"Event 'PreviewPlaybackEvent'"}}}}));
+    CHECK_TRUE(visibleConsoleRows() == 1);
+    session.AppendConsoleLog(ConsoleSeverity::Info, "Motion", "Event 'PreviewPlaybackEvent' repeated");
+    CHECK_TRUE(visibleConsoleRows() == 2);
+    session.AppendConsoleLog(ConsoleSeverity::Info, "Motion", "Event 'PreviewPlaybackEvent' repeated");
+    CHECK_TRUE(visibleConsoleRows() == 2);
+    session.ClearConsoleLogs();
+    CHECK_TRUE(visibleConsoleRows() == 0);
+    session.AppendConsoleLog(ConsoleSeverity::Info, "Motion", "Event 'PreviewPlaybackEvent' repeated");
+    CHECK_TRUE(visibleConsoleRows() == 1);
+    return 0;
+}
+
+int TestMotionDesignerStateTimelineAndSpriteFrames() {
+    using namespace aero_studio;
+    const ScopedTempDir workspace("motion_designer_workflow");
+    std::error_code ec;
+    const std::filesystem::path srcProj = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/2d_cyber_knight";
+    std::filesystem::copy(
+        srcProj, workspace.path,
+        std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
+    CHECK_TRUE(!ec);
+    CHECK_TRUE(SeedBlankAmobInTempWorkspace(workspace.path));
+
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+    cfg.uiBackend = aero::RequestedBackend::Software;
+    cfg.windowWidth = 1440u;
+    cfg.windowHeight = 900u;
+    StudioWorkbenchSession session(cfg);
+    CHECK_TRUE(session.InitializeUI(nullptr));
+    std::string openErr;
+    CHECK_TRUE(session.OpenProject(workspace.path, &openErr));
+
+    EditorCommandPayload openMotion{};
+    openMotion.assetPath = (workspace.path / "animations/NewMotion1.amob").string();
+    CHECK_TRUE(session.ExecuteCommand("motion_open", openMotion));
+    CHECK_TRUE(session.MotionEditor().IsLoaded());
+
+    // 1. Create Walk state with dedicated clip + rename & configure via MotionState/* and MotionClip/*
+    EditorCommandPayload addWalk{};
+    addWalk.textPayload = "Walk";
+    addWalk.SetExtraBool("createClip", true);
+    addWalk.SetExtraDouble("duration", 0.6);
+    CHECK_TRUE(session.ExecuteCommand("motion_add_sm_state", addWalk));
+    const std::uint32_t walkStateIdx = session.MotionEditor().SelectedStateIndex();
+    const std::uint32_t walkClipIdx = session.MotionEditor().ActiveClipIndex();
+    CHECK_TRUE(walkStateIdx != MOTION_EDITOR_INVALID_INDEX);
+    CHECK_TRUE(walkClipIdx >= 1u);
+
+    // Rename state via Inspector MotionState/Name -> Run, change Clip to Walk/0.4s/OneShot
+    EditorCommandPayload renameSt{};
+    renameSt.propPath = "MotionState/Name";
+    renameSt.valueKind = "string";
+    renameSt.textPayload = "Run";
+    CHECK_TRUE(session.ExecuteCommand("commit_prop", renameSt));
+    CHECK_TRUE(session.MotionEditor().GetLayerStates(0u)[walkStateIdx].name == "Run");
+
+    EditorCommandPayload editClipDur{};
+    editClipDur.propPath = "MotionClip/" + std::to_string(walkClipIdx) + "/Duration";
+    editClipDur.valueKind = "float";
+    editClipDur.floatVal = 0.25f;
+    CHECK_TRUE(session.ExecuteCommand("commit_prop", editClipDur));
+
+    EditorCommandPayload editClipLoop{};
+    editClipLoop.propPath = "MotionClip/" + std::to_string(walkClipIdx) + "/LoopMode";
+    editClipLoop.valueKind = "enum";
+    editClipLoop.SetExtraInt("intVal", 0); // OneShot
+    CHECK_TRUE(session.ExecuteCommand("commit_prop", editClipLoop));
+
+    // Add an event at t=0.05s on Run clip and select Idle then Run to verify State -> Timeline switch!
+    EditorCommandPayload addEv{};
+    addEv.SetExtraInt("clipIndex", static_cast<std::int64_t>(walkClipIdx));
+    addEv.SetExtraDouble("timeSec", 0.05);
+    addEv.textPayload = "RunFootstep";
+    CHECK_TRUE(session.ExecuteCommand("motion_add_event", addEv));
+
+    EditorCommandPayload selIdle{};
+    selIdle.graphNodeId = "sm_l0_s1";
+    CHECK_TRUE(session.ExecuteCommand("motion_sm_select_state", selIdle));
+    CHECK_TRUE(session.MotionEditor().ActiveClipIndex() == 0u);
+
+    EditorCommandPayload selRun{};
+    selRun.graphNodeId = "sm_l0_s" + std::to_string(walkStateIdx);
+    CHECK_TRUE(session.ExecuteCommand("motion_sm_select_state", selRun));
+    CHECK_TRUE(session.MotionEditor().ActiveClipIndex() == walkClipIdx);
+
+    // Play Run (OneShot 0.25s): must fire RunFootstep and auto-stop at end!
+    CHECK_TRUE(session.ExecuteCommand("motion_play"));
+    for (int i = 0; i < 20; ++i) {
+        session.StepFrame(0.02f);
+    }
+    CHECK_TRUE(!session.MotionEditor().IsPlaying());
+    CHECK_TRUE(std::fabs(session.MotionEditor().CurrentTime() - 0.25f) < 1e-3f);
+    const auto& logs = session.ConsoleEntries();
+    CHECK_TRUE(std::any_of(logs.begin(), logs.end(), [](const auto& entry) {
+        return entry.source == "Motion" && entry.message.find("Event 'RunFootstep'") == 0;
+    }));
+
+    // 2. Import 2 distinct sprite slices into a frame-sequence clip + state and verify frame-by-frame rendering differs!
+    EditorCommandPayload impSprites{};
+    impSprites.textPayload = "textures/CyberAtlas.png";
+    impSprites.SetExtraString("slicesCsv", "KnightHero,PortalGate");
+    impSprites.SetExtraString("clipName", "SpriteCycle");
+    impSprites.SetExtraDouble("fps", 10.0); // frame 0 @ 0.0s, frame 1 @ 0.1s
+    impSprites.SetExtraBool("addState", true);
+    CHECK_TRUE(session.ExecuteCommand("motion_import_atlas_slices", impSprites));
+    const std::uint32_t spriteClipIdx = session.MotionEditor().ActiveClipIndex();
+    session.StepFrame(0.016f);
+    const auto frame0Rgba = session.LastMotionTearOffRgba();
+    CHECK_TRUE(!frame0Rgba.empty());
+
+    // Play 0.12s -> advances to frame 1 (PortalGate); pixels MUST differ from frame 0 (not stacked!)
+    CHECK_TRUE(session.ExecuteCommand("motion_play"));
+    for (int i = 0; i < 8; ++i) {
+        session.StepFrame(0.016f);
+    }
+    CHECK_TRUE(session.MotionEditor().ActiveClipIndex() == spriteClipIdx);
+    CHECK_TRUE(session.MotionEditor().CurrentTime() >= 0.10f);
+    const auto frame1Rgba = session.LastMotionTearOffRgba();
+    CHECK_TRUE(frame1Rgba.size() == frame0Rgba.size());
+    std::size_t diffPixels = 0u;
+    for (std::size_t pi = 0u; pi + 3u < frame0Rgba.size(); pi += 4u) {
+        if (std::abs(int(frame0Rgba[pi]) - int(frame1Rgba[pi])) > 10 ||
+            std::abs(int(frame0Rgba[pi + 1u]) - int(frame1Rgba[pi + 1u])) > 10 ||
+            std::abs(int(frame0Rgba[pi + 2u]) - int(frame1Rgba[pi + 2u])) > 10) {
+            ++diffPixels;
+        }
+    }
+    CHECK_TRUE(diffPixels > 100u);
+
+    // 2a. Phase 3: .amob Rig/Setup (8 tools + Curve collapsed by default) vs Animate (4 pose tools + Curve visible)
+    {
+        auto& amobHost = session.AppHost();
+        const aero::ObjectRef amobRoot = amobHost.RootScriptObject();
+        auto countAmobVisibleTools = [&]() -> int {
+            aero::UnifiedValue rsV{};
+            if (!amobHost.ReadScriptMember(amobRoot, "_motionRailStack", rsV)) return -1;
+            const auto* rsf = std::get_if<aero::rs_rt::ObjectRef>(&rsV);
+            if (!rsf || !rsf->valid()) return -1;
+            aero::UnifiedValue nhV{};
+            aero::NativeHandle nh{};
+            if (!amobHost.ReadScriptMember(*rsf, "__nativeHandle", nhV) || !nhV.tryGetNativeHandle(nh)) return -1;
+            const auto* rsn = amobHost.World().GetNode(amobHost.World().ResolveHandle(nh));
+            if (!rsn) return -1;
+            int cnt = 0;
+            for (const auto cid : rsn->children) {
+                const auto* cv = amobHost.World().GetNode(cid);
+                if (cv && cv->layout.visibility == aero::Visibility::Visible) ++cnt;
+            }
+            return cnt;
+        };
+        auto amobRightVis = [&]() -> aero::Visibility {
+            aero::UnifiedValue rv{};
+            if (!amobHost.ReadScriptMember(amobRoot, "_animRightHost", rv)) return aero::Visibility::Collapsed;
+            const auto* ref = std::get_if<aero::rs_rt::ObjectRef>(&rv);
+            if (!ref || !ref->valid()) return aero::Visibility::Collapsed;
+            aero::UnifiedValue nhV{};
+            aero::NativeHandle nh{};
+            if (!amobHost.ReadScriptMember(*ref, "__nativeHandle", nhV) || !nhV.tryGetNativeHandle(nh)) return aero::Visibility::Collapsed;
+            const auto* vn = amobHost.World().GetNode(amobHost.World().ResolveHandle(nh));
+            return vn ? vn->layout.visibility : aero::Visibility::Collapsed;
+        };
+        EditorCommandPayload amobDes{};
+        amobDes.textPayload = "design";
+        CHECK_TRUE(session.ExecuteCommand("motion_set_edit_mode", amobDes));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(countAmobVisibleTools() == 8);
+        CHECK_TRUE(amobRightVis() == aero::Visibility::Collapsed);
+
+        EditorCommandPayload amobAnim{};
+        amobAnim.textPayload = "animate";
+        CHECK_TRUE(session.ExecuteCommand("motion_set_edit_mode", amobAnim));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(countAmobVisibleTools() == 7); // select, move, rotate, scale, bone, ik, hitbox
+        CHECK_TRUE(amobRightVis() == aero::Visibility::Visible);
+    }
+
+    // 2b. Phase 1 2D Animation Redesign verification on CyberKnight.anim2d
+    {
+        EditorCommandPayload openAnim2d{};
+        openAnim2d.assetPath = "anims/CyberKnight.anim2d";
+        CHECK_TRUE(session.ExecuteCommand("open_asset", openAnim2d));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(session.MotionEditor().IsLoaded() && session.MotionEditor().IsAnim2d());
+
+        auto& a2Host = session.AppHost();
+        const aero::ObjectRef a2Root = a2Host.RootScriptObject();
+        CHECK_TRUE(a2Root.valid());
+        auto readVis = [&](const char* member) -> aero::Visibility {
+            aero::UnifiedValue refV{};
+            if (!a2Host.ReadScriptMember(a2Root, member, refV)) return aero::Visibility::Collapsed;
+            const auto* r = std::get_if<aero::rs_rt::ObjectRef>(&refV);
+            if (!r || !r->valid()) return aero::Visibility::Collapsed;
+            aero::UnifiedValue nhV{};
+            aero::NativeHandle nh{};
+            if (!a2Host.ReadScriptMember(*r, "__nativeHandle", nhV) || !nhV.tryGetNativeHandle(nh)) {
+                return aero::Visibility::Collapsed;
+            }
+            const auto nid = a2Host.World().ResolveHandle(nh);
+            const auto* vn = nid.IsValid() ? a2Host.World().GetNode(nid) : nullptr;
+            return vn ? vn->layout.visibility : aero::Visibility::Collapsed;
+        };
+        auto extractStrValue = [&](const aero::UnifiedValue& v) -> std::string {
+            if (const auto* sv = std::get_if<aero::StringValue>(&v)) return sv->str();
+            if (const auto* sp = std::get_if<std::string>(&v)) return *sp;
+            if (const auto* ref = std::get_if<aero::rs_rt::ObjectRef>(&v);
+                ref && ref->valid() && ref->kind == aero::rs_rt::ObjectKind::String) {
+                if (const auto sv = a2Host.Domains().stringViewAcrossDomains(*ref)) {
+                    return std::string(*sv);
+                }
+            }
+            return {};
+        };
+        auto readStrMember = [&](const char* member) -> std::string {
+            aero::UnifiedValue v{};
+            if (!a2Host.ReadScriptMember(a2Root, member, v)) return {};
+            return extractStrValue(v);
+        };
+
+        // .anim2d defaults to clip editing with 3-section Navigator + context breadcrumb (no 3-mode toggle)
+        CHECK_TRUE(readStrMember("_motionStageMode") == "animate");
+        CHECK_TRUE(readVis("_motionViewportLayer") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_motionSmStageHost") == aero::Visibility::Collapsed);
+        CHECK_TRUE(readVis("_anim2dNavHost") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_anim2dBreadcrumbWrap") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_motionModeSegWrap") == aero::Visibility::Collapsed);
+        CHECK_TRUE(readVis("_animTimelineFramePanel") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_anim2dTreeBottomStrip") == aero::Visibility::Collapsed);
+        CHECK_TRUE(readVis("_animLeftHost") == aero::Visibility::Collapsed);
+        CHECK_TRUE(readVis("_animRightHost") == aero::Visibility::Collapsed);
+        CHECK_TRUE(readVis("_btnMotionIkPose") == aero::Visibility::Collapsed);
+        CHECK_TRUE(readVis("_anim2dDirStepperBar") == aero::Visibility::Collapsed); // 32-dir stepper eliminated for .anim2d
+
+        // 5 tools visible on MotionLeftToolRail for .anim2d (select, move, rotate, scale, hitbox) out of 11 total
+        int visibleTools = 0;
+        aero::UnifiedValue railStackV{};
+        CHECK_TRUE(a2Host.ReadScriptMember(a2Root, "_motionRailStack", railStackV));
+        const auto* railStackRef = std::get_if<aero::rs_rt::ObjectRef>(&railStackV);
+        CHECK_TRUE(railStackRef != nullptr && railStackRef->valid());
+        aero::UnifiedValue railStackNhV{};
+        aero::NativeHandle railStackNh{};
+        CHECK_TRUE(a2Host.ReadScriptMember(*railStackRef, "__nativeHandle", railStackNhV) && railStackNhV.tryGetNativeHandle(railStackNh));
+        const auto* railStackNode = a2Host.World().GetNode(a2Host.World().ResolveHandle(railStackNh));
+        CHECK_TRUE(railStackNode != nullptr && railStackNode->children.size() == 11u);
+        for (const auto childId : railStackNode->children) {
+            const auto* childVn = a2Host.World().GetNode(childId);
+            if (childVn && childVn->layout.visibility == aero::Visibility::Visible) {
+                ++visibleTools;
+            }
+        }
+        CHECK_TRUE(visibleTools == 5);
+
+        // Switch to State Machine (AnimationTree) full-stage mode -> bottom Tree Strip + SM canvas
+        EditorCommandPayload toSm{};
+        toSm.textPayload = "statemachine";
+        CHECK_TRUE(session.ExecuteCommand("motion_set_edit_mode", toSm));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(readStrMember("_motionStageMode") == "statemachine");
+        CHECK_TRUE(readVis("_motionSmStageHost") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_anim2dBlendSpaceHost") == aero::Visibility::Collapsed);
+        CHECK_TRUE(readVis("_motionViewportLayer") == aero::Visibility::Collapsed);
+        CHECK_TRUE(readVis("_anim2dTreeBottomStrip") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_animTimelineFramePanel") == aero::Visibility::Collapsed);
+        CHECK_TRUE(readVis("_animLeftHost") == aero::Visibility::Collapsed);
+
+        aero::UnifiedValue paramsRefV{};
+        CHECK_TRUE(a2Host.ReadScriptMember(a2Root, "_smStageParamsList", paramsRefV));
+        const auto* paramsRef = std::get_if<aero::rs_rt::ObjectRef>(&paramsRefV);
+        CHECK_TRUE(paramsRef != nullptr && paramsRef->valid());
+        aero::UnifiedValue paramsNhV{};
+        aero::NativeHandle paramsNh{};
+        CHECK_TRUE(a2Host.ReadScriptMember(*paramsRef, "__nativeHandle", paramsNhV) && paramsNhV.tryGetNativeHandle(paramsNh));
+        const auto* paramsNode = a2Host.World().GetNode(a2Host.World().ResolveHandle(paramsNh));
+        CHECK_TRUE(paramsNode != nullptr && paramsNode->children.size() == 4u); // MoveX, MoveY, SpeedX, Attack
+
+        // State Machine Live Preview PiP & Trigger Param Add/Undo
+        CHECK_TRUE(readVis("_smLivePreviewPip") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_smMiniViewport") == aero::Visibility::Visible);
+
+        EditorCommandPayload addTrig{};
+        addTrig.textPayload = "JumpTrig";
+        addTrig.SetExtraInt("kind", 3);
+        CHECK_TRUE(session.ExecuteCommand("motion_add_input", addTrig));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(paramsNode->children.size() == 5u);
+        CHECK_TRUE(session.ExecuteCommand("undo"));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(paramsNode->children.size() == 4u);
+
+        EditorCommandPayload selSmIdle{};
+        selSmIdle.graphNodeId = "sm_l0_s0";
+        CHECK_TRUE(session.ExecuteCommand("motion_sm_select_state", selSmIdle));
+        session.StepFrame(0.016f);
+        aero::UnifiedValue smTransCntV{};
+        CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "AnimSmSelectedTransCount", {}, &smTransCntV));
+        const auto* smTransCnt = std::get_if<std::int64_t>(&smTransCntV);
+        CHECK_TRUE(smTransCnt != nullptr && *smTransCnt == 1); // Idle -> Locomotion
+        CHECK_TRUE(readVis("_smInspectorHost") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_smInspectorParamsHost") == aero::Visibility::Collapsed); // Params live in bottom Tree Strip
+        CHECK_TRUE(readVis("_smStageInspectorBody") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("EntityInspector") == aero::Visibility::Collapsed);
+        CHECK_TRUE(readVis("_anim2dInspectorSlicesHost") == aero::Visibility::Collapsed);
+
+        // Drill into Base -> Locomotion BlendSpace2D + inspect Overlay layer
+        EditorCommandPayload navBs2d{};
+        navBs2d.SetExtraString("kind", "blendspace2d");
+        navBs2d.SetExtraInt("layerIndex", 0);
+        navBs2d.SetExtraInt("stateIndex", 1);
+        CHECK_TRUE(session.ExecuteCommand("anim2d_select_nav_item", navBs2d));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(readVis("_anim2dBlendSpaceHost") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_anim2dTreeBottomStrip") == aero::Visibility::Visible);
+
+        EditorCommandPayload navOverlay{};
+        navOverlay.SetExtraString("kind", "tree");
+        navOverlay.SetExtraInt("layerIndex", 1);
+        CHECK_TRUE(session.ExecuteCommand("anim2d_select_nav_item", navOverlay));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(session.MotionEditor().ActiveLayerIndex() == 1u);
+        CHECK_TRUE(session.MotionEditor().GetLayerStates(1u).size() == 2u); // Empty + Slash
+
+        // Switch back to Clip editing -> restores viewport, Frame Strip & bottom Atlas Slices
+        EditorCommandPayload navClip{};
+        navClip.SetExtraString("kind", "clip");
+        navClip.SetExtraInt("clipIndex", 0);
+        CHECK_TRUE(session.ExecuteCommand("anim2d_select_nav_item", navClip));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(readVis("_motionViewportLayer") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_motionSmStageHost") == aero::Visibility::Collapsed);
+        CHECK_TRUE(readVis("_smInspectorHost") == aero::Visibility::Collapsed);
+        CHECK_TRUE(readVis("EntityInspector") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_anim2dInspectorSlicesHost") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_anim2dBottomTabBar") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_animTimelineFramePanel") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_anim2dTreeBottomStrip") == aero::Visibility::Collapsed);
+
+        // Flat Animation Assets + Inspector (Actor/Clip/Frame helpers)
+        auto hasInspPrefix = [&](const char* pref) -> bool {
+            aero::UnifiedValue rv{};
+            if (!a2Host.InvokeScriptMethod(a2Root, "HasInspectorPathPrefix",
+                    {aero::UnifiedValue{aero::StringValue{std::string_view{pref}}}}, &rv)) {
+                return false;
+            }
+            const auto* b = std::get_if<bool>(&rv);
+            return b && *b;
+        };
+        auto readIntCall = [&](const char* methodName) -> std::int64_t {
+            aero::UnifiedValue rv{};
+            if (!a2Host.InvokeScriptMethod(a2Root, methodName, {}, &rv)) return -1;
+            const auto* iv = std::get_if<std::int64_t>(&rv);
+            return iv ? *iv : -1;
+        };
+
+        // Clip mode focuses Inspector on Clip + Frame + EventScripts
+        CHECK_TRUE(hasInspPrefix("Anim2D/Clip/"));
+        CHECK_TRUE(hasInspPrefix("Anim2D/Frame/"));
+        CHECK_TRUE(!hasInspPrefix("Anim2D/Actor/"));
+        CHECK_TRUE(!hasInspPrefix("Anim2D/Material/"));
+        CHECK_TRUE(!hasInspPrefix("MotionInput/"));
+        CHECK_TRUE(session.MotionEditor().GetClips().size() == 3u);
+
+        // Select Slash clip -> test anim2d_append_slice_frame + anim2d_move_frame + Undo
+        EditorCommandPayload selCyberSlash{};
+        selCyberSlash.SetExtraInt("clipIndex", 2);
+        CHECK_TRUE(session.ExecuteCommand("motion_select_clip", selCyberSlash));
+        session.StepFrame(0.016f);
+        const auto baseFrames = session.MotionEditor().GetSpriteFrames();
+        CHECK_TRUE(baseFrames.size() >= 2u);
+        CHECK_TRUE(readIntCall("Anim2dFrameCardCount") == static_cast<std::int64_t>(baseFrames.size()));
+
+        EditorCommandPayload appendSlice{};
+        appendSlice.textPayload = "run_test_extra";
+        CHECK_TRUE(session.ExecuteCommand("anim2d_append_slice_frame", appendSlice));
+        const auto afterAppend = session.MotionEditor().GetSpriteFrames();
+        CHECK_TRUE(afterAppend.size() == baseFrames.size() + 1u);
+        CHECK_TRUE(afterAppend.back().sliceName == "run_test_extra");
+
+        EditorCommandPayload moveFr{};
+        moveFr.SetExtraInt("fromIndex", static_cast<std::int64_t>(afterAppend.size() - 1u));
+        moveFr.SetExtraInt("toIndex", 0);
+        CHECK_TRUE(session.ExecuteCommand("anim2d_move_frame", moveFr));
+        CHECK_TRUE(session.MotionEditor().GetSpriteFrames().front().sliceName == "run_test_extra");
+
+        // Undo reorder and append cleanly
+        CHECK_TRUE(session.ExecuteCommand("undo"));
+        CHECK_TRUE(session.MotionEditor().GetSpriteFrames().back().sliceName == "run_test_extra");
+        CHECK_TRUE(session.ExecuteCommand("undo"));
+        CHECK_TRUE(session.MotionEditor().GetSpriteFrames().size() == baseFrames.size());
+
+        // Select Actor Setup -> Inspector shows Actor (+ ControllerScript) & Material
+        EditorCommandPayload navActor{};
+        navActor.SetExtraString("kind", "actor");
+        CHECK_TRUE(session.ExecuteCommand("anim2d_select_nav_item", navActor));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(hasInspPrefix("Anim2D/Actor/"));
+        CHECK_TRUE(hasInspPrefix("Anim2D/Actor/ControllerScript"));
+        CHECK_TRUE(hasInspPrefix("Anim2D/Material/"));
+        CHECK_TRUE(!hasInspPrefix("Anim2D/Clip/"));
+        CHECK_TRUE(!hasInspPrefix("Anim2D/Frame/"));
+
+        CHECK_TRUE(session.ExecuteCommand("anim2d_select_nav_item", navClip));
+        session.StepFrame(0.016f);
+
+        // Timeline zoom-out then zoom-in must keep start time 0.0 pinned (never hidden when no horizontal scroll content)
+        {
+            auto readFloatMember = [&](const char* member) -> float {
+                aero::UnifiedValue v{};
+                if (!a2Host.ReadScriptMember(a2Root, member, v)) return -1.0f;
+                float fv = -1.0f;
+                if (v.tryGetFloat(fv)) return fv;
+                return -1.0f;
+            };
+            // Zoom out several steps, attempt pan while zoomed out, then zoom back in
+            for (int zi = 0; zi < 6; ++zi) {
+                CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "ApplyAnimTimelineWheelDelta",
+                    {aero::UnifiedValue{aero::FloatValue{-1.0f}}, aero::UnifiedValue{aero::FloatValue{0.0f}},
+                     aero::UnifiedValue{false}, aero::UnifiedValue{false}}));
+            }
+            CHECK_TRUE(std::fabs(readFloatMember("_animViewStart")) < 1e-4f);
+            CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "ApplyAnimTimelineWheelDelta",
+                {aero::UnifiedValue{aero::FloatValue{-1.0f}}, aero::UnifiedValue{aero::FloatValue{0.0f}},
+                 aero::UnifiedValue{false}, aero::UnifiedValue{true}}));
+            CHECK_TRUE(std::fabs(readFloatMember("_animViewStart")) < 1e-4f);
+            for (int zi = 0; zi < 10; ++zi) {
+                CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "ApplyAnimTimelineWheelDelta",
+                    {aero::UnifiedValue{aero::FloatValue{1.0f}}, aero::UnifiedValue{aero::FloatValue{0.0f}},
+                     aero::UnifiedValue{false}, aero::UnifiedValue{false}}));
+                CHECK_TRUE(std::fabs(readFloatMember("_animViewStart")) < 1e-4f);
+            }
+            // Also verify Sequencer timeline zoom keeps _seqViewStart == 0.0 when zooming out/in
+            CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "HostSetSequencerState",
+                {aero::UnifiedValue{aero::FloatValue{1.0f}}, aero::UnifiedValue{aero::FloatValue{2.0f}},
+                 aero::UnifiedValue{false}, aero::UnifiedValue{aero::StringValue{std::string_view{""}}}}));
+            CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "HostSetSequencerZoom",
+                {aero::UnifiedValue{aero::FloatValue{0.5f}}}));
+            CHECK_TRUE(std::fabs(readFloatMember("_seqViewStart")) < 1e-4f);
+            CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "HostSetSequencerZoom",
+                {aero::UnifiedValue{aero::FloatValue{2.0f}}}));
+            CHECK_TRUE(std::fabs(readFloatMember("_seqViewStart")) < 1e-4f);
+            for (int zi = 0; zi < 4; ++zi) {
+                CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "ApplySequencerWheelDelta",
+                    {aero::UnifiedValue{aero::FloatValue{-1.0f}}, aero::UnifiedValue{aero::FloatValue{0.0f}},
+                     aero::UnifiedValue{false}, aero::UnifiedValue{false}}));
+            }
+            for (int zi = 0; zi < 6; ++zi) {
+                CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "ApplySequencerWheelDelta",
+                    {aero::UnifiedValue{aero::FloatValue{1.0f}}, aero::UnifiedValue{aero::FloatValue{0.0f}},
+                     aero::UnifiedValue{false}, aero::UnifiedValue{false}}));
+                CHECK_TRUE(std::fabs(readFloatMember("_seqViewStart")) < 1e-4f);
+            }
+        }
+
+        // Slicer "To .anim2d" localized button label check (via LocText + visual child TextBlock)
+        aero::UnifiedValue locBtnRes{};
+        CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "LocText", {aero::UnifiedValue{aero::StringValue{std::string_view{"BtnTexToMotion"}}}, aero::UnifiedValue{aero::StringValue{std::string_view{""}}}}, &locBtnRes));
+        CHECK_TRUE(extractStrValue(locBtnRes) == "To .anim2d");
+
+        aero::UnifiedValue btnTexV{};
+        CHECK_TRUE(a2Host.ReadScriptMember(a2Root, "_btnTexToMotion", btnTexV));
+        const auto* btnTexRef = std::get_if<aero::rs_rt::ObjectRef>(&btnTexV);
+        CHECK_TRUE(btnTexRef != nullptr && btnTexRef->valid());
+        aero::UnifiedValue btnTexNhV{};
+        aero::NativeHandle btnTexNh{};
+        CHECK_TRUE(a2Host.ReadScriptMember(*btnTexRef, "__nativeHandle", btnTexNhV) && btnTexNhV.tryGetNativeHandle(btnTexNh));
+        const auto* btnTexNode = a2Host.World().GetNode(a2Host.World().ResolveHandle(btnTexNh));
+        CHECK_TRUE(btnTexNode != nullptr && !btnTexNode->children.empty());
+    }
+
+    // 3. Real TerranSCV.anim2d check (if present on workstation)
+    const std::filesystem::path scvProj("C:/Projects/StarCraft-R/starcraft_project");
+    const std::filesystem::path scvAnim2d = scvProj / "anims/TerranSCV.anim2d";
+    if (std::filesystem::exists(scvAnim2d)) {
+        std::string scvErr;
+        CHECK_TRUE(session.OpenProject(scvProj, &scvErr));
+        EditorCommandPayload openScv{};
+        openScv.assetPath = scvAnim2d.string();
+        CHECK_TRUE(session.ExecuteCommand("motion_open", openScv));
+        CHECK_TRUE(session.MotionEditor().IsAnim2d());
+        // Select Work state (sm_l0_s4) -> switches timeline to Work (clip 4)
+        EditorCommandPayload selWork{};
+        selWork.graphNodeId = "sm_l0_s4";
+        CHECK_TRUE(session.ExecuteCommand("motion_sm_select_state", selWork));
+        CHECK_TRUE(session.MotionEditor().ActiveClipIndex() == 4u);
+        session.StepFrame(0.016f);
+        const auto scvFrame0 = session.LastMotionTearOffRgba();
+
+        CHECK_TRUE(session.ExecuteCommand("motion_play"));
+        for (int i = 0; i < 12; ++i) {
+            session.StepFrame(0.016f);
+        }
+        CHECK_TRUE(session.MotionEditor().CurrentTime() > 0.10f);
+        const auto scvFrame1 = session.LastMotionTearOffRgba();
+        std::size_t scvDiff = 0u;
+        for (std::size_t pi = 0u; pi + 3u < scvFrame0.size() && pi + 3u < scvFrame1.size(); pi += 4u) {
+            if (std::abs(int(scvFrame0[pi]) - int(scvFrame1[pi])) > 8 ||
+                std::abs(int(scvFrame0[pi + 1u]) - int(scvFrame1[pi + 1u])) > 8 ||
+                std::abs(int(scvFrame0[pi + 2u]) - int(scvFrame1[pi + 2u])) > 8) {
+                ++scvDiff;
+            }
+        }
+        CHECK_TRUE(scvDiff > 50u);
+        CHECK_TRUE(std::any_of(session.ConsoleEntries().begin(), session.ConsoleEntries().end(), [](const auto& entry) {
+            return entry.source == "Motion" && entry.message.find("Event 'WeldSpark'") == 0;
+        }));
+
+        // 4. Verify SCV action groups render grouped inside Motion clip dropdown
+        auto& scvHost = session.AppHost();
+        const aero::ObjectRef scvRoot = scvHost.RootScriptObject();
+        CHECK_TRUE(scvRoot.valid());
+        auto readMemberRef = [&](const aero::ObjectRef& obj, const char* member) -> aero::ObjectRef {
+            aero::UnifiedValue v{};
+            if (!scvHost.ReadScriptMember(obj, member, v)) return {};
+            const auto* p = std::get_if<aero::rs_rt::ObjectRef>(&v);
+            return p ? *p : aero::ObjectRef{};
+        };
+        auto resolveVisual = [&](const char* member) -> const aero::VisualNode* {
+            const aero::ObjectRef ref = readMemberRef(scvRoot, member);
+            if (!ref.valid()) return nullptr;
+            aero::UnifiedValue nhVal{};
+            aero::NativeHandle nh{};
+            if (!scvHost.ReadScriptMember(ref, "__nativeHandle", nhVal) || !nhVal.tryGetNativeHandle(nh)) {
+                return nullptr;
+            }
+            const auto nid = scvHost.World().ResolveHandle(nh);
+            if (!nid.IsValid() || !scvHost.World().IsAlive(nid)) return nullptr;
+            return scvHost.World().GetNode(nid);
+        };
+        CHECK_TRUE(scvHost.InvokeScriptMethod(scvRoot, "RebuildAnimClipPopupList"));
+        const auto* popupListNode = resolveVisual("_animClipPopupList");
+        CHECK_TRUE(popupListNode != nullptr);
+        // Flat Animation Assets in Motion clip dropdown: 5 clips + 1 Delete button = 6 children
+        CHECK_TRUE(popupListNode->children.size() == 6u);
+
+        // 4b. Verify .anim2d Outliner (Body + Sockets), Timeline tracks (SpriteFrames + SocketKey),
+        //     keyframe scrub, frame duration & insert/delete frame with Undo back to clean state.
+        const auto scvNodes = session.MotionEditor().GetNodes();
+        CHECK_TRUE(scvNodes.size() == 3u); // 0=TerranSCV Body, 1=muzzle, 2=repair_spark
+        CHECK_TRUE(scvNodes[0].kind == 4u && scvNodes[0].name == "TerranSCV");
+        CHECK_TRUE(scvNodes[1].name == "muzzle" && scvNodes[1].parentIndex == 0u);
+        CHECK_TRUE(scvNodes[2].name == "repair_spark" && scvNodes[2].parentIndex == 0u);
+
+        const auto workTracks = session.MotionEditor().GetClipTracks(4u); // Work clip
+        CHECK_TRUE(workTracks.size() == 3u);
+        CHECK_TRUE(workTracks[0].propTargetName == "SpriteFrames" && workTracks[0].keyframeCount == 3u);
+        CHECK_TRUE(workTracks[2].targetNodeName == "repair_spark" && workTracks[2].keyframeCount == 3u);
+        const auto workFrames = session.MotionEditor().GetSpriteFrames();
+        CHECK_TRUE(workFrames.size() == 3u);
+        CHECK_TRUE(workFrames[0].sliceName == "terran_scv_s0_d16");
+        CHECK_TRUE(workFrames[1].sliceName == "terran_scv_s1_d16");
+        CHECK_TRUE(workFrames[2].sliceName == "terran_scv_s2_d16");
+
+        EditorCommandPayload selFrame1{};
+        selFrame1.SetExtraString("keys", "0:1");
+        CHECK_TRUE(session.ExecuteCommand("seq_select_keys", selFrame1));
+        CHECK_TRUE(std::fabs(session.MotionEditor().CurrentTime() - 0.09f) < 1e-4f);
+
+        EditorCommandPayload addFrame{};
+        CHECK_TRUE(session.ExecuteCommand("seq_add_key", addFrame));
+        CHECK_TRUE(session.MotionEditor().GetClipTracks(4u)[0].keyframeCount == 4u);
+        CHECK_TRUE(session.ExecuteCommand("undo"));
+        CHECK_TRUE(session.MotionEditor().GetClipTracks(4u)[0].keyframeCount == 3u);
+
+        // Phase 2: Verify real sliced atlas URI and .import slice loading on TerranSCV.anim2d
+        aero::UnifiedValue scvAtlasV{};
+        CHECK_TRUE(scvHost.ReadScriptMember(scvRoot, "_a2AtlasUri", scvAtlasV));
+        std::string scvAtlasStr;
+        if (const auto* sv = std::get_if<aero::StringValue>(&scvAtlasV)) {
+            scvAtlasStr = sv->str();
+        } else if (const auto* sp = std::get_if<std::string>(&scvAtlasV)) {
+            scvAtlasStr = *sp;
+        } else if (const auto* ref = std::get_if<aero::rs_rt::ObjectRef>(&scvAtlasV);
+                   ref && ref->valid() && ref->kind == aero::rs_rt::ObjectKind::String) {
+            if (const auto rsv = scvHost.Domains().stringViewAcrossDomains(*ref)) {
+                scvAtlasStr = std::string(*rsv);
+            }
+        }
+        CHECK_TRUE(scvAtlasStr.find("anim2d_atlas://") == 0u);
+        aero::UnifiedValue scvSliceCnt{};
+        CHECK_TRUE(scvHost.InvokeScriptMethod(scvRoot, "Anim2dAtlasSliceCount", {}, &scvSliceCnt));
+        const auto* scvSliceN = std::get_if<std::int64_t>(&scvSliceCnt);
+        CHECK_TRUE(scvSliceN != nullptr && *scvSliceN > 10);
+
+        // 5. Verify Inspector texture thumbnail centers cleanly without right-shift clipping
+        //    even on long asset paths like tileset / SCV spritesheet PNGs.
+        const char* pngCandidates[2] = {
+            "textures/terrain/Byways_Badlands_HD_Tileset.png",
+            "textures/units/terran_scv/T_terran_scv_BaseColor_A.png",
+        };
+        for (const char* relPng : pngCandidates) {
+            if (!std::filesystem::exists(scvProj / relPng)) continue;
+            EditorCommandPayload inspPng{};
+            inspPng.assetPath = relPng;
+            CHECK_TRUE(session.ExecuteCommand("inspect_asset", inspPng));
+            session.StepFrame(0.016f);
+            session.StepFrame(0.016f);
+            const auto* hostNode = resolveVisual("AssetInspectorHost");
+            const auto* bodyNode = resolveVisual("_assetInspBody");
+            const auto* texPanelNode = resolveVisual("_texInspPanel");
+            const auto* imgNode = resolveVisual("TexturePreviewImage");
+            CHECK_TRUE(hostNode != nullptr && bodyNode != nullptr && texPanelNode != nullptr && imgNode != nullptr);
+            const auto* gridNode = imgNode->parent.IsValid() ? scvHost.World().GetNode(imgNode->parent) : nullptr;
+            const auto* stageNode = (gridNode && gridNode->parent.IsValid()) ? scvHost.World().GetNode(gridNode->parent) : nullptr;
+            CHECK_TRUE(stageNode != nullptr);
+            const float hostW = hostNode->layout.layoutRect.width;
+            const float bodyW = bodyNode->layout.layoutRect.width;
+            const float stageW = stageNode->layout.layoutRect.width;
+            const float imgW = imgNode->layout.layoutRect.width;
+            const float hostLeft = hostNode->layout.layoutRect.x;
+            const float bodyLeft = bodyNode->layout.layoutRect.x;
+            const float stageLeft = stageNode->layout.layoutRect.x;
+            const float imgLeft = imgNode->layout.layoutRect.x;
+            CHECK_TRUE(hostW > 180.0f);
+            CHECK_TRUE(bodyW <= hostW + 1.5f);
+            const float bodyCenter = bodyLeft + bodyW * 0.5f;
+            const float stageCenter = stageLeft + stageW * 0.5f;
+            const float imgCenter = imgLeft + imgW * 0.5f;
+            CHECK_TRUE(std::fabs(stageCenter - bodyCenter) <= 2.5f);
+            CHECK_TRUE(std::fabs(imgCenter - bodyCenter) <= 2.5f);
+            CHECK_TRUE(imgLeft >= hostLeft - 0.5f);
+            CHECK_TRUE((imgLeft + imgW) <= (hostLeft + hostW + 0.5f));
+        }
+
+        // 6. Verify opening TerranSCV.aprefab switches cleanly into Scene isolation viewport
+        //    with composite SCV + Spark child structure and restores Byways.ascene cleanly on exit.
+        const std::filesystem::path scvPrefab = scvProj / "prefabs/TerranSCV.aprefab";
+        if (std::filesystem::exists(scvPrefab)) {
+            EditorCommandPayload openMainScene{};
+            openMainScene.assetPath = "scenes/Byways.ascene";
+            CHECK_TRUE(session.ExecuteCommand("open_asset", openMainScene));
+            session.StepFrame(0.016f);
+
+            EditorCommandPayload openScvPrefab{};
+            openScvPrefab.assetPath = "prefabs/TerranSCV.aprefab";
+            CHECK_TRUE(session.ExecuteCommand("open_asset", openScvPrefab));
+            session.StepFrame(0.016f);
+
+            CHECK_TRUE(session.Assets().IsInPrefabIsolation());
+            CHECK_TRUE(session.ActiveEditorContextMode() == EditorContextMode::Scene);
+            CHECK_TRUE(session.ActiveScenePath().filename() == "TerranSCV.aprefab");
+            CHECK_TRUE(session.SchemaDoc().NodeCount() == 2u);
+            const auto* vpNode = resolveVisual("PaneRootViewport");
+            const auto* motionStageNode = resolveVisual("PaneRootMotionStage");
+            CHECK_TRUE(vpNode != nullptr && vpNode->layout.visibility == aero::Visibility::Visible);
+            CHECK_TRUE(motionStageNode != nullptr && motionStageNode->layout.visibility == aero::Visibility::Collapsed);
+
+            // Drill down from Animator2D entity inside TerranSCV.aprefab -> TerranSCV.anim2d and back
+            CHECK_TRUE(session.ExecuteCommand("drill_down", {}));
+            session.StepFrame(0.016f);
+            CHECK_TRUE(session.ActiveEditorContextMode() == EditorContextMode::Motion);
+            CHECK_TRUE(session.MotionEditor().IsAnim2d());
+            CHECK_TRUE(motionStageNode->layout.visibility == aero::Visibility::Visible);
+            CHECK_TRUE(session.ExecuteCommand("breadcrumb_pop", {}));
+            session.StepFrame(0.016f);
+            CHECK_TRUE(session.ActiveEditorContextMode() == EditorContextMode::Scene);
+            CHECK_TRUE(vpNode->layout.visibility == aero::Visibility::Visible);
+
+            CHECK_TRUE(session.ExecuteCommand("exit_prefab_isolation", {}));
+            session.StepFrame(0.016f);
+            CHECK_TRUE(!session.Assets().IsInPrefabIsolation());
+            CHECK_TRUE(session.ActiveEditorContextMode() == EditorContextMode::Scene);
+            CHECK_TRUE(session.ActiveScenePath().filename() == "Byways.ascene");
+            CHECK_TRUE(vpNode->layout.visibility == aero::Visibility::Visible);
+        }
+    }
+
+    // 7. Phase 4: Unified CyberKnightHero (Sprite2D + Animator2D on same entity),
+    //    Socket2D auto-discovery on KnightSlashArcFX, Godot multi-node tree, and Atlas Slicer.
+    {
+        CHECK_TRUE(session.OpenProject(workspace.path, &openErr));
+        EditorCommandPayload openNeon{};
+        openNeon.assetPath = "scenes/NeonRuins.ascene";
+        CHECK_TRUE(session.ExecuteCommand("open_asset", openNeon));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(session.ActiveEditorContextMode() == EditorContextMode::Scene);
+
+        std::uint64_t heroId = 0u;
+        std::uint64_t rigId = 0u;
+        std::uint64_t slashFxId = 0u;
+        for (const auto& nr : session.SchemaDoc().Nodes()) {
+            if (nr.meta.name == "CyberKnightHero") heroId = nr.meta.nodeId;
+            else if (nr.meta.name == "KnightBladeRig") rigId = nr.meta.nodeId;
+            else if (nr.meta.name == "KnightSlashArcFX") slashFxId = nr.meta.nodeId;
+        }
+        CHECK_TRUE(heroId != 0u);
+        CHECK_TRUE(rigId == 0u); // Puppet child eliminated
+        CHECK_TRUE(slashFxId != 0u);
+
+        CHECK_TRUE(!session.SchemaDoc().GetPropertyValue(heroId, "Sprite2D", "TexturePath").empty());
+        CHECK_TRUE(session.SchemaDoc().GetPropertyValue(heroId, "Animator2D", "ControllerPath") == "anims/CyberKnight.anim2d");
+        CHECK_TRUE(session.SchemaDoc().GetPropertyValue(slashFxId, "Socket2D", "SocketName") == "slash_fx");
+
+        auto& sHost = session.AppHost();
+        const aero::ObjectRef sRoot = sHost.RootScriptObject();
+        auto extractStr = [&](const aero::UnifiedValue& v) -> std::string {
+            if (const auto* sv = std::get_if<aero::StringValue>(&v)) return sv->str();
+            if (const auto* sp = std::get_if<std::string>(&v)) return *sp;
+            if (const auto* ref = std::get_if<aero::rs_rt::ObjectRef>(&v);
+                ref && ref->valid() && ref->kind == aero::rs_rt::ObjectKind::String) {
+                if (const auto rsv = sHost.Domains().stringViewAcrossDomains(*ref)) return std::string(*rsv);
+            }
+            return {};
+        };
+
+        session.SelectEntity(heroId);
+        session.StepFrame(0.016f);
+        aero::UnifiedValue kindStateV{};
+        CHECK_TRUE(sHost.InvokeScriptMethod(sRoot, "LookupCachedKindForPath", {aero::UnifiedValue{aero::StringValue{std::string_view{"Animator2D/InitialState"}}}}, &kindStateV));
+        CHECK_TRUE(extractStr(kindStateV) == "enum");
+
+        EditorCommandPayload setInitSt{};
+        setInitSt.propPath = "Animator2D/InitialState";
+        setInitSt.valueKind = "enum";
+        setInitSt.textPayload = "Slash";
+        CHECK_TRUE(session.ExecuteCommand("commit_prop", setInitSt));
+        CHECK_TRUE(session.SchemaDoc().GetPropertyValue(heroId, "Animator2D", "InitialState") == "Slash");
+
+        // Verify Godot-style Outliner child node creation (AnimatedSprite2D + AnimationPlayer + AnimationTree)
+        const std::size_t countBeforeChildNodes = session.SchemaDoc().NodeCount();
+        EditorCommandPayload addAs2d{};
+        addAs2d.SetExtraBool("asChild", true);
+        addAs2d.parentEntityId = heroId;
+        CHECK_TRUE(session.ExecuteCommand("create_animated_sprite_2d", addAs2d));
+        CHECK_TRUE(session.SchemaDoc().NodeCount() == countBeforeChildNodes + 1u);
+        const std::uint64_t childAnimSpId = session.SelectedEntityId();
+        CHECK_TRUE(session.SchemaDoc().FindTreeNode(childAnimSpId)->parentId == heroId);
+        EditorCommandPayload pickSl{};
+        pickSl.textPayload = "KnightHero";
+        CHECK_TRUE(session.ExecuteCommand("scene_pick_sprite_slice", pickSl));
+        CHECK_TRUE(session.SchemaDoc().GetPropertyValue(childAnimSpId, "AnimatedSprite2D", "SpriteFramesSpec").find("KnightHero") != std::string::npos);
+        EditorCommandPayload sequence{};
+        sequence.textPayload = "Alternate";
+        CHECK_TRUE(session.ExecuteCommand("scene_anim_sprite_add_seq", sequence));
+        EditorCommandPayload pickBatch{};
+        CHECK_TRUE(EditorCommandPayload::DecodeKeyValue("extra.slices=EnergyCell\\nPatrolDrone\n", pickBatch));
+        CHECK_TRUE(pickBatch.GetExtraString("slices") == "EnergyCell\nPatrolDrone");
+        const auto beforeBatch = session.TransactionBus().UndoCount();
+        CHECK_TRUE(session.ExecuteCommand("scene_pick_sprite_slice", pickBatch));
+        CHECK_TRUE(session.TransactionBus().UndoCount() == beforeBatch + 1u);
+        sequence.textPayload = "default";
+        CHECK_TRUE(session.ExecuteCommand("scene_anim_sprite_select_seq", sequence));
+        pickSl.textPayload = "PatrolDrone";
+        pickSl.SetExtraBool("replace", true);
+        CHECK_TRUE(session.ExecuteCommand("scene_pick_sprite_slice", pickSl));
+        const std::string frames = session.SchemaDoc().GetPropertyValue(childAnimSpId, "AnimatedSprite2D", "SpriteFramesSpec");
+        const auto firstSequenceEnd = frames.find(";;");
+        CHECK_TRUE(firstSequenceEnd != std::string::npos);
+        CHECK_TRUE(frames.substr(0u, firstSequenceEnd).find("f:PatrolDrone|") != std::string::npos);
+        CHECK_TRUE(frames.substr(0u, firstSequenceEnd).find("KnightHero") == std::string::npos);
+        const auto alternate = frames.substr(firstSequenceEnd);
+        const auto energy = alternate.find("f:EnergyCell|");
+        const auto drone = alternate.find("f:PatrolDrone|");
+        CHECK_TRUE(energy != std::string::npos && drone != std::string::npos && energy < drone);
+        for (int action = 0; action < 4; ++action) CHECK_TRUE(session.ExecuteCommand("undo"));
+        CHECK_TRUE(session.ExecuteCommand("undo")); // undo slice pick
+        CHECK_TRUE(session.ExecuteCommand("undo")); // undo create_animated_sprite_2d
+
+        session.SelectEntity(slashFxId);
+        session.StepFrame(0.016f);
+        aero::UnifiedValue kindSockV{};
+        CHECK_TRUE(sHost.InvokeScriptMethod(sRoot, "LookupCachedKindForPath", {aero::UnifiedValue{aero::StringValue{std::string_view{"Socket2D/SocketName"}}}}, &kindSockV));
+        CHECK_TRUE(extractStr(kindSockV) == "enum");
+
+        // Verify dropping .anim2d onto scene auto-attaches same-dir companion .rs script
+        const std::size_t nodeCountBeforeDrop = session.SchemaDoc().NodeCount();
+        EditorCommandPayload dndBeg{};
+        dndBeg.assetPath = "anims/CyberKnight.anim2d";
+        dndBeg.SetExtraString("kind", "Asset");
+        dndBeg.SetExtraString("assetKind", "Motion");
+        CHECK_TRUE(session.ExecuteCommand("dnd_begin", dndBeg));
+        EditorCommandPayload dndUpd{};
+        dndUpd.SetExtraBool("hasPointer", true);
+        dndUpd.pointerX = 0.5f;
+        dndUpd.pointerY = 0.5f;
+        dndUpd.SetExtraString("targetKind", "Viewport");
+        dndUpd.SetExtraString("targetPane", "document_stage");
+        CHECK_TRUE(session.ExecuteCommand("dnd_update", dndUpd));
+        EditorCommandPayload dndDrop{};
+        dndDrop.SetExtraBool("hasPointer", true);
+        dndDrop.pointerX = 0.5f;
+        dndDrop.pointerY = 0.5f;
+        dndDrop.SetExtraString("targetKind", "Viewport");
+        dndDrop.SetExtraString("targetPane", "document_stage");
+        CHECK_TRUE(session.ExecuteCommand("dnd_commit", dndDrop));
+        CHECK_TRUE(session.SchemaDoc().NodeCount() == nodeCountBeforeDrop + 1u);
+        const auto& droppedNode = session.SchemaDoc().Nodes().back();
+        CHECK_TRUE(session.SchemaDoc().GetPropertyValue(droppedNode.meta.nodeId, "Animator2D", "ControllerPath") == "anims/CyberKnight.anim2d");
+        CHECK_TRUE(std::find(droppedNode.meta.attachedCardIds.begin(), droppedNode.meta.attachedCardIds.end(), "CyberKnight::CyberKnight") != droppedNode.meta.attachedCardIds.end());
+        CHECK_TRUE(session.ExecuteCommand("undo"));
+
+        session.SelectEntity(heroId);
+        session.StepFrame(0.016f);
+        CHECK_TRUE(session.ExecuteCommand("drill_down", {}));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(session.ActiveEditorContextMode() == EditorContextMode::Motion);
+        CHECK_TRUE(session.MotionEditor().IsAnim2d());
+
+        // Verify creating a new .anim2d asset auto-creates same-dir <stem>.rs companion script
+        std::filesystem::path createdCompanionAnim;
+        CHECK_TRUE(session.CreateNewAnim2dAsset("anims", "CompanionHero", 100.0f, 12.0f, true, &createdCompanionAnim));
+        CHECK_TRUE(std::filesystem::exists(workspace.path / "anims" / "CompanionHero.rs"));
+        const auto* compA2 = session.MotionEditor().GetAnim2DAsset();
+        CHECK_TRUE(compA2 != nullptr && compA2->controllerScript == "anims/CompanionHero.rs");
+        CHECK_TRUE(compA2->parts.size() >= 4u);
+        EditorCommandPayload addFxPart{};
+        addFxPart.textPayload = "SwordFX";
+        addFxPart.SetExtraString("kind", "AnimatedSprite2D");
+        CHECK_TRUE(session.ExecuteCommand("anim2d_add_part", addFxPart));
+        CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->parts.size() >= 5u);
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     const std::string filter = (argc > 1 && argv[1]) ? argv[1] : "";
+    if (filter == "PlaySceneLatencyD3D11" || filter == "PlaySceneLatencySoftware") {
+        return BenchmarkFullScenePlay(90, filter == "PlaySceneLatencySoftware"
+            ? aero::RequestedBackend::Software : aero::RequestedBackend::D3D11,
+            argc > 2 && std::string_view{argv[2]} == "split",
+            argc > 3 ? std::filesystem::path(argv[3])
+                     : std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/2d_cyber_knight");
+    }
+    if (filter == "UiLatency" || filter == "UiLatencyD3D11" || filter == "TilemapLatencyD3D11") {
+        int warmSamples = 24;
+        if (argc > 2) {
+            char* end = nullptr;
+            const long parsed = std::strtol(argv[2], &end, 10);
+            if (end == argv[2] || *end != '\0' || parsed < 1 || parsed > 200) {
+                std::cerr << "Warm sample count must be an integer in 1..200.\n";
+                return 2;
+            }
+            warmSamples = static_cast<int>(parsed);
+        }
+        const auto backend = filter != "UiLatency"
+            ? aero::RequestedBackend::D3D11 : aero::RequestedBackend::Software;
+        return BenchmarkUiLatency(backend, warmSamples, filter == "TilemapLatencyD3D11");
+    }
+    if (filter.empty() || filter == "AssetBrowser") {
+        if (int rc = TestAssetBrowserRetainsControlsAcrossSelectionAndDrawerToggle(); rc != 0) return rc;
+    }
     if (filter.empty() || filter == "M0") { if (int rc = TestSelfHostedWorkbenchHeadlessSession(); rc != 0) return rc; }
     if (filter.empty() || filter == "M1") { if (int rc = TestM1UnifiedWorkbenchPhase1(); rc != 0) return rc; }
     if (filter.empty() || filter == "M2") { if (int rc = TestM2UnifiedAnimationAndAmobDecoupling(); rc != 0) return rc; }
     if (filter.empty() || filter == "M3") { if (int rc = TestM3CompositionLiveBackdropAndBindingLoop(); rc != 0) return rc; }
     if (filter.empty() || filter == "M4") { if (int rc = TestM4CapabilityPruningAndPlayDebug(); rc != 0) return rc; }
     if (filter.empty() || filter == "M5") { if (int rc = TestM5WorkbenchErgonomicsAndGizmoRayParity(); rc != 0) return rc; }
+    if (filter.empty() || filter == "MotionPlayback") { if (int rc = TestMotionPreviewPlaybackEvents(); rc != 0) return rc; }
+    if (filter.empty() || filter == "MotionDesigner") { if (int rc = TestMotionDesignerStateTimelineAndSpriteFrames(); rc != 0) return rc; }
+    if (filter.empty() || filter == "TM") { if (int rc = TestTilemapGridAndLayersArchitecture(); rc != 0) return rc; }
+    if (filter.empty() || filter == "TilemapPolygonDrag") { if (int rc = TestTilemapPolygonDrag(); rc != 0) return rc; }
     if (filter.empty() || filter == "CLI") { if (int rc = TestAeroStudioCliModes(); rc != 0) return rc; }
     std::cout << "[PASS] studio_workbench_e2e_tests passed all checks.\n";
     return 0;

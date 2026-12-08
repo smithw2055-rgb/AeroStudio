@@ -790,7 +790,8 @@ std::vector<AssetRecord> ProjectAotPackager::ComputeReachableAssets(
             rec.kind == AssetKind::Xaml ||
             rec.kind == AssetKind::StateGraph ||
             rec.kind == AssetKind::Material ||
-            rec.kind == AssetKind::Sequencer) {
+            rec.kind == AssetKind::Sequencer ||
+            rec.kind == AssetKind::TileSet) {
             if (visited.insert(rec.guid).second) {
                 q.push(rec.guid);
             }
@@ -808,13 +809,14 @@ std::vector<AssetRecord> ProjectAotPackager::ComputeReachableAssets(
             }
         }
         // Also scan text-authored scenes, scripts, XAML, materials, and sequencers for direct relative-path references
-        // (e.g. prop.SpriteRenderer2D.TexturePath="textures/...", prop.Tilemap2D.TilesetPath="...", PlayAudio("audio/..."))
+        // (e.g. prop.Sprite2D.TexturePath="textures/...", prop.Tilemap2D.TilesetPath="...", PlayAudio("audio/..."))
         if (rec->kind == AssetKind::Scene ||
             rec->kind == AssetKind::RealScript ||
             rec->kind == AssetKind::Xaml ||
             rec->kind == AssetKind::Material ||
             rec->kind == AssetKind::Sequencer ||
-            rec->kind == AssetKind::StateGraph) {
+            rec->kind == AssetKind::StateGraph ||
+            rec->kind == AssetKind::TileSet) {
             const std::string text = ReadFileStr(rec->absolutePath);
             if (!text.empty()) {
                 for (const auto& cand : allAssets) {

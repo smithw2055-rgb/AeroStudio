@@ -60,6 +60,12 @@ struct LiveRuntimeEntityNode {
     bool isPrefab = false;
     bool isRuntimeSpawned = false;
     std::vector<std::string> attachedCardIds;
+    bool operator==(const LiveRuntimeEntityNode& other) const {
+        return id == other.id && parentId == other.parentId && name == other.name &&
+            uniqueName == other.uniqueName && active == other.active && locked == other.locked &&
+            isPrefab == other.isPrefab && isRuntimeSpawned == other.isRuntimeSpawned &&
+            attachedCardIds == other.attachedCardIds;
+    }
 };
 
 struct LiveRuntimeInspectData {
@@ -280,6 +286,15 @@ public:
 
     // Daemon crash watchdog: detects terminated child host, respawns, and replays scene state
     bool CheckAndRecoverDaemon(std::string_view fallbackSceneText = {});
+    [[nodiscard]] bool NeedsDaemonRecovery() const noexcept;
+
+    enum class PlayStartResult { Pending, Started, Cancelled, Stopped, Failed };
+    bool BeginPlay(std::string_view sceneText);
+    bool BeginStop(bool keepChanges, std::string_view restoreSceneText);
+    [[nodiscard]] bool IsStartingPlay() const noexcept { return playRequest_ != nullptr; }
+    [[nodiscard]] bool IsCancellingPlay() const noexcept { return cancelPlayStart_ && IsStartingPlay(); }
+    void CancelPlayStart() noexcept { cancelPlayStart_ = true; }
+    PlayStartResult PollPlayStart(std::string& error);
 
     // Forward master-DOM scene mutations to Slave Engine World
     bool SyncLoadScene(std::string_view sceneRelOrText, bool isRawText = false);
@@ -305,6 +320,7 @@ public:
     [[nodiscard]] std::string TakeKeptPlaySceneText();
     bool BakeNavMesh3D(std::size_t& outWalkableCells);
     bool SetNavMeshGizmos(bool enabled);
+    bool SetTilemapRenderOptions(bool dimInactive, int debugOverlay);
 
     // IRuntimeSessionBridge
     [[nodiscard]] RuntimeRunMode RunMode() const noexcept override { return runMode_; }
@@ -348,7 +364,12 @@ public:
     void CancelAssetDrag() override;
 
 private:
+    struct PipeRequest;
+    enum class PlayRequestPhase { LoadScene, Play, Stop, RestoreScene };
     std::string SendRpcRequest(std::string_view jsonLine);
+    void FinishStop(const std::string& response, bool keepChanges);
+    void SetPlayRunning() noexcept;
+    void FlushPendingViewportResize();
     void ReleaseSharedD3dResources() noexcept;
     bool TryOpenSharedD3dTexture(std::uintptr_t rawSharedHandle);
 
@@ -359,6 +380,12 @@ private:
     std::uint64_t nextRpcId_ = 1u;
 
     void* pipeHandle_ = nullptr;
+    std::unique_ptr<PipeRequest> playRequest_;
+    PlayRequestPhase playRequestPhase_ = PlayRequestPhase::Play;
+    bool cancelPlayStart_ = false;
+    bool keepChangesOnStop_ = false;
+    std::string stopRestoreSceneText_;
+    bool pendingViewportResize_ = false;
     void* childProcessHandle_ = nullptr;
     void* hostD3dDevice_ = nullptr;
     std::uintptr_t openedSharedHandle_ = 0u;

@@ -76,7 +76,7 @@
         { "type": "layout_bounds", "target": "document_stage", "found": true, "visible": true, "min_width": 720, "max_width": 980, "min_height": 420, "min_x": 230, "within_window": true, "no_overlap_with": ["hierarchy", "project", "inspector", "diagnostics"] },
         { "type": "layout_bounds", "target": "inspector", "found": true, "visible": true, "min_width": 230, "max_width": 375, "min_height": 680, "min_x": 1060, "within_window": true, "no_overlap_with": ["hierarchy", "project", "document_stage", "diagnostics"] },
         { "type": "layout_bounds", "target": "diagnostics", "found": true, "visible": true, "min_width": 720, "min_height": 160, "min_y": 500, "within_window": true, "no_overlap_with": ["hierarchy", "project", "document_stage", "inspector"] },
-        { "type": "state_equals", "json_path": "variables.lay_tm.chrome.TilemapBrushesDrawer.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.lay_tm.slots.tilemap_palette.visible", "expected": true },
         {
           "type": "bmp_visual_check",
           "path": "state1_audit.bmp",
@@ -103,7 +103,7 @@
     {
       "name": "verify_tilemap_drawer_strictly_inside_document_stage",
       "type": "python_check",
-      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nlay = s['variables']['lay_tm']\nstage = lay['slots']['document_stage']\ndrawer = lay['chrome']['TilemapBrushesDrawer']\nassert drawer['visible'] and drawer['found']\nassert drawer['x'] >= stage['x'] - 2 and drawer['x'] + drawer['width'] <= stage['x'] + stage['width'] + 2\nassert drawer['y'] >= stage['y'] - 2 and drawer['y'] + drawer['height'] <= stage['y'] + stage['height'] + 2\n",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nlay = s['variables']['lay_tm']\nstage = lay['slots']['document_stage']\ndrawer = lay['slots']['tilemap_palette']\nassert drawer['visible'] and drawer['found'] and drawer['in_dock_spec']\nassert drawer['y'] >= stage['y'] + stage['height'] - 10\nassert drawer['width'] >= 400 and drawer['height'] >= 120\n",
       "expected_exit_code": 0
     }
   ],

@@ -91,6 +91,7 @@ public class CodeEditorView : Control {
     private int[] _redoCaretCols;
     private int _lastUndoEditKind = 0;
     private bool _suppressUndoSnapshot = false;
+    public bool EmitEmptyTextChangedPayload = false;
 
     public event TextChangedEventHandler TextChanged;
     public event EventHandler SaveRequested;
@@ -1819,14 +1820,30 @@ public class CodeEditorView : Control {
         }
     }
 
+    private bool IsFoldDelimiterText(string s) {
+        if (s == null || s.Length == 0) { return false; }
+        return s.Contains("{") || s.Contains("}") || s.Contains("<") || s.Contains(">") || s.Contains("/") || s.Contains("*");
+    }
+
     private void NotifyBufferEdited(int editLine, int deltaLines) {
+        NotifyBufferEditedEx(editLine, deltaLines, true);
+    }
+
+    private void NotifyBufferEditedEx(int editLine, int deltaLines, bool maybeFoldChanged) {
         _contentWidthDirty = true;
-        ShiftFoldsOnLineDelta(editLine, deltaLines);
-        RebuildFoldRegions();
+        if (deltaLines != 0 || maybeFoldChanged) {
+            ShiftFoldsOnLineDelta(editLine, deltaLines);
+            RebuildFoldRegions();
+        }
         if (_findBarOpen && _findQuery.Length > 0) {
             RebuildFindMatches(true);
             UpdateFindCountBadge();
         }
+    }
+
+    private void RaiseCodeTextChanged() {
+        string payload = EmitEmptyTextChangedPayload ? "" : Text;
+        TextChanged(this, new TextChangedEventArgs(payload, this));
     }
 
     public void ClearUndoHistory() {
@@ -2008,7 +2025,8 @@ public class CodeEditorView : Control {
             insKind = 2;
         }
         RecordCodeUndoSnapshot(insKind);
-        if (HasSelection) {
+        bool hadSelection = HasSelection;
+        if (hadSelection) {
             DeleteSelectionInternal(false);
         }
         int baseLine = _caretLine;
@@ -2037,13 +2055,14 @@ public class CodeEditorView : Control {
         }
         _anchorLine = _caretLine;
         _anchorCol = _caretCol;
-        NotifyBufferEdited(baseLine, addedLines);
+        bool maybeFold = hadSelection || addedLines != 0 || IsFoldDelimiterText(clean);
+        NotifyBufferEditedEx(baseLine, addedLines, maybeFold);
         EnsureCaretScrolledIntoView();
         SyncCodeImeCaret();
         BumpPropEpoch();
         InvalidateEditor();
         CaretMoved(this, EventArgs.Empty());
-        TextChanged(this, new TextChangedEventArgs(Text, this));
+        RaiseCodeTextChanged();
     }
 
     private string TryExtractXmlOpenTagForAutoClose() {
@@ -2184,7 +2203,9 @@ public class CodeEditorView : Control {
         string cur = _lines[_caretLine];
         int editLn = _caretLine;
         int deltaLn = 0;
+        string removedCh = "";
         if (_caretCol > 0) {
+            removedCh = LineSlice(cur, _caretCol - 1, 1);
             _lines[_caretLine] = LineSlice(cur, 0, _caretCol - 1) + LineTail(cur, _caretCol);
             _caretCol -= 1;
         } else if (_caretLine > 0) {
@@ -2201,13 +2222,13 @@ public class CodeEditorView : Control {
         }
         _anchorLine = _caretLine;
         _anchorCol = _caretCol;
-        NotifyBufferEdited(editLn, deltaLn);
+        NotifyBufferEditedEx(editLn, deltaLn, deltaLn != 0 || IsFoldDelimiterText(removedCh));
         EnsureCaretScrolledIntoView();
         SyncCodeImeCaret();
         BumpPropEpoch();
         InvalidateEditor();
         CaretMoved(this, EventArgs.Empty());
-        TextChanged(this, new TextChangedEventArgs(Text, this));
+        RaiseCodeTextChanged();
     }
 
     private void DeleteAtCaret() {
@@ -2220,7 +2241,9 @@ public class CodeEditorView : Control {
         string cur = _lines[_caretLine];
         int curLen = LineLen(cur);
         int deltaLn = 0;
+        string removedCh = "";
         if (_caretCol < curLen) {
+            removedCh = LineSlice(cur, _caretCol, 1);
             _lines[_caretLine] = LineSlice(cur, 0, _caretCol) + LineTail(cur, _caretCol + 1);
         } else if (_caretLine + 1 < _lines.Length) {
             _lines[_caretLine] = cur + _lines[_caretLine + 1];
@@ -2231,12 +2254,12 @@ public class CodeEditorView : Control {
         }
         _anchorLine = _caretLine;
         _anchorCol = _caretCol;
-        NotifyBufferEdited(_caretLine, deltaLn);
+        NotifyBufferEditedEx(_caretLine, deltaLn, deltaLn != 0 || IsFoldDelimiterText(removedCh));
         EnsureCaretScrolledIntoView();
         SyncCodeImeCaret();
         BumpPropEpoch();
         InvalidateEditor();
-        TextChanged(this, new TextChangedEventArgs(Text, this));
+        RaiseCodeTextChanged();
     }
 
     public override void OnGotFocus() {

@@ -1,0 +1,46 @@
+@aero-anim2d version=1
+actor name="CyberKnight" default_state="Idle" ppu=100 default_fps=12 ysort=false controller="anims/CyberKnight.rs"
+material name="atlas" base="textures/CyberAtlas.png" packed_maps=false lit2d=false use_mask_tint=false blend=Alpha
+
+socket_default name="slash_fx" x=0.65 y=0.05 rot=0 order=4 visible=false inherit_flipx=true
+
+part name="CyberKnight" kind=Root x=0 y=0 z=0 rot=0 sx=1 sy=1 order=0 visible=true
+part name="BodySprite" parent="CyberKnight" kind=AnimatedSprite2D mat="atlas" seq="Idle" x=0 y=0 z=0 rot=0 sx=1 sy=1 w=1.0 h=1.5 order=0 visible=true
+part name="slash_fx" parent="BodySprite" kind=Socket2D x=0.65 y=0.05 z=0 rot=0 sx=1 sy=1 order=4 visible=false
+part name="SlashFX" parent="slash_fx" kind=AnimatedSprite2D mat="atlas" seq="Slash" x=0 y=0 z=0 rot=0 sx=1 sy=1 w=1.35 h=1.35 order=4 visible=true
+part name="SwordArc" parent="slash_fx" kind=Collision2D role=Hitbox hw=0.85 hh=0.65 x=0 y=0 z=0 rot=0 sx=1 sy=1 order=5 visible=true
+part name="AnimationPlayer" parent="CyberKnight" kind=AnimationPlayer x=0 y=0 z=0 rot=0 sx=1 sy=1 order=0 visible=true
+part name="AnimationTree" parent="CyberKnight" kind=AnimationTree x=0 y=0 z=0 rot=0 sx=1 sy=1 order=0 visible=true
+
+param name="MoveX" kind=Float default=0
+param name="MoveY" kind=Float default=0
+param name="SpeedX" kind=Float default=0
+param name="Attack" kind=Trigger default=0
+
+clip name="Idle" loop=Loop fps=8 material="atlas"
+  dir_row frame=0 dur=0.16 w=1.0 h=1.5 slices="KnightHero"
+  hitbox name="BodyHurtbox" role=Hurtbox shape=Aabb x=0 y=0 hw=0.45 hh=0.70 rot=0 mask=1
+
+clip name="Run" loop=Loop fps=12 material="atlas"
+  dir_row frame=0 dur=0.09 w=1.0 h=1.5 slices="KnightHero"
+
+clip name="Slash" loop=OneShot fps=15 material="atlas"
+  dir_row frame=0 dur=0.08 w=1.0 h=1.5 slices="KnightHero"
+  dir_row frame=1 dur=0.08 w=1.35 h=1.35 slices="KnightSlashFX"
+  socket name="slash_fx" x=0.85 y=0.05 order=4 visible=true inherit_flipx=true
+  event time=0.04 name="SlashStrike" int=1 str="blade"
+  hitbox name="SwordArc" socket="slash_fx" role=Hitbox shape=Aabb x=0 y=0 hw=0.85 hh=0.65 rot=0 mask=1
+
+layer name="Base" entry="Idle" weight=1 enabled=true blend=Override
+  state name="Idle" kind=Clip clip="Idle" pos="120,120"
+  state name="Locomotion" kind=BlendSpace2D param_x="MoveX" param_y="MoveY" pos="360,120"
+    blend_point x=-1 y=0 clip="Run" flip_x=true
+    blend_point x=1 y=0 clip="Run" flip_x=false
+  transition from="Idle" to="Locomotion" cond="SpeedX>0.2"
+  transition from="Locomotion" to="Idle" cond="SpeedX<=0.2"
+
+layer name="Overlay" entry="Empty" weight=1 enabled=true blend=Override
+  state name="Empty" kind=Empty pos="120,120"
+  state name="Slash" kind=Clip clip="Slash" pos="360,120"
+  transition from="Empty" to="Slash" cond="Attack"
+  transition from="Slash" to="Empty" has_exit=true exit_time=1

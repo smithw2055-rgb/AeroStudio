@@ -1,10 +1,13 @@
 #include "SessionInternal.hpp"
+#include "SessionXamlTrace.hpp"
 #include "aero_studio/motion/RiveToMotionCompiler.hpp"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <string_view>
+#include <system_error>
 
 namespace aero_studio {
 
@@ -760,7 +763,8 @@ void StudioWorkbenchSession::ApplyMotionDesignDataPreset(std::string_view preset
     }
 }
 
-void StudioWorkbenchSession::SyncXamlDesignerToUi(bool pushSourceBuffer) {
+void StudioWorkbenchSession::SyncXamlDesignerToUi(bool pushSourceBuffer, bool deferValidation) {
+    XamlOpenTrace trace("designer", deferValidation);
     const aero::ObjectRef rootObj = appHost_.RootScriptObject();
     const std::string& src = xamlController_.SourceText();
     if (!activeXamlPath_.empty()) {
@@ -773,7 +777,8 @@ void StudioWorkbenchSession::SyncXamlDesignerToUi(bool pushSourceBuffer) {
     }
 
     xamlTemplateService_.ResourceIndex().RebuildFromProject(
-        assetDb_.ProjectRoot(), activeXamlPath_, src, xamlBuffersByPath_);
+        assetDb_.ProjectRoot(), activeXamlPath_, src, xamlBuffersByPath_, &xamlController_.Dom());
+    trace.Checkpoint("resources");
 
     const std::string previewXaml = BuildActiveXamlPreviewMarkup();
     if (pushSourceBuffer) {
@@ -791,6 +796,7 @@ void StudioWorkbenchSession::SyncXamlDesignerToUi(bool pushSourceBuffer) {
             rootObj, "MountLiveXamlPreviewTree",
             {aero::UnifiedValue{aero::StringValue{std::string_view{previewXaml}}}});
     }
+    trace.Checkpoint("preview");
 
     if (rootObj.valid()) {
         SyncXamlTabsToUi();
@@ -853,24 +859,70 @@ void StudioWorkbenchSession::SyncXamlDesignerToUi(bool pushSourceBuffer) {
 
         if (pushSourceBuffer || src != lastValidatedXamlSource_) {
             lastValidatedXamlSource_ = src;
-            const auto knownKeys = xamlTemplateService_.ResourceIndex().AllKeys();
-            const auto diags = xamlLanguageService_.ValidateXaml(src, knownKeys);
-            (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlDiagnostics");
-            for (const auto& d : diags) {
-                (void)appHost_.InvokeScriptMethod(
-                    rootObj, "HostAddXamlDiagnostic",
-                    {aero::UnifiedValue{static_cast<std::int64_t>(d.line1Based)},
-                     aero::UnifiedValue{static_cast<std::int64_t>(d.col1Based)},
-                     aero::UnifiedValue{static_cast<std::int64_t>(d.length)},
-                     aero::UnifiedValue{static_cast<std::int64_t>(d.severity)},
-                     aero::UnifiedValue{aero::StringValue{std::string_view{d.message}}}});
+            CancelPendingXamlValidation();
+            auto knownKeys = xamlTemplateService_.ResourceIndex().AllKeys();
+            if (deferValidation) {
+                pendingXamlValidation_ = XamlValidationInput{src, std::move(knownKeys)};
+                PublishXamlDiagnostics({});
+            } else {
+                PublishXamlDiagnostics(xamlLanguageService_.ValidateXaml(src, knownKeys));
             }
         }
     }
 
+    trace.Checkpoint("chrome");
     SyncXamlDesignerBoundsAndAdornerToUi();
+    trace.Checkpoint("bounds");
     if (activeEditorMode_ == EditorContextMode::Xaml) {
         SyncXamlContextInspectorToUi(false);
+    }
+    trace.Checkpoint("inspector");
+}
+
+void StudioWorkbenchSession::PublishXamlDiagnostics(const std::vector<XamlDiagnostic>& diagnostics) {
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+    if (!rootObj.valid()) return;
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearXamlDiagnostics");
+    for (const auto& d : diagnostics) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddXamlDiagnostic",
+            {aero::UnifiedValue{static_cast<std::int64_t>(d.line1Based)},
+             aero::UnifiedValue{static_cast<std::int64_t>(d.col1Based)},
+             aero::UnifiedValue{static_cast<std::int64_t>(d.length)},
+             aero::UnifiedValue{static_cast<std::int64_t>(d.severity)},
+             aero::UnifiedValue{aero::StringValue{std::string_view{d.message}}}});
+    }
+}
+
+void StudioWorkbenchSession::CancelPendingXamlValidation() {
+    ++xamlValidationGeneration_;
+    pendingXamlValidation_.reset();
+}
+
+void StudioWorkbenchSession::PollXamlValidation() {
+    if (xamlValidationJob_.valid()) {
+        if (xamlValidationJob_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        try {
+            auto diagnostics = xamlValidationJob_.get();
+            if (runningXamlValidationGeneration_ == xamlValidationGeneration_) {
+                PublishXamlDiagnostics(diagnostics);
+            }
+        } catch (const std::exception& error) {
+            AppendConsoleLog(ConsoleSeverity::Warn, "XAML", error.what());
+        }
+    }
+    if (!pendingXamlValidation_) return;
+    auto input = std::move(*pendingXamlValidation_);
+    pendingXamlValidation_.reset();
+    runningXamlValidationGeneration_ = xamlValidationGeneration_;
+    try {
+        xamlValidationJob_ = std::async(std::launch::async,
+            [service = xamlLanguageService_, input = std::move(input)] {
+                return service.ValidateXaml(input.source, input.resourceKeys);
+            });
+    } catch (const std::system_error&) {
+        PublishXamlDiagnostics(xamlLanguageService_.ValidateXaml(
+            xamlController_.SourceText(), xamlTemplateService_.ResourceIndex().AllKeys()));
     }
 }
 
@@ -2558,6 +2610,13 @@ bool StudioWorkbenchSession::CreateNewMotionAsset(
     if (stem.empty()) {
         stem = "NewMotion" + std::to_string(newAssetCounter_++);
     }
+    if (stem.size() > 7u) {
+        std::string tail = stem.substr(stem.size() - 7u);
+        for (char& ch : tail) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (tail == ".anim2d") {
+            return CreateNewAnim2dAsset(targetFolderRel, stem, 100.0f, 12.0f, openAfterCreate, outCreatedAmobPath);
+        }
+    }
     if (stem.size() > 5u && stem.substr(stem.size() - 5u) == ".amob") {
         stem.resize(stem.size() - 5u);
     }
@@ -2599,6 +2658,113 @@ bool StudioWorkbenchSession::CreateNewMotionAsset(
     AppendConsoleLog(ConsoleSeverity::Info, "Motion", "Created new motion asset: " + ToUtf8GenericStr(destAmob.filename()));
     if (openAfterCreate) {
         return OpenMotionAssetFile(destAmob, true);
+    }
+    return true;
+}
+
+bool StudioWorkbenchSession::CreateNewAnim2dAsset(
+    std::string_view targetFolderRel,
+    std::string_view assetName,
+    float pixelsPerUnit,
+    float defaultFps,
+    bool openAfterCreate,
+    std::filesystem::path* outCreatedPath) {
+    std::string folder(targetFolderRel);
+    for (char& ch : folder) if (ch == '\\') ch = '/';
+    while (!folder.empty() && folder.front() == '/') folder.erase(folder.begin());
+    while (!folder.empty() && folder.back() == '/') folder.pop_back();
+    if (folder == "." || folder == "Assets" || folder == "assets") {
+        folder.clear();
+    }
+
+    std::string stem(assetName);
+    if (stem.empty()) {
+        stem = "NewActor2D" + std::to_string(newAssetCounter_++);
+    }
+    if (stem.size() > 7u) {
+        std::string tail = stem.substr(stem.size() - 7u);
+        for (char& ch : tail) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (tail == ".anim2d") stem.resize(stem.size() - 7u);
+    }
+
+    std::filesystem::path destDir = assetDb_.ProjectRoot().empty()
+        ? (std::filesystem::temp_directory_path() / "aerostudio_anim2d")
+        : assetDb_.ProjectRoot();
+    if (!folder.empty()) {
+        destDir /= folder;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(destDir, ec);
+    const std::filesystem::path destAnim2d = destDir / (stem + ".anim2d");
+    const std::filesystem::path destRs = destDir / (stem + ".rs");
+
+    auto sanitizeIdent = [](std::string_view raw) -> std::string {
+        std::string s;
+        for (char c : raw) {
+            if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') s.push_back(c);
+        }
+        if (s.empty() || std::isdigit(static_cast<unsigned char>(s.front()))) s = "Actor_" + s;
+        return s;
+    };
+    const std::string className = sanitizeIdent(stem);
+    if (!std::filesystem::exists(destRs, ec)) {
+        std::ofstream rsOut(destRs, std::ios::binary | std::ios::trunc);
+        if (rsOut.is_open()) {
+            rsOut << "module " << className << ";\n\n"
+                  << "import Aero.Engine;\n"
+                  << "import Aero.Behavior;\n\n"
+                  << "public class " << className << " : Behavior {\n"
+                  << "    public double MoveSpeed = 5.5;\n\n"
+                  << "    public void OnStart() {\n"
+                  << "        long selfId = this.GetEntityId();\n"
+                  << "        AnimSetFloat(selfId, \"MoveX\", 0.0);\n"
+                  << "        AnimSetFloat(selfId, \"MoveY\", -1.0);\n"
+                  << "    }\n\n"
+                  << "    public void OnUpdate(double dt) {\n"
+                  << "        long selfId = this.GetEntityId();\n"
+                  << "        double mx = GetAxis2DX(\"Move\");\n"
+                  << "        double my = GetAxis2DY(\"Move\");\n"
+                  << "        AnimSetFloat(selfId, \"MoveX\", mx);\n"
+                  << "        AnimSetFloat(selfId, \"MoveY\", my);\n"
+                  << "    }\n"
+                  << "}\n";
+        }
+    }
+
+    EditorTransactionBus tmpBus;
+    MotionAuthoringController creator(tmpBus);
+    std::string err;
+    if (!creator.CreateBlankAnim2dDocument(stem, pixelsPerUnit, defaultFps, &err)) {
+        AppendConsoleLog(ConsoleSeverity::Error, "Motion", err.empty() ? "Failed to create blank .anim2d document" : err);
+        return false;
+    }
+    const std::string relRs = RelativeProjectPath(destRs);
+    if (!relRs.empty()) {
+        (void)creator.SetControllerScriptAnim2D(relRs);
+    }
+    (void)creator.AddPartAnim2D(stem, "", static_cast<std::uint8_t>(aero_engine::anim2d::Anim2DPartKind::Root));
+    (void)creator.AddPartAnim2D("BodySprite", stem, static_cast<std::uint8_t>(aero_engine::anim2d::Anim2DPartKind::AnimatedSprite), "default");
+    (void)creator.AddPartAnim2D("AnimationPlayer", stem, static_cast<std::uint8_t>(aero_engine::anim2d::Anim2DPartKind::AnimationPlayer));
+    (void)creator.AddPartAnim2D("AnimationTree", stem, static_cast<std::uint8_t>(aero_engine::anim2d::Anim2DPartKind::AnimationTree));
+    if (!creator.SaveAmobFile(destAnim2d, &err)) {
+        AppendConsoleLog(ConsoleSeverity::Error, "Motion", err.empty() ? "Failed to save new .anim2d asset" : err);
+        return false;
+    }
+
+    if (outCreatedPath) {
+        *outCreatedPath = destAnim2d;
+    }
+    if (!assetDb_.ProjectRoot().empty()) {
+        const bool wasWatching = assetDb_.IsWatcherRunning();
+        if (wasWatching) assetDb_.StopBackgroundWatcher();
+        (void)assetDb_.ScanWorkspace(nullptr);
+        if (wasWatching) assetDb_.StartBackgroundWatcher();
+        RefreshGitStatus();
+        SyncAssetBrowserToUi();
+    }
+    AppendConsoleLog(ConsoleSeverity::Info, "Motion", "Created new 2D animation asset: " + ToUtf8GenericStr(destAnim2d.filename()));
+    if (openAfterCreate) {
+        return OpenMotionAssetFile(destAnim2d, true);
     }
     return true;
 }
@@ -2718,7 +2884,9 @@ bool StudioWorkbenchSession::OpenMotionAssetFile(const std::filesystem::path& ab
     std::string err;
     bool ok = false;
     motionEditor_.DetachLive();
-    if (ext == ".riv") {
+    if (ext == ".anim2d") {
+        ok = motionEditor_.LoadAnim2dFile(absPath, &err);
+    } else if (ext == ".riv") {
         std::vector<MotionDiagnosticView> diags;
         ok = motionEditor_.ImportRiveFile(absPath, 0u, 0u, &diags, &err);
         for (const auto& d : diags) {
@@ -2753,6 +2921,22 @@ bool StudioWorkbenchSession::OpenMotionAssetFile(const std::filesystem::path& ab
     inspectorShowingMotionState_ = false;
     selectedSequencerKeys_.clear();
     activeEditorMode_ = EditorContextMode::Motion;
+    motionStageMode_ = motionEditor_.IsAnim2d() ? MotionStageMode::Animate : MotionStageMode::Design;
+    if (motionEditor_.IsAnim2d()) {
+        (void)motionEditor_.EnsureTwoLayersAnim2D();
+        motionToolId_ = "select";
+        anim2dCanvasKind_ = "clip";
+        anim2dSelectedFocusKind_ = "clip";
+        anim2dSelectedBlendSpaceStateIdx_ = -1;
+        anim2dSelectedBlendPointIdx_ = -1;
+    }
+    motionCompanionCacheKey_.clear();
+    motionCompanionSprite_ = {};
+    lastSyncedMotionSmLayer_.clear();
+    lastSyncedMotionSmActive_.clear();
+    lastSyncedMotionSmPrev_.clear();
+    lastSyncedMotionSmCurrent_.clear();
+    lastMotionRenderedFrame_ = ~0ull;
     AttachMotionPreviewWorld();
     OpenOrFocusDocumentTab(absPath, DocumentAssetKind::Motion, activatePanes);
     SyncMotionToUi();
@@ -2781,7 +2965,9 @@ void StudioWorkbenchSession::SyncMotionStageToUi() {
 
     float abW = 512.0f, abH = 512.0f;
     (void)motionEditor_.GetArtboardSize(abW, abH);
-    const std::string modeTag = (motionStageMode_ == MotionStageMode::Animate) ? "animate" : "design";
+    const std::string modeTag = (motionStageMode_ == MotionStageMode::StateMachine)
+        ? "statemachine"
+        : ((motionStageMode_ == MotionStageMode::Animate) ? "animate" : "design");
     const float zoomPct = motionStageZoom_ * 100.0f;
     const std::string backdropLbl = motionLiveBackdrop_ ? "HUD" : "OFF";
     (void)appHost_.InvokeScriptMethod(
@@ -2800,6 +2986,53 @@ void StudioWorkbenchSession::SyncMotionStageToUi() {
     (void)InvokeShellMethod(
         appHost_, "HostSetMotionOnionSkin",
         {aero::UnifiedValue{motionOnionSkinEnabled_}});
+    if (motionEditor_.IsAnim2d()) {
+        std::string dirModeLabel = "Single";
+        std::string docName = activeMotionPath_.empty()
+            ? std::string("Untitled.anim2d")
+            : ToUtf8GenericStr(activeMotionPath_.filename());
+        std::string crumb = docName;
+        if (const auto* a = motionEditor_.GetAnim2DAsset()) {
+            const std::uint32_t ci = motionEditor_.ActiveClipIndex();
+            const std::uint32_t li = motionEditor_.ActiveLayerIndex();
+            const std::string layerNm = (li < a->layers.size()) ? a->layers[li].name : std::string("Base");
+            if (anim2dCanvasKind_ == "actor") {
+                crumb += "  ›  Actor Setup";
+            } else if (anim2dCanvasKind_ == "blendspace2d" &&
+                       li < a->layers.size() &&
+                       anim2dSelectedBlendSpaceStateIdx_ >= 0 &&
+                       static_cast<std::size_t>(anim2dSelectedBlendSpaceStateIdx_) < a->layers[li].states.size()) {
+                const auto& st = a->layers[li].states[static_cast<std::size_t>(anim2dSelectedBlendSpaceStateIdx_)];
+                crumb += "  ›  " + layerNm + "  ›  AnimationTree  ›  " + st.name + " [BlendSpace2D]";
+            } else if (anim2dCanvasKind_ == "tree" || motionStageMode_ == MotionStageMode::StateMachine) {
+                crumb += "  ›  " + layerNm + "  ›  AnimationTree";
+            } else {
+                const std::string clipNm = (ci < a->clips.size()) ? a->clips[ci].name : std::string("Clip");
+                crumb += "  ›  Animation Assets  ›  " + clipNm;
+            }
+        }
+        (void)InvokeShellMethod(
+            appHost_, "HostSetMotionAnim2dMode",
+            {aero::UnifiedValue{true},
+             aero::UnifiedValue{static_cast<std::int64_t>(motionEditor_.Anim2DDirectionIndex())},
+             aero::UnifiedValue{aero::StringValue{std::string_view{dirModeLabel}}}});
+        (void)InvokeShellMethod(
+            appHost_, "HostSetAnim2dWorkspaceMode",
+            {aero::UnifiedValue{true},
+             aero::UnifiedValue{aero::StringValue{std::string_view{anim2dCanvasKind_}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{crumb}}}});
+    } else {
+        (void)InvokeShellMethod(
+            appHost_, "HostSetMotionAnim2dMode",
+            {aero::UnifiedValue{false},
+             aero::UnifiedValue{static_cast<std::int64_t>(16)},
+             aero::UnifiedValue{aero::StringValue{std::string_view{""}}}});
+        (void)InvokeShellMethod(
+            appHost_, "HostSetAnim2dWorkspaceMode",
+            {aero::UnifiedValue{false},
+             aero::UnifiedValue{aero::StringValue{std::string_view{""}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{""}}}});
+    }
     SyncDesignDataPresetToUi();
 }
 
@@ -2837,24 +3070,215 @@ void StudioWorkbenchSession::SyncMotionStateMachineToUi() {
     }
 
     const auto clips = motionEditor_.GetClips();
+    const auto* a2Asset = motionEditor_.IsAnim2d() ? motionEditor_.GetAnim2DAsset() : nullptr;
     std::string clipsCsv;
+    std::string groupsCsv;
+    std::string fpsCsv;
+    std::string framesCsv;
     for (std::size_t i = 0u; i < clips.size(); ++i) {
-        if (i > 0u) clipsCsv.push_back('|');
+        if (i > 0u) {
+            clipsCsv.push_back('|');
+            groupsCsv.push_back('|');
+            fpsCsv.push_back('|');
+            framesCsv.push_back('|');
+        }
         clipsCsv += clips[i].name;
+        groupsCsv += a2Asset ? std::string{} : clips[i].groupName;
+        char fbuf[24]{};
+        std::snprintf(fbuf, sizeof(fbuf), "%.1f", clips[i].fps);
+        fpsCsv += fbuf;
+        if (a2Asset && i < a2Asset->clips.size()) {
+            framesCsv += std::to_string(a2Asset->clips[i].frames.size());
+        } else {
+            framesCsv += "0";
+        }
     }
     (void)appHost_.InvokeScriptMethod(
         rootObj, "HostSetMotionSmClips",
         {aero::UnifiedValue{aero::StringValue{std::string_view{clipsCsv}}},
          aero::UnifiedValue{static_cast<std::int64_t>(motionEditor_.ActiveClipIndex())}});
+    (void)InvokeShellMethod(
+        appHost_, "HostSetMotionClipMeta",
+        {aero::UnifiedValue{aero::StringValue{std::string_view{groupsCsv}}},
+         aero::UnifiedValue{aero::StringValue{std::string_view{fpsCsv}}}});
+    (void)InvokeShellMethod(
+        appHost_, "HostSetMotionClipFrameCounts",
+        {aero::UnifiedValue{aero::StringValue{std::string_view{framesCsv}}}});
 
     std::string selId;
+    std::string selTitle;
+    std::string selClipName;
+    bool selIsEntry = false;
+    std::int64_t selKind = 3;
+    std::int64_t selClipIndex = -1;
+    std::string selBlendSummary;
     if (motionEditor_.SelectedStateIndex() != MOTION_EDITOR_INVALID_INDEX) {
-        selId = "sm_l" + std::to_string(proj.layerIndex) + "_s" + std::to_string(motionEditor_.SelectedStateIndex());
+        const std::uint32_t selIdx = motionEditor_.SelectedStateIndex();
+        selId = "sm_l" + std::to_string(proj.layerIndex) + "_s" + std::to_string(selIdx);
+        const auto states = motionEditor_.GetLayerStates(proj.layerIndex);
+        if (selIdx < states.size()) {
+            selTitle = states[selIdx].name;
+            selIsEntry = states[selIdx].isEntry;
+            selKind = static_cast<std::int64_t>(states[selIdx].kind);
+            if (states[selIdx].clipIndex < clips.size()) {
+                selClipIndex = static_cast<std::int64_t>(states[selIdx].clipIndex);
+                selClipName = clips[states[selIdx].clipIndex].name;
+            }
+            if (states[selIdx].kind == 4u && a2Asset &&
+                proj.layerIndex < a2Asset->layers.size() &&
+                selIdx < a2Asset->layers[proj.layerIndex].states.size()) {
+                const auto& bs = a2Asset->layers[proj.layerIndex].states[selIdx];
+                selBlendSummary = bs.blendParamX + " / " + bs.blendParamY +
+                    " (" + std::to_string(bs.blendPoints.size()) + " pts)";
+            } else if (states[selIdx].kind >= 4u) {
+                const auto blends = motionEditor_.GetStateBlendEntries(proj.layerIndex, selIdx);
+                for (const auto& [bClip, bThresh] : blends) {
+                    if (!selBlendSummary.empty()) selBlendSummary += ", ";
+                    const std::string cName = (bClip < clips.size()) ? clips[bClip].name : ("Clip#" + std::to_string(bClip));
+                    char bbuf[96]{};
+                    std::snprintf(bbuf, sizeof(bbuf), "%s@%.2f", cName.c_str(), bThresh);
+                    selBlendSummary += bbuf;
+                }
+                const std::uint32_t prevClip = motionEditor_.ResolveStatePreviewClipIndex(proj.layerIndex, selIdx);
+                if (selClipName.empty() && prevClip < clips.size()) {
+                    selClipName = clips[prevClip].name;
+                }
+            }
+        }
     }
     (void)appHost_.InvokeScriptMethod(
         rootObj, "HostSetMotionSmSelectedState",
         {aero::UnifiedValue{aero::StringValue{std::string_view{selId}}}});
+    (void)InvokeShellMethod(
+        appHost_, "HostSetMotionSmSelectedMeta",
+        {aero::UnifiedValue{aero::StringValue{std::string_view{selId}}},
+         aero::UnifiedValue{aero::StringValue{std::string_view{selTitle}}},
+         aero::UnifiedValue{aero::StringValue{std::string_view{selClipName}}},
+         aero::UnifiedValue{selIsEntry}});
+    (void)InvokeShellMethod(
+        appHost_, "HostSetMotionSmSelectedExtra",
+        {aero::UnifiedValue{selKind},
+         aero::UnifiedValue{selClipIndex},
+         aero::UnifiedValue{aero::StringValue{std::string_view{selBlendSummary}}}});
+
+    (void)InvokeShellMethod(appHost_, "HostClearMotionSmSelectedTransitions");
+    if (motionEditor_.SelectedStateIndex() != MOTION_EDITOR_INVALID_INDEX) {
+        const std::uint32_t selIdx = motionEditor_.SelectedStateIndex();
+        const auto transitions = motionEditor_.GetLayerTransitions(proj.layerIndex);
+        for (const auto& tr : transitions) {
+            if (tr.fromStateIndex != selIdx) continue;
+            (void)InvokeShellMethod(
+                appHost_, "HostAddMotionSmSelectedTransition",
+                {aero::UnifiedValue{static_cast<std::int64_t>(tr.globalIndex)},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{tr.toStateName}}},
+                 aero::UnifiedValue{aero::FloatValue{tr.durationSec}},
+                 aero::UnifiedValue{tr.hasExitTime},
+                 aero::UnifiedValue{aero::FloatValue{tr.exitTimeNormalized}},
+                 aero::UnifiedValue{tr.canInterrupt}});
+            const auto conds = motionEditor_.GetTransitionConditions(tr.globalIndex);
+            for (const auto& c : conds) {
+                (void)InvokeShellMethod(
+                    appHost_, "HostAddMotionSmTransitionCondition",
+                    {aero::UnifiedValue{static_cast<std::int64_t>(tr.globalIndex)},
+                     aero::UnifiedValue{static_cast<std::int64_t>(c.globalIndex)},
+                     aero::UnifiedValue{static_cast<std::int64_t>(c.localIndex)},
+                     aero::UnifiedValue{static_cast<std::int64_t>(c.inputIndex)},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{c.inputName}}},
+                     aero::UnifiedValue{static_cast<std::int64_t>(c.op)},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{c.opLabel}}},
+                     aero::UnifiedValue{aero::FloatValue{c.threshold}}});
+            }
+        }
+    }
+
+    (void)InvokeShellMethod(appHost_, "HostClearMotionSmParams");
+    const auto smInputs = motionEditor_.GetInputs();
+    for (const auto& in : smInputs) {
+        std::string kindTag = "Float";
+        if (in.kind == 3u && motionEditor_.IsAnim2d()) {
+            kindTag = "Trigger";
+        } else if (in.kind == 2u || (in.kind == 1u && !motionEditor_.IsAnim2d())) {
+            kindTag = motionEditor_.IsAnim2d() ? "Bool" : ((in.kind == 2u) ? "Trigger" : "Bool");
+        } else if (in.kind == 1u) {
+            kindTag = "Int";
+        }
+        (void)InvokeShellMethod(
+            appHost_, "HostAddMotionSmParam",
+            {aero::UnifiedValue{static_cast<std::int64_t>(in.index)},
+             aero::UnifiedValue{aero::StringValue{std::string_view{in.name}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{kindTag}}},
+             aero::UnifiedValue{aero::FloatValue{in.currentValue}},
+             aero::UnifiedValue{aero::FloatValue{in.defaultValue}}});
+    }
+    (void)InvokeShellMethod(appHost_, "HostCommitMotionSmParams");
     (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitMotionSmGraph");
+    if (motionEditor_.IsAnim2d()) {
+        SyncAnim2dBlendSpaceToUi();
+    }
+}
+
+void StudioWorkbenchSession::SyncAnim2dBlendSpaceToUi() {
+    if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return;
+    const auto* a2 = motionEditor_.GetAnim2DAsset();
+    if (!a2) return;
+    (void)InvokeShellMethod(appHost_, "HostClearAnim2dBlendSpace");
+
+    const std::uint32_t li = motionEditor_.ActiveLayerIndex();
+    if (li >= a2->layers.size() ||
+        anim2dSelectedBlendSpaceStateIdx_ < 0 ||
+        static_cast<std::size_t>(anim2dSelectedBlendSpaceStateIdx_) >= a2->layers[li].states.size()) {
+        (void)InvokeShellMethod(appHost_, "HostCommitAnim2dBlendSpace");
+        return;
+    }
+    const std::uint32_t si = static_cast<std::uint32_t>(anim2dSelectedBlendSpaceStateIdx_);
+    const auto& st = a2->layers[li].states[si];
+    if (st.kind != aero_engine::anim2d::Anim2DSmStateKind::BlendSpace2D) {
+        (void)InvokeShellMethod(appHost_, "HostCommitAnim2dBlendSpace");
+        return;
+    }
+
+    float curX = 0.0f;
+    float curY = 0.0f;
+    for (const auto& in : motionEditor_.GetInputs()) {
+        if (in.name == st.blendParamX) curX = in.currentValue;
+        if (in.name == st.blendParamY) curY = in.currentValue;
+    }
+
+    (void)InvokeShellMethod(
+        appHost_, "HostSetAnim2dBlendSpaceMeta",
+        {aero::UnifiedValue{static_cast<std::int64_t>(li)},
+         aero::UnifiedValue{static_cast<std::int64_t>(si)},
+         aero::UnifiedValue{aero::StringValue{std::string_view{st.name}}},
+         aero::UnifiedValue{aero::StringValue{std::string_view{st.blendParamX}}},
+         aero::UnifiedValue{aero::StringValue{std::string_view{st.blendParamY}}},
+         aero::UnifiedValue{aero::FloatValue{curX}},
+         aero::UnifiedValue{aero::FloatValue{curY}},
+         aero::UnifiedValue{static_cast<std::int64_t>(anim2dSelectedBlendPointIdx_)}});
+
+    int nearestIdx = -1;
+    float bestD2 = 1e30f;
+    for (int pi = 0; pi < static_cast<int>(st.blendPoints.size()); ++pi) {
+        const auto& bp = st.blendPoints[static_cast<std::size_t>(pi)];
+        const float dx = bp.x - curX;
+        const float dy = bp.y - curY;
+        const float d2 = dx * dx + dy * dy;
+        if (d2 < bestD2) {
+            bestD2 = d2;
+            nearestIdx = pi;
+        }
+    }
+    for (int pi = 0; pi < static_cast<int>(st.blendPoints.size()); ++pi) {
+        const auto& bp = st.blendPoints[static_cast<std::size_t>(pi)];
+        (void)InvokeShellMethod(
+            appHost_, "HostAddAnim2dBlendPoint",
+            {aero::UnifiedValue{static_cast<std::int64_t>(pi)},
+             aero::UnifiedValue{aero::StringValue{std::string_view{bp.clipName}}},
+             aero::UnifiedValue{aero::FloatValue{bp.x}},
+             aero::UnifiedValue{aero::FloatValue{bp.y}},
+             aero::UnifiedValue{bp.flipX},
+             aero::UnifiedValue{pi == nearestIdx}});
+    }
+    (void)InvokeShellMethod(appHost_, "HostCommitAnim2dBlendSpace");
 }
 
 void StudioWorkbenchSession::SyncMotionTimelineToUi() {
@@ -2865,7 +3289,9 @@ void StudioWorkbenchSession::SyncMotionTimelineToUi() {
     const auto clips = motionEditor_.GetClips();
     const std::uint32_t clipIdx = motionEditor_.ActiveClipIndex();
     const std::string clipName = (clipIdx < clips.size()) ? clips[clipIdx].name : "NoClip";
+    const float clipFps = (clipIdx < clips.size() && clips[clipIdx].fps > 0.5f) ? clips[clipIdx].fps : 60.0f;
     const float duration = (clipIdx < clips.size()) ? std::max(0.05f, clips[clipIdx].durationSec) : 1.0f;
+    const auto spriteFrames = motionEditor_.GetSpriteFrames();
     const auto tracks = (clipIdx < clips.size()) ? motionEditor_.GetClipTracks(clipIdx) : std::vector<MotionTrackView>{};
     const auto events = (clipIdx < clips.size()) ? motionEditor_.GetClipEventKeys(clipIdx) : std::vector<MotionEventKeyView>{};
 
@@ -2896,6 +3322,9 @@ void StudioWorkbenchSession::SyncMotionTimelineToUi() {
          aero::UnifiedValue{motionEditor_.IsAutoKeyEnabled()},
          aero::UnifiedValue{aero::StringValue{std::string_view{buf}}}});
     (void)appHost_.InvokeScriptMethod(rootObj, "HostClearAnimTimelineTracks");
+    (void)InvokeShellMethod(
+        appHost_, "HostSetAnimTimelineFps",
+        {aero::UnifiedValue{aero::FloatValue{clipFps}}});
 
     const std::uint32_t activeTrIdx = tracks.empty()
         ? 0u
@@ -2920,6 +3349,16 @@ void StudioWorkbenchSession::SyncMotionTimelineToUi() {
              aero::UnifiedValue{aero::FloatValue{tr.springStiffness}},
              aero::UnifiedValue{aero::FloatValue{tr.springDamping}},
              aero::UnifiedValue{aero::FloatValue{tr.springMass}}});
+        const bool isSpriteSlotTrack =
+            (tr.propTarget == static_cast<std::uint16_t>(aero::motion::MotionPropTarget::SlotAttachment));
+        const bool isFrameSetTrack =
+            (tr.propTarget == static_cast<std::uint16_t>(aero::motion::MotionPropTarget::CustomScalar0)) &&
+            (tr.targetNodeName.find("FrameSet") != std::string::npos || motionCompanionSprite_.valid);
+        if (isSpriteSlotTrack || isFrameSetTrack) {
+            (void)InvokeShellMethod(
+                appHost_, "HostSetAnimTimelineTrackKind",
+                {aero::UnifiedValue{static_cast<std::int64_t>(ti)}, aero::UnifiedValue{true}});
+        }
 
         const auto keys = motionEditor_.GetTrackKeyframes(tr.globalIndex);
         if (isAct) {
@@ -2962,6 +3401,28 @@ void StudioWorkbenchSession::SyncMotionTimelineToUi() {
                  aero::UnifiedValue{aero::FloatValue{k.p2}},
                  aero::UnifiedValue{aero::FloatValue{k.p3}},
                  aero::UnifiedValue{isSel}});
+            if (isSpriteSlotTrack) {
+                const std::size_t sfIdx = static_cast<std::size_t>(std::max<long>(0L, std::lround(k.scalarValue)));
+                if (sfIdx < spriteFrames.size() && !spriteFrames[sfIdx].sliceName.empty()) {
+                    (void)InvokeShellMethod(
+                        appHost_, "HostSetAnimTimelineKeyLabel",
+                        {aero::UnifiedValue{aero::StringValue{std::string_view{spriteFrames[sfIdx].sliceName}}}});
+                } else {
+                    (void)InvokeShellMethod(
+                        appHost_, "HostSetAnimTimelineKeyLabel",
+                        {aero::UnifiedValue{aero::StringValue{std::string_view{"Frame"}}}});
+                }
+            } else if (isFrameSetTrack) {
+                const long fsIdx = std::max<long>(0L, std::lround(k.scalarValue));
+                const std::string fsLabel = "Set #" + std::to_string(fsIdx);
+                (void)InvokeShellMethod(
+                    appHost_, "HostSetAnimTimelineKeyLabel",
+                    {aero::UnifiedValue{aero::StringValue{std::string_view{fsLabel}}}});
+            } else {
+                (void)InvokeShellMethod(
+                    appHost_, "HostSetAnimTimelineKeyLabel",
+                    {aero::UnifiedValue{aero::StringValue{std::string_view{""}}}});
+            }
         }
     }
     for (const auto& ev : events) {
@@ -2983,6 +3444,253 @@ void StudioWorkbenchSession::SyncMotionTimelineToUi() {
          aero::UnifiedValue{static_cast<std::int64_t>(activeTrackGlobalIdx)},
          aero::UnifiedValue{static_cast<std::int64_t>(activeKeyGlobalIdx)}});
     (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitAnimTimeline");
+    if (motionEditor_.IsAnim2d()) {
+        (void)InvokeShellMethod(appHost_, "HostClearAnim2dFrameStrip");
+        if (const auto* a2 = motionEditor_.GetAnim2DAsset(); a2 && clipIdx < a2->clips.size()) {
+            const auto& clip = a2->clips[clipIdx];
+            auto findMatTexPath = [&](const std::string& matName) -> std::string {
+                const std::string want = !matName.empty()
+                    ? matName
+                    : (!clip.materialName.empty() ? clip.materialName : a2->defaultMaterial);
+                for (const auto& m : a2->materials) {
+                    if (m.name == want && !m.baseColorPath.empty()) return m.baseColorPath;
+                }
+                for (const auto& m : a2->materials) {
+                    if (!m.baseColorPath.empty()) return m.baseColorPath;
+                }
+                return {};
+            };
+            const std::string clipTexPath = findMatTexPath(clip.materialName);
+            const SoftwareViewportTexCacheEntry* clipTex = clipTexPath.empty()
+                ? nullptr
+                : LoadCachedViewportTexture(clipTexPath);
+            const std::string clipUri = clipTexPath.empty() ? std::string{} : ("anim2d_atlas://" + clipTexPath);
+            const std::uint32_t curFr = clip.frames.empty()
+                ? 0u
+                : motionEditor_.Anim2dFrameIndexAtTime(clipIdx, motionEditor_.CurrentTime());
+            float tAccum = 0.0f;
+            for (std::uint32_t fi = 0u; fi < static_cast<std::uint32_t>(clip.frames.size()); ++fi) {
+                const auto& fr = clip.frames[fi];
+                const float effDur = (fr.durationSec > 0.0f)
+                    ? fr.durationSec
+                    : (1.0f / std::max(0.1f, clip.fps));
+                const std::uint32_t dirSlot = motionEditor_.Anim2dCurrentDirSlot(clipIdx, fi);
+                std::string sliceName;
+                std::string frameMatName;
+                if (dirSlot < fr.dirs.size()) {
+                    sliceName = fr.dirs[dirSlot].sliceName;
+                    frameMatName = fr.dirs[dirSlot].materialName;
+                } else if (!fr.dirs.empty()) {
+                    sliceName = fr.dirs[0].sliceName;
+                    frameMatName = fr.dirs[0].materialName;
+                }
+                const SoftwareViewportTexCacheEntry* tex = clipTex;
+                std::string uri = clipUri;
+                if (!frameMatName.empty() && frameMatName != clip.materialName) {
+                    const std::string fTexPath = findMatTexPath(frameMatName);
+                    if (!fTexPath.empty()) {
+                        tex = LoadCachedViewportTexture(fTexPath);
+                        uri = "anim2d_atlas://" + fTexPath;
+                    }
+                }
+                float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+                if (tex && !sliceName.empty()) {
+                    for (const auto& sl : tex->imp.slices) {
+                        if (sl.name == sliceName) {
+                            u0 = sl.u0; v0 = sl.v0; u1 = sl.u1; v1 = sl.v1;
+                            break;
+                        }
+                    }
+                }
+                std::int64_t sockCount = 0;
+                for (const auto& sk : clip.sockets) {
+                    if (sk.frameIndex == static_cast<std::int32_t>(fi)) ++sockCount;
+                }
+                (void)InvokeShellMethod(
+                    appHost_, "HostAddAnim2dFrameCard",
+                    {aero::UnifiedValue{static_cast<std::int64_t>(fi)},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{sliceName}}},
+                     aero::UnifiedValue{aero::FloatValue{tAccum}},
+                     aero::UnifiedValue{aero::FloatValue{effDur}},
+                     aero::UnifiedValue{aero::FloatValue{u0}},
+                     aero::UnifiedValue{aero::FloatValue{v0}},
+                     aero::UnifiedValue{aero::FloatValue{u1}},
+                     aero::UnifiedValue{aero::FloatValue{v1}},
+                     aero::UnifiedValue{fi == curFr},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{uri}}},
+                     aero::UnifiedValue{sockCount}});
+                tAccum += effDur;
+            }
+            const float totalDur = std::max(0.05f, tAccum);
+            for (std::uint32_t oi = 0u; oi < static_cast<std::uint32_t>(clip.overlays.size()); ++oi) {
+                const auto& ov = clip.overlays[oi];
+                const float endS = (ov.endTimeSec >= 0.0f) ? ov.endTimeSec : totalDur;
+                (void)InvokeShellMethod(
+                    appHost_, "HostAddAnim2dOverlaySpan",
+                    {aero::UnifiedValue{static_cast<std::int64_t>(oi)},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{ov.name}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{ov.socketName}}},
+                     aero::UnifiedValue{aero::FloatValue{ov.startTimeSec}},
+                     aero::UnifiedValue{aero::FloatValue{std::max(ov.startTimeSec + 0.02f, endS)}},
+                     aero::UnifiedValue{ov.visible}});
+            }
+            for (std::uint32_t dci = 0u; dci < static_cast<std::uint32_t>(a2->defaultColliders.size()); ++dci) {
+                const auto& col = a2->defaultColliders[dci];
+                const float endS = (col.endTimeSec >= 0.0f) ? col.endTimeSec : totalDur;
+                (void)InvokeShellMethod(
+                    appHost_, "HostAddAnim2dColliderSpan",
+                    {aero::UnifiedValue{aero::StringValue{std::string_view{col.name}}},
+                     aero::UnifiedValue{static_cast<std::int64_t>(static_cast<int>(col.role))},
+                     aero::UnifiedValue{aero::FloatValue{col.startTimeSec}},
+                     aero::UnifiedValue{aero::FloatValue{std::max(col.startTimeSec + 0.02f, endS)}},
+                     aero::UnifiedValue{false}});
+            }
+            for (std::uint32_t cci = 0u; cci < static_cast<std::uint32_t>(clip.colliders.size()); ++cci) {
+                const auto& col = clip.colliders[cci];
+                const float endS = (col.endTimeSec >= 0.0f) ? col.endTimeSec : totalDur;
+                (void)InvokeShellMethod(
+                    appHost_, "HostAddAnim2dColliderSpan",
+                    {aero::UnifiedValue{aero::StringValue{std::string_view{col.name}}},
+                     aero::UnifiedValue{static_cast<std::int64_t>(static_cast<int>(col.role))},
+                     aero::UnifiedValue{aero::FloatValue{col.startTimeSec}},
+                     aero::UnifiedValue{aero::FloatValue{std::max(col.startTimeSec + 0.02f, endS)}},
+                     aero::UnifiedValue{true}});
+            }
+            for (const auto& sk : clip.sockets) {
+                if (sk.frameIndex >= 0 && static_cast<std::size_t>(sk.frameIndex) < clip.frames.size()) {
+                    const auto fIdx = static_cast<std::uint32_t>(sk.frameIndex);
+                    const float st = motionEditor_.Anim2dFrameStartTime(clipIdx, fIdx);
+                    const float fd = (clip.frames[fIdx].durationSec > 0.0f)
+                        ? clip.frames[fIdx].durationSec
+                        : (1.0f / std::max(0.1f, clip.fps));
+                    (void)InvokeShellMethod(
+                        appHost_, "HostAddAnim2dSocketMark",
+                        {aero::UnifiedValue{aero::StringValue{std::string_view{sk.socketName}}},
+                         aero::UnifiedValue{static_cast<std::int64_t>(sk.frameIndex)},
+                         aero::UnifiedValue{aero::FloatValue{st}},
+                         aero::UnifiedValue{aero::FloatValue{fd}}});
+                }
+            }
+            for (std::uint32_t sai = 0u; sai < static_cast<std::uint32_t>(clip.scriptActions.size()); ++sai) {
+                const auto& sa = clip.scriptActions[sai];
+                const std::string kindStr = aero_engine::anim2d::ScriptActionKindToString(sa.kind);
+                std::string pill = sa.name.empty() ? (kindStr + "()") : sa.name;
+                if (pill.find('(') == std::string::npos) pill += "()";
+                (void)InvokeShellMethod(
+                    appHost_, "HostAddAnim2dScriptAction",
+                    {aero::UnifiedValue{static_cast<std::int64_t>(sai)},
+                     aero::UnifiedValue{aero::FloatValue{sa.timeSec}},
+                     aero::UnifiedValue{static_cast<std::int64_t>(static_cast<int>(sa.kind))},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{pill}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{sa.target}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{sa.eventName}}}});
+            }
+
+            // Extract WAV waveform preview from first PlaySound action or audio event
+            std::string audioRel;
+            float audioTimeSec = 0.0f;
+            for (const auto& sa : clip.scriptActions) {
+                if (sa.kind == aero_engine::anim2d::Anim2DScriptActionKind::PlaySound && !sa.target.empty()) {
+                    audioRel = sa.target;
+                    audioTimeSec = sa.timeSec;
+                    break;
+                }
+            }
+            if (audioRel.empty()) {
+                for (const auto& ev : clip.events) {
+                    if (!ev.stringArg.empty() && ev.stringArg.find(".wav") != std::string::npos) {
+                        audioRel = ev.stringArg;
+                        audioTimeSec = ev.timeSec;
+                        break;
+                    }
+                }
+            }
+            std::string waveCsv;
+            std::string waveLabel;
+            if (!audioRel.empty()) {
+                std::filesystem::path audioPath = U8Path(audioRel);
+                if (!audioPath.is_absolute() && !assetDb_.ProjectRoot().empty()) {
+                    audioPath = assetDb_.ProjectRoot() / audioPath;
+                }
+                if (!std::filesystem::exists(audioPath) && !assetDb_.ProjectRoot().empty() && audioRel.find('/') == std::string::npos) {
+                    const std::filesystem::path fallback = assetDb_.ProjectRoot() / "audio" / (audioRel + ".wav");
+                    if (std::filesystem::exists(fallback)) audioPath = fallback;
+                }
+                std::ifstream wf(audioPath, std::ios::binary);
+                if (wf.is_open()) {
+                    wf.seekg(0, std::ios::end);
+                    const std::streamoff sz = wf.tellg();
+                    if (sz > 44 && sz < 4 * 1024 * 1024) {
+                        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(sz));
+                        wf.seekg(0, std::ios::beg);
+                        wf.read(reinterpret_cast<char*>(bytes.data()), sz);
+                        if (bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F' &&
+                            bytes[8] == 'W' && bytes[9] == 'A' && bytes[10] == 'V' && bytes[11] == 'E') {
+                            std::uint16_t channels = 1u, bitsPerSample = 16u;
+                            std::size_t dataOff = 0u, dataSz = 0u;
+                            std::size_t pos = 12u;
+                            while (pos + 8u <= bytes.size()) {
+                                const std::uint32_t csz = static_cast<std::uint32_t>(bytes[pos + 4u]) |
+                                    (static_cast<std::uint32_t>(bytes[pos + 5u]) << 8u) |
+                                    (static_cast<std::uint32_t>(bytes[pos + 6u]) << 16u) |
+                                    (static_cast<std::uint32_t>(bytes[pos + 7u]) << 24u);
+                                if (bytes[pos] == 'f' && bytes[pos + 1] == 'm' && bytes[pos + 2] == 't' && bytes[pos + 3] == ' ' && pos + 24u <= bytes.size()) {
+                                    channels = static_cast<std::uint16_t>(bytes[pos + 10u] | (bytes[pos + 11u] << 8u));
+                                    bitsPerSample = static_cast<std::uint16_t>(bytes[pos + 22u] | (bytes[pos + 23u] << 8u));
+                                } else if (bytes[pos] == 'd' && bytes[pos + 1] == 'a' && bytes[pos + 2] == 't' && bytes[pos + 3] == 'a') {
+                                    dataOff = pos + 8u;
+                                    dataSz = std::min<std::size_t>(csz, bytes.size() - dataOff);
+                                    break;
+                                }
+                                pos += 8u + static_cast<std::size_t>(csz) + (csz & 1u);
+                            }
+                            if (dataOff > 0u && dataSz > 0u && (bitsPerSample == 8u || bitsPerSample == 16u)) {
+                                const std::size_t bytesPerFrame = std::max<std::size_t>(1u, static_cast<std::size_t>(channels) * (bitsPerSample / 8u));
+                                const std::size_t totalFrames = dataSz / bytesPerFrame;
+                                constexpr std::size_t kBuckets = 48u;
+                                const std::size_t step = std::max<std::size_t>(1u, totalFrames / kBuckets);
+                                std::vector<float> rawPeaks(kBuckets, 0.0f);
+                                float globalMaxPeak = 0.0f;
+                                for (std::size_t bi = 0u; bi < kBuckets; ++bi) {
+                                    const std::size_t fStart = bi * step;
+                                    const std::size_t fEnd = std::min(totalFrames, fStart + step);
+                                    float peak = 0.0f;
+                                    for (std::size_t f = fStart; f < fEnd; ++f) {
+                                        const std::size_t off = dataOff + f * bytesPerFrame;
+                                        float amp = 0.0f;
+                                        if (bitsPerSample == 16u && off + 1u < bytes.size()) {
+                                            const auto s16 = static_cast<std::int16_t>(bytes[off] | (bytes[off + 1u] << 8u));
+                                            amp = std::fabs(static_cast<float>(s16)) / 32768.0f;
+                                        } else if (bitsPerSample == 8u && off < bytes.size()) {
+                                            amp = std::fabs(static_cast<float>(bytes[off]) - 128.0f) / 128.0f;
+                                        }
+                                        if (amp > peak) peak = amp;
+                                    }
+                                    rawPeaks[bi] = peak;
+                                    if (peak > globalMaxPeak) globalMaxPeak = peak;
+                                }
+                                const float normDiv = (globalMaxPeak > 0.02f) ? globalMaxPeak : 1.0f;
+                                for (std::size_t bi = 0u; bi < kBuckets; ++bi) {
+                                    if (bi > 0u) waveCsv.push_back(',');
+                                    char wbuf[16]{};
+                                    const float norm = std::clamp(rawPeaks[bi] / normDiv, 0.0f, 1.0f);
+                                    std::snprintf(wbuf, sizeof(wbuf), "%.2f", static_cast<double>(norm));
+                                    waveCsv += wbuf;
+                                }
+                                waveLabel = audioPath.filename().string();
+                            }
+                        }
+                    }
+                }
+            }
+            (void)InvokeShellMethod(
+                appHost_, "HostSetAnim2dAudioWaveform",
+                {aero::UnifiedValue{aero::StringValue{std::string_view{waveCsv}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{waveLabel}}},
+                 aero::UnifiedValue{aero::FloatValue{audioTimeSec}}});
+        }
+        (void)InvokeShellMethod(appHost_, "HostCommitAnim2dFrameStrip");
+    }
 }
 
 void StudioWorkbenchSession::SyncMotionPlaybackTickToUi() {
@@ -3015,28 +3723,120 @@ void StudioWorkbenchSession::SyncMotionPlaybackTickToUi() {
          aero::UnifiedValue{motionEditor_.IsPlaying()},
          aero::UnifiedValue{aero::StringValue{std::string_view{buf}}}});
 
-    const auto proj = motionEditor_.BuildStateMachineGraphView(motionEditor_.ActiveLayerIndex());
+    const std::uint32_t activeLayer = motionEditor_.ActiveLayerIndex();
+    const auto layerStates = motionEditor_.QueryLayerStates();
     std::string activeNodeId;
-    for (const auto& vn : proj.nodes) {
-        if (vn.isActiveRuntime) {
-            activeNodeId = vn.id;
-            break;
-        }
-    }
     std::string hotFromId;
     std::string hotToId;
-    for (const auto& vl : proj.links) {
-        if (vl.isHotRuntime) {
-            hotFromId = vl.fromNodeId;
-            hotToId = vl.toNodeId;
+    if (activeLayer < layerStates.size()) {
+        const auto& lr = layerStates[activeLayer];
+        if (lr.currentStateIndex != MOTION_EDITOR_INVALID_INDEX) {
+            activeNodeId = "sm_l" + std::to_string(activeLayer) + "_s" + std::to_string(lr.currentStateIndex);
+        }
+        if (lr.activeTransitionIndex != MOTION_EDITOR_INVALID_INDEX &&
+            lr.previousStateIndex != MOTION_EDITOR_INVALID_INDEX &&
+            !activeNodeId.empty()) {
+            hotFromId = "sm_l" + std::to_string(activeLayer) + "_s" + std::to_string(lr.previousStateIndex);
+            hotToId = activeNodeId;
+        }
+    }
+    const std::string layerKey = std::to_string(activeLayer);
+    if (layerKey != lastSyncedMotionSmLayer_ ||
+        activeNodeId != lastSyncedMotionSmActive_ ||
+        hotFromId != lastSyncedMotionSmPrev_ ||
+        hotToId != lastSyncedMotionSmCurrent_) {
+        lastSyncedMotionSmLayer_ = layerKey;
+        lastSyncedMotionSmActive_ = activeNodeId;
+        lastSyncedMotionSmPrev_ = hotFromId;
+        lastSyncedMotionSmCurrent_ = hotToId;
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostSetMotionSmActiveRuntime",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{activeNodeId}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{hotFromId}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{hotToId}}}});
+    }
+}
+
+void StudioWorkbenchSession::SyncAnim2dAtlasSlicesToUi() {
+    (void)InvokeShellMethod(appHost_, "HostClearAnim2dAtlasSlices");
+    (void)InvokeShellMethod(appHost_, "HostSetAnim2dAtlasMultiSelect", {aero::UnifiedValue{true}});
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+    if (!rootObj.valid() || !motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) {
+        activeAtlasSlicerTexPath_.clear();
+        (void)InvokeShellMethod(
+            appHost_, "HostCommitAnim2dAtlasSlices",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{""}}},
+             aero::UnifiedValue{static_cast<std::int64_t>(0)},
+             aero::UnifiedValue{static_cast<std::int64_t>(0)}});
+        return;
+    }
+    const auto* a2 = motionEditor_.GetAnim2DAsset();
+    if (!a2) {
+        (void)InvokeShellMethod(
+            appHost_, "HostCommitAnim2dAtlasSlices",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{""}}},
+             aero::UnifiedValue{static_cast<std::int64_t>(0)},
+             aero::UnifiedValue{static_cast<std::int64_t>(0)}});
+        return;
+    }
+    const std::uint32_t cIdx = motionEditor_.ActiveClipIndex();
+    std::string wantMat = a2->defaultMaterial;
+    if (cIdx < a2->clips.size() && !a2->clips[cIdx].materialName.empty()) {
+        wantMat = a2->clips[cIdx].materialName;
+    }
+    std::string texPath;
+    for (const auto& m : a2->materials) {
+        if (m.name == wantMat && !m.baseColorPath.empty()) {
+            texPath = m.baseColorPath;
             break;
         }
     }
-    (void)appHost_.InvokeScriptMethod(
-        rootObj, "HostSetMotionSmActiveRuntime",
-        {aero::UnifiedValue{aero::StringValue{std::string_view{activeNodeId}}},
-         aero::UnifiedValue{aero::StringValue{std::string_view{hotFromId}}},
-         aero::UnifiedValue{aero::StringValue{std::string_view{hotToId}}}});
+    if (texPath.empty()) {
+        for (const auto& m : a2->materials) {
+            if (!m.baseColorPath.empty()) {
+                texPath = m.baseColorPath;
+                break;
+            }
+        }
+    }
+    activeAtlasSlicerTexPath_ = texPath;
+    const SoftwareViewportTexCacheEntry* tex = texPath.empty() ? nullptr : LoadCachedViewportTexture(texPath);
+    if (!tex || !tex->img.Valid()) {
+        (void)InvokeShellMethod(
+            appHost_, "HostCommitAnim2dAtlasSlices",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{""}}},
+             aero::UnifiedValue{static_cast<std::int64_t>(0)},
+             aero::UnifiedValue{static_cast<std::int64_t>(0)}});
+        return;
+    }
+    const std::string uri = "anim2d_atlas://" + texPath;
+    const auto texSizeKey = static_cast<std::uintmax_t>(tex->mtimeTicks);
+    const int texW = static_cast<int>(tex->img.width);
+    const int texH = static_cast<int>(tex->img.height);
+    if (!anim2dAtlasCache_ || anim2dAtlasCache_->uri != uri ||
+        anim2dAtlasCache_->fileSize != texSizeKey ||
+        anim2dAtlasCache_->width != texW || anim2dAtlasCache_->height != texH) {
+        std::vector<std::uint8_t> rgbaCopy = tex->img.rgba;
+        if (PublishCpuRgbaTexture(appHost_, uri, tex->img.width, tex->img.height, std::move(rgbaCopy), false)) {
+            anim2dAtlasCache_ = PaletteAtlas{U8Path(texPath), uri, {}, texSizeKey, texW, texH};
+        }
+    }
+    for (const auto& sl : tex->imp.slices) {
+        (void)InvokeShellMethod(
+            appHost_, "HostAddAnim2dAtlasSlice",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{sl.name}}},
+             aero::UnifiedValue{aero::FloatValue{sl.u0}},
+             aero::UnifiedValue{aero::FloatValue{sl.v0}},
+             aero::UnifiedValue{aero::FloatValue{sl.u1}},
+             aero::UnifiedValue{aero::FloatValue{sl.v1}},
+             aero::UnifiedValue{static_cast<std::int64_t>(sl.pxW)},
+             aero::UnifiedValue{static_cast<std::int64_t>(sl.pxH)}});
+    }
+    (void)InvokeShellMethod(
+        appHost_, "HostCommitAnim2dAtlasSlices",
+        {aero::UnifiedValue{aero::StringValue{std::string_view{uri}}},
+         aero::UnifiedValue{static_cast<std::int64_t>(texW)},
+         aero::UnifiedValue{static_cast<std::int64_t>(texH)}});
 }
 
 void StudioWorkbenchSession::SyncMotionToUi() {
@@ -3044,6 +3844,9 @@ void StudioWorkbenchSession::SyncMotionToUi() {
     SyncMotionHierarchyToUi();
     SyncMotionStateMachineToUi();
     SyncMotionTimelineToUi();
+    if (motionEditor_.IsAnim2d()) {
+        SyncAnim2dAtlasSlicesToUi();
+    }
     SyncInspectorToUi();
     (void)RenderMotionViewportAndPublishTexture();
 }
@@ -3053,10 +3856,14 @@ void StudioWorkbenchSession::SyncMotionContextInspectorToUi() {
     if (!rootObj.valid() || !motionEditor_.IsLoaded()) return;
 
     std::string docName = activeMotionPath_.empty()
-        ? std::string("Untitled.amob")
+        ? (motionEditor_.IsAnim2d() ? std::string("Untitled.anim2d") : std::string("Untitled.amob"))
         : ToUtf8GenericStr(activeMotionPath_.filename());
 
-    (void)appHost_.InvokeScriptMethod(rootObj, "HostShowEntityInspector");
+    const bool isAnim2dInit = motionEditor_.IsAnim2d();
+    const bool isSmInit = (motionStageMode_ == MotionStageMode::StateMachine);
+    (void)InvokeShellMethod(
+        appHost_, "HostShowMotionInspector",
+        {aero::UnifiedValue{isAnim2dInit && isSmInit}, aero::UnifiedValue{isAnim2dInit && !isSmInit}});
     (void)appHost_.InvokeScriptMethod(
         rootObj, "HostSetInspectorTargetHeader",
         {aero::UnifiedValue{aero::StringValue{std::string_view{"Motion"}}},
@@ -3123,7 +3930,100 @@ void StudioWorkbenchSession::SyncMotionContextInspectorToUi() {
     addStr("MotionArtboard", "MotionDoc/Stats", "Summary",
            std::to_string(sum.nodeCount) + " nodes, " + std::to_string(sum.clipCount) + " clips", true);
 
-    const auto tracks = motionEditor_.GetClipTracks(motionEditor_.ActiveClipIndex());
+    const bool isAnim2d = motionEditor_.IsAnim2d();
+    const bool isDesignMode = (motionStageMode_ == MotionStageMode::Design);
+    const bool isAnimateMode = (motionStageMode_ == MotionStageMode::Animate);
+    const bool isSmMode = (motionStageMode_ == MotionStageMode::StateMachine);
+
+    if (isAnim2d) {
+        if (const auto* a2 = motionEditor_.GetAnim2DAsset()) {
+            if (isDesignMode || anim2dCanvasKind_ == "actor") {
+                addStr("Anim2DActor", "Anim2D/Actor/Name", "Actor Name", a2->name);
+                addStr("Anim2DActor", "Anim2D/Actor/DefaultState", "Default State", a2->defaultState);
+                addStr("Anim2DActor", "Anim2D/Actor/DefaultMaterial", "Default Material", a2->defaultMaterial);
+                addStr("Anim2DActor", "Anim2D/Actor/ControllerScript", "Behavior .rs", a2->controllerScript);
+                addFlt("Anim2DActor", "Anim2D/Actor/PPU", "Pixels Per Unit", a2->pixelsPerUnit, 5.0f);
+                addFlt("Anim2DActor", "Anim2D/Actor/DefaultFps", "Default FPS", a2->defaultFps, 1.0f);
+                addBool("Anim2DActor", "Anim2D/Actor/YSort", "Y-Sort Default", a2->ySortDefault);
+            }
+
+            const std::uint32_t cIdx = motionEditor_.ActiveClipIndex();
+            if (isAnimateMode && cIdx < a2->clips.size()) {
+                const auto& clip = a2->clips[cIdx];
+                const std::string cPref = "Anim2D/Clip/" + std::to_string(cIdx) + "/";
+                addStr("Anim2DClip", cPref + "Name", "Clip Name", clip.name);
+                addStr("Anim2DClip", cPref + "Material", "Material", clip.materialName);
+                const std::string loopModeOpts = "OneShot=0;Loop=1;PingPong=2";
+                const std::string loopModeStr = aero_engine::anim2d::LoopModeToString(clip.loopMode);
+                (void)appHost_.InvokeScriptMethod(
+                    rootObj, "HostAddInspectorEnum",
+                    {aero::UnifiedValue{aero::StringValue{std::string_view{"Anim2DClip"}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{cPref + "LoopMode"}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{"Loop Mode"}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{loopModeOpts}}},
+                     aero::UnifiedValue{static_cast<std::int64_t>(clip.loopMode)},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{loopModeStr}}},
+                     aero::UnifiedValue{false}});
+                pushMeta("Anim2DClip", false);
+                addFlt("Anim2DClip", cPref + "Fps", "FPS", clip.fps, 1.0f);
+                addStr("Anim2DClip", cPref + "FrameCount", "Frames", std::to_string(clip.frames.size()), true);
+
+                if (!clip.frames.empty()) {
+                    const std::uint32_t fi = motionEditor_.Anim2dFrameIndexAtTime(cIdx, motionEditor_.CurrentTime());
+                    if (fi < clip.frames.size()) {
+                        const auto& fr = clip.frames[fi];
+                        const std::uint32_t dirSlot = motionEditor_.Anim2dCurrentDirSlot(cIdx, fi);
+                        const float effDur = (fr.durationSec > 0.0f) ? fr.durationSec : (1.0f / std::max(0.1f, clip.fps));
+                        const std::string fPref = "Anim2D/Frame/" + std::to_string(cIdx) + "/" + std::to_string(fi) + "/";
+                        addStr("Anim2DFrame", fPref + "Index", "Frame",
+                               std::to_string(fi) + " / " + std::to_string(clip.frames.size()), true);
+                        addFlt("Anim2DFrame", fPref + "Duration", "Duration (s)", effDur, 0.01f);
+                        if (dirSlot < fr.dirs.size()) {
+                            const auto& ds = fr.dirs[dirSlot];
+                            addFlt("Active Frame / Overlays", fPref + "WorldH", "World Ht (m)", ds.worldHeight > 0.0f ? ds.worldHeight : 1.35f, 0.05f);
+                            addStr("Active Frame / Overlays", fPref + "Slice", "Slice", ds.sliceName);
+                            addBool("Active Frame / Overlays", fPref + "FlipX", "Flip X", ds.flipX);
+                        }
+                    }
+                }
+                (void)appHost_.InvokeScriptMethod(
+                    rootObj, "HostAddInspectorCustomHost",
+                    {aero::UnifiedValue{aero::StringValue{std::string_view{"Event & Scripts"}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{"Anim2D/EventScripts"}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{"Actions & Code"}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{"anim2d_event_scripts"}}}});
+                pushMeta("Event & Scripts", false);
+            }
+
+            if (isDesignMode && !a2->materials.empty()) {
+                const auto& mat = a2->materials[0];
+                const std::string mPref = "Anim2D/Material/" + mat.name + "/";
+                addStr("Anim2DMaterial", mPref + "Base", "Base Texture", mat.baseColorPath);
+                addStr("Anim2DMaterial", mPref + "Normal", "Normal Texture", mat.normalMapPath);
+                addStr("Anim2DMaterial", mPref + "Emissive", "Emissive Texture", mat.emissiveMapPath);
+                addBool("Anim2DMaterial", mPref + "Packed", "Packed Maps", mat.packedSpriteMaps);
+                addBool("Anim2DMaterial", mPref + "Lit2D", "Lit 2D", mat.lit2D);
+                addBool("Anim2DMaterial", mPref + "UseMaskTint", "Mask Tint", mat.useMaskTint);
+            }
+
+            const std::uint32_t selNode = motionEditor_.SelectedNodeIndex();
+            if (!isSmMode && selNode >= 1u && (selNode - 1u) < a2->defaultSockets.size()) {
+                const std::uint32_t selSock = selNode - 1u;
+                const auto& sk = a2->defaultSockets[selSock];
+                const std::string sPref = "Anim2D/Socket/" + std::to_string(selSock) + "/";
+                addStr("Anim2DSocket", sPref + "Name", "Socket Name", sk.socketName, true);
+                addFlt("Anim2DSocket", sPref + "X", "Local X (m)", sk.x, 0.02f);
+                addFlt("Anim2DSocket", sPref + "Y", "Local Y (m)", sk.y, 0.02f);
+                addFlt("Anim2DSocket", sPref + "RotDeg", "Rot (deg)", sk.rotationDeg, 1.0f);
+                addBool("Anim2DSocket", sPref + "Visible", "Visible", sk.visible);
+                addBool("Anim2DSocket", sPref + "InheritFlipX", "Inherit FlipX", sk.inheritFlipX);
+            }
+        }
+    }
+
+    const auto tracks = isAnim2d
+        ? std::vector<MotionTrackView>{}
+        : motionEditor_.GetClipTracks(motionEditor_.ActiveClipIndex());
     if (!tracks.empty()) {
         const std::size_t ti = std::min<std::size_t>(motionEditor_.ActiveLocalTrackIndex(), tracks.size() - 1u);
         const auto& spTr = tracks[ti];
@@ -3134,32 +4034,145 @@ void StudioWorkbenchSession::SyncMotionContextInspectorToUi() {
         addFlt("SpringPhysics", spPrefix + "Mass", "Mass", spTr.springMass, 0.1f);
     }
 
-    const auto inputs = motionEditor_.GetInputs();
-    for (const auto& in : inputs) {
-        const std::string path = "MotionInput/" + std::to_string(in.index);
-        if (in.kind == 1u) {
-            addBool("MotionInput", path, in.name, in.currentValue > 0.5f);
-        } else if (in.kind == 0u) {
-            addFlt("MotionInput", path, in.name, in.currentValue, 0.1f);
+    if (!isAnim2d || isSmMode) {
+        const auto inputs = motionEditor_.GetInputs();
+        for (const auto& in : inputs) {
+            const std::string path = "MotionInput/" + std::to_string(in.index);
+            if (in.kind == 3u && isAnim2d) {
+                addBool("State Machine Inputs", path, "Fire " + in.name, false);
+            } else if (in.kind == 2u || (in.kind == 1u && !isAnim2d)) {
+                addBool("State Machine Inputs", path, in.name, in.currentValue > 0.5f);
+            } else if (in.kind == 1u) {
+                addFlt("State Machine Inputs", path, in.name, in.currentValue, 1.0f);
+            } else {
+                addFlt("State Machine Inputs", path, in.name, in.currentValue, 0.1f);
+            }
         }
     }
 
-    const auto colliders = motionEditor_.GetColliders();
-    for (const auto& col : colliders) {
-        const std::string prefix = "MotionCollider/" + std::to_string(col.index) + "/";
-        addStr("MotionCollider", prefix + "Name", "Collider", col.name, true);
-        addFlt("MotionCollider", prefix + "HalfW", "Half W", col.halfW, 1.0f);
-        addFlt("MotionCollider", prefix + "HalfH", "Half H", col.halfH, 1.0f);
+    if (!isAnim2d) {
+        const auto colliders = motionEditor_.GetColliders();
+        for (const auto& col : colliders) {
+            const std::string prefix = "MotionCollider/" + std::to_string(col.index) + "/";
+            addStr("MotionCollider", prefix + "Name", "Collider", col.name, true);
+            addFlt("MotionCollider", prefix + "HalfW", "Half W", col.halfW, 1.0f);
+            addFlt("MotionCollider", prefix + "HalfH", "Half H", col.halfH, 1.0f);
+        }
+    }
+
+    if (!isAnim2d && isAnimateMode) {
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostAddInspectorCustomHost",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"Clips"}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{"Motion/ClipsPicker"}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{"Clips"}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{"anim_clips_picker"}}}});
+        pushMeta("Clips", false);
     }
 
     (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitInspector");
+    if (isAnimateMode) {
+        (void)InvokeShellMethod(appHost_, "HostSyncInspectorClipsPicker");
+        if (isAnim2d) {
+            SyncAnim2dEventScriptsToUi();
+        }
+    }
+}
+
+void StudioWorkbenchSession::SyncAnim2dEventScriptsToUi() {
+    if (!motionEditor_.IsLoaded() || !motionEditor_.IsAnim2d()) return;
+    const auto* a2 = motionEditor_.GetAnim2DAsset();
+    if (!a2) return;
+    const std::uint32_t cIdx = motionEditor_.ActiveClipIndex();
+    if (cIdx >= a2->clips.size()) return;
+    const auto& clip = a2->clips[cIdx];
+
+    (void)InvokeShellMethod(appHost_, "HostClearAnim2dEventScripts");
+
+    for (std::uint32_t ei = 0u; ei < static_cast<std::uint32_t>(clip.events.size()); ++ei) {
+        const auto& ev = clip.events[ei];
+        (void)InvokeShellMethod(
+            appHost_, "HostAddAnim2dEventChoice",
+            {aero::UnifiedValue{static_cast<std::int64_t>(ei)},
+             aero::UnifiedValue{aero::StringValue{std::string_view{ev.name}}},
+             aero::UnifiedValue{aero::FloatValue{ev.timeSec}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{ev.stringArg}}}});
+    }
+
+    for (std::uint32_t sai = 0u; sai < static_cast<std::uint32_t>(clip.scriptActions.size()); ++sai) {
+        const auto& sa = clip.scriptActions[sai];
+        const std::string kindStr = aero_engine::anim2d::ScriptActionKindToString(sa.kind);
+        (void)InvokeShellMethod(
+            appHost_, "HostAddAnim2dInspectorAction",
+            {aero::UnifiedValue{static_cast<std::int64_t>(sai)},
+             aero::UnifiedValue{static_cast<std::int64_t>(static_cast<int>(sa.kind))},
+             aero::UnifiedValue{aero::StringValue{std::string_view{kindStr}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{sa.name}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{sa.eventName}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{sa.target}}},
+             aero::UnifiedValue{aero::FloatValue{sa.timeSec}},
+             aero::UnifiedValue{aero::FloatValue{sa.argX}},
+             aero::UnifiedValue{aero::FloatValue{sa.argY}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{sa.argStr}}}});
+    }
+
+    // Build read-only RealScript preview for the selected event (or all clip actions)
+    std::string activeEvName;
+    if (anim2dSelectedEventIdx_ >= 0 && static_cast<std::size_t>(anim2dSelectedEventIdx_) < clip.events.size()) {
+        activeEvName = clip.events[static_cast<std::size_t>(anim2dSelectedEventIdx_)].name;
+    } else if (!clip.events.empty()) {
+        anim2dSelectedEventIdx_ = 0;
+        activeEvName = clip.events[0].name;
+    } else {
+        activeEvName = "On" + clip.name;
+    }
+
+    std::string codePreview = "void " + activeEvName + "()\n{\n";
+    bool anyLine = false;
+    for (const auto& sa : clip.scriptActions) {
+        if (!activeEvName.empty() && !sa.eventName.empty() && sa.eventName != activeEvName) {
+            continue;
+        }
+        anyLine = true;
+        if (sa.kind == aero_engine::anim2d::Anim2DScriptActionKind::PlaySound) {
+            codePreview += "    PlaySound(\"" + sa.target + "\");\n";
+        } else if (sa.kind == aero_engine::anim2d::Anim2DScriptActionKind::SpawnFX) {
+            codePreview += "    SpawnFX(\"" + sa.target + "\");\n";
+        } else if (sa.kind == aero_engine::anim2d::Anim2DScriptActionKind::SetVelocity) {
+            char vbuf[96]{};
+            std::snprintf(vbuf, sizeof(vbuf), "    SetVelocity(%.2f, %.2f);\n", static_cast<double>(sa.argX), static_cast<double>(sa.argY));
+            codePreview += vbuf;
+        } else {
+            codePreview += "    " + (sa.target.empty() ? sa.name : sa.target) + "(\"" + sa.argStr + "\");\n";
+        }
+    }
+    if (!anyLine) {
+        for (const auto& ov : clip.overlays) {
+            if (ov.name.empty()) continue;
+            anyLine = true;
+            codePreview += "    SpawnFX(\"" + ov.name + "\");\n";
+        }
+        if (!anyLine) {
+            codePreview += "    // + Add Action below\n";
+        }
+    }
+    codePreview += "}";
+
+    (void)InvokeShellMethod(
+        appHost_, "HostCommitAnim2dEventScripts",
+        {aero::UnifiedValue{static_cast<std::int64_t>(anim2dSelectedEventIdx_)},
+         aero::UnifiedValue{aero::StringValue{std::string_view{a2->controllerScript}}},
+         aero::UnifiedValue{aero::StringValue{std::string_view{codePreview}}}});
 }
 
 void StudioWorkbenchSession::SyncTilemapPaletteToUi() {
+    if (IsTilemapEditingLocked()) return;
     const aero::ObjectRef rootObj = appHost_.RootScriptObject();
     if (!rootObj.valid()) return;
 
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostBeginTilemapPaletteUpdate");
     (void)appHost_.InvokeScriptMethod(rootObj, "HostClearTilemapPaletteSlices");
+    (void)InvokeShellMethod(appHost_, "HostClearTilemapPaletteMeta");
 
     bool hasTilemap = false;
     bool autoTile = false;
@@ -3168,22 +4181,163 @@ void StudioWorkbenchSession::SyncTilemapPaletteToUi() {
     std::string tilesetUri;
     int cols = 4;
     int rows = 4;
+    int texW = 0;
+    int texH = 0;
     int layerCount = 1;
+
+    const auto resolveAtlas = [&](const std::filesystem::path& path, const std::string& relativePath) {
+        const std::string uri = "tileset://" + relativePath;
+        std::error_code error;
+        const auto modified = std::filesystem::last_write_time(path, error);
+        const bool hasModified = !error;
+        const auto fileSize = std::filesystem::file_size(path, error);
+        const bool cacheable = hasModified && !error;
+        if (cacheable && tilemapPaletteAtlas_ && tilemapPaletteAtlas_->path == path &&
+            tilemapPaletteAtlas_->uri == uri && tilemapPaletteAtlas_->modified == modified &&
+            tilemapPaletteAtlas_->fileSize == fileSize) {
+            tilesetUri = uri;
+            texW = tilemapPaletteAtlas_->width;
+            texH = tilemapPaletteAtlas_->height;
+            return;
+        }
+        bridge::StudioImageData image{};
+        if (!bridge::StudioImageLoader::LoadRgbaFromFile(path, image, nullptr) || !image.Valid()) return;
+        texW = static_cast<int>(image.width);
+        texH = static_cast<int>(image.height);
+        if (!PublishCpuRgbaTexture(appHost_, uri, image.width, image.height, std::move(image.rgba), false)) return;
+        tilesetUri = uri;
+        if (std::find(registeredTilesetUris_.begin(), registeredTilesetUris_.end(), uri) == registeredTilesetUris_.end()) {
+            registeredTilesetUris_.push_back(uri);
+        }
+        tilemapPaletteAtlas_.reset();
+        if (cacheable) tilemapPaletteAtlas_ = PaletteAtlas{path, uri, modified, fileSize, texW, texH};
+    };
+
+    bool tmLocked = false;
+    bool entityBackedLayers = false;
+    std::uint64_t activeTargetLayerId = 0u;
+    std::uint64_t activeGridId = 0u;
 
     if (activeEditorMode_ == EditorContextMode::Scene && selectedEntityId_ != 0u) {
         if (const auto* tn = schemaDoc_.FindTreeNode(selectedEntityId_)) {
-            const TilemapDocInfo tmInfo = ReadTilemapDocInfo(schemaDoc_, selectedEntityId_);
-            if (tmInfo.present) {
+            const TilemapDocInfo selInfo = ReadTilemapDocInfo(schemaDoc_, selectedEntityId_);
+            if (selInfo.present) {
                 hasTilemap = true;
+                activeTargetLayerId = ResolveTilemapPaintTargetId(schemaDoc_, selectedEntityId_);
+                const std::uint64_t effectiveId = (activeTargetLayerId != 0u) ? activeTargetLayerId : selectedEntityId_;
+                const TilemapDocInfo tmInfo = (effectiveId != selectedEntityId_)
+                    ? ReadTilemapDocInfo(schemaDoc_, effectiveId)
+                    : selInfo;
+                tmLocked = IsNodeOrAncestorLocked(schemaDoc_, effectiveId);
                 autoTile = tmInfo.autoTile;
-                entityName = tn->name;
-                tilesetPath = tmInfo.tilesetPath;
-                cols = std::clamp(tmInfo.tilesetCols, 1, 32);
-                rows = std::clamp(tmInfo.tilesetRows, 1, 32);
-                layerCount = std::clamp(tmInfo.layerCount, 1, 8);
+                activeGridId = tmInfo.gridEntityId;
+                entityBackedLayers = (tmInfo.isLayerEntity || selInfo.isGridEntity);
 
-                // Resolve tileset texture URI & .import slices for palette preview
-                if (!tilesetPath.empty()) {
+                if (const auto* effTn = schemaDoc_.FindTreeNode(effectiveId)) {
+                    if (activeGridId != 0u && activeGridId != effectiveId) {
+                        if (const auto* gTn = schemaDoc_.FindTreeNode(activeGridId)) {
+                            entityName = gTn->name + " / " + effTn->name;
+                        } else {
+                            entityName = effTn->name;
+                        }
+                    } else {
+                        entityName = effTn->name;
+                    }
+                } else {
+                    entityName = tn->name;
+                }
+                const std::string effTsRef = !tmInfo.tileSetPath.empty() ? tmInfo.tileSetPath : tmInfo.tilesetPath;
+                tilesetPath = effTsRef;
+                cols = std::clamp(tmInfo.tilesetCols, 1, 128);
+                rows = std::clamp(tmInfo.tilesetRows, 1, 128);
+                layerCount = std::clamp(tmInfo.layerCount, 1, 16);
+
+                TileSetDocument tsDoc{};
+                std::filesystem::path tsAbsPath;
+                std::string tsRelPath;
+                const bool hasTileSetAsset = ResolveActiveTileSetDocument(tsDoc, tsAbsPath, tsRelPath);
+
+                std::string sourcesCsv;
+                std::string terrainsCsv;
+                std::string doodadsCsv;
+                std::string tagsCsv;
+                std::set<std::string> uniqueTags;
+                auto cleanCsvTok = [](std::string s) {
+                    for (char& ch : s) {
+                        if (ch == ':' || ch == ';' || ch == '|') ch = '_';
+                    }
+                    return s;
+                };
+
+                if (hasTileSetAsset) {
+                    const TileSetSource* activeSrc = tsDoc.FindSource(tilemapActiveSourceId_);
+                    if (activeSrc) {
+                        tilemapActiveSourceId_ = activeSrc->id;
+                        cols = std::clamp(activeSrc->cols, 1, 128);
+                        rows = std::clamp(activeSrc->rows, 1, 128);
+                        if (!activeSrc->path.empty()) {
+                            std::filesystem::path absTexPath;
+                            std::string normRel = activeSrc->path;
+                            if (const AssetRecord* rec = assetDb_.FindByRelativePath(activeSrc->path)) {
+                                absTexPath = rec->absolutePath;
+                                normRel = rec->relativePath;
+                            } else if (!assetDb_.ProjectRoot().empty()) {
+                                absTexPath = assetDb_.ProjectRoot() / U8Path(activeSrc->path);
+                            }
+                            std::error_code ec;
+                            if (!absTexPath.empty() && std::filesystem::exists(absTexPath, ec)) {
+                                resolveAtlas(absTexPath, normRel);
+                            }
+                        }
+                    }
+                    for (std::size_t si = 0u; si < tsDoc.sources.size(); ++si) {
+                        if (si > 0u) sourcesCsv.push_back(';');
+                        const auto& s = tsDoc.sources[si];
+                        const std::string nm = cleanCsvTok(std::filesystem::path(s.path).stem().string());
+                        sourcesCsv += std::to_string(s.id) + ":" + (nm.empty() ? ("Source" + std::to_string(s.id)) : nm) +
+                                      " (" + std::to_string(s.cols) + "x" + std::to_string(s.rows) + ")";
+                    }
+                    const int effTsetId = tmInfo.terrainSetId > 0 ? tmInfo.terrainSetId : tilemapActiveTerrainSetId_;
+                    if (const auto* tset = tsDoc.FindTerrainSet(effTsetId)) {
+                        tilemapActiveTerrainSetId_ = tset->id;
+                        for (std::size_t ti = 0u; ti < tset->terrains.size(); ++ti) {
+                            if (ti > 0u) terrainsCsv.push_back(';');
+                            const auto& te = tset->terrains[ti];
+                            terrainsCsv += std::to_string(te.id) + ":" + cleanCsvTok(te.name) + ":" +
+                                           te.colorHex + ":" + std::to_string(te.baseTileId);
+                        }
+                    }
+                    for (std::size_t di = 0u; di < tsDoc.doodads.size(); ++di) {
+                        if (di > 0u) doodadsCsv.push_back(';');
+                        const auto& d = tsDoc.doodads[di];
+                        doodadsCsv += std::to_string(d.id) + ":" + cleanCsvTok(d.name) + ":" +
+                                      std::to_string(d.iconTileId) + ":" + std::to_string(d.footprintW) + "x" + std::to_string(d.footprintH);
+                    }
+                    for (const auto& td : tsDoc.tiles) {
+                        if (!td.terrainTag.empty()) uniqueTags.insert(cleanCsvTok(td.terrainTag));
+                        if (td.sourceId != tilemapActiveSourceId_) continue;
+                        if (!tilemapTagFilter_.empty() && td.terrainTag != tilemapTagFilter_) continue;
+                        if (!tilemapSearchFilter_.empty()) {
+                            std::string hay = td.name + " " + td.terrainTag + " #" + std::to_string(td.id);
+                            std::string hLow, nLow;
+                            for (unsigned char c : hay) hLow.push_back(static_cast<char>(std::tolower(c)));
+                            for (unsigned char c : tilemapSearchFilter_) nLow.push_back(static_cast<char>(std::tolower(c)));
+                            if (hLow.find(nLow) == std::string::npos) continue;
+                        }
+                        if (td.id > 0) {
+                            (void)InvokeShellMethod(
+                                appHost_,
+                                "HostAddTilemapPaletteTileMeta",
+                                {aero::UnifiedValue{static_cast<std::int64_t>(td.id)},
+                                 aero::UnifiedValue{static_cast<std::int64_t>(static_cast<int>(td.collisionKind))},
+                                 aero::UnifiedValue{static_cast<std::int64_t>(static_cast<int>(td.PackFlagsMask()))},
+                                 aero::UnifiedValue{aero::FloatValue{td.colBox[0]}},
+                                 aero::UnifiedValue{aero::FloatValue{td.colBox[1]}},
+                                 aero::UnifiedValue{aero::FloatValue{td.colBox[2]}},
+                                 aero::UnifiedValue{aero::FloatValue{td.colBox[3]}}});
+                        }
+                    }
+                } else if (!tilesetPath.empty()) {
                     std::filesystem::path absTexPath;
                     std::string normRel = tilesetPath;
                     if (const AssetRecord* rec = assetDb_.FindByRelativePath(tilesetPath)) {
@@ -3194,22 +4348,13 @@ void StudioWorkbenchSession::SyncTilemapPaletteToUi() {
                     }
                     std::error_code ec;
                     if (!absTexPath.empty() && std::filesystem::exists(absTexPath, ec)) {
-                        bridge::StudioImageData img{};
-                        if (bridge::StudioImageLoader::LoadRgbaFromFile(absTexPath, img, nullptr) && img.Valid()) {
-                            tilesetUri = "tileset://" + normRel;
-                            if (PublishCpuRgbaTexture(appHost_, tilesetUri, img.width, img.height, std::move(img.rgba), false)) {
-                                if (std::find(registeredTilesetUris_.begin(), registeredTilesetUris_.end(), tilesetUri) ==
-                                    registeredTilesetUris_.end()) {
-                                    registeredTilesetUris_.push_back(tilesetUri);
-                                }
-                            } else {
-                                tilesetUri.clear();
-                            }
-                        }
+                        resolveAtlas(absTexPath, normRel);
                         std::filesystem::path importPath = absTexPath;
                         importPath += ".import";
                         TextureImportSettings imp{};
                         if (SpriteSheetSlicer::LoadTextureImportSidecar(importPath, imp, nullptr)) {
+                            if (texW <= 0 && imp.texW > 0) texW = imp.texW;
+                            if (texH <= 0 && imp.texH > 0) texH = imp.texH;
                             for (const auto& sl : imp.slices) {
                                 (void)appHost_.InvokeScriptMethod(
                                     rootObj,
@@ -3220,54 +4365,165 @@ void StudioWorkbenchSession::SyncTilemapPaletteToUi() {
                                      aero::UnifiedValue{aero::FloatValue{sl.u1}},
                                      aero::UnifiedValue{aero::FloatValue{sl.v1}}});
                             }
-                            if (schemaDoc_.GetPropertyValue(selectedEntityId_, "Tilemap2D", "TilesetCols").empty() &&
-                                schemaDoc_.GetPropertyValue(selectedEntityId_, "Tilemap2D", "tileset_grid").empty() &&
-                                !imp.slices.empty() && imp.slices.front().pxW > 0 && imp.slices.front().pxH > 0 &&
-                                imp.texW > 0 && imp.texH > 0) {
-                                const int infCols = imp.texW / imp.slices.front().pxW;
-                                const int infRows = imp.texH / imp.slices.front().pxH;
-                                if (infCols >= 1 && infRows >= 1 &&
-                                    static_cast<std::size_t>(infCols * infRows) == imp.slices.size()) {
-                                    cols = std::clamp(infCols, 1, 32);
-                                    rows = std::clamp(infRows, 1, 32);
+                            for (const auto& tm : imp.tiles) {
+                                if (!tm.terrainTag.empty()) uniqueTags.insert(cleanCsvTok(tm.terrainTag));
+                                if (!tilemapTagFilter_.empty() && tm.terrainTag != tilemapTagFilter_) continue;
+                                if (tm.tileId <= 0 || tm.IsDefault()) continue;
+                                (void)InvokeShellMethod(
+                                    appHost_,
+                                    "HostAddTilemapPaletteTileMeta",
+                                    {aero::UnifiedValue{static_cast<std::int64_t>(tm.tileId)},
+                                     aero::UnifiedValue{static_cast<std::int64_t>(static_cast<int>(tm.collisionShape))},
+                                     aero::UnifiedValue{static_cast<std::int64_t>(static_cast<int>(tm.PackFlagsMask()))},
+                                     aero::UnifiedValue{aero::FloatValue{tm.colBoxX}},
+                                     aero::UnifiedValue{aero::FloatValue{tm.colBoxY}},
+                                     aero::UnifiedValue{aero::FloatValue{tm.colBoxW}},
+                                     aero::UnifiedValue{aero::FloatValue{tm.colBoxH}}});
+                            }
+                            const std::string colsProp = tmInfo.isLayerEntity
+                                ? schemaDoc_.GetPropertyValue(effectiveId, "TilemapLayer", "TilesetCols")
+                                : schemaDoc_.GetPropertyValue(effectiveId, "Tilemap2D", "TilesetCols");
+                            const std::string layerTsOverride = tmInfo.isLayerEntity
+                                ? schemaDoc_.GetPropertyValue(effectiveId, "TilemapLayer", "TilesetPath")
+                                : std::string{};
+                            const std::string gridColsProp = (activeGridId != 0u && layerTsOverride.empty())
+                                ? schemaDoc_.GetPropertyValue(activeGridId, "TilemapGrid", "TilesetCols")
+                                : std::string{};
+                            if ((colsProp.empty() || colsProp == "0") &&
+                                (gridColsProp.empty() || gridColsProp == "0") &&
+                                schemaDoc_.GetPropertyValue(effectiveId, "Tilemap2D", "tileset_grid").empty()) {
+                                if (imp.gridCols >= 1 && imp.gridRows >= 1) {
+                                    cols = std::clamp(imp.gridCols, 1, 128);
+                                    rows = std::clamp(imp.gridRows, 1, 128);
+                                } else if (!imp.slices.empty() && imp.slices.front().pxW > 0 && imp.slices.front().pxH > 0 &&
+                                           imp.texW > 0 && imp.texH > 0) {
+                                    const int infCols = imp.texW / imp.slices.front().pxW;
+                                    const int infRows = imp.texH / imp.slices.front().pxH;
+                                    if (infCols >= 1 && infRows >= 1 &&
+                                        static_cast<std::size_t>(infCols * infRows) == imp.slices.size()) {
+                                        cols = std::clamp(infCols, 1, 128);
+                                        rows = std::clamp(infRows, 1, 128);
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                for (const auto& tg : uniqueTags) {
+                    if (!tagsCsv.empty()) tagsCsv.push_back(',');
+                    tagsCsv += tg;
+                }
+                (void)InvokeShellMethod(
+                    appHost_, "HostSetTilemapPaletteExtended",
+                    {aero::UnifiedValue{aero::StringValue{std::string_view{sourcesCsv}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{terrainsCsv}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{doodadsCsv}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{tagsCsv}}},
+                     aero::UnifiedValue{static_cast<std::int64_t>(tilemapActiveSourceId_)},
+                     aero::UnifiedValue{static_cast<std::int64_t>(tilemapActiveTerrainId_)},
+                     aero::UnifiedValue{static_cast<std::int64_t>(tilemapActiveDoodadId_)},
+                     aero::UnifiedValue{tilemapPlaceFlipH_},
+                     aero::UnifiedValue{tilemapPlaceFlipV_},
+                     aero::UnifiedValue{static_cast<std::int64_t>(tilemapPlaceRot90_)},
+                     aero::UnifiedValue{static_cast<std::int64_t>(tilemapPlaceElevation_)},
+                     aero::UnifiedValue{tilemapDimInactiveLayers_},
+                     aero::UnifiedValue{static_cast<std::int64_t>(tilemapDebugOverlayMode_)},
+                     aero::UnifiedValue{static_cast<std::int64_t>(tmInfo.gridShape)},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{tilemapSearchFilter_}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{tilemapTagFilter_}}}});
+
+                float tmOx = 0.0f, tmOy = 0.0f, tmOz = 0.0f;
+                (void)ComputeNodeWorldPos(schemaDoc_, effectiveId, tmOx, tmOy, tmOz);
+                (void)InvokeShellMethod(
+                    appHost_, "HostSetViewportTilemapMinimap",
+                    {aero::UnifiedValue{true},
+                     aero::UnifiedValue{static_cast<std::int64_t>(0)},
+                     aero::UnifiedValue{static_cast<std::int64_t>(0)},
+                     aero::UnifiedValue{static_cast<std::int64_t>(tmInfo.width)},
+                     aero::UnifiedValue{static_cast<std::int64_t>(tmInfo.height)},
+                     aero::UnifiedValue{aero::FloatValue{cameraTarget_.x}},
+                     aero::UnifiedValue{aero::FloatValue{cameraTarget_.y}},
+                     aero::UnifiedValue{aero::FloatValue{cameraOrthoHalfHeight_}},
+                     aero::UnifiedValue{aero::FloatValue{tmOx}},
+                     aero::UnifiedValue{aero::FloatValue{tmOy}},
+                     aero::UnifiedValue{aero::FloatValue{tmInfo.EffectiveCellW()}},
+                     aero::UnifiedValue{aero::FloatValue{tmInfo.EffectiveCellH()}}});
             }
         }
     }
 
-    tilemapActiveLayer_ = std::clamp(tilemapActiveLayer_, 0, std::max(0, layerCount - 1));
+    auto sanitizeLayerLabel = [](std::string s) {
+        for (char& ch : s) {
+            if (ch == ':' || ch == ';') ch = '_';
+        }
+        return s;
+    };
+
     std::string layersCsv;
-    for (int li = 0; li < layerCount; ++li) {
-        if (li > 0) layersCsv.push_back(';');
-        bool vis = true;
-        if (const auto it = tilemapLayerVisibleByIdx_.find(li); it != tilemapLayerVisibleByIdx_.end()) {
-            vis = it->second;
-        } else if (li == 0) {
-            vis = tilemapLayerVisible_;
+    int uiActiveLayerToken = 0;
+    if (entityBackedLayers) {
+        std::vector<std::uint64_t> layerIds;
+        if (activeGridId != 0u) {
+            layerIds = CollectGridTilemapLayerIds(schemaDoc_, activeGridId);
+        } else if (activeTargetLayerId != 0u) {
+            layerIds.push_back(activeTargetLayerId);
         }
-        std::string lName = "Layer " + std::to_string(li);
-        if (hasTilemap && selectedEntityId_ != 0u) {
-            const std::string visProp = schemaDoc_.GetPropertyValue(
-                selectedEntityId_, "Tilemap2D", "Layer" + std::to_string(li) + "Visible");
-            if (!visProp.empty()) {
-                vis = (visProp == "true" || visProp == "1" || visProp == "True");
-                tilemapLayerVisibleByIdx_[li] = vis;
-                if (li == 0) tilemapLayerVisible_ = vis;
+        uiActiveLayerToken = static_cast<int>(activeTargetLayerId);
+        for (std::size_t i = 0u; i < layerIds.size(); ++i) {
+            if (i > 0u) layersCsv.push_back(';');
+            const std::uint64_t lid = layerIds[i];
+            const auto* ltn = schemaDoc_.FindTreeNode(lid);
+            const TilemapDocInfo li = ReadTilemapDocInfo(schemaDoc_, lid);
+            const bool vis = ltn ? IsNodeHierarchyActive(schemaDoc_, lid) : true;
+            const bool lck = IsNodeOrAncestorLocked(schemaDoc_, lid);
+            const std::string lName = sanitizeLayerLabel(ltn ? ltn->name : ("Layer " + std::to_string(i)));
+            layersCsv += std::to_string(lid) + ":" + (vis ? "1" : "0") + ":" +
+                         std::to_string(li.sortingOrder) + ":" + lName + ":" +
+                         TilemapLayerKindShortTag(li.layerKind) + ":1:" + (lck ? "1" : "0");
+        }
+    } else {
+        tilemapActiveLayer_ = std::clamp(tilemapActiveLayer_, 0, std::max(0, layerCount - 1));
+        uiActiveLayerToken = tilemapActiveLayer_;
+        for (int li = 0; li < layerCount; ++li) {
+            if (li > 0) layersCsv.push_back(';');
+            bool vis = true;
+            if (const auto it = tilemapLayerVisibleByIdx_.find(li); it != tilemapLayerVisibleByIdx_.end()) {
+                vis = it->second;
+            } else if (li == 0) {
+                vis = tilemapLayerVisible_;
             }
-            const std::string nmProp = schemaDoc_.GetPropertyValue(
-                selectedEntityId_, "Tilemap2D", "Layer" + std::to_string(li) + "Name");
-            if (!nmProp.empty()) {
-                lName = nmProp;
+            std::string lName = "Layer " + std::to_string(li);
+            if (hasTilemap && selectedEntityId_ != 0u) {
+                const std::string visProp = schemaDoc_.GetPropertyValue(
+                    selectedEntityId_, "Tilemap2D", "Layer" + std::to_string(li) + "Visible");
+                if (!visProp.empty()) {
+                    vis = (visProp == "true" || visProp == "1" || visProp == "True");
+                    tilemapLayerVisibleByIdx_[li] = vis;
+                    if (li == 0) tilemapLayerVisible_ = vis;
+                }
+                const std::string nmProp = schemaDoc_.GetPropertyValue(
+                    selectedEntityId_, "Tilemap2D", "Layer" + std::to_string(li) + "Name");
+                if (!nmProp.empty()) {
+                    lName = sanitizeLayerLabel(nmProp);
+                }
+                std::string sortProp = schemaDoc_.GetPropertyValue(
+                    selectedEntityId_, "Tilemap2D", "Layer" + std::to_string(li) + "SortingOrder");
+                if (sortProp.empty() && li == 0) {
+                    sortProp = schemaDoc_.GetPropertyValue(selectedEntityId_, "Tilemap2D", "SortingOrder");
+                }
+                const int sortOrd = !sortProp.empty() ? std::atoi(sortProp.c_str()) : li;
+                layersCsv += std::to_string(li) + ":" + (vis ? "1" : "0") + ":" + std::to_string(sortOrd) + ":" + lName;
+            } else {
+                layersCsv += std::to_string(li) + ":" + (vis ? "1" : "0") + ":" + std::to_string(li) + ":" + lName;
             }
         }
-        layersCsv += std::to_string(li) + ":" + (vis ? "1" : "0") + ":0:" + lName;
     }
 
     const int brushRadius = std::max(0, std::max(tilemapStampCols_, tilemapStampRows_) - 1);
+    (void)InvokeShellMethod(
+        appHost_, "HostSetTilemapPaletteTexSize",
+        {aero::UnifiedValue{static_cast<std::int64_t>(texW)},
+         aero::UnifiedValue{static_cast<std::int64_t>(texH)}});
     (void)appHost_.InvokeScriptMethod(
         rootObj, "HostSetTilemapPaletteState",
         {aero::UnifiedValue{hasTilemap},
@@ -3280,11 +4536,134 @@ void StudioWorkbenchSession::SyncTilemapPaletteToUi() {
          aero::UnifiedValue{static_cast<std::int64_t>(tilemapStampCols_)},
          aero::UnifiedValue{static_cast<std::int64_t>(tilemapStampRows_)},
          aero::UnifiedValue{aero::StringValue{std::string_view{tilemapStampCsv_}}},
-         aero::UnifiedValue{static_cast<std::int64_t>(tilemapActiveLayer_)},
+         aero::UnifiedValue{static_cast<std::int64_t>(uiActiveLayerToken)},
          aero::UnifiedValue{aero::StringValue{std::string_view{layersCsv}}},
          aero::UnifiedValue{static_cast<std::int64_t>(tilemapBrushMode_)},
          aero::UnifiedValue{static_cast<std::int64_t>(brushRadius)}});
     (void)InvokeShellMethod(appHost_, "HostSetTilemapAutoTile", {aero::UnifiedValue{autoTile}});
+    (void)InvokeShellMethod(appHost_, "HostSetTilemapEntityLocked", {aero::UnifiedValue{tmLocked}});
+
+    // Navigation / Override / Selected Cell semantic context for Inspector Tilemap Brushes
+    int navLayerKind = 0;
+    int navLayerMode = 0;
+    bool hasOvSibling = false;
+    bool editCellInvert = (tilemapNavInvert_ || (tilemapActiveTileId_ == 2));
+    std::string editCellPolyCsv;
+    int selCellTileId = 0;
+    int selCellRot90 = 0;
+    bool selCellFlipH = false;
+    bool selCellFlipV = false;
+    int selCellElev = 0;
+    int selCellNavShape = 0;
+    std::string selCellTileName;
+    const bool selectedCellEditActive = (tilemapBrushMode_ == 11 || tilemapBrushMode_ == 10);
+    if (hasTilemap && activeTargetLayerId != 0u) {
+        const TilemapDocInfo targetInfo = ReadTilemapDocInfo(schemaDoc_, activeTargetLayerId);
+        navLayerKind = targetInfo.layerKind;
+        navLayerMode = targetInfo.layerMode;
+        if (activeGridId != 0u) {
+            for (const auto lid : CollectGridTilemapLayerIds(schemaDoc_, activeGridId)) {
+                const TilemapDocInfo li = ReadTilemapDocInfo(schemaDoc_, lid);
+                if (li.layerKind == targetInfo.layerKind && li.layerMode == 2) {
+                    hasOvSibling = true;
+                    break;
+                }
+            }
+        }
+        bool usedSelectedCellPoly = false;
+        if (tilemapHasEditCell_) {
+            int cTid = 0;
+            std::uint32_t cFlg = 0u;
+            const int effLayer = targetInfo.isLayerEntity ? 0 : std::clamp(tilemapActiveLayer_, 0, std::max(0, targetInfo.layerCount - 1));
+            ReadTilemapLayerCellAndFlags(schemaDoc_, activeTargetLayerId, effLayer, targetInfo.width, targetInfo.height, tilemapEditCellTx_, tilemapEditCellTy_, cTid, cFlg);
+            selCellTileId = cTid;
+            selCellRot90 = TileCellFlagBits::Rot90(cFlg);
+            selCellFlipH = TileCellFlagBits::FlipH(cFlg);
+            selCellFlipV = TileCellFlagBits::FlipV(cFlg);
+            selCellElev = TileCellFlagBits::Elevation(cFlg);
+            selCellNavShape = TileCellFlagBits::NavShape(cFlg);
+            if (targetInfo.isLayerEntity &&
+                !schemaDoc_.GetPropertyValue(activeTargetLayerId, "TilemapLayer", NavPolyPropKey(tilemapEditCellTx_, tilemapEditCellTy_)).empty()) {
+                selCellNavShape = 5;
+            }
+            if (selectedCellEditActive) {
+                const auto pts = ReadCellEffectiveNavPolygon(schemaDoc_, activeTargetLayerId, tilemapEditCellTx_, tilemapEditCellTy_, cFlg, editCellInvert);
+                char pbuf[24]{};
+                for (std::size_t pi = 0u; pi < pts.size(); ++pi) {
+                    if (!editCellPolyCsv.empty()) editCellPolyCsv.push_back(',');
+                    std::snprintf(pbuf, sizeof(pbuf), "%.3f,%.3f", pts[pi].x, pts[pi].y);
+                    editCellPolyCsv += pbuf;
+                }
+                usedSelectedCellPoly = true;
+            }
+            if (cTid > 0) {
+                TileSetDocument cellTsDoc{};
+                std::filesystem::path cellTsAbs;
+                std::string cellTsRel;
+                if (ResolveActiveTileSetDocument(cellTsDoc, cellTsAbs, cellTsRel)) {
+                    if (const TileSetTileDef* ctd = cellTsDoc.FindTile(cTid)) {
+                        selCellTileName = !ctd->name.empty() ? ctd->name : ctd->terrainTag;
+                    }
+                }
+            }
+        }
+        if (!usedSelectedCellPoly) {
+            editCellInvert = tilemapNavInvert_ || (navLayerMode == 2 && tilemapActiveTileId_ == 2);
+            const auto pts = BuildNavShapeNormPolygon(
+                std::clamp(tilemapNavShape_, 0, 4),
+                tilemapPlaceFlipH_,
+                tilemapPlaceFlipV_,
+                tilemapPlaceRot90_);
+            char pbuf[24]{};
+            for (std::size_t pi = 0u; pi < pts.size(); ++pi) {
+                if (!editCellPolyCsv.empty()) editCellPolyCsv.push_back(',');
+                std::snprintf(pbuf, sizeof(pbuf), "%.3f,%.3f", pts[pi].x, pts[pi].y);
+                editCellPolyCsv += pbuf;
+            }
+        }
+    }
+    (void)InvokeShellMethod(
+        appHost_, "HostSetTilemapNavContext",
+        {aero::UnifiedValue{static_cast<std::int64_t>(navLayerKind)},
+         aero::UnifiedValue{static_cast<std::int64_t>(navLayerMode)},
+         aero::UnifiedValue{hasOvSibling},
+         aero::UnifiedValue{static_cast<std::int64_t>(tilemapNavShape_)},
+         aero::UnifiedValue{tilemapNavInvert_},
+         aero::UnifiedValue{tilemapHasEditCell_},
+         aero::UnifiedValue{static_cast<std::int64_t>(tilemapEditCellTx_)},
+         aero::UnifiedValue{static_cast<std::int64_t>(tilemapEditCellTy_)},
+         aero::UnifiedValue{editCellInvert},
+         aero::UnifiedValue{aero::StringValue{std::string_view{editCellPolyCsv}}}});
+    (void)InvokeShellMethod(
+        appHost_, "HostSetTilemapSelectedCellState",
+        {aero::UnifiedValue{hasTilemap && tilemapHasEditCell_},
+         aero::UnifiedValue{static_cast<std::int64_t>(tilemapEditCellTx_)},
+         aero::UnifiedValue{static_cast<std::int64_t>(tilemapEditCellTy_)},
+         aero::UnifiedValue{static_cast<std::int64_t>(selCellTileId)},
+         aero::UnifiedValue{static_cast<std::int64_t>(selCellRot90)},
+         aero::UnifiedValue{selCellFlipH},
+         aero::UnifiedValue{selCellFlipV},
+         aero::UnifiedValue{static_cast<std::int64_t>(selCellElev)},
+         aero::UnifiedValue{static_cast<std::int64_t>(selCellNavShape)},
+         aero::UnifiedValue{editCellInvert},
+         aero::UnifiedValue{aero::StringValue{std::string_view{selCellTileName}}}});
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitTilemapPaletteUpdate");
+    if (!hasTilemap) {
+        (void)InvokeShellMethod(
+            appHost_, "HostSetViewportTilemapMinimap",
+            {aero::UnifiedValue{false},
+             aero::UnifiedValue{static_cast<std::int64_t>(0)},
+             aero::UnifiedValue{static_cast<std::int64_t>(0)},
+             aero::UnifiedValue{static_cast<std::int64_t>(0)},
+             aero::UnifiedValue{static_cast<std::int64_t>(0)},
+             aero::UnifiedValue{aero::FloatValue{0.0f}},
+             aero::UnifiedValue{aero::FloatValue{0.0f}},
+             aero::UnifiedValue{aero::FloatValue{4.0f}},
+             aero::UnifiedValue{aero::FloatValue{0.0f}},
+             aero::UnifiedValue{aero::FloatValue{0.0f}},
+             aero::UnifiedValue{aero::FloatValue{1.0f}},
+             aero::UnifiedValue{aero::FloatValue{1.0f}}});
+    }
 }
 
 } // namespace aero_studio

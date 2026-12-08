@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace aero_studio {
@@ -57,7 +58,8 @@ public:
         const std::filesystem::path& projectRoot,
         const std::filesystem::path& activeXamlPath = {},
         std::string_view activeXamlOverrideText = {},
-        const std::unordered_map<std::string, std::string>& unsavedBuffers = {});
+        const std::unordered_map<std::string, std::string>& unsavedBuffers = {},
+        const aero::XamlDomDocument* activeDom = nullptr);
 
     void IndexSingleDocument(
         std::string_view xamlText,
@@ -70,13 +72,19 @@ public:
     [[nodiscard]] const XamlResourceEntry* FindByKey(std::string_view key) const noexcept;
 
 private:
+    void IndexParsedDocument(
+        const aero::XamlDomDocument& dom,
+        std::string_view scopeLabel,
+        const std::filesystem::path& absPath,
+        const std::filesystem::path& projectRoot);
     void ScanDocumentAndMergedDictionaries(
         const std::filesystem::path& filePath,
         std::string_view overrideText,
         std::string_view scopeLabel,
         const std::filesystem::path& projectRoot,
         const std::unordered_map<std::string, std::string>& unsavedBuffers,
-        std::vector<std::string>& visitedNormPaths);
+        std::unordered_set<std::string>& visitedNormPaths,
+        const aero::XamlDomDocument* overrideDom = nullptr);
 
     std::vector<XamlResourceEntry> entries_;
 };

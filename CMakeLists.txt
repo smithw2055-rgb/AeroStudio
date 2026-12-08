@@ -20,6 +20,7 @@ set(AEROENGINE_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../AeroEngine/build"
 find_package(RealScript CONFIG REQUIRED HINTS "${REALSCRIPT_BUILD_DIR}")
 find_package(RealScriptGamePack CONFIG REQUIRED HINTS "${REALSCRIPT_GAMEPACK_BUILD_DIR}")
 find_package(AeroGUI2 CONFIG REQUIRED HINTS "${AEROGUI2_BUILD_DIR}")
+find_package(AeroEngine CONFIG REQUIRED HINTS "${AEROENGINE_BUILD_DIR}")
 
 aero_add_package(
     aerogui_pkg_workbench
@@ -142,8 +143,10 @@ add_library(aero_studio_authoring STATIC
     src/editor/editors/SequencerEditorController.cpp
     src/editor/motion/RiveToMotionCompiler.cpp
     src/editor/motion/MotionEditorCApi.cpp
+    src/editor/motion/Anim2DAuthoringBridge.cpp
     src/editor/editors/MotionAuthoringController.cpp
     src/editor/editors/SpriteSheetSlicer.cpp
+    src/editor/editors/TileSetDocument.cpp
     src/editor/editors/VisualGraphEditorController.cpp
     src/editor/profiler/FrameProfilerAndRewind.cpp
     src/editor/plugins/EditorPluginRegistry.cpp
@@ -155,6 +158,7 @@ target_link_libraries(aero_studio_authoring
         aero_studio_foundation
         aero_studio_bridge
         AeroGUI::aerogui_compiler
+        AeroEngine::Anim2D
         RealScript::Extensibility
         RealScript::AotSupport
 )

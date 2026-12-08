@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "T1-F06-03",
-  "title": "Selecting a Tilemap entity opens floating TilemapBrushesDrawer inside Document Stage and hides it for non-Tilemap entities",
+  "title": "Selecting a Tilemap entity opens Bottom-Deck TilemapPalette tab and hides it for non-Tilemap entities",
   "tier": 1,
   "milestone": "M1",
   "feature": "F06",
@@ -34,10 +34,12 @@
       "assert_stdout_contains": ["[unified_e2e_driver] OK"],
       "assertions": [
         { "type": "state_equals", "json_path": "ok", "expected": true },
-        { "type": "state_equals", "json_path": "variables.tm_sel.chrome.TilemapBrushesDrawer.visible", "expected": true },
-        { "type": "state_equals", "json_path": "variables.non_tm.chrome.TilemapBrushesDrawer.visible", "expected": false },
-        { "type": "state_equals", "json_path": "state.ui_layout.legacy_panes.tilemap_palette.in_dock_spec", "expected": false },
-        { "type": "layout_bounds", "target": "TilemapBrushesDrawer", "found": true, "visible": true, "min_x": 200, "within_window": true }
+        { "type": "state_equals", "json_path": "variables.tm_sel.slots.tilemap_palette.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.tm_sel.slots.tilemap_palette.in_dock_spec", "expected": true },
+        { "type": "state_equals", "json_path": "variables.non_tm.slots.tilemap_palette.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.non_tm.slots.tilemap_palette.in_dock_spec", "expected": false },
+        { "type": "state_equals", "json_path": "variables.tm_sel.chrome.TilemapBrushesDrawer.visible", "expected": false },
+        { "type": "layout_bounds", "target": "tilemap_palette", "found": true, "visible": true, "min_y": 420, "within_window": true }
       ]
     }
   ],

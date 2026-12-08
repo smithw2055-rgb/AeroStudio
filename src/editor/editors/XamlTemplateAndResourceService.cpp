@@ -344,8 +344,10 @@ void XamlResourceGraphIndex::Clear() noexcept {
 std::vector<std::string> XamlResourceGraphIndex::AllKeys() const {
     std::vector<std::string> keys;
     keys.reserve(entries_.size());
+    std::unordered_set<std::string_view> seen;
+    seen.reserve(entries_.size());
     for (const auto& e : entries_) {
-        if (std::find(keys.begin(), keys.end(), e.key) == keys.end()) {
+        if (seen.insert(e.key).second) {
             keys.push_back(e.key);
         }
     }
@@ -373,7 +375,14 @@ void XamlResourceGraphIndex::IndexSingleDocument(
     if (!aero::XamlDomDocument::Parse(xamlText, dom, nullptr)) {
         return;
     }
+    IndexParsedDocument(dom, scopeLabel, absPath, projectRoot);
+}
 
+void XamlResourceGraphIndex::IndexParsedDocument(
+    const aero::XamlDomDocument& dom,
+    std::string_view scopeLabel,
+    const std::filesystem::path& absPath,
+    const std::filesystem::path& projectRoot) {
     auto toU8 = [](const std::filesystem::path& p) {
         const auto u8 = p.generic_u8string();
         return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
@@ -411,33 +420,30 @@ void XamlResourceGraphIndex::ScanDocumentAndMergedDictionaries(
     std::string_view scopeLabel,
     const std::filesystem::path& projectRoot,
     const std::unordered_map<std::string, std::string>& unsavedBuffers,
-    std::vector<std::string>& visitedNormPaths) {
+    std::unordered_set<std::string>& visitedNormPaths,
+    const aero::XamlDomDocument* overrideDom) {
     if (!filePath.empty()) {
-        const std::string norm = NormalizePathKey(filePath);
-        if (std::find(visitedNormPaths.begin(), visitedNormPaths.end(), norm) != visitedNormPaths.end()) {
-            return;
-        }
-        visitedNormPaths.push_back(norm);
+        if (!visitedNormPaths.insert(NormalizePathKey(filePath)).second) return;
     }
 
-    std::string content;
-    if (!overrideText.empty()) {
-        content.assign(overrideText);
-    } else if (!filePath.empty()) {
-        const auto genU8 = filePath.generic_u8string();
-        const std::string genericKey(reinterpret_cast<const char*>(genU8.data()), genU8.size());
-        if (const auto it = unsavedBuffers.find(genericKey); it != unsavedBuffers.end()) {
-            content = it->second;
-        } else {
-            content = ReadUtf8File(filePath);
+    aero::XamlDomDocument parsed;
+    if (!overrideDom || overrideText.empty() || overrideDom->SourceText() != overrideText) {
+        std::string diskText;
+        std::string_view content = overrideText;
+        if (content.empty() && !filePath.empty()) {
+            const auto genU8 = filePath.generic_u8string();
+            const std::string genericKey(reinterpret_cast<const char*>(genU8.data()), genU8.size());
+            if (const auto it = unsavedBuffers.find(genericKey); it != unsavedBuffers.end()) {
+                content = it->second;
+            } else {
+                diskText = ReadUtf8File(filePath);
+                content = diskText;
+            }
         }
+        if (content.empty() || !aero::XamlDomDocument::Parse(content, parsed, nullptr)) return;
+        overrideDom = &parsed;
     }
-    if (content.empty()) return;
-
-    aero::XamlDomDocument dom;
-    if (!aero::XamlDomDocument::Parse(content, dom, nullptr)) {
-        return;
-    }
+    const auto& dom = *overrideDom;
 
     // Follow `<ResourceDictionary Source="..."/>` inside `MergedDictionaries` first so overrides win naturally
     for (const auto& el : dom.Elements()) {
@@ -478,21 +484,22 @@ void XamlResourceGraphIndex::ScanDocumentAndMergedDictionaries(
         }
     }
 
-    IndexSingleDocument(content, scopeLabel, filePath, projectRoot);
+    IndexParsedDocument(dom, scopeLabel, filePath, projectRoot);
 }
 
 void XamlResourceGraphIndex::RebuildFromProject(
     const std::filesystem::path& projectRoot,
     const std::filesystem::path& activeXamlPath,
     std::string_view activeXamlOverrideText,
-    const std::unordered_map<std::string, std::string>& unsavedBuffers) {
+    const std::unordered_map<std::string, std::string>& unsavedBuffers,
+    const aero::XamlDomDocument* activeDom) {
     entries_.clear();
-    std::vector<std::string> visited;
+    std::unordered_set<std::string> visited;
 
     // 1. Active XAML document ("Local") + its MergedDictionaries
     if (!activeXamlPath.empty() || !activeXamlOverrideText.empty()) {
         ScanDocumentAndMergedDictionaries(
-            activeXamlPath, activeXamlOverrideText, "Local", projectRoot, unsavedBuffers, visited);
+            activeXamlPath, activeXamlOverrideText, "Local", projectRoot, unsavedBuffers, visited, activeDom);
     }
 
     if (projectRoot.empty()) return;

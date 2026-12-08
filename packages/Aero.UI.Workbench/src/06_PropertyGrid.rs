@@ -83,6 +83,7 @@ internal class PropertyGridRowEntry {
     public Button[] LayerButtons;
     public TextBlock LayerSummary;
     public Border CustomHostBox;
+    public bool IsFullSpanCustomHost = false;
 
     public string[] EnumNames;
     public int[] EnumValues;
@@ -486,7 +487,7 @@ public class PropertyGrid : Control {
             string rk = _orderedRowKeys[i];
             if (_rowsByKey.ContainsKey(rk)) {
                 PropertyGridRowEntry re = _rowsByKey[rk];
-                if (re != null && re.RowGrid != null) {
+                if (re != null && re.RowGrid != null && !re.IsFullSpanCustomHost) {
                     re.RowGrid.SetColumnDefinitions(spec);
                 }
             }
@@ -505,7 +506,7 @@ public class PropertyGrid : Control {
             string rk = _orderedRowKeys[i];
             if (_rowsByKey.ContainsKey(rk)) {
                 PropertyGridRowEntry re = _rowsByKey[rk];
-                if (re != null && re.RowGrid != null) {
+                if (re != null && re.RowGrid != null && !re.IsFullSpanCustomHost) {
                     re.RowGrid.SetColumnDefinitions(spec);
                 }
             }
@@ -1294,9 +1295,13 @@ public class PropertyGrid : Control {
         entry.RowRoot.BorderThickness = new Thickness(3.0f, 0.0f, 0.0f, 0.0f);
         entry.WrapperPanel.AddChild(entry.RowRoot);
 
+        string tk = entry.TypeKind;
+        bool fullSpanCustom = (tk == "custom_host" && (item.DisplayName == null || item.DisplayName.Length == 0));
+        entry.IsFullSpanCustomHost = fullSpanCustom;
+
         entry.RowGrid = new Grid();
-        entry.RowGrid.SetColumnDefinitions(ComputeRowColumnSpec());
-        entry.RowGrid.ColumnSpacing = 3.0f;
+        entry.RowGrid.SetColumnDefinitions(fullSpanCustom ? "*" : ComputeRowColumnSpec());
+        entry.RowGrid.ColumnSpacing = fullSpanCustom ? 0.0f : 3.0f;
         entry.RowRoot.Child = entry.RowGrid;
 
         PropertyGrid self = this;
@@ -1320,8 +1325,10 @@ public class PropertyGrid : Control {
                 me.Handled = true;
             }
         };
-        UIElement.SetGridColumn(entry.NameLabel, 0);
-        entry.RowGrid.AddChild(entry.NameLabel);
+        if (!fullSpanCustom) {
+            UIElement.SetGridColumn(entry.NameLabel, 0);
+            entry.RowGrid.AddChild(entry.NameLabel);
+        }
 
         var colGrip = new Border();
         colGrip.Width = 5.0f;
@@ -1365,10 +1372,10 @@ public class PropertyGrid : Control {
             if (me != null) { me.Handled = true; }
         };
         entry.ColResizer = colGrip;
-        UIElement.SetGridColumn(colGrip, 1);
-        entry.RowGrid.AddChild(colGrip);
-
-        string tk = entry.TypeKind;
+        if (!fullSpanCustom) {
+            UIElement.SetGridColumn(colGrip, 1);
+            entry.RowGrid.AddChild(colGrip);
+        }
 
         if (tk == "float" || tk == "int") {
             var scrub = new NumericScrubber();
@@ -2032,7 +2039,7 @@ public class PropertyGrid : Control {
         }
 
         if (entry.EditorRoot != null) {
-            UIElement.SetGridColumn(entry.EditorRoot, 2);
+            UIElement.SetGridColumn(entry.EditorRoot, fullSpanCustom ? 0 : 2);
             entry.RowGrid.AddChild(entry.EditorRoot);
         }
 
@@ -2060,8 +2067,10 @@ public class PropertyGrid : Control {
         entry.RevertButton.Click += (object s, RoutedEventArgs ev) => {
             self.RaisePropertyRevert(new ValueEditLifecycleEventArgs(capEntry.Item.PropertyPath, 0.0f, 0.0f, EditLifecyclePhase.Cancel, self));
         };
-        UIElement.SetGridColumn(entry.RevertButton, 3);
-        entry.RowGrid.AddChild(entry.RevertButton);
+        if (!fullSpanCustom) {
+            UIElement.SetGridColumn(entry.RevertButton, 3);
+            entry.RowGrid.AddChild(entry.RevertButton);
+        }
 
         return entry;
     }
@@ -2146,18 +2155,23 @@ public class PropertyGrid : Control {
             entry.RowRoot.SetResourceReference("BorderBrush", next.IsOverridden ? "Theme.PrefabAccent" : "Theme.Transparent");
         }
         if (entry.NameLabel != null) {
-            string dispLabel = next.DisplayName == null ? "" : next.DisplayName;
-            entry.NameLabel.Text = next.IsMixedValue ? (dispLabel + " (—)") : dispLabel;
-            entry.NameLabel.FontWeight = next.IsOverridden ? "SemiBold" : "Normal";
-            entry.NameLabel.Foreground = new SolidColorBrush(next.IsOverridden ? "#FFECECEC" : "#FFC5C5C8");
-            entry.NameLabel.SetResourceReference("Foreground", next.IsOverridden ? "Theme.TextPrimary" : "Theme.TextSecondary");
-            string fullTip = (next.PropertyPath != null && next.PropertyPath.Length > 0 && next.PropertyPath != dispLabel)
-                ? (dispLabel + " (" + next.PropertyPath + ")")
-                : dispLabel;
-            entry.NameLabel.SetToolTip(fullTip);
+            if (entry.IsFullSpanCustomHost) {
+                entry.NameLabel.Visibility = Visibility.Collapsed;
+            } else {
+                entry.NameLabel.Visibility = Visibility.Visible;
+                string dispLabel = next.DisplayName == null ? "" : next.DisplayName;
+                entry.NameLabel.Text = next.IsMixedValue ? (dispLabel + " (—)") : dispLabel;
+                entry.NameLabel.FontWeight = next.IsOverridden ? "SemiBold" : "Normal";
+                entry.NameLabel.Foreground = new SolidColorBrush(next.IsOverridden ? "#FFECECEC" : "#FFC5C5C8");
+                entry.NameLabel.SetResourceReference("Foreground", next.IsOverridden ? "Theme.TextPrimary" : "Theme.TextSecondary");
+                string fullTip = (next.PropertyPath != null && next.PropertyPath.Length > 0 && next.PropertyPath != dispLabel)
+                    ? (dispLabel + " (" + next.PropertyPath + ")")
+                    : dispLabel;
+                entry.NameLabel.SetToolTip(fullTip);
+            }
         }
         if (entry.RevertButton != null) {
-            entry.RevertButton.Visibility = next.IsOverridden ? Visibility.Visible : Visibility.Collapsed;
+            entry.RevertButton.Visibility = (!entry.IsFullSpanCustomHost && next.IsOverridden) ? Visibility.Visible : Visibility.Collapsed;
         }
 
         // Focus protection: never overwrite text/value/selection of an actively focused editor!

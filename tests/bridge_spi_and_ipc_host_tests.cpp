@@ -5,6 +5,7 @@
 #include "aero_studio/bridge/IViewportSurfaceBridge.hpp"
 
 #include <cmath>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -76,6 +77,10 @@ int TestStageBackdropAndAssetPreviewRegistry() {
 
         CHECK_TRUE(previewReg.InspectAsset(inspRoot / "meshes/Box.gltf", "meshes/Box.gltf", gltfOut));
         CHECK_TRUE(!gltfOut.metadataRows.empty());
+        CHECK_TRUE(gltfOut.gltfDocument && !gltfOut.gltfDocument->submeshes.empty());
+        CHECK_TRUE(gltfOut.previewRgba.size() == static_cast<std::size_t>(gltfOut.pixelWidth) * gltfOut.pixelHeight * 4u);
+        CHECK_TRUE(previewReg.InspectAsset(inspRoot / "audio/Beep440.wav", "audio/Beep440.wav", gltfOut));
+        CHECK_TRUE(!gltfOut.gltfDocument);
     }
     return 0;
 }
@@ -340,6 +345,39 @@ int TestExternalAeroEngineProcessIpcBridge() {
     const std::string keptSceneText = extBridge.TakeKeptPlaySceneText();
     CHECK_TRUE(!keptSceneText.empty() && keptSceneText.find("15.25") != std::string::npos);
 
+    // Exercise desktop Play independently of the synchronous headless command path.
+    using PlayResult = ExternalProcessRuntimeBridge::PlayStartResult;
+    const auto waitForPlay = [&]() {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        while (std::chrono::steady_clock::now() < deadline) {
+            const auto result = extBridge.PollPlayStart(playErr);
+            if (result != PlayResult::Pending) return result;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return PlayResult::Pending;
+    };
+    CHECK_TRUE(extBridge.BeginPlay(keptSceneText));
+    CHECK_TRUE(extBridge.IsStartingPlay() && !extBridge.IsRunning());
+    CHECK_TRUE(!extBridge.BeginPlay(keptSceneText));
+    CHECK_TRUE(!extBridge.EnumerateLiveSceneTree(liveNodes));
+    CHECK_TRUE(extBridge.PollPlayStart(playErr) == PlayResult::Pending);
+    extBridge.CancelPlayStart();
+    CHECK_TRUE(waitForPlay() == PlayResult::Cancelled);
+    CHECK_TRUE(!extBridge.IsStartingPlay() && !extBridge.IsRunning());
+    CHECK_TRUE(extBridge.BeginPlay(keptSceneText));
+    CHECK_TRUE(waitForPlay() == PlayResult::Started);
+    CHECK_TRUE(extBridge.IsRunning() && extBridge.EnumerateLiveSceneTree(liveNodes));
+    CHECK_TRUE(extBridge.BeginStop(false, keptSceneText));
+    CHECK_TRUE(!extBridge.BeginStop(false, keptSceneText));
+    CHECK_TRUE(!extBridge.EnumerateLiveSceneTree(liveNodes));
+    CHECK_TRUE(waitForPlay() == PlayResult::Stopped);
+    CHECK_TRUE(!extBridge.IsRunning() && extBridge.IsConnected());
+    CHECK_TRUE(extBridge.BeginPlay({}));
+    CHECK_TRUE(waitForPlay() == PlayResult::Started);
+    CHECK_TRUE(extBridge.BeginStop(true, {}));
+    CHECK_TRUE(waitForPlay() == PlayResult::Stopped);
+    CHECK_TRUE(extBridge.TakeKeptPlaySceneText().find("15.25") != std::string::npos);
+
 #ifdef _WIN32
     // Verify Daemon Crash Watchdog: kill child process via TerminateProcess and confirm <150ms auto-restart & scene replay!
     {
@@ -407,7 +445,11 @@ int TestHardwareVectorGizmosMultiPivotAndPieWorkbench() {
     {
         StudioWorkbenchSession session(cfg);
         std::string initErr;
-        CHECK_TRUE(session.InitializeUI(&initErr));
+        const bool uiOk = session.InitializeUI(&initErr);
+        if (!uiOk) {
+            std::cerr << "[initErr] " << initErr << "\n";
+        }
+        CHECK_TRUE(uiOk);
         std::string openErr;
         CHECK_TRUE(session.OpenProject(tmpDir, &openErr));
         std::string hostErr;
@@ -475,6 +517,50 @@ int TestHardwareVectorGizmosMultiPivotAndPieWorkbench() {
         const double revertedPosX = std::strtod(
             session.SchemaDoc().GetPropertyValue(idA, "Transform", "Position.X").c_str(), nullptr);
         CHECK_TRUE(std::fabs(revertedPosX - (-2.0)) < 0.05);
+
+        // Navigation Layer Semantic Brush, Override Creation & Single-Cell Polygon E2E (also exercises TilemapPalettePane.rs UI binding)
+        CHECK_TRUE(session.ExecuteCommand("create_tilemap_grid"));
+        const std::uint64_t tmGridId = session.SelectedEntityId();
+        CHECK_TRUE(tmGridId != 0u);
+        EditorCommandPayload addNav{};
+        addNav.extras["layerKind"] = "3";
+        addNav.textPayload = "NavWalkabilityLayer";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_add_layer", addNav));
+        const std::uint64_t navDerId = session.SchemaDoc().FindNodeByName("NavWalkabilityLayer");
+        CHECK_TRUE(navDerId != 0u);
+        CHECK_TRUE(session.SchemaDoc().SetPropertyDirectWithoutUndo(navDerId, "TilemapLayer", "LayerMode", "Derived"));
+        session.SelectEntity(navDerId);
+        session.StepFrame(0.016f);
+
+        CHECK_TRUE(session.ExecuteCommand("tilemap_edit_nav_override"));
+        const std::uint64_t ovNavId = session.SchemaDoc().FindNodeByName("NavWalkabilityOverride");
+        CHECK_TRUE(ovNavId != 0u);
+        CHECK_TRUE(session.SchemaDoc().GetPropertyValue(ovNavId, "TilemapLayer", "LayerMode") == "Override");
+
+        EditorCommandPayload navShape{};
+        navShape.extras["navShape"] = "1";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_set_nav_shape", navShape));
+        EditorCommandPayload paintCell{};
+        paintCell.extras["tx"] = "2";
+        paintCell.extras["ty"] = "3";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_paint_cell", paintCell));
+        CHECK_TRUE(!session.SchemaDoc().GetPropertyValue(ovNavId, "TilemapLayer", "Chunk.0.0").empty());
+
+        EditorCommandPayload setPoly{};
+        setPoly.extras["tx"] = "4";
+        setPoly.extras["ty"] = "5";
+        setPoly.extras["polyCsv"] = "0.0,0.0,1.0,0.0,0.5,1.0";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_set_cell_polygon", setPoly));
+        CHECK_TRUE(!session.SchemaDoc().GetPropertyValue(ovNavId, "TilemapLayer", "NavPoly.4.5").empty());
+        session.StepFrame(0.016f);
+
+        EditorCommandPayload clrPoly{};
+        clrPoly.extras["tx"] = "4";
+        clrPoly.extras["ty"] = "5";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_clear_cell_polygon", clrPoly));
+        CHECK_TRUE(session.SchemaDoc().GetPropertyValue(ovNavId, "TilemapLayer", "NavPoly.4.5").empty());
+        CHECK_TRUE(session.ExecuteCommand("tilemap_mode_off"));
+        session.StepFrame(0.016f);
     }
 
     std::filesystem::remove_all(tmpDir, ec);

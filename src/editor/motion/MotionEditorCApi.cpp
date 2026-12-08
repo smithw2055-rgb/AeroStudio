@@ -149,6 +149,17 @@ void UnpackDocumentViewToBuilder(const MotionDocumentView& v, MotionDocumentBuil
     for (auto& f : out.vmFields) f.name = reIntern(f.name);
 
     out.bindings.assign(v.bindings.begin(), v.bindings.end());
+
+    out.spriteFrames.assign(v.spriteFrames.begin(), v.spriteFrames.end());
+    for (auto& sf : out.spriteFrames) {
+        sf.textureUri = reIntern(sf.textureUri);
+        sf.sliceName = reIntern(sf.sliceName);
+    }
+
+    out.clipGroups.assign(v.clipGroups.begin(), v.clipGroups.end());
+    for (auto& cg : out.clipGroups) {
+        cg.groupName = reIntern(cg.groupName);
+    }
 }
 
 template <typename T>
@@ -1746,6 +1757,12 @@ motion_editor_result_t MotionEditor_AddNode(
     std::string_view fallbackName = "Group";
     if (clampedKind == 1u) fallbackName = "Bone";
     else if (clampedKind == 2u) fallbackName = "Shape";
+    else if (clampedKind == 3u) fallbackName = "ImageMesh";
+    else if (clampedKind == 4u) fallbackName = "Slot";
+    else if (clampedKind == 5u) fallbackName = "Hitbox";
+    else if (clampedKind == 6u) fallbackName = "Socket";
+    else if (clampedKind == 7u) fallbackName = "NestedArtboard";
+    else if (clampedKind == 8u) fallbackName = "UiTargetRef";
 
     MotionNodeDef nd{};
     nd.name = b.InternString((name && name[0] != '\0') ? std::string_view(name) : fallbackName);

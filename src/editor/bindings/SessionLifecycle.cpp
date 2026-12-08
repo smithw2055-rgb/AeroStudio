@@ -1,5 +1,6 @@
 #include "SessionInternal.hpp"
 #include "aero/runtime/AssemblyRuntimeRegistry.hpp"
+#include "aero/visual/UnifiedMotionRuntime.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -90,7 +91,10 @@ void DecodeUtf8CodePointsAboveAscii(std::string_view utf8, std::set<std::uint32_
            low.find("aerostudio_e2e_test") != std::string::npos;
 }
 
-void LoadStudioSystemFonts(aero::AeroAppHost& appHost, const WorkbenchConfig& config) {
+void LoadStudioSystemFonts(
+    aero::AeroAppHost& appHost,
+    const WorkbenchConfig& config,
+    std::string_view activeLang = {}) {
     if (!appHost.ResourceStore()) return;
     auto& fonts = appHost.ResourceStore()->Fonts();
     auto tryLoadPath = [&](const std::filesystem::path& p, const char* family, bool setDefault) -> bool {
@@ -114,39 +118,44 @@ void LoadStudioSystemFonts(aero::AeroAppHost& appHost, const WorkbenchConfig& co
 
 #ifdef _WIN32
     if (!config.loadSystemFonts) return;
-    auto tryLoadFont = [&](const char* path, const char* family, bool setDefault) {
+    auto tryLoadFont = [&](const char* path, const char* family, bool setDefault) -> bool {
         std::error_code ec;
         if (std::filesystem::exists(path, ec)) {
-            (void)fonts.LoadTrueTypeFontFromFile(path, family, setDefault, nullptr);
+            return fonts.LoadTrueTypeFontFromFile(path, family, setDefault, nullptr);
         }
+        return false;
     };
-    tryLoadFont("C:/Windows/Fonts/segoeui.ttf", "Segoe UI", !hasBundledInter);
-    tryLoadFont("C:/Windows/Fonts/seguisb.ttf", "Segoe UI", false);
-    tryLoadFont("C:/Windows/Fonts/segoeuib.ttf", "Segoe UI", false);
-    tryLoadFont("C:/Windows/Fonts/seguisym.ttf", "Segoe UI Symbol", false);
-    tryLoadFont("C:/Windows/Fonts/CascadiaCode.ttf", "Cascadia Code", false);
-    tryLoadFont("C:/Windows/Fonts/CascadiaMono.ttf", "Cascadia Mono", false);
-    tryLoadFont("C:/Windows/Fonts/consola.ttf", "Consolas", false);
-    tryLoadFont("C:/Windows/Fonts/consolab.ttf", "Consolas", false);
+    (void)tryLoadFont("C:/Windows/Fonts/segoeui.ttf", "Segoe UI", !hasBundledInter);
+    (void)tryLoadFont("C:/Windows/Fonts/seguisb.ttf", "Segoe UI", false);
+    (void)tryLoadFont("C:/Windows/Fonts/segoeuib.ttf", "Segoe UI", false);
+    (void)tryLoadFont("C:/Windows/Fonts/seguisym.ttf", "Segoe UI Symbol", false);
+    (void)tryLoadFont("C:/Windows/Fonts/CascadiaCode.ttf", "Cascadia Code", false);
+    (void)tryLoadFont("C:/Windows/Fonts/CascadiaMono.ttf", "Cascadia Mono", false);
+    (void)tryLoadFont("C:/Windows/Fonts/consola.ttf", "Consolas", false);
+    (void)tryLoadFont("C:/Windows/Fonts/consolab.ttf", "Consolas", false);
     if (!fonts.HasFontFamily("JetBrains Mono")) {
         if (std::filesystem::exists("C:/Windows/Fonts/JetBrainsMono-Regular.ttf")) {
-            tryLoadFont("C:/Windows/Fonts/JetBrainsMono-Regular.ttf", "JetBrains Mono", false);
+            (void)tryLoadFont("C:/Windows/Fonts/JetBrainsMono-Regular.ttf", "JetBrains Mono", false);
         } else if (std::filesystem::exists("C:/Windows/Fonts/CascadiaMono.ttf")) {
-            tryLoadFont("C:/Windows/Fonts/CascadiaMono.ttf", "JetBrains Mono", false);
+            (void)tryLoadFont("C:/Windows/Fonts/CascadiaMono.ttf", "JetBrains Mono", false);
         } else {
-            tryLoadFont("C:/Windows/Fonts/consola.ttf", "JetBrains Mono", false);
+            (void)tryLoadFont("C:/Windows/Fonts/consola.ttf", "JetBrains Mono", false);
         }
     }
-    tryLoadFont("C:/Windows/Fonts/msyh.ttc", "Microsoft YaHei UI", false);
-    tryLoadFont("C:/Windows/Fonts/msyhbd.ttc", "Microsoft YaHei UI", false);
-    tryLoadFont("C:/Windows/Fonts/msyh.ttc", "Microsoft YaHei", false);
-    tryLoadFont("C:/Windows/Fonts/msyhbd.ttc", "Microsoft YaHei", false);
-    tryLoadFont("C:/Windows/Fonts/YuGothM.ttc", "Yu Gothic UI", false);
-    tryLoadFont("C:/Windows/Fonts/YuGothM.ttc", "Yu Gothic", false);
-    tryLoadFont("C:/Windows/Fonts/msgothic.ttc", "MS Gothic", false);
-    tryLoadFont("C:/Windows/Fonts/simhei.ttf", "SimHei", false);
-    tryLoadFont("C:/Windows/Fonts/tahoma.ttf", "Tahoma", false);
-    tryLoadFont("C:/Windows/Fonts/arial.ttf", "Arial", false);
+    const std::string cjkTag = CanonicalCjkLangTag(activeLang.empty() ? config.initialLanguage : activeLang);
+    // Load one CJK fallback family once by default (~18.8 MB) instead of duplicating huge .ttc collections
+    const bool loadedYaHei = tryLoadFont("C:/Windows/Fonts/msyh.ttc", "Microsoft YaHei UI", false);
+    if (cjkTag == "zh-CN" || cjkTag == "zh-TW") {
+        (void)tryLoadFont("C:/Windows/Fonts/msyhbd.ttc", "Microsoft YaHei UI", false);
+    } else if (cjkTag == "ja") {
+        (void)tryLoadFont("C:/Windows/Fonts/YuGothM.ttc", "Yu Gothic UI", false);
+        (void)tryLoadFont("C:/Windows/Fonts/msgothic.ttc", "MS Gothic", false);
+    }
+    if (!loadedYaHei) {
+        (void)tryLoadFont("C:/Windows/Fonts/simhei.ttf", "SimHei", false);
+    }
+    (void)tryLoadFont("C:/Windows/Fonts/tahoma.ttf", "Tahoma", false);
+    (void)tryLoadFont("C:/Windows/Fonts/arial.ttf", "Arial", false);
 #endif
 }
 
@@ -156,11 +165,12 @@ void PrepackLanguageCjkGlyphs(
     std::string_view lang,
     bool resetCustomFontsFirst) {
     if (!appHost.ResourceStore()) return;
-    if (CanonicalCjkLangTag(lang).empty()) return;
+    const std::string tag = CanonicalCjkLangTag(lang);
+    if (tag.empty()) return;
     if (resetCustomFontsFirst) {
         auto& fonts = appHost.ResourceStore()->Fonts();
         fonts.ClearCustomFonts();
-        LoadStudioSystemFonts(appHost, config);
+        LoadStudioSystemFonts(appHost, config, tag);
     }
 }
 
@@ -582,6 +592,8 @@ bool StudioWorkbenchSession::ConnectExternalRuntimeHost(
         langBridge_.InjectAmbientStubText(externalRuntimeBridge_->AmbientScriptStubs());
     }
     lastExternalFrameCache_ = {};
+    lastExternalFramePollFrame_.reset();
+    externalViewportUsesGameSize_ = false;
     lastPublishedSceneRevision_ = 0u;
     lastPublishedGameRevision_ = 0u;
     lastPublishedSequencerRevision_ = 0u;
@@ -617,6 +629,8 @@ bool StudioWorkbenchSession::AttachExternalRuntimePipe(
         langBridge_.InjectAmbientStubText(externalRuntimeBridge_->AmbientScriptStubs());
     }
     lastExternalFrameCache_ = {};
+    lastExternalFramePollFrame_.reset();
+    externalViewportUsesGameSize_ = false;
     lastPublishedSceneRevision_ = 0u;
     lastPublishedGameRevision_ = 0u;
     lastPublishedSequencerRevision_ = 0u;
@@ -635,9 +649,16 @@ bool StudioWorkbenchSession::AttachExternalRuntimePipe(
 
 void StudioWorkbenchSession::DisconnectExternalRuntimeHost() noexcept {
     if (externalRuntimeBridge_) {
+        pendingExternalPlayStop_.reset();
+        if (externalRuntimeBridge_->IsStartingPlay()) {
+            prePlaySceneText_.clear();
+            resyncSceneAfterPlay_ = false;
+        }
         externalRuntimeBridge_->DisconnectAndTerminate();
         externalRuntimeBridge_.reset();
         lastExternalFrameCache_ = {};
+        lastExternalFramePollFrame_.reset();
+        externalViewportUsesGameSize_ = false;
         lastPublishedSceneRevision_ = 0u;
         lastPublishedGameRevision_ = 0u;
         lastPublishedSequencerRevision_ = 0u;
@@ -1084,6 +1105,7 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
         (void)appHost_.InvokeScriptMethod(rootObj, "HostSetXamlInlinePreviewMode", {aero::UnifiedValue{false}});
     }
     assetDb_.StopBackgroundWatcher();
+    sceneSelectionUiFrame_ = 0u;
     UnregisterCachedAssetThumbnails();
     if (!assetDb_.OpenProjectRoot(projectDir, outError)) {
         return false;
@@ -1185,6 +1207,7 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
     graphEditor_.ClearLivePieHighlight();
     lastSyncedXamlSource_.clear();
     lastValidatedXamlSource_.clear();
+    CancelPendingXamlValidation();
     lastXamlCodeHoverText_.clear();
     lastCodeHoverText_.clear();
     xamlVmBindingsCacheValid_ = false;
@@ -1215,6 +1238,9 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
     lastPublishedSequencerRevision_ = 0u;
     lastSoftwareSequencerHash_ = 0u;
     lastExternalFrameCache_ = {};
+    lastExternalFramePollFrame_.reset();
+    swViewportTexCache_.clear();
+    publishedThumbMtimeByUri_.clear();
     sceneViewportW_ = 0u;
     sceneViewportH_ = 0u;
     motionViewportW_ = 0u;
@@ -1319,17 +1345,38 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
         (!projectSettings_.HasCapability("scene3d") && projectSettings_.HasCapability("scene2d"))) {
         cameraOrtho2D_ = true;
         cameraOrthoHalfHeight_ = 6.0f;
+        std::uint64_t camNodeId = 0u;
         for (const auto& nr : schemaDoc_.Nodes()) {
             if (!nr.meta.active) continue;
             if (std::find(nr.cardOrder.begin(), nr.cardOrder.end(), "CameraComponent") != nr.cardOrder.end()) {
-                const std::string oh = schemaDoc_.GetPropertyValue(nr.meta.nodeId, "CameraComponent", "OrthoHalfHeight");
-                if (!oh.empty()) {
-                    const float parsedOh = std::strtof(oh.c_str(), nullptr);
-                    if (std::isfinite(parsedOh) && parsedOh >= 0.25f) {
-                        cameraOrthoHalfHeight_ = std::clamp(parsedOh, 0.25f, 150.0f);
+                if (camNodeId == 0u ||
+                    schemaDoc_.GetPropertyValue(nr.meta.nodeId, "CameraComponent", "IsPrimary") == "true") {
+                    camNodeId = nr.meta.nodeId;
+                    if (schemaDoc_.GetPropertyValue(nr.meta.nodeId, "CameraComponent", "IsPrimary") == "true") {
+                        break;
                     }
                 }
-                break;
+            }
+        }
+        if (camNodeId != 0u) {
+            const std::string oh = schemaDoc_.GetPropertyValue(camNodeId, "CameraComponent", "OrthoHalfHeight");
+            if (!oh.empty()) {
+                const float parsedOh = std::strtof(oh.c_str(), nullptr);
+                if (std::isfinite(parsedOh) && parsedOh >= 0.25f) {
+                    cameraOrthoHalfHeight_ = std::clamp(parsedOh, 0.25f, 150.0f);
+                }
+            }
+            const std::string pxStr = schemaDoc_.GetPropertyValue(camNodeId, "Transform", "Position.X");
+            const std::string pyStr = schemaDoc_.GetPropertyValue(camNodeId, "Transform", "Position.Y");
+            if (!pxStr.empty() || !pyStr.empty()) {
+                const float camX = pxStr.empty() ? cameraTarget_.x : std::strtof(pxStr.c_str(), nullptr);
+                const float camY = pyStr.empty() ? cameraTarget_.y : std::strtof(pyStr.c_str(), nullptr);
+                if (std::isfinite(camX) && std::isfinite(camY)) {
+                    cameraTarget_.x = camX;
+                    cameraTarget_.y = camY;
+                    cameraPos_.x = camX;
+                    cameraPos_.y = camY;
+                }
             }
         }
         drawWorldGrid_ = true;
@@ -1381,13 +1428,12 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
         }
     }
 
-    // Compile all .agraph + .rs scripts into StandaloneUiPreviewRunner (and External Bridge if connected)
+    // Compile all .agraph + .rs scripts into StandaloneUiPreviewRunner for editor inspection;
+    // ExternalRuntimeHost compiles scripts lazily on Play or explicit Save+HotReload.
     const auto allSources = GatherProjectScriptsAndGraphs();
     if (!allSources.empty()) {
         lastReloadStats_ = uiPreviewRunner_->HotReloadScripts(allSources);
-        if (HasExternalRuntimeConnected()) {
-            lastReloadStats_ = externalRuntimeBridge_->HotReloadScripts(allSources);
-        }
+        ++scriptSchemaGenCounter_;
         RegisterScriptTypesIntoSchemaRegistry();
         for (const auto& d : lastReloadStats_.diagnostics) {
             AppendConsoleLog(ConsoleSeverity::Error, "Compile", d);
@@ -1432,7 +1478,7 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
     }
     SyncXamlResourcesToUi();
     UpdateUiPreviewRunnerContext();
-    if (uiPreviewRunner_ && !config_.headless) {
+    if (uiPreviewRunner_ && !config_.headless && !HasExternalRuntimeConnected()) {
         uiPreviewRunner_->PrewarmActiveXaml();
     }
 
@@ -2128,7 +2174,10 @@ bool StudioWorkbenchSession::IsShellPaneVisible(std::string_view paneId) const n
 }
 
 bool StudioWorkbenchSession::HasContinuousDesktopActivity() const noexcept {
+    if (sceneSelectionUiFrame_ != 0u) return true;
+    if (pendingXamlValidation_ || xamlValidationJob_.valid()) return true;
     if (ActiveRuntimeBridge().State() == bridge::RuntimeSessionState::Running ||
+        (externalRuntimeBridge_ && externalRuntimeBridge_->IsStartingPlay()) ||
         xamlInlinePreviewActive_ ||
         sequencerEditor_.IsPlaying() ||
         motionEditor_.IsPlaying() ||
@@ -2145,7 +2194,7 @@ bool StudioWorkbenchSession::HasContinuousDesktopActivity() const noexcept {
         (rightMouseHeld_ && (flyInputMask_ & 0x3Fu) != 0u)) {
         return true;
     }
-    if (tearOff_.ActiveWindowCount() > 0u || xamlBoundsDirty_) {
+    if (tearOff_.ActiveWindowCount() > 0u || xamlBoundsDirty_ || hasPendingCodeHover_) {
         return true;
     }
     if (graphEditor_.Domain() == VisualGraphDomain::ShaderGraph &&
@@ -2168,8 +2217,15 @@ void StudioWorkbenchSession::SyncStatusBarToUi() {
 
     const bool isZhUi = (CanonicalCjkLangTag(activeLanguageCode_) == "zh");
     const auto& rt = ActiveRuntimeBridge();
+    const bool starting = externalRuntimeBridge_ && externalRuntimeBridge_->IsStartingPlay();
     std::string modeStr = isZhUi ? "编辑模式" : "EDIT MODE";
-    if (rt.State() == bridge::RuntimeSessionState::Running) {
+    if (pendingExternalPlayStop_) {
+        modeStr = isZhUi ? "正在结束预览" : "STOPPING PREVIEW";
+    } else if (starting) {
+        modeStr = externalRuntimeBridge_->IsCancellingPlay()
+            ? (isZhUi ? "正在取消预览" : "CANCELLING PREVIEW")
+            : (isZhUi ? "正在启动预览" : "STARTING PREVIEW");
+    } else if (rt.State() == bridge::RuntimeSessionState::Running) {
         modeStr = isZhUi
             ? (HasExternalRuntimeConnected() ? "运行中 (IPC)" : "运行中 (沙盒)")
             : (HasExternalRuntimeConnected() ? "PLAYING (EXTERNAL IPC)" : "PLAYING (UI SANDBOX)");
@@ -2276,6 +2332,8 @@ void StudioWorkbenchSession::SyncStatusBarToUi() {
         lastSyncedStatusText_ = status;
         lastSyncedStatusMode_ = modeStr;
         lastSyncedVpBadge_ = vpBadge;
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostSetPlayStarting", {aero::UnifiedValue{starting}});
         (void)appHost_.InvokeScriptMethod(
             rootObj, "HostSetStatusAndMode",
             {aero::UnifiedValue{aero::StringValue{std::string_view{status}}},
@@ -2410,27 +2468,133 @@ void StudioWorkbenchSession::SyncWindowTitle() {
 #endif
 }
 
+bool StudioWorkbenchSession::EvaluateCodeHoverAt(int line0, int col0) {
+    lastCodeHoverEvalAt_ = std::chrono::steady_clock::now();
+    const aero::ObjectRef rootObj = appHost_.RootScriptObject();
+    if (!rootObj.valid() || activeScriptPath_.empty()) return false;
+    const auto hov = langBridge_.HoverAt(
+        ToUtf8GenericStr(activeScriptPath_),
+        static_cast<std::size_t>(line0),
+        static_cast<std::size_t>(col0));
+    std::string bar = "Ln " + std::to_string(line0 + 1) + ", Col " + std::to_string(col0 + 1);
+    if (hov.has_value() && !hov->contents.empty()) {
+        bar += " | ";
+        for (char ch : hov->contents) {
+            bar.push_back((ch == '\r' || ch == '\n' || ch == '\t') ? ' ' : ch);
+        }
+    }
+    if (bar == lastCodeHoverText_) return false;
+    lastCodeHoverText_ = bar;
+    (void)appHost_.InvokeScriptMethod(
+        rootObj, "HostSetCodeHoverText",
+        {aero::UnifiedValue{aero::StringValue{std::string_view{bar}}}});
+    return hov.has_value() && !hov->contents.empty();
+}
+
+bool StudioWorkbenchSession::IsTilemapEditingLocked() const noexcept {
+    return pendingExternalPlayStop_.has_value() || ActiveRuntimeBridge().IsRunning() ||
+           (externalRuntimeBridge_ && externalRuntimeBridge_->IsStartingPlay());
+}
+
+void StudioWorkbenchSession::SyncTilemapPreviewLockToUi() {
+    const bool locked = IsTilemapEditingLocked();
+    (void)InvokeShellMethod(appHost_, "HostSetTilemapPreviewLocked",
+        {aero::UnifiedValue{locked}, aero::UnifiedValue{tilemapBrushEnabled_}});
+    if (!locked) SyncTilemapPaletteToUi();
+}
+
+void StudioWorkbenchSession::FinishPlayStart() {
+    outlinerRemotePieMode_ = HasExternalRuntimeConnected();
+    AttachDebuggerToActiveRuntime();
+    profiler_.ClearSnapshots();
+    currentRewindSnapshotIndex_ = 0u;
+    diffBaselineSnapshotIndex_ = 0u;
+    lastSnapshotDiff_ = {};
+    (void)profiler_.CaptureDocumentSnapshot(schemaDoc_, frameCounter_, 0.0, nullptr);
+    if (const auto rootObj = appHost_.RootScriptObject(); rootObj.valid()) {
+        if (gameMaximizeOnPlay_) {
+            (void)appHost_.InvokeScriptMethod(rootObj, "HostOnPlayStartedMaximize");
+        }
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostEnsureBottomDeckTabVisible",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"profiler"}}},
+             aero::UnifiedValue{false}});
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostEnterInPlacePlay",
+            {aero::UnifiedValue{HasExternalRuntimeConnected()}});
+        (void)appHost_.InvokeScriptMethod(
+            rootObj, "HostActivateDockPane",
+            {aero::UnifiedValue{aero::StringValue{std::string_view{"document_stage"}}}});
+    }
+    AppendConsoleLog(ConsoleSeverity::Info, "PlayMode",
+        HasExternalRuntimeConnected() ? "Entered External Engine Play Mode" : "Entered Standalone UI Preview Play Mode");
+    DrainRuntimeDiagnosticsToConsole();
+    RenderGameViewportAndPublishTexture();
+    SyncOutlinerToUi();
+    SyncInspectorToUi();
+    SyncProfilerToUi();
+    SyncDebuggerToUi();
+}
+
+void StudioWorkbenchSession::PollExternalPlayStart() {
+    if (!externalRuntimeBridge_ || !externalRuntimeBridge_->IsStartingPlay()) return;
+    using Result = bridge::ExternalProcessRuntimeBridge::PlayStartResult;
+    std::string error;
+    const auto result = externalRuntimeBridge_->PollPlayStart(error);
+    if (result == Result::Pending) return;
+
+    if (pendingExternalPlayStop_) {
+        const bool keepTweaks = *pendingExternalPlayStop_ && result == Result::Stopped;
+        pendingExternalPlayStop_.reset();
+        if (result == Result::Failed) AppendConsoleLog(ConsoleSeverity::Error, "PlayMode", error);
+        FinishPlayStop(keepTweaks, true);
+        return;
+    }
+
+    auto currentScene = schemaDoc_.SerializeToText();
+    if (result == Result::Started) {
+        // Play uses the scene sent at launch. Preserve edits made while the host was starting.
+        resyncSceneAfterPlay_ = currentScene != prePlaySceneText_;
+        prePlaySceneText_ = std::move(currentScene);
+        FinishPlayStart();
+    } else {
+        if (HasExternalRuntimeConnected() && currentScene != prePlaySceneText_) {
+            (void)externalRuntimeBridge_->SyncLoadScene(currentScene, true);
+        }
+        prePlaySceneText_.clear();
+        (void)pluginRegistry_.DispatchLifecycleEvent(PluginLifecycleEvent::OnAfterPlay);
+        SyncTilemapPreviewLockToUi();
+        AppendConsoleLog(result == Result::Failed ? ConsoleSeverity::Error : ConsoleSeverity::Info,
+            "PlayMode", result == Result::Failed ? error : "Preview startup cancelled");
+    }
+    SyncGameViewportHudToUi();
+    SyncStatusBarToUi();
+}
+
 void StudioWorkbenchSession::StepFrame(float dtSeconds) {
     ++frameCounter_;
     const auto t0 = std::chrono::steady_clock::now();
     PollBackgroundAssetChanges();
     (void)ProcessPendingUiMailbox();
+    PollExternalPlayStart();
+    if (hasPendingCodeHover_ &&
+        (t0 - lastCodeHoverEvalAt_) >= std::chrono::milliseconds(60)) {
+        hasPendingCodeHover_ = false;
+        (void)EvaluateCodeHoverAt(pendingCodeHoverLine_, pendingCodeHoverCol_);
+    }
     StepViewportCamera(dtSeconds);
 
     if (externalRuntimeBridge_ &&
-        (externalRuntimeBridge_->IsConnected() || externalRuntimeBridge_->ChildProcessId() != 0u)) {
+        externalRuntimeBridge_->NeedsDaemonRecovery()) {
         if (externalRuntimeBridge_->CheckAndRecoverDaemon(schemaDoc_.SerializeToText())) {
             DrainRuntimeDiagnosticsToConsole();
             SyncEditorCameraToExternalHost();
-            const auto allSources = GatherProjectScriptsAndGraphs();
-            if (!allSources.empty()) {
-                (void)externalRuntimeBridge_->HotReloadScripts(allSources);
-            }
             if (!activeXamlPath_.empty() && ActiveRuntimeBridge().IsRunning()) {
                 (void)externalRuntimeBridge_->HotReloadXaml(
                     RelativeProjectPath(activeXamlPath_), xamlController_.SourceText());
             }
             lastExternalFrameCache_ = {};
+            lastExternalFramePollFrame_.reset();
             lastPublishedSceneRevision_ = 0u;
             lastPublishedGameRevision_ = 0u;
             lastPublishedSequencerRevision_ = 0u;
@@ -2479,17 +2643,45 @@ void StudioWorkbenchSession::StepFrame(float dtSeconds) {
     }
     const bool wasMotionPlaying = motionEditor_.IsPlaying();
     if (wasMotionPlaying) {
+        SyncMotionScrubNodePlayback(false);
         std::vector<MotionEventKeyView> firedMotionEvents;
-        if (motionEditor_.Step(dtSeconds, &firedMotionEvents)) {
+        const bool stepped = motionEditor_.Step(dtSeconds, &firedMotionEvents);
+        if (motionPreviewWorld_) {
+            if (auto* runtime = motionPreviewWorld_->MotionRuntimeIfCreated()) {
+                if (motionEditor_.IsScrubPoseActive() && motionScrubNodeId_.IsValid()) {
+                    if (const auto* vn = motionPreviewWorld_->GetNode(motionScrubNodeId_);
+                        vn && vn->motionInstanceIndex != 0xFFFFFFFFu) {
+                        const aero::motion::MotionInstanceHandle sh{vn->motionInstanceIndex, vn->motionInstanceGen};
+                        const std::size_t evCnt = runtime->EventCount();
+                        const auto* evData = runtime->EventsData();
+                        for (std::size_t ei = 0u; ei < evCnt; ++ei) {
+                            if (evData[ei].source != sh) continue;
+                            MotionEventKeyView mv{};
+                            mv.localIndex = static_cast<std::uint32_t>(firedMotionEvents.size());
+                            mv.eventId = evData[ei].eventId;
+                            mv.intArg = evData[ei].intArg;
+                            mv.floatArg = evData[ei].floatArg;
+                            mv.name = std::string(runtime->ResolveEventString(sh, evData[ei].name));
+                            mv.stringArg = std::string(runtime->ResolveEventString(sh, evData[ei].stringArg));
+                            firedMotionEvents.push_back(std::move(mv));
+                        }
+                    }
+                }
+                // The live editor only reads events from attached runtimes.
+                // This world belongs to the preview, so discard its events after reading them.
+                runtime->ClearEvents();
+            }
+        }
+        if (!motionEditor_.IsPlaying()) {
+            SyncMotionScrubNodePlayback(false);
+        }
+        if (stepped) {
             for (const auto& ev : firedMotionEvents) {
                 AppendConsoleLog(
                     ConsoleSeverity::Info,
                     "Motion",
                     "Event '" + ev.name + "' (id=" + std::to_string(ev.eventId) +
                         ", arg=" + ev.stringArg + ")");
-            }
-            if (activeEditorMode_ == EditorContextMode::Motion) {
-                (void)RenderMotionViewportAndPublishTexture();
             }
         }
     }
@@ -2538,6 +2730,9 @@ void StudioWorkbenchSession::StepFrame(float dtSeconds) {
         lastObservedDpiScale_ = currentDpi;
         SyncStatusBarToUi();
     }
+    if (motionEditor_.IsPlaying() || wasMotionPlaying) {
+        SyncMotionPlaybackTickToUi();
+    }
     RenderSceneViewportIfNeeded(false);
     RenderMotionViewportIfNeeded(false);
     RenderGameViewportIfNeeded(false);
@@ -2570,6 +2765,8 @@ void StudioWorkbenchSession::StepFrame(float dtSeconds) {
         }
         appHost_.StepFrame(0.0f, forceSync);
     }
+    PollXamlValidation();
+    ApplyDeferredSceneSelectionUi();
     SyncActiveTearOffWindows();
     tearOff_.StepAllTearOffWindows(dtSeconds);
     PollAndAutoRedockClosedTearOffWindows();
@@ -2587,10 +2784,14 @@ void StudioWorkbenchSession::StepFrame(float dtSeconds) {
         SyncGameViewportHudToUi();
     }
     if (ActiveRuntimeBridge().IsRunning() && HasExternalRuntimeConnected() &&
-        outlinerRemotePieMode_ && (frameCounter_ % 15u == 0u)) {
-        SyncOutlinerToUi();
-        if (selectedEntityId_ != 0u) {
-            SyncInspectorToUi();
+        outlinerRemotePieMode_ && (frameCounter_ % 15u == 0u) &&
+        !(deferSceneSelectionForOutlinerMenu_ && sceneSelectionUiFrame_ != 0u)) {
+        if (IsShellPaneVisible("hierarchy") || tearOff_.IsPaneTornOff("hierarchy")) {
+            SyncOutlinerToUi(true);
+        }
+        if (selectedEntityId_ != 0u &&
+            (IsShellPaneVisible("inspector") || tearOff_.IsPaneTornOff("inspector"))) {
+            SyncInspectorToUi(false, true);
         }
     }
 
@@ -2631,13 +2832,6 @@ void StudioWorkbenchSession::StepFrame(float dtSeconds) {
         SyncSequencerPlaybackTickToUi();
     } else if (wasSequencerPlaying) {
         SyncSequencerToUi();
-    }
-    if (motionEditor_.IsPlaying()) {
-        SyncMotionPlaybackTickToUi();
-    } else if (wasMotionPlaying) {
-        SyncMotionStateMachineToUi();
-        SyncMotionTimelineToUi();
-        SyncInspectorToUi();
     }
 }
 
@@ -2738,7 +2932,8 @@ std::uint64_t StudioWorkbenchSession::RunDesktopLoop(std::uint64_t maxFrames) {
             (std::fabs(appHost_.WindowHost().DpiScale() - prevDpi) > 1e-3f);
 
         if (!continuous && !osEventsArrived && !winGeometryChanged && maxFrames == 0u) {
-            if (watchingDaemon && externalRuntimeBridge_->CheckAndRecoverDaemon(schemaDoc_.SerializeToText())) {
+            if (watchingDaemon && externalRuntimeBridge_->NeedsDaemonRecovery() &&
+                externalRuntimeBridge_->CheckAndRecoverDaemon(schemaDoc_.SerializeToText())) {
                 // Fall through immediately to StepFrame so viewports and telemetry refresh within <150ms
             } else {
                 const float quietDt = std::clamp(

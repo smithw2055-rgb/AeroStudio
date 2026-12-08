@@ -381,10 +381,43 @@ int TestLanguageGraphSequencerAndSlicer() {
     imp.texW = 128;
     imp.texH = 64;
     imp.slices = gridSlices;
+    imp.slices[0].pivotX = 0.25f;
+    imp.slices[0].pivotY = 0.75f;
     const std::string impText = SpriteSheetSlicer::SerializeTextureImportToText(imp);
     TextureImportSettings parsedImp{};
     CHECK_TRUE(SpriteSheetSlicer::ParseTextureImportFromText(impText, parsedImp));
     CHECK_TRUE(parsedImp.slices.size() == 8u && parsedImp.texW == 128);
+    CHECK_TRUE(std::fabs(parsedImp.slices[0].pivotX - 0.25f) < 1e-3f);
+    CHECK_TRUE(std::fabs(parsedImp.slices[0].pivotY - 0.75f) < 1e-3f);
+
+    // 5. SliceByCellSize (skipping empty cells) + AutoSliceByAlpha + RecomputeSliceUvs
+    std::vector<std::uint8_t> rgba(64u * 32u * 4u, 0u);
+    auto paintRect = [&](int x0, int y0, int w, int h) {
+        for (int y = y0; y < y0 + h; ++y) {
+            for (int x = x0; x < x0 + w; ++x) {
+                const std::size_t off = (static_cast<std::size_t>(y) * 64u + static_cast<std::size_t>(x)) * 4u;
+                rgba[off + 0u] = 255u;
+                rgba[off + 1u] = 200u;
+                rgba[off + 2u] = 100u;
+                rgba[off + 3u] = 255u;
+            }
+        }
+    };
+    paintRect(4, 4, 12, 16);
+    paintRect(40, 6, 14, 18);
+    const auto cellSlices = SpriteSheetSlicer::SliceByCellSize(
+        64, 32, 32, 32, 0, 0, 0, 0, true, rgba.data(), 10u, "c_");
+    CHECK_TRUE(cellSlices.size() == 2u);
+    const auto autoSlices = SpriteSheetSlicer::AutoSliceByAlpha(rgba.data(), 64, 32, 10u, 4, 0, "auto_");
+    CHECK_TRUE(autoSlices.size() == 2u);
+    CHECK_TRUE(autoSlices[0].pxX == 4 && autoSlices[0].pxY == 4 && autoSlices[0].pxW == 12 && autoSlices[0].pxH == 16);
+    CHECK_TRUE(autoSlices[1].pxX == 40 && autoSlices[1].pxY == 6 && autoSlices[1].pxW == 14 && autoSlices[1].pxH == 18);
+    SpriteSliceRect edited = autoSlices[0];
+    edited.pxX = 2;
+    edited.pxW = 16;
+    SpriteSheetSlicer::RecomputeSliceUvs(edited, 64, 32);
+    CHECK_TRUE(std::fabs(edited.u0 - (2.0f / 64.0f)) < 1e-5f);
+    CHECK_TRUE(std::fabs(edited.u1 - (18.0f / 64.0f)) < 1e-5f);
     return 0;
 }
 
@@ -1322,6 +1355,28 @@ int TestM3DesignDataPresetsAssetDepsAndMotionUndo() {
     return 0;
 }
 
+int TestXamlResourceIndexWithParsedDocument() {
+    using namespace aero_studio;
+    constexpr std::string_view oldMarkup =
+        "<ResourceDictionary xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\">"
+        "<SolidColorBrush x:Key=\"Hud.Primary\" Color=\"#FF10B981\"/>"
+        "</ResourceDictionary>";
+    constexpr std::string_view newMarkup =
+        "<ResourceDictionary xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\">"
+        "<SolidColorBrush x:Key=\"NewBrush\" Color=\"Red\"/>"
+        "</ResourceDictionary>";
+    aero::XamlDomDocument dom;
+    CHECK_TRUE(aero::XamlDomDocument::Parse(oldMarkup, dom));
+    XamlResourceGraphIndex resources;
+    resources.RebuildFromProject({}, {}, oldMarkup, {}, &dom);
+    const auto* oldBrush = resources.FindByKey("Hud.Primary");
+    CHECK_TRUE(oldBrush != nullptr && oldBrush->previewValue == "#FF10B981");
+    resources.RebuildFromProject({}, {}, newMarkup, {}, &dom);
+    CHECK_TRUE(resources.FindByKey("Hud.Primary") == nullptr);
+    CHECK_TRUE(resources.FindByKey("NewBrush") != nullptr);
+    return 0;
+}
+
 int TestXamlDesigner5ProfessionalAuthoring() {
     using namespace aero_studio;
 
@@ -1562,9 +1617,309 @@ int TestHudWaveP0GridDragMarqueeAndDesignDataPreview() {
     return 0;
 }
 
+int TestUnifiedMotionSpriteFramesAndClipGroups() {
+    using namespace aero_studio;
+    EditorTransactionBus bus;
+    MotionAuthoringController ctrl(bus);
+    std::string err;
+    CHECK_TRUE(ctrl.CreateBlankDocument("SpriteHero", 256.0f, 256.0f, &err));
+
+    std::uint32_t atkClipIdx = MOTION_EDITOR_INVALID_INDEX;
+    const std::vector<std::string> slices = {"Knight_Atk_0", "Knight_Atk_1", "Knight_Atk_2"};
+    CHECK_TRUE(ctrl.AppendSpriteFramesToClip(
+        "BodySprite",
+        "Slash_01",
+        "Combat/Sword",
+        "textures/CyberAtlas.png",
+        slices,
+        12.0f,
+        2u,
+        false,
+        &atkClipIdx));
+
+    const auto clips = ctrl.GetClips();
+    bool foundSlash = false;
+    for (const auto& c : clips) {
+        if (c.name == "Slash_01") {
+            foundSlash = true;
+            CHECK_TRUE(c.groupName == "Combat/Sword");
+            CHECK_TRUE(std::fabs(c.fps - 12.0f) < 1e-3f);
+            CHECK_TRUE(std::fabs(c.durationSec - 0.5f) < 1e-3f);
+        }
+    }
+    CHECK_TRUE(foundSlash);
+    const auto sframes = ctrl.GetSpriteFrames();
+    CHECK_TRUE(sframes.size() == 3u);
+    CHECK_TRUE(sframes[1].sliceName == "Knight_Atk_1");
+
+    // Undo / Redo preserves SPRT + CLPG cleanly
+    CHECK_TRUE(bus.Undo());
+    CHECK_TRUE(ctrl.GetSpriteFrames().empty());
+    CHECK_TRUE(bus.Redo());
+    CHECK_TRUE(ctrl.GetSpriteFrames().size() == 3u);
+    CHECK_TRUE(ctrl.SetClipGroupAndFps(atkClipIdx, "Combat/Heavy", 24.0f));
+    const auto updatedClips = ctrl.GetClips();
+    CHECK_TRUE(atkClipIdx < updatedClips.size());
+    CHECK_TRUE(updatedClips[atkClipIdx].groupName == "Combat/Heavy");
+    CHECK_TRUE(std::fabs(updatedClips[atkClipIdx].fps - 24.0f) < 1e-3f);
+    return 0;
+}
+
+int TestAnim2dAuthoringAutoGroupingAndUndo() {
+    using namespace aero_studio;
+    EditorTransactionBus bus;
+    MotionAuthoringController ctrl(bus);
+    std::string err;
+    CHECK_TRUE(ctrl.CreateBlankAnim2dDocument("TerranTankChassis", 100.0f, 12.0f, &err));
+    CHECK_TRUE(ctrl.IsAnim2d());
+
+    const std::vector<std::string> slices = {
+        "Move_f0_d0", "Move_f0_d8", "Move_f0_d16",
+        "Move_f1_d0", "Move_f1_d8", "Move_f1_d16",
+        "Idle_f0_d0", "Idle_f0_d8"
+    };
+    std::uint32_t firstIdx = 0u;
+    CHECK_TRUE(ctrl.AutoGroupSlicesToClipsAnim2D(
+        "chassis",
+        "textures/units/terran_tank/T_TerranTank_BaseColor_A.png",
+        "",
+        "",
+        slices,
+        -1,
+        10.0f,
+        &firstIdx));
+
+    const auto* a2 = ctrl.GetAnim2DAsset();
+    CHECK_TRUE(a2 != nullptr);
+    CHECK_TRUE(a2 && a2->clips.size() >= 2u);
+
+    // Add socket, drag/patch, verify Undo/Redo
+    CHECK_TRUE(ctrl.SetSocketKeyAnim2D(
+        MOTION_EDITOR_INVALID_INDEX, "turret", -1, -1, 0.05f, 0.14f, 0.0f, 1.0f, 1.0f, 4, true, true));
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->defaultSockets.size() == 1u);
+    CHECK_TRUE(ctrl.SetAnim2DDirectionIndex(8));
+    const auto* pose8 = ctrl.GetAnim2DEvaluatedPose();
+    CHECK_TRUE(pose8 != nullptr && pose8->dir32 == 8);
+
+    CHECK_TRUE(bus.Undo());
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->defaultSockets.empty());
+    CHECK_TRUE(bus.Redo());
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->defaultSockets.size() == 1u);
+
+    // Verify AssetDatabase classifies .anim2d -> AssetKind::Motion & tracks texture deps
+    namespace fs = std::filesystem;
+    const fs::path tmpRoot = fs::temp_directory_path() / "aero_studio_anim2d_db_test";
+    std::error_code ec;
+    fs::remove_all(tmpRoot, ec);
+    fs::create_directories(tmpRoot / "anims", ec);
+    fs::create_directories(tmpRoot / "textures", ec);
+    {
+        std::ofstream tf(tmpRoot / "textures" / "tank.png", std::ios::binary);
+        tf << "PNG";
+    }
+    const fs::path animPath = tmpRoot / "anims" / "Tank.anim2d";
+    CHECK_TRUE(ctrl.AddOrPatchMaterialAnim2D("chassis", "textures/tank.png", "", "", "", true, true, true, 0u));
+    CHECK_TRUE(ctrl.SaveAmobFile(animPath, &err));
+
+    AssetDatabase db;
+    CHECK_TRUE(db.OpenProjectRoot(tmpRoot, &err));
+    const auto* animRec = db.FindByRelativePath("anims/Tank.anim2d");
+    const auto* texRec = db.FindByRelativePath("textures/tank.png");
+    CHECK_TRUE(animRec != nullptr && animRec->kind == AssetKind::Motion);
+    CHECK_TRUE(texRec != nullptr);
+    if (animRec && texRec) {
+        CHECK_TRUE(animRec->outgoingDeps.find(texRec->guid) != animRec->outgoingDeps.end());
+    }
+    fs::remove_all(tmpRoot, ec);
+    return 0;
+}
+
+int TestAnim2dBlendSpaceOverlayAndCompanionScript() {
+    using namespace aero_studio;
+    EditorTransactionBus bus;
+    MotionAuthoringController ctrl(bus);
+    std::string err;
+    CHECK_TRUE(ctrl.CreateBlankAnim2dDocument("Hero2D", 100.0f, 12.0f, &err));
+    CHECK_TRUE(ctrl.IsAnim2d());
+
+    const auto* a2 = ctrl.GetAnim2DAsset();
+    CHECK_TRUE(a2 != nullptr);
+    CHECK_TRUE(a2->layers.size() == 2u);
+    CHECK_TRUE(a2->layers[0].name == "Base");
+    CHECK_TRUE(a2->layers[1].name == "Overlay");
+    CHECK_TRUE(a2->layers[1].states.size() == 2u);
+    CHECK_TRUE(a2->layers[1].states[0].kind == aero_engine::anim2d::Anim2DSmStateKind::AnyState);
+    CHECK_TRUE(a2->layers[1].states[1].kind == aero_engine::anim2d::Anim2DSmStateKind::Empty);
+
+    std::uint32_t bsStateIdx = 0u;
+    CHECK_TRUE(ctrl.AddBlendSpace2DStateAnim2D(0u, "MoveBS", "MoveX", "MoveY", 320.0f, 140.0f, &bsStateIdx));
+    CHECK_TRUE(ctrl.ApplyBlendSpace2DPresetAnim2D(0u, bsStateIdx, 0));
+    a2 = ctrl.GetAnim2DAsset();
+    CHECK_TRUE(a2 != nullptr && a2->layers[0].states[bsStateIdx].blendPoints.size() == 4u);
+
+    CHECK_TRUE(ctrl.AddOrPatchBlendPoint2DAnim2D(0u, bsStateIdx, 0, "Idle", -1.0f, 0.0f, true));
+    a2 = ctrl.GetAnim2DAsset();
+    CHECK_TRUE(a2 != nullptr && a2->layers[0].states[bsStateIdx].blendPoints[0].flipX == true);
+
+    CHECK_TRUE(ctrl.SetLayerConfigAnim2D(1u, true, 0.75f, 1u)); // Overlay enabled=true, weight=0.75, Additive
+    a2 = ctrl.GetAnim2DAsset();
+    CHECK_TRUE(a2 != nullptr && std::fabs(a2->layers[1].defaultWeight - 0.75f) < 1e-4f);
+    CHECK_TRUE(a2->layers[1].blendMode == aero_engine::anim2d::Anim2DLayerBlendMode::Additive);
+
+    CHECK_TRUE(bus.Undo());
+    a2 = ctrl.GetAnim2DAsset();
+    CHECK_TRUE(a2 != nullptr && std::fabs(a2->layers[1].defaultWeight - 1.0f) < 1e-4f);
+    CHECK_TRUE(bus.Redo());
+    a2 = ctrl.GetAnim2DAsset();
+    CHECK_TRUE(a2 != nullptr && std::fabs(a2->layers[1].defaultWeight - 0.75f) < 1e-4f);
+    return 0;
+}
+
+int TestAnim2dAtlasBatch() {
+    using namespace aero_studio;
+    EditorTransactionBus bus;
+    MotionAuthoringController ctrl(bus);
+    CHECK_TRUE(ctrl.CreateBlankAnim2dDocument("AtlasBatch", 100.0f, 10.0f));
+    CHECK_TRUE(ctrl.SetClipFrameSliceAnim2D(0u, 0u, 0u, "OldFirst", "default", 0.25f, true, false, 2.0f, 3.0f));
+    CHECK_TRUE(ctrl.AppendFrameWithSliceAnim2D(0u, "OldSecond", 0.5f));
+
+    const auto before = ctrl.GetAnim2DAsset()->SerializeToText();
+    const auto undoCount = bus.UndoCount();
+    std::uint32_t lastFrame = MOTION_EDITOR_INVALID_INDEX;
+    CHECK_TRUE(ctrl.ApplyAtlasSlicesAnim2D(0u, {"A", "B", "C"}, 0u, {}, 0.0f, &lastFrame));
+    CHECK_TRUE(lastFrame == 2u);
+    CHECK_TRUE(bus.UndoCount() == undoCount + 1u);
+    const auto& frames = ctrl.GetAnim2DAsset()->clips[0].frames;
+    CHECK_TRUE(frames.size() == 3u);
+    CHECK_TRUE(frames[0].dirs[0].sliceName == "A" && frames[0].dirs[0].flipX && frames[0].dirs[0].worldWidth == 2.0f);
+    CHECK_TRUE(frames[1].dirs[0].sliceName == "B" && frames[1].durationSec == 0.5f);
+    CHECK_TRUE(frames[2].dirs[0].sliceName == "C" && frames[2].durationSec == 0.5f);
+    CHECK_TRUE(bus.Undo() && ctrl.GetAnim2DAsset()->SerializeToText() == before);
+    CHECK_TRUE(bus.Redo() && ctrl.GetAnim2DAsset()->clips[0].frames.size() == 3u);
+
+    CHECK_TRUE(ctrl.ApplyAtlasSlicesAnim2D(0u, {"D", "E"}, MOTION_EDITOR_INVALID_INDEX, {}, 0.25f, &lastFrame));
+    CHECK_TRUE(lastFrame == 4u);
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->clips[0].frames[3].dirs[0].sliceName == "D");
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->clips[0].frames[4].dirs[0].sliceName == "E");
+    CHECK_TRUE(!ctrl.ApplyAtlasSlicesAnim2D(0u, {"Valid", ""}, 0u, {}, 0.0f));
+    CHECK_TRUE(bus.Undo() && ctrl.GetAnim2DAsset()->clips[0].frames.size() == 3u);
+    return 0;
+}
+
+int TestAnim2dPartTreeDirAnchorsAndDynamicLayerMasks() {
+    using namespace aero_studio;
+    EditorTransactionBus bus;
+    MotionAuthoringController ctrl(bus);
+    std::string err;
+    CHECK_TRUE(ctrl.CreateBlankAnim2dDocument("SCV_Modular", 100.0f, 12.0f, &err));
+    CHECK_TRUE(ctrl.IsAnim2d());
+    CHECK_TRUE(ctrl.AddOrPatchMaterialAnim2D("scv_mat", "textures/scv.png", "", "", "", true, true, true, 0u));
+
+    std::uint32_t rootIdx = 0u, hullIdx = 0u, weldSockIdx = 0u, sparksIdx = 0u, turretIdx = 0u;
+    CHECK_TRUE(ctrl.AddPartAnim2D("SCVRoot", "", 0u, "", 0.0f, 0.0f, &rootIdx));
+    CHECK_TRUE(ctrl.AddPartAnim2D("Hull", "SCVRoot", 2u, "scv_mat", 0.0f, 0.0f, &hullIdx));
+    CHECK_TRUE(ctrl.AddPartAnim2D("WeldSocket", "Hull", 3u, "", 0.15f, 0.10f, &weldSockIdx));
+    CHECK_TRUE(ctrl.AddPartAnim2D("WeldSparks", "WeldSocket", 2u, "scv_mat", 0.0f, 0.05f, &sparksIdx));
+    CHECK_TRUE(ctrl.AddPartAnim2D("Turret", "Hull", 2u, "scv_mat", 0.0f, 0.0f, &turretIdx));
+
+    // Per-part SpriteFrames + DirSource + dir_anchor
+    CHECK_TRUE(ctrl.AddPartSpriteFramesSeqAnim2D(
+        hullIdx, "idle", "scv_mat", 0u, 1u, 12.0f, {"hull_0", "hull_1"}));
+    CHECK_TRUE(ctrl.SetPartDirSourceAnim2D(turretIdx, "TurretDir", 4u));
+    CHECK_TRUE(ctrl.AddPartDirAnchorAnim2D(weldSockIdx, 0, 0.0f, 0.20f, 0.0f, 1));
+    CHECK_TRUE(ctrl.AddPartDirAnchorAnim2D(weldSockIdx, 8, 0.40f, 0.00f, 90.0f, 2));
+
+    // Part Tree hierarchy projection & evaluated world coords (dir=4 interpolates WeldSocket -> (0.20, 0.10), child WeldSparks -> (0.20, 0.15))
+    CHECK_TRUE(ctrl.SetAnim2DDirectionIndex(4));
+    const auto nodes = ctrl.GetNodes();
+    CHECK_TRUE(nodes.size() == 5u);
+    CHECK_TRUE(nodes[hullIdx].parentIndex == rootIdx);
+    CHECK_TRUE(nodes[weldSockIdx].parentIndex == hullIdx);
+    CHECK_TRUE(nodes[sparksIdx].parentIndex == weldSockIdx);
+    CHECK_TRUE(nodes[turretIdx].kind == 4u);
+
+    const auto evalNodes = ctrl.GetEvaluatedNodes();
+    CHECK_TRUE(evalNodes.size() == 5u);
+    CHECK_TRUE(std::fabs((evalNodes[weldSockIdx].x - 256.0f) / 100.0f - 0.20f) < 1e-3f);
+    CHECK_TRUE(std::fabs((256.0f - evalNodes[weldSockIdx].y) / 100.0f - 0.10f) < 1e-3f);
+    const float expectedSparksX = 0.20f - 0.05f * std::sin(45.0f * 3.14159265f / 180.0f);
+    const float expectedSparksY = 0.10f + 0.05f * std::cos(45.0f * 3.14159265f / 180.0f);
+    CHECK_TRUE(std::fabs((evalNodes[sparksIdx].x - 256.0f) / 100.0f - expectedSparksX) < 1e-3f);
+    CHECK_TRUE(std::fabs((256.0f - evalNodes[sparksIdx].y) / 100.0f - expectedSparksY) < 1e-3f);
+
+    CHECK_TRUE(ctrl.ReparentNode(weldSockIdx, turretIdx));
+    CHECK_TRUE(ctrl.GetNodes()[weldSockIdx].parentIndex == turretIdx);
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->parts[weldSockIdx].parentName == "Turret");
+    CHECK_TRUE(!ctrl.ReparentNode(turretIdx, sparksIdx));
+    CHECK_TRUE(!ctrl.ReparentNode(rootIdx, turretIdx));
+    CHECK_TRUE(bus.Undo());
+    CHECK_TRUE(ctrl.GetNodes()[weldSockIdx].parentIndex == hullIdx);
+    CHECK_TRUE(bus.Redo());
+    CHECK_TRUE(ctrl.GetNodes()[weldSockIdx].parentIndex == turretIdx);
+    CHECK_TRUE(bus.Undo());
+
+    // Part track in clip
+    std::uint32_t clipIdx = 0u;
+    CHECK_TRUE(ctrl.AddClip("SCV_Weld", 0.5f, 1u, &clipIdx));
+    CHECK_TRUE(ctrl.AddClipPartTrackAnim2D(clipIdx, "Hull", "idle", true, true, 0.0f, 0.0f, 0.0f));
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->clips[clipIdx].partTracks.size() == 1u);
+
+    // Dynamic N-Layer + Part Mask
+    std::uint32_t cargoLayerIdx = 0u;
+    CHECK_TRUE(ctrl.AddLayerAnim2D("Cargo", 0u, 1.0f, true, {"WeldSocket", "WeldSparks"}, &cargoLayerIdx));
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->layers.size() == cargoLayerIdx + 1u);
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->layers[cargoLayerIdx].partMask.size() == 2u);
+    CHECK_TRUE(ctrl.SetLayerPartMaskAnim2D(cargoLayerIdx, {"WeldSparks"}));
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->layers[cargoLayerIdx].partMask.size() == 1u);
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->LayerAffectsPart(cargoLayerIdx, "WeldSparks"));
+    CHECK_TRUE(!ctrl.GetAnim2DAsset()->LayerAffectsPart(cargoLayerIdx, "Hull"));
+
+    const auto layerViews = ctrl.QueryLayerStates();
+    CHECK_TRUE(layerViews.size() == ctrl.GetAnim2DAsset()->layers.size());
+    CHECK_TRUE(layerViews[cargoLayerIdx].partMask.size() == 1u);
+
+    // Undo / Redo check on Part Mask & Layer removal
+    CHECK_TRUE(bus.Undo());
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->layers[cargoLayerIdx].partMask.size() == 2u);
+    CHECK_TRUE(bus.Redo());
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->layers[cargoLayerIdx].partMask.size() == 1u);
+    CHECK_TRUE(ctrl.RemoveLayerAnim2D(cargoLayerIdx));
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->layers.size() == cargoLayerIdx);
+    CHECK_TRUE(bus.Undo());
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->layers.size() == cargoLayerIdx + 1u);
+    return 0;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1 && std::string_view(argv[1]) == "--anim2d-atlas-batch") {
+        const int result = TestAnim2dAtlasBatch();
+        if (result == 0) std::cout << "[PASS] Anim2D atlas batch checks.\n";
+        return result;
+    }
+    if (argc > 1 && std::string_view(argv[1]) == "--anim2d-node-tree") {
+        const int result = TestAnim2dPartTreeDirAnchorsAndDynamicLayerMasks();
+        if (result == 0) std::cout << "[PASS] Anim2D node tree checks.\n";
+        return result;
+    }
+    if (argc > 1 && std::string_view(argv[1]) == "--xaml-resource-index") {
+        if (int rc = TestXamlResourceIndexWithParsedDocument(); rc != 0) return rc;
+        std::cout << "[PASS] XAML resource index checks.\n";
+        return 0;
+    }
+    if (argc > 1 && std::string_view(argv[1]) == "--motion-only") {
+        if (int rc = TestAnim2dAtlasBatch(); rc != 0) return rc;
+        if (int rc = TestMotionAuthoringControllerLivePatchUndoAndRiveImport(); rc != 0) return rc;
+        if (int rc = TestM3DesignDataPresetsAssetDepsAndMotionUndo(); rc != 0) return rc;
+        if (int rc = TestUnifiedMotionSpriteFramesAndClipGroups(); rc != 0) return rc;
+        if (int rc = TestAnim2dAuthoringAutoGroupingAndUndo(); rc != 0) return rc;
+        if (int rc = TestAnim2dBlendSpaceOverlayAndCompanionScript(); rc != 0) return rc;
+        if (int rc = TestAnim2dPartTreeDirAnchorsAndDynamicLayerMasks(); rc != 0) return rc;
+        std::cout << "[PASS] authoring_controllers_tests (--motion-only) passed all checks.\n";
+        return 0;
+    }
+    if (int rc = TestXamlResourceIndexWithParsedDocument(); rc != 0) return rc;
     if (int rc = TestXamlDomEditorOpsAndDesignerController(); rc != 0) return rc;
     if (int rc = TestXamlCanvasBoundsVisibilityAndLayoutConstraints(); rc != 0) return rc;
     if (int rc = TestLanguageGraphSequencerAndSlicer(); rc != 0) return rc;
@@ -1574,6 +1929,11 @@ int main() {
     if (int rc = TestM3DesignDataPresetsAssetDepsAndMotionUndo(); rc != 0) return rc;
     if (int rc = TestXamlDesigner5ProfessionalAuthoring(); rc != 0) return rc;
     if (int rc = TestHudWaveP0GridDragMarqueeAndDesignDataPreview(); rc != 0) return rc;
+    if (int rc = TestUnifiedMotionSpriteFramesAndClipGroups(); rc != 0) return rc;
+    if (int rc = TestAnim2dAuthoringAutoGroupingAndUndo(); rc != 0) return rc;
+    if (int rc = TestAnim2dBlendSpaceOverlayAndCompanionScript(); rc != 0) return rc;
+    if (int rc = TestAnim2dAtlasBatch(); rc != 0) return rc;
+    if (int rc = TestAnim2dPartTreeDirAnchorsAndDynamicLayerMasks(); rc != 0) return rc;
     std::cout << "[PASS] authoring_controllers_tests passed all checks.\n";
     return 0;
 }

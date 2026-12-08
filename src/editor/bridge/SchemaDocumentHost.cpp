@@ -66,6 +66,8 @@ const char* FieldKindToString(FieldKind k) noexcept {
     if (rawKey == "collision_layer") return "CollisionLayer";
     if (rawKey == "tileset_cols") return "TilesetCols";
     if (rawKey == "tileset_rows") return "TilesetRows";
+    if (rawKey == "layer_kind") return "LayerKind";
+    if (rawKey == "sorting_order" || rawKey == "order") return "SortingOrder";
     return std::string(rawKey);
 }
 
@@ -267,6 +269,76 @@ private:
     std::uint64_t nodeId_ = 0u;
     std::uint64_t oldParent_ = 0u;
     std::uint64_t newParent_ = 0u;
+};
+
+class MoveNodeIncrementalCommand final : public IEditorCommand {
+public:
+    MoveNodeIncrementalCommand(
+        SchemaDocumentModel& doc,
+        std::uint64_t nodeId,
+        std::uint64_t newParentId,
+        std::uint64_t insertBeforeId,
+        std::uint64_t insertAfterId)
+        : doc_(doc),
+          nodeId_(nodeId),
+          newParentId_(newParentId),
+          insertBeforeId_(insertBeforeId),
+          insertAfterId_(insertAfterId) {}
+
+    bool Execute() override {
+        auto& nodes = doc_.NodesMutable();
+        if (!capturedOld_) {
+            oldNodes_ = nodes;
+            capturedOld_ = true;
+        }
+        std::size_t srcIdx = nodes.size();
+        for (std::size_t i = 0u; i < nodes.size(); ++i) {
+            if (nodes[i].meta.nodeId == nodeId_) {
+                srcIdx = i;
+                break;
+            }
+        }
+        if (srcIdx >= nodes.size()) return false;
+        SchemaDocumentModel::NodeRecord moved = std::move(nodes[srcIdx]);
+        moved.meta.parentId = newParentId_;
+        nodes.erase(nodes.begin() + static_cast<std::ptrdiff_t>(srcIdx));
+
+        std::size_t dstIdx = nodes.size();
+        if (insertBeforeId_ != 0u) {
+            for (std::size_t i = 0u; i < nodes.size(); ++i) {
+                if (nodes[i].meta.nodeId == insertBeforeId_) {
+                    dstIdx = i;
+                    break;
+                }
+            }
+        } else if (insertAfterId_ != 0u) {
+            for (std::size_t i = 0u; i < nodes.size(); ++i) {
+                if (nodes[i].meta.nodeId == insertAfterId_) {
+                    dstIdx = i + 1u;
+                    break;
+                }
+            }
+        }
+        nodes.insert(nodes.begin() + static_cast<std::ptrdiff_t>(dstIdx), std::move(moved));
+        return true;
+    }
+
+    void Undo() override {
+        if (capturedOld_) {
+            doc_.ReplaceAllNodes(oldNodes_);
+        }
+    }
+
+    [[nodiscard]] std::string Description() const override { return "Move / Reorder Entity"; }
+
+private:
+    SchemaDocumentModel& doc_;
+    std::uint64_t nodeId_ = 0u;
+    std::uint64_t newParentId_ = 0u;
+    std::uint64_t insertBeforeId_ = 0u;
+    std::uint64_t insertAfterId_ = 0u;
+    bool capturedOld_ = false;
+    std::vector<SchemaDocumentModel::NodeRecord> oldNodes_;
 };
 
 class CardLifecycleIncrementalCommand final : public IEditorCommand {
@@ -529,15 +601,18 @@ void ComponentSchemaRegistry::RegisterDefaults() {
     RegisterSchema(std::move(spL));
 
     ComponentTypeSchema sp2d{};
-    sp2d.typeId = "SpriteRenderer2D";
-    sp2d.displayName = "Sprite Renderer 2D";
+    sp2d.typeId = "Sprite2D";
+    sp2d.displayName = "Sprite 2D";
     sp2d.category = "2D";
     sp2d.iconKey = "sprite";
     sp2d.removable = true;
     sp2d.fields = {
         {"TexturePath", "Sprite", FieldKind::AssetRef, 0u, 0u, "", "", 0, 0, 0, {}, {}, {}, ".png,.tga,.bmp,.jpg,.jpeg"},
-        {"SliceName", "Slice Name", FieldKind::String, 0u, 0u, "", ""},
+        {"NormalMapPath", "Normal / Mask Map", FieldKind::AssetRef, 0u, 0u, "", "", 0, 0, 0, {}, {}, {}, ".png,.tga,.bmp,.jpg,.jpeg"},
+        {"EmissiveMapPath", "Emissive / Spec Map", FieldKind::AssetRef, 0u, 0u, "", "", 0, 0, 0, {}, {}, {}, ".png,.tga,.bmp,.jpg,.jpeg"},
+        {"SliceName", "Atlas Slice", FieldKind::String, 0u, 0u, "", ""},
         {"Color", "Tint", FieldKind::Color, 0u, 16u, "#FFFFFFFF", "#FFFFFFFF"},
+        {"MaskTint", "Mask Tint", FieldKind::Color, 0u, 16u, "#00000000", "#00000000"},
         {"Size", "Size", FieldKind::Vector2, 0u, 8u, "1,1", "1,1", 0.01, 512.0, 0.1},
         {"Pivot", "Pivot", FieldKind::Vector2, 0u, 8u, "0.5,0.5", "0.5,0.5", 0.0, 1.0, 0.05},
         {"UvRect", "UV Rect", FieldKind::String, 0u, 0u, "0,0,1,1", "0,0,1,1"},
@@ -550,6 +625,72 @@ void ComponentSchemaRegistry::RegisterDefaults() {
         {"SortingOrder", "Order in Layer", FieldKind::Int, 0u, 4u, "0", "0", -1000, 1000, 1},
     };
     RegisterSchema(std::move(sp2d));
+
+    ComponentTypeSchema animSp2d{};
+    animSp2d.typeId = "AnimatedSprite2D";
+    animSp2d.displayName = "AnimatedSprite2D";
+    animSp2d.category = "2D";
+    animSp2d.iconKey = "sprite";
+    animSp2d.removable = true;
+    animSp2d.actions = {
+        {"EditSpriteFrames", "Edit SpriteFrames \xE2\x86\x97"},
+    };
+    animSp2d.fields = {
+        {"AtlasPath", "Atlas Texture", FieldKind::AssetRef, 0u, 0u, "", "", 0, 0, 0, {}, {}, {}, ".png,.tga,.bmp,.jpg,.jpeg"},
+        {"Animation", "Animation", FieldKind::String, 0u, 0u, "default", "default"},
+        {"Frame", "Frame", FieldKind::Int, 0u, 4u, "0", "0", 0, 4096, 1},
+        {"Playing", "Playing", FieldKind::Bool, 0u, 1u, "true", "true"},
+        {"SpeedScale", "Speed Scale", FieldKind::Float, 0u, 4u, "1.0", "1.0", 0.0, 16.0, 0.05, "x"},
+        {"Color", "Modulate", FieldKind::Color, 0u, 16u, "#FFFFFFFF", "#FFFFFFFF"},
+        {"Size", "Size", FieldKind::Vector2, 0u, 8u, "1,1", "1,1", 0.01, 512.0, 0.1},
+        {"Pivot", "Pivot", FieldKind::Vector2, 0u, 8u, "0.5,0.5", "0.5,0.5", 0.0, 1.0, 0.05},
+        {"Offset", "Offset", FieldKind::Vector2, 0u, 8u, "0,0", "0,0", -500.0, 500.0, 0.05, "m"},
+        {"FlipH", "Flip H", FieldKind::Bool, 0u, 1u, "false", "false"},
+        {"FlipV", "Flip V", FieldKind::Bool, 0u, 1u, "false", "false"},
+        {"YSort", "Y-Sort", FieldKind::Bool, 0u, 1u, "false", "false"},
+        {"PixelSnap", "Pixel Snap", FieldKind::Bool, 0u, 1u, "false", "false"},
+        {"SortingOrder", "Order in Layer", FieldKind::Int, 0u, 4u, "0", "0", -1000, 1000, 1},
+        {"SpriteFramesSpec", "SpriteFrames Data", FieldKind::String, 0u, 0u, "", ""},
+    };
+    RegisterSchema(std::move(animSp2d));
+
+    ComponentTypeSchema animPl{};
+    animPl.typeId = "AnimationPlayer";
+    animPl.displayName = "AnimationPlayer";
+    animPl.category = "Animation";
+    animPl.iconKey = "autokey";
+    animPl.removable = true;
+    animPl.actions = {
+        {"EditAnimPlayer", "Open AnimationPlayer \xE2\x86\x97"},
+    };
+    animPl.fields = {
+        {"AssignedAnimation", "Assigned Animation", FieldKind::String, 0u, 0u, "", ""},
+        {"Autoplay", "Autoplay", FieldKind::String, 0u, 0u, "", ""},
+        {"Playing", "Playing", FieldKind::Bool, 0u, 1u, "false", "false"},
+        {"SpeedScale", "Speed Scale", FieldKind::Float, 0u, 4u, "1.0", "1.0", 0.0, 16.0, 0.05, "x"},
+        {"CurrentTime", "Current Time", FieldKind::Float, 0u, 4u, "0.0", "0.0", 0.0, 3600.0, 0.01, "s"},
+        {"RootNodePath", "Root Node", FieldKind::String, 0u, 0u, "..", ".."},
+        {"AnimationsSpec", "Animations Data", FieldKind::String, 0u, 0u, "", ""},
+    };
+    RegisterSchema(std::move(animPl));
+
+    ComponentTypeSchema animTr{};
+    animTr.typeId = "AnimationTree";
+    animTr.displayName = "AnimationTree";
+    animTr.category = "Animation";
+    animTr.iconKey = "autokey";
+    animTr.removable = true;
+    animTr.actions = {
+        {"EditAnimTree", "Open AnimationTree \xE2\x86\x97"},
+    };
+    animTr.fields = {
+        {"AnimPlayerPath", "Anim Player", FieldKind::String, 0u, 0u, "../AnimationPlayer", "../AnimationPlayer"},
+        {"Active", "Active", FieldKind::Bool, 0u, 1u, "true", "true"},
+        {"AdvanceMode", "Process Callback", FieldKind::Enum, 0u, 4u, "Idle", "Idle", 0, 2, 1, {}, {}, {"Idle", "Physics", "Manual"}},
+        {"InitialState", "Initial State", FieldKind::String, 0u, 0u, "Idle", "Idle"},
+        {"TreeSpec", "Tree Data", FieldKind::String, 0u, 0u, "", ""},
+    };
+    RegisterSchema(std::move(animTr));
 
     ComponentTypeSchema tm{};
     tm.typeId = "Tilemap2D";
@@ -573,17 +714,72 @@ void ComponentSchemaRegistry::RegisterDefaults() {
     };
     RegisterSchema(std::move(tm));
 
+    ComponentTypeSchema tmGrid{};
+    tmGrid.typeId = "TilemapGrid";
+    tmGrid.displayName = "Tilemap Grid";
+    tmGrid.category = "2D";
+    tmGrid.iconKey = "tilemap";
+    tmGrid.removable = true;
+    tmGrid.fields = {
+        {"Width", "Grid Width", FieldKind::Int, 0u, 4u, "8", "8", 0, 4096, 1},
+        {"Height", "Grid Height", FieldKind::Int, 0u, 4u, "4", "4", 0, 4096, 1},
+        {"TileSize", "Tile Size", FieldKind::Float, 0u, 4u, "1.0", "1.0", 0.05, 64.0, 0.1, "m"},
+        {"CellSizeX", "Cell Width", FieldKind::Float, 0u, 4u, "0.0", "0.0", 0.0, 64.0, 0.1, "m"},
+        {"CellSizeY", "Cell Height", FieldKind::Float, 0u, 4u, "0.0", "0.0", 0.0, 64.0, 0.1, "m"},
+        {"GridShape", "Grid Shape", FieldKind::Enum, 0u, 4u, "Rectangle", "Rectangle", 0, 4, 1, {}, {}, {"Rectangle", "IsometricDiamond", "IsometricStaggered", "HexPointy", "HexFlat"}},
+        {"YSort", "Y-Sort Entities", FieldKind::Bool, 0u, 1u, "false", "false"},
+        {"TileSetPath", "TileSet Asset (.atileset)", FieldKind::AssetRef, 0u, 0u, "", "", 0, 0, 0, {}, {}, {}, ".atileset"},
+        {"TilesetPath", "Default Tileset", FieldKind::AssetRef, 0u, 0u, "", "", 0, 0, 0, {}, {}, {}, ".png,.jpg,.jpeg,.tga,.atileset"},
+        {"TilesetCols", "Tileset Columns", FieldKind::Int, 0u, 4u, "4", "4", 1, 128, 1},
+        {"TilesetRows", "Tileset Rows", FieldKind::Int, 0u, 4u, "4", "4", 1, 128, 1},
+    };
+    RegisterSchema(std::move(tmGrid));
+
+    ComponentTypeSchema tmLayer{};
+    tmLayer.typeId = "TilemapLayer";
+    tmLayer.displayName = "Tilemap Layer";
+    tmLayer.category = "2D";
+    tmLayer.iconKey = "layers";
+    tmLayer.removable = true;
+    tmLayer.fields = {
+        {"LayerKind", "Layer Kind", FieldKind::Enum, 0u, 4u, "Visual", "Visual", 0, 5, 1, {}, {}, {"Visual", "Collision", "OneWayPlatform", "Navigation", "FogOfWar", "BuildGrid"}},
+        {"LayerMode", "Layer Mode", FieldKind::Enum, 0u, 4u, "Manual", "Manual", 0, 2, 1, {}, {}, {"Manual", "Derived", "Override"}},
+        {"SortingOrder", "Order in Layer", FieldKind::Int, 0u, 4u, "0", "0", -1000, 1000, 1},
+        {"TileSetPath", "TileSet Override (.atileset)", FieldKind::AssetRef, 0u, 0u, "", "", 0, 0, 0, {}, {}, {}, ".atileset"},
+        {"TilesetPath", "Tileset Override", FieldKind::AssetRef, 0u, 0u, "", "", 0, 0, 0, {}, {}, {}, ".png,.jpg,.jpeg,.tga,.atileset"},
+        {"TilesetCols", "Tileset Columns", FieldKind::Int, 0u, 4u, "0", "0", 0, 128, 1},
+        {"TilesetRows", "Tileset Rows", FieldKind::Int, 0u, 4u, "0", "0", 0, 128, 1},
+        {"Width", "Width Override", FieldKind::Int, 0u, 4u, "0", "0", 0, 4096, 1},
+        {"Height", "Height Override", FieldKind::Int, 0u, 4u, "0", "0", 0, 4096, 1},
+        {"TileSize", "TileSize Override", FieldKind::Float, 0u, 4u, "0.0", "0.0", 0.0, 64.0, 0.1, "m"},
+        {"ElevationStepY", "Elevation Step Y", FieldKind::Float, 0u, 4u, "0.35", "0.35", 0.0, 16.0, 0.05, "m"},
+        {"YSort", "Y-Sort Cells", FieldKind::Bool, 0u, 1u, "false", "false"},
+        {"TerrainSetId", "Terrain Set ID", FieldKind::Int, 0u, 4u, "1", "1", 0, 256, 1},
+        {"AutoTile", "AutoTile Bitmask", FieldKind::Bool, 0u, 1u, "false", "false"},
+        {"CollisionEnabled", "Bake Colliders", FieldKind::Bool, 0u, 1u, "true", "true"},
+        {"OneWayPlatform", "One-Way Platform", FieldKind::Bool, 0u, 1u, "false", "false"},
+        {"CollisionLayer", "Collision Layer", FieldKind::Int, 0u, 4u, "1", "1", 0, 65535, 1},
+        {"Color", "Tint Color", FieldKind::Color, 0u, 16u, "#FFFFFFFF", "#FFFFFFFF"},
+        {"Cells", "Cell Data", FieldKind::String, 0u, 0u, "", ""},
+    };
+    RegisterSchema(std::move(tmLayer));
+
     ComponentTypeSchema col2d{};
-    col2d.typeId = "Collider2D";
-    col2d.displayName = "Collider 2D";
+    col2d.typeId = "Collision2D";
+    col2d.displayName = "Collision 2D";
     col2d.category = "Physics";
     col2d.iconKey = "collider_2d";
     col2d.removable = true;
     col2d.fields = {
+        {"Shape", "Shape", FieldKind::Enum, 0u, 4u, "Box", "Box", 0, 2, 1, {}, {}, {"Box", "Circle", "Capsule"}},
+        {"Role", "Role", FieldKind::Enum, 0u, 4u, "Body", "Body", 0, 3, 1, {}, {}, {"Body", "Hitbox", "Hurtbox", "Trigger"}},
         {"HalfExtents", "Half Extents", FieldKind::Vector2, 0u, 8u, "0.5,0.5", "0.5,0.5", 0.01, 500.0, 0.05, "m"},
+        {"Radius", "Radius", FieldKind::Float, 0u, 4u, "0.5", "0.5", 0.01, 500.0, 0.05, "m", "Shape!=Box"},
         {"Offset", "Offset", FieldKind::Vector2, 0u, 8u, "0,0", "0,0", -500.0, 500.0, 0.05, "m"},
         {"IsTrigger", "Is Trigger", FieldKind::Bool, 0u, 1u, "false", "false"},
-        {"LayerMask", "Layer Mask", FieldKind::Int, 0u, 4u, "65535", "65535", 0, 65535, 1},
+        {"Disabled", "Disabled", FieldKind::Bool, 0u, 1u, "false", "false"},
+        {"OneWayCollision", "One-Way Collision", FieldKind::Bool, 0u, 1u, "false", "false"},
+        {"LayerMask", "Layer Mask", FieldKind::Int, 0u, 4u, "1", "1", 0, 65535, 1},
     };
     RegisterSchema(std::move(col2d));
 
@@ -649,6 +845,13 @@ void ComponentSchemaRegistry::RegisterDefaults() {
         {"EndSize", "End Size", FieldKind::Float, 0u, 4u, "0.04", "0.04", 0.0, 20.0, 0.02, "m"},
         {"GravityY", "Gravity Y", FieldKind::Float, 0u, 4u, "0.0", "0.0", -100.0, 100.0, 0.1, "m/s2"},
         {"Emitting", "Emitting", FieldKind::Bool, 0u, 1u, "true", "true"},
+        {"TexturePath", "Sprite Texture", FieldKind::AssetRef, 0u, 0u, "", "", 0, 0, 0, {}, {}, {}, ".png,.jpg"},
+        {"SliceNamesCsv", "Slice Names (CSV)", FieldKind::String, 0u, 0u, "", ""},
+        {"FrameFps", "Frame FPS", FieldKind::Float, 0u, 4u, "12.0", "12.0", 0.1, 120.0, 0.5, "fps"},
+        {"BlendMode", "Blend Mode (0=Alpha,1=Add)", FieldKind::Int, 0u, 4u, "0", "0", 0.0, 1.0, 1.0},
+        {"SortingOrder", "Sorting Order", FieldKind::Int, 0u, 4u, "20", "20", -1000.0, 1000.0, 1.0},
+        {"IntervalJitter", "Interval Jitter", FieldKind::Float, 0u, 4u, "0.0", "0.0", 0.0, 1.0, 0.05},
+        {"BurstCount", "Burst Count", FieldKind::Int, 0u, 4u, "0", "0", 0.0, 256.0, 1.0},
     };
     RegisterSchema(std::move(pe2d));
 
@@ -728,9 +931,47 @@ void ComponentSchemaRegistry::RegisterDefaults() {
         {"SyncHitboxes", "Sync Hitboxes", FieldKind::Bool, 0u, 1u, "true", "true"},
     };
     mot.actions = {
-        {"EditMotion", "Edit .amob \xE2\x86\x97"},
+        {"EditMotion", "Edit Motion \xE2\x86\x97"},
     };
     RegisterSchema(std::move(mot));
+
+    ComponentTypeSchema anim2d{};
+    anim2d.typeId = "Animator2D";
+    anim2d.displayName = "Animator 2D";
+    anim2d.category = "Animation";
+    anim2d.iconKey = "autokey";
+    anim2d.removable = true;
+    anim2d.fields = {
+        {"ControllerPath", "Controller Asset", FieldKind::AssetRef, 0u, 0u, "", "", 0, 0, 0, {}, {}, {}, ".anim2d"},
+        {"InitialState", "Initial State", FieldKind::String, 0u, 0u, "", ""},
+        {"AutoPlay", "Auto Play", FieldKind::Bool, 0u, 1u, "true", "true"},
+        {"Speed", "Speed", FieldKind::Float, 0u, 4u, "1.0", "1.0", 0.0, 10.0, 0.05},
+        {"DirectionIndex", "Direction (0..31)", FieldKind::Int, 0u, 4u, "16", "16", 0.0, 31.0, 1.0},
+        {"SyncSpriteRenderer", "Sync Sprite", FieldKind::Bool, 0u, 1u, "true", "true"},
+        {"SyncHitboxes", "Sync Hitboxes", FieldKind::Bool, 0u, 1u, "true", "true"},
+        {"PixelsPerUnit", "Pixels Per Unit", FieldKind::Float, 0u, 4u, "100.0", "100.0", 1.0, 1000.0, 1.0},
+    };
+    anim2d.actions = {
+        {"EditAnim2D", "Edit 2D Animator \xE2\x86\x97"},
+    };
+    RegisterSchema(std::move(anim2d));
+
+    ComponentTypeSchema sock{};
+    sock.typeId = "Socket2D";
+    sock.displayName = "Socket 2D";
+    sock.category = "Animation";
+    sock.iconKey = "autokey";
+    sock.removable = true;
+    sock.fields = {
+        {"SocketName", "Socket Name", FieldKind::String, 0u, 0u, "", ""},
+        {"SortingOrderOffset", "Order Offset", FieldKind::Int, 0u, 4u, "0", "0", -100.0, 100.0, 1.0},
+        {"SyncRotation", "Sync Rotation", FieldKind::Bool, 0u, 1u, "true", "true"},
+        {"SyncFlip", "Sync Flip", FieldKind::Bool, 0u, 1u, "true", "true"},
+        {"InheritVisibility", "Inherit Visibility", FieldKind::Bool, 0u, 1u, "true", "true"},
+        {"InheritMaskTint", "Inherit Mask Tint", FieldKind::Bool, 0u, 1u, "false", "false"},
+        {"TriggerEvent", "Trigger Event", FieldKind::String, 0u, 0u, "", ""},
+    };
+    RegisterSchema(std::move(sock));
 
     ComponentTypeSchema seqPl{};
     seqPl.typeId = "SequencerPlayer";
@@ -936,7 +1177,11 @@ std::size_t ComponentSchemaRegistry::RegisterSchemasFromJson(std::string_view js
 }
 
 const ComponentTypeSchema* ComponentSchemaRegistry::FindSchema(std::string_view typeId) const noexcept {
-    const auto it = byTypeId_.find(std::string(typeId));
+    std::string canonical(typeId);
+    if (canonical == "SpriteRenderer2D") canonical = "Sprite2D";
+    else if (canonical == "Collider2D" || canonical == "BoxCollider2D") canonical = "Collision2D";
+    else if (canonical == "SocketMount") canonical = "Socket2D";
+    const auto it = byTypeId_.find(canonical);
     return it != byTypeId_.end() ? &it->second : nullptr;
 }
 
@@ -1178,8 +1423,8 @@ std::string SchemaDocumentModel::GetPropertyValue(
         const std::string ws = GetPropertyValue(nodeId, "UiDocumentMount", "WorldSpace");
         return (ws == "true" || ws == "1") ? "WorldSpace3DQuad" : "ScreenOverlay";
     }
-    if (cardId == "Tilemap2D") {
-        if (propPath == "dims") {
+    if (cardId == "Tilemap2D" || cardId == "TilemapGrid" || cardId == "TilemapLayer") {
+        if (cardId == "Tilemap2D" && propPath == "dims") {
             const std::string w = GetPropertyValue(nodeId, "Tilemap2D", "Width");
             const std::string h = GetPropertyValue(nodeId, "Tilemap2D", "Height");
             const std::string ts = GetPropertyValue(nodeId, "Tilemap2D", "TileSize");
@@ -1187,7 +1432,7 @@ std::string SchemaDocumentModel::GetPropertyValue(
         }
         const std::string canonKey = CanonicalTilemapPropKey(propPath);
         if (canonKey != propPath) {
-            return GetPropertyValue(nodeId, "Tilemap2D", canonKey);
+            return GetPropertyValue(nodeId, cardId, canonKey);
         }
     }
     const auto cit = rec->cardProps.find(std::string(cardId));
@@ -1250,8 +1495,8 @@ bool SchemaDocumentModel::SetPropertyDirectWithoutUndo(
         rec->cardOrder.push_back(cKey);
         rec->meta.attachedCardIds = rec->cardOrder;
     }
-    if (cKey == "Tilemap2D") {
-        if (pKey == "dims") {
+    if (cKey == "Tilemap2D" || cKey == "TilemapGrid" || cKey == "TilemapLayer") {
+        if (cKey == "Tilemap2D" && pKey == "dims") {
             ApplyTilemapDimsCsv(rec->cardProps[cKey], value);
             if (rec->meta.isPrefabInstance) {
                 rec->prefabOverriddenKeys.insert("Tilemap2D/Width");
@@ -1433,6 +1678,19 @@ bool SchemaDocumentModel::ReparentNode(std::uint64_t nodeId, std::uint64_t newPa
         *this, nodeId, cur->meta.parentId, newParentId));
 }
 
+bool SchemaDocumentModel::MoveNode(
+    std::uint64_t nodeId,
+    std::uint64_t newParentId,
+    std::uint64_t insertBeforeId,
+    std::uint64_t insertAfterId) {
+    if (nodeId == 0u || nodeId == newParentId) return false;
+    if (nodeId == insertBeforeId || nodeId == insertAfterId) return false;
+    if (newParentId != 0u && (!NodeExists(newParentId) || IsAncestor(nodeId, newParentId))) return false;
+    if (!FindConst(nodeId)) return false;
+    return txBus_.Commit(std::make_unique<MoveNodeIncrementalCommand>(
+        *this, nodeId, newParentId, insertBeforeId, insertAfterId));
+}
+
 bool SchemaDocumentModel::AddComponentCard(std::uint64_t nodeId, std::string_view typeId) {
     const auto* cur = FindConst(nodeId);
     if (!cur || typeId.empty()) return false;
@@ -1543,8 +1801,12 @@ std::string SchemaDocumentModel::SerializeNodeRecordToText(const NodeRecord& n) 
         out << "card.add=\"" << cid << "\"\n";
         if (const auto cit = n.cardProps.find(cid); cit != n.cardProps.end()) {
             for (const auto& [pk, pv] : cit->second) {
-                if (cid == "Tilemap2D" && (pk == "Cells" || pk == "cells") && pv.rfind("rle64:", 0) == 0) {
-                    out << "blob.Tilemap2D.Cells=\"" << pv << "\"\n";
+                if ((cid == "Tilemap2D" || cid == "TilemapLayer") && (pk == "Cells" || pk == "cells") && pv.rfind("rle64:", 0) == 0) {
+                    out << "blob." << cid << ".Cells=\"" << pv << "\"\n";
+                } else if (cid == "TilemapLayer" && pk.rfind("Chunk.", 0) == 0) {
+                    if (!pv.empty()) out << "chunk.TilemapLayer=\"" << pv << "\"\n";
+                } else if (cid == "TilemapLayer" && pk.rfind("NavPoly.", 0) == 0) {
+                    if (!pv.empty()) out << "navpoly.TilemapLayer=\"" << pv << "\"\n";
                 } else {
                     out << "prop." << cid << "." << pk << "=\"" << pv << "\"\n";
                 }
@@ -1685,9 +1947,37 @@ bool SchemaDocumentModel::ParseFromText(std::string_view text, std::string* outE
         } else if (key.rfind("prefab.override.", 0) == 0) {
             cur->prefabInlineOverrides[std::string(key.substr(16u))] = std::string(std::string_view(line).substr(eq + 1u));
         } else if (key == "card.add") {
-            ensureCard(val);
+            std::string cid = val;
+            if (cid == "SpriteRenderer2D") cid = "Sprite2D";
+            else if (cid == "Collider2D" || cid == "BoxCollider2D") cid = "Collision2D";
+            else if (cid == "SocketMount") cid = "Socket2D";
+            ensureCard(cid);
         } else if (key == "override.key") {
             cur->prefabOverriddenKeys.insert(val);
+        } else if (key == "chunk.TilemapLayer") {
+            ensureCard("TilemapLayer");
+            const std::size_t p1 = val.find('|');
+            if (p1 != std::string::npos) {
+                const std::string coordStr = val.substr(0u, p1);
+                const std::size_t cm = coordStr.find(',');
+                if (cm != std::string::npos) {
+                    const int cx = std::atoi(coordStr.substr(0u, cm).c_str());
+                    const int cy = std::atoi(coordStr.substr(cm + 1u).c_str());
+                    cur->cardProps["TilemapLayer"]["Chunk." + std::to_string(cx) + "." + std::to_string(cy)] = val;
+                }
+            }
+        } else if (key == "navpoly.TilemapLayer") {
+            ensureCard("TilemapLayer");
+            const std::size_t p1 = val.find('|');
+            if (p1 != std::string::npos) {
+                const std::string coordStr = val.substr(0u, p1);
+                const std::size_t cm = coordStr.find(',');
+                if (cm != std::string::npos) {
+                    const int ptx = std::atoi(coordStr.substr(0u, cm).c_str());
+                    const int pty = std::atoi(coordStr.substr(cm + 1u).c_str());
+                    cur->cardProps["TilemapLayer"]["NavPoly." + std::to_string(ptx) + "." + std::to_string(pty)] = val;
+                }
+            }
         } else if (key.rfind("blob.", 0) == 0) {
             const auto rest = key.substr(5u);
             const auto dot = rest.find('.');
@@ -1695,7 +1985,7 @@ bool SchemaDocumentModel::ParseFromText(std::string_view text, std::string* outE
                 const std::string cid(rest.substr(0, dot));
                 std::string pk(rest.substr(dot + 1u));
                 ensureCard(cid);
-                if (cid == "Tilemap2D") {
+                if (cid == "Tilemap2D" || cid == "TilemapGrid" || cid == "TilemapLayer") {
                     pk = CanonicalTilemapPropKey(pk);
                 }
                 cur->cardProps[cid][pk] = val;
@@ -1705,8 +1995,10 @@ bool SchemaDocumentModel::ParseFromText(std::string_view text, std::string* outE
             const auto dot = rest.find('.');
             if (dot != std::string_view::npos) {
                 std::string cid(rest.substr(0, dot));
-                if (cid == "BoxCollider2D") cid = "Collider2D";
+                if (cid == "BoxCollider2D" || cid == "Collider2D") cid = "Collision2D";
                 else if (cid == "BoxCollider3D") cid = "Collider3D";
+                else if (cid == "SpriteRenderer2D") cid = "Sprite2D";
+                else if (cid == "SocketMount") cid = "Socket2D";
                 std::string pk(rest.substr(dot + 1u));
                 ensureCard(cid);
                 std::string normVal = val;
@@ -1717,8 +2009,8 @@ bool SchemaDocumentModel::ParseFromText(std::string_view text, std::string* outE
                 } else if (cid == "UiDocumentMount" && pk == "Mode") {
                     pk = "WorldSpace";
                     normVal = (val == "WorldSpace3DQuad" || val == "true" || val == "1") ? "true" : "false";
-                } else if (cid == "Tilemap2D") {
-                    if (pk == "dims") {
+                } else if (cid == "Tilemap2D" || cid == "TilemapGrid" || cid == "TilemapLayer") {
+                    if (cid == "Tilemap2D" && pk == "dims") {
                         ApplyTilemapDimsCsv(cur->cardProps[cid], val);
                         continue;
                     }
@@ -1758,14 +2050,14 @@ bool SchemaDocumentModel::ParseFromText(std::string_view text, std::string* outE
             ensureCard("DirectionalLight3D");
             cur->cardProps["DirectionalLight3D"][std::string(key.substr(8u))] = val;
         } else if (key.rfind("sprite2d.", 0) == 0) {
-            ensureCard("SpriteRenderer2D");
+            ensureCard("Sprite2D");
             std::string pk(key.substr(9u));
             if (pk == "tex_path" || pk == "texture") pk = "TexturePath";
             else if (pk == "slice" || pk == "slice_name") pk = "SliceName";
             else if (pk == "pixel_snap") pk = "PixelSnap";
             else if (pk == "nine_slice") pk = "NineSliceBorders";
             else if (pk == "uv_rect") pk = "UvRect";
-            cur->cardProps["SpriteRenderer2D"][pk] = val;
+            cur->cardProps["Sprite2D"][pk] = val;
         } else if (key.rfind("tilemap2d.", 0) == 0) {
             ensureCard("Tilemap2D");
             const std::string_view rawPk = key.substr(10u);
@@ -1777,13 +2069,13 @@ bool SchemaDocumentModel::ParseFromText(std::string_view text, std::string* outE
                 cur->cardProps["Tilemap2D"][CanonicalTilemapPropKey(rawPk)] = val;
             }
         } else if (key.rfind("collider2d.", 0) == 0) {
-            ensureCard("Collider2D");
+            ensureCard("Collision2D");
             std::string pk(key.substr(11u));
-            if (pk == "half_extents") pk = "HalfExtents";
+            if (pk == "half_extents" || pk == "extents") pk = "HalfExtents";
             else if (pk == "offset") pk = "Offset";
-            else if (pk == "is_trigger") pk = "IsTrigger";
-            else if (pk == "layer_mask") pk = "LayerMask";
-            cur->cardProps["Collider2D"][pk] = val;
+            else if (pk == "is_trigger" || pk == "trigger") pk = "IsTrigger";
+            else if (pk == "layer_mask" || pk == "layer") pk = "LayerMask";
+            cur->cardProps["Collision2D"][pk] = val;
         } else if (key.rfind("collider3d.", 0) == 0) {
             ensureCard("Collider3D");
             std::string pk(key.substr(11u));

@@ -862,7 +862,9 @@ XamlReflectedTypeSchema XamlLanguageService::InspectTypeSchema(std::string_view 
             } else {
                 aero::XamlSemanticPropKind effectiveKind = pInfo.kind;
                 if (pName == "FontWeight" || pName == "FontStyle" ||
-                    pName == "FlowDirection" || pName == "BlendMode") {
+                    pName == "FlowDirection" || pName == "BlendMode" ||
+                    pName == "StrokeStartLineCap" || pName == "StrokeEndLineCap" ||
+                    pName == "StrokeDashCap") {
                     effectiveKind = aero::XamlSemanticPropKind::Enum;
                 } else if (effectiveKind == aero::XamlSemanticPropKind::Object ||
                            effectiveKind == aero::XamlSemanticPropKind::Unknown) {

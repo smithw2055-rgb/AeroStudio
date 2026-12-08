@@ -45,7 +45,8 @@
   <sys:String x:Key="MenuCreateCamera">カメラ作成</sys:String>
   <sys:String x:Key="MenuCreateLight">平行光源作成</sys:String>
   <sys:String x:Key="MenuCreateSprite">2Dスプライト作成</sys:String>
-  <sys:String x:Key="MenuCreateTilemap">2Dタイルマップ作成</sys:String>
+  <sys:String x:Key="MenuCreateTilemap">2Dタイルマップグリッド作成</sys:String>
+  <sys:String x:Key="MenuCreateTilemapLayer">2Dタイルマップレイヤー作成</sys:String>
   <sys:String x:Key="MenuExtractPrefab">プレハブ化</sys:String>
   <sys:String x:Key="MenuFocusSelected">選択にフォーカス</sys:String>
   <sys:String x:Key="MenuToggleGrid">グリッド切替</sys:String>
@@ -194,7 +195,7 @@
   <sys:String x:Key="MenuProjectHub">プロジェクトハブ...</sys:String>
   <sys:String x:Key="MenuProjectSettings">プロジェクト設定...</sys:String>
   <sys:String x:Key="MenuNewMaterial">新規マテリアル (.amat)</sys:String>
-  <sys:String x:Key="MenuNewSequencer">新規シーケンサー (.aseq)</sys:String>
+  <sys:String x:Key="MenuNewSequencer">新規シーンシーケンサー (.aseq)</sys:String>
   <sys:String x:Key="MenuCreatePointLight">ポイントライト作成</sys:String>
   <sys:String x:Key="MenuCreateSpotLight">スポットライト作成</sys:String>
   <sys:String x:Key="MenuCreateWorldEnv">ワールド環境作成</sys:String>
@@ -483,14 +484,36 @@
   <sys:String x:Key="BtnOpenScene">シーンを開く</sys:String>
 
   <!-- M2: Motion ステージ、統合アニメーションデッキ、XAML リソース -->
-  <sys:String x:Key="ModeDesign">デザイン</sys:String>
+  <sys:String x:Key="ModeDesign">リグ / 構成</sys:String>
   <sys:String x:Key="ModeAnimate">アニメート</sys:String>
+  <sys:String x:Key="ModeStateMachine">ステートマシン</sys:String>
   <sys:String x:Key="BtnIkPose">IK ポーズ</sys:String>
   <sys:String x:Key="BtnHitbox">ヒットボックス</sys:String>
   <sys:String x:Key="BtnLiveBackdrop">ライブ背景</sys:String>
   <sys:String x:Key="BtnSplitRs">分割 .rs</sys:String>
   <sys:String x:Key="TipMotionStageDesign">レストポーズ・ベクター・リグ編集</sys:String>
-  <sys:String x:Key="TipMotionStageAnimate">ボーン・IK ターゲット・キーフレーム編集</sys:String>
+  <sys:String x:Key="TipMotionStageAnimate">フレーム・ボーン・キーフレーム編集</sys:String>
+  <sys:String x:Key="TipMotionStageStateMachine">ステートマシン・パラメータ・遷移編集</sys:String>
+  <sys:String x:Key="HdrClips">クリップ</sys:String>
+  <sys:String x:Key="HdrAtlasSlices">アトラス切り出し</sys:String>
+  <sys:String x:Key="BtnSliceAppend">+追加</sys:String>
+  <sys:String x:Key="BtnSliceReplace">置換</sys:String>
+  <sys:String x:Key="TipClickSliceAppend">クリックでフレーム追加（現在フレーム置換に切替可）</sys:String>
+  <sys:String x:Key="PlaceholderFilterSlices">スライスを検索...</sys:String>
+  <sys:String x:Key="HdrAnim2dFrames">フレーム</sys:String>
+  <sys:String x:Key="HdrSubTracks">サブトラック</sys:String>
+  <sys:String x:Key="HdrSubTrackHitbox">ヒットボックス</sys:String>
+  <sys:String x:Key="HdrSubTrackSocket">ソケット</sys:String>
+  <sys:String x:Key="HdrSubTrackEvent">イベント</sys:String>
+  <sys:String x:Key="BtnAnimAddFrame">+フレーム</sys:String>
+  <sys:String x:Key="BtnAnimDelFrame">フレーム削除</sys:String>
+  <sys:String x:Key="TipAnim2dDurMinus">選択フレームの時間を短縮</sys:String>
+  <sys:String x:Key="TipAnim2dDurPlus">選択フレームの時間を延長</sys:String>
+  <sys:String x:Key="PlaceholderSmNewParam">新規パラメータ...</sys:String>
+  <sys:String x:Key="TipSmAddParam">パラメータを追加</sys:String>
+  <sys:String x:Key="BtnSmSetEntry">開始状態に設定</sys:String>
+  <sys:String x:Key="HdrSmTransitions">遷移</sys:String>
+  <sys:String x:Key="MenuCreateAnim2dFromSlices">スライスから2Dアニメを作成 (.anim2d)</sys:String>
   <sys:String x:Key="MotHierFilterPlaceholder">ボーン・ベクター・ヒットボックスを検索...</sys:String>
   <sys:String x:Key="BadgeIK">IK</sys:String>
   <sys:String x:Key="BadgeHitbox">Hitbox</sys:String>
@@ -515,6 +538,7 @@
   <sys:String x:Key="AnimDeckIdleTitle">アニメーションデッキ待機中</sys:String>
   <sys:String x:Key="BtnMotionAddTrans">+遷移</sys:String>
   <sys:String x:Key="BtnMotionAddCond">+条件</sys:String>
+  <sys:String x:Key="BtnMotionCondLabels">ラベル</sys:String>
   <sys:String x:Key="BtnMotionForceState">強制</sys:String>
   <sys:String x:Key="BtnAnimAddTrack">+トラック</sys:String>
   <sys:String x:Key="BtnAnimAddKey">+キー</sys:String>
@@ -545,10 +569,12 @@
   <!-- M4: 機能マニフェスト最適化・マルチ形態対応 -->
   <sys:String x:Key="MenuPrimitives3D">3D プリミティブ</sys:String>
   <sys:String x:Key="MenuNewXaml">新規 XAML ビュー (.xaml)</sys:String>
-  <sys:String x:Key="MenuNewMotion">新規モーション (.amob)</sys:String>
+  <sys:String x:Key="MenuNewAnim2D">新規 2D スプライトアニメ (.anim2d)</sys:String>
+  <sys:String x:Key="MenuNewMotion">新規ベクター＆リグモーション (.amob)</sys:String>
   <sys:String x:Key="MenuCreateXaml">XAML ビュー (.xaml)</sys:String>
-  <sys:String x:Key="MenuCreateMotion">モーション (.amob)</sys:String>
-  <sys:String x:Key="MenuCreateSequencer">シーケンサー (.aseq)</sys:String>
+  <sys:String x:Key="MenuCreateAnim2D">2D スプライトアニメ (.anim2d)</sys:String>
+  <sys:String x:Key="MenuCreateMotion">ベクター＆リグモーション (.amob)</sys:String>
+  <sys:String x:Key="MenuCreateSequencer">シーンシーケンサー (.aseq)</sys:String>
 
   <!-- Wave 1-6 UI/UX オーバーホール -->
   <sys:String x:Key="SearchOrCmd">検索 / コマンド... Ctrl+P</sys:String>
@@ -660,6 +686,26 @@
   <sys:String x:Key="TipToggleLayerVis">レイヤー表示・非表示を切替</sys:String>
   <sys:String x:Key="MenuToggleLayerVis">レイヤー表示切替</sys:String>
   <sys:String x:Key="MenuDeleteLayer">レイヤーを削除</sys:String>
+  <sys:String x:Key="PaneTilemapPalette">タイルブラシ</sys:String>
+  <sys:String x:Key="BtnShowTileIds">ID</sys:String>
+  <sys:String x:Key="TipShowTileIds">タイルID番号オーバーレイを表示/非表示</sys:String>
+  <sys:String x:Key="BtnShowTileFlags">フラグ</sys:String>
+  <sys:String x:Key="TipShowTileFlags">タイルの歩行/建築可能フラグを表示/非表示</sys:String>
+  <sys:String x:Key="BtnShowTileCol">衝突</sys:String>
+  <sys:String x:Key="TipShowTileCol">タイルの衝突シェイプオーバーレイを表示/非表示</sys:String>
+  <sys:String x:Key="BtnInspectTile">詳細</sys:String>
+  <sys:String x:Key="TipInspectTile">選択したタイルの衝突とフラグをインスペクターで編集</sys:String>
+  <sys:String x:Key="BtnFloatTilemap">フローティング</sys:String>
+  <sys:String x:Key="BtnDockTilemap">ドック</sys:String>
+  <sys:String x:Key="TipFloatTilemap">下部ドックとフローティング表示を切替</sys:String>
+  <sys:String x:Key="LblTileColShape">衝突シェイプ</sys:String>
+  <sys:String x:Key="LblTilePresets">プリセット</sys:String>
+  <sys:String x:Key="TipTileColCanvas">プレビュー内をドラッグしてカスタム衝突ボックスを設定</sys:String>
+  <sys:String x:Key="TipTmExpandDrawer">タイルブラシパネルを拡大/元に戻す</sys:String>
+  <sys:String x:Key="TipTmZoomOut">タイルセット表示を縮小</sys:String>
+  <sys:String x:Key="TipTmZoomIn">タイルセット表示を拡大</sys:String>
+  <sys:String x:Key="TipTmZoomFit">パネル幅にタイルセットを合わせる</sys:String>
+  <sys:String x:Key="TipTmResizeDrawer">ドラッグしてタイルブラシパネルのサイズを変更</sys:String>
 
   <sys:String x:Key="TipGizmoSelect">選択ツール (Q)</sys:String>
   <sys:String x:Key="TipGizmoMove">移動ギズモ (W)</sys:String>
@@ -693,6 +739,10 @@
 
   <sys:String x:Key="BtnMotionAddClip">+クリップ</sys:String>
   <sys:String x:Key="BtnMotionAddState">+ステート</sys:String>
+  <sys:String x:Key="MenuAddSpriteSlot">スプライトスロットを追加</sys:String>
+  <sys:String x:Key="MenuAddWeaponSocket">武器ソケットを追加 (Socket)</sys:String>
+  <sys:String x:Key="BtnTexToMotion">.anim2d へ生成</sys:String>
+  <sys:String x:Key="TipTexToMotion">スプライトフレームアニメーション (.anim2d) を生成</sys:String>
   <sys:String x:Key="TipMotionToolSelect">選択＆ポーズツール (V)</sys:String>
   <sys:String x:Key="TipMotionToolBone">ボーン作成・移動 (B)</sys:String>
   <sys:String x:Key="TipMotionToolIk">IK ターゲット＆制約 (I)</sys:String>
@@ -914,4 +964,27 @@
   <sys:String x:Key="BtnAddGridRow">+ 行</sys:String>
   <sys:String x:Key="BtnAddGridCol">+ 列</sys:String>
   <sys:String x:Key="TipIdStyleTemplateMenu">スタイル・テンプレート・UserControl 操作...</sys:String>
+  <sys:String x:Key="BtnTmTiles">タイル</sys:String>
+  <sys:String x:Key="BtnTmTerrains">地形</sys:String>
+  <sys:String x:Key="BtnTmDoodads">装飾</sys:String>
+  <sys:String x:Key="TipTmLine">直線描画（Shift+クリック）</sys:String>
+  <sys:String x:Key="TipTmTerrain">オートテラインルールブラシ</sys:String>
+  <sys:String x:Key="TipTmScatter">重み付きランダム散布ブラシ</sys:String>
+  <sys:String x:Key="TipTmDoodad">プレハブ装飾配置</sys:String>
+  <sys:String x:Key="TipTmElev">高度レイヤーブラシ</sys:String>
+  <sys:String x:Key="BtnTmDim">非選択減光</sys:String>
+  <sys:String x:Key="TipTmDim">非アクティブレイヤーを減光</sys:String>
+  <sys:String x:Key="BtnTmDbg">解析:オフ</sys:String>
+  <sys:String x:Key="TipTmDbg">デバッグオーバーレイ切替（歩行/建築/高度/チャンク）</sys:String>
+  <sys:String x:Key="HintTmSearch">タイル・タグ・#ID を検索...</sys:String>
+  <sys:String x:Key="BtnSaveRuleTile">+ RuleTile に保存</sys:String>
+  <sys:String x:Key="TipSaveRuleTile">3x3 隣接パターンから RuleTile を追加</sys:String>
+  <sys:String x:Key="HdrTmMinimap">ミニマップ</sys:String>
+  <sys:String x:Key="TipTmMinimap">ミニマップの折りたたみ切替</sys:String>
+  <sys:String x:Key="HdrSmLayers">レイヤー</sys:String>
+  <sys:String x:Key="HdrSmParameters">パラメータ (ライブテスト)</sys:String>
+  <sys:String x:Key="HdrSmInspector">ステート＆遷移</sys:String>
+  <sys:String x:Key="BtnSmEditClip">アニメートで編集 ↗</sys:String>
+  <sys:String x:Key="LblSmNoParams">パラメータはまだ定義されていません。</sys:String>
+  <sys:String x:Key="LblSmSelectHint">ステートを選択して詳細を確認するか、Out から In へドラッグして接続します。</sys:String>
 </ResourceDictionary>

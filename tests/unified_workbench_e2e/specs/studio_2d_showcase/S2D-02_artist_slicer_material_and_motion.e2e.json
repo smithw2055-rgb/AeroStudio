@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "S2D-02",
-  "title": "Role 2 2D Technical & Motion Artist (2d_cyber_knight): Texture .import grid/9-slice round-trip, Audio real PCM peaks, .amat Material persistence (no reset), and CyberKnight.amob Motion Deck",
+  "title": "Role 2 2D Technical & Motion Artist (2d_cyber_knight): Texture .import grid/9-slice round-trip, Audio real PCM peaks, .amat Material persistence (no reset), and CyberKnight.anim2d Motion Deck",
   "tier": 4,
   "milestone": "M5",
   "feature": "S2D",
@@ -60,7 +60,7 @@
         { "action": "step_frames", "count": 2, "dt": 0.016 },
         { "action": "query_asset_inspector", "save_as": "insp_mat_reopened" },
 
-        { "action": "open_asset", "path": "animations/CyberKnight.amob" },
+        { "action": "open_asset", "path": "anims/CyberKnight.anim2d" },
         { "action": "step_frames", "count": 2, "dt": 0.016 },
         { "action": "query_motion_state", "save_as": "motion_initial" },
         { "action": "execute_command", "command": "motion_toggle_hitbox_overlay", "bool_val": true },
@@ -96,7 +96,7 @@
     {
       "name": "verify_material_no_reset_audio_peaks_and_motion_hitboxes",
       "type": "python_check",
-      "code": "import json, pathlib\nst = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nv = st['variables']\n\n# 1) CyberAtlas named slices loaded cleanly\natlas_names = {s['name'] for s in v['insp_atlas']['texture']['slices']}\nfor req in ('KnightHero', 'PatrolDrone', 'EnergyCell'):\n    assert req in atlas_names, f'CyberAtlas missing named slice {req!r}: {atlas_names}'\n\n# 2) Audio inspector computed real dynamic PCM waveform peaks (not flat 0.35)\naud = v['insp_audio']['audio']\nassert aud['peak_count'] >= 16, f'Expected >=16 waveform peaks, got {aud}'\nassert aud['max_peak'] - aud['min_peak'] > 0.02, f'Audio peaks appear flat/hardcoded: {aud}'\n\n# 3) Material Inspector reopened from disk WITHOUT resetting to defaults (0.0 / 0.5 / false)\nmui = v['insp_mat_reopened']['ui']\nmet = float(mui['mat_metallic'])\nrgh = float(mui['mat_roughness'])\nassert abs(met - 0.72) < 0.05, f'Material metallic reset to {met} (expected ~0.72): {mui}'\nassert abs(rgh - 0.18) < 0.05, f'Material roughness reset to {rgh} (expected ~0.18): {mui}'\nassert mui['mat_double_sided'] is True, f'Material doubleSided reset: {mui}'\nassert mui['mat_unlit'] is True, f'Material unlit reset: {mui}'\n\n# 4) CyberKnight.amob hitboxes + structural +Clip / +State authoring\nmi = v['motion_initial']\nme = v['motion_edited']\nroles = {c['role'].lower() for c in mi['colliders']}\nassert 'hitbox' in roles and 'hurtbox' in roles, f'Expected Hitbox + Hurtbox on CyberKnight.amob, got {mi[\"colliders\"]}'\nassert me['summary']['clip_count'] >= mi['summary']['clip_count'] + 1, f'motion_add_clip did not add clip: before={mi[\"summary\"]}, after={me[\"summary\"]}'\nprint('S2D-02 assertions passed!')\n",
+      "code": "import json, pathlib\nst = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nv = st['variables']\n\n# 1) CyberAtlas named slices loaded cleanly\natlas_names = {s['name'] for s in v['insp_atlas']['texture']['slices']}\nfor req in ('KnightHero', 'PatrolDrone', 'EnergyCell'):\n    assert req in atlas_names, f'CyberAtlas missing named slice {req!r}: {atlas_names}'\n\n# 2) Audio inspector computed real dynamic PCM waveform peaks (not flat 0.35)\naud = v['insp_audio']['audio']\nassert aud['peak_count'] >= 16, f'Expected >=16 waveform peaks, got {aud}'\nassert aud['max_peak'] - aud['min_peak'] > 0.02, f'Audio peaks appear flat/hardcoded: {aud}'\n\n# 3) Material Inspector reopened from disk WITHOUT resetting to defaults (0.0 / 0.5 / false)\nmui = v['insp_mat_reopened']['ui']\nmet = float(mui['mat_metallic'])\nrgh = float(mui['mat_roughness'])\nassert abs(met - 0.72) < 0.05, f'Material metallic reset to {met} (expected ~0.72): {mui}'\nassert abs(rgh - 0.18) < 0.05, f'Material roughness reset to {rgh} (expected ~0.18): {mui}'\nassert mui['mat_double_sided'] is True, f'Material doubleSided reset: {mui}'\nassert mui['mat_unlit'] is True, f'Material unlit reset: {mui}'\n\n# 4) CyberKnight.anim2d hitboxes + structural +Clip / +State authoring\nmi = v['motion_initial']\nme = v['motion_edited']\nroles = {c['role'].lower() for c in mi['colliders']}\nassert 'hitbox' in roles and 'hurtbox' in roles, f'Expected Hitbox + Hurtbox on CyberKnight.anim2d, got {mi[\"colliders\"]}'\nassert me['summary']['clip_count'] >= mi['summary']['clip_count'] + 1, f'motion_add_clip did not add clip: before={mi[\"summary\"]}, after={me[\"summary\"]}'\nprint('S2D-02 assertions passed!')\n",
       "expected_exit_code": 0
     }
   ],

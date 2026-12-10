@@ -2181,6 +2181,7 @@ bool StudioWorkbenchSession::HasContinuousDesktopActivity() const noexcept {
         xamlInlinePreviewActive_ ||
         sequencerEditor_.IsPlaying() ||
         motionEditor_.IsPlaying() ||
+        (motionEditor_.IsLoaded() && motionEditor_.IsAnim2d() && anim2dTurntableActive_) ||
         xamlStoryboardPlaying_ ||
         audioPreviewPlaying_ ||
         (inspectorShowingAsset_ && inspectedAssetKind_ == InspectedAssetKind::MeshGltf && activeGltfClipPlaying_)) {
@@ -2311,22 +2312,53 @@ void StudioWorkbenchSession::SyncStatusBarToUi() {
         }
     }
 
-    const std::string status = isZhUi
-        ? ("文档: " + docTitle + dirtyTag +
-           " | 节点: " + std::to_string(schemaDoc_.NodeCount()) +
-           " (已选: " + std::to_string(selectedEntityIds_.size()) + ")" +
-           " | 撤销: " + std::to_string(transactionBus_.UndoCount()) +
-           " | 资源: " + std::to_string(assetDb_.AllAssets().size()) +
-           " | 缩放: " + std::to_string(dpiPercent) + "%")
-        : ("Doc: " + docTitle + dirtyTag +
-           " | Nodes: " + std::to_string(schemaDoc_.NodeCount()) +
-           " (Sel: " + std::to_string(selectedEntityIds_.size()) + ")" +
-           " | Undo: " + std::to_string(transactionBus_.UndoCount()) +
-           " | Assets: " + std::to_string(assetDb_.AllAssets().size()) +
-           " | Lang: " + activeLanguageCode_ +
-           " | Theme: " + activeThemeId_ +
-           " | UI: " + uiBackendStr +
-           " | DPI: " + std::to_string(dpiPercent) + "%");
+    std::string status;
+    if (activeEditorMode_ == EditorContextMode::Motion && motionEditor_.IsLoaded() && motionEditor_.IsAnim2d()) {
+        const std::string animFile = activeMotionPath_.empty()
+            ? std::string("Untitled.anim2d")
+            : ToUtf8GenericStr(activeMotionPath_.filename());
+        std::string dirSummary = "Single Cycle";
+        if (const auto* a2 = motionEditor_.GetAnim2DAsset()) {
+            const std::uint32_t ci = motionEditor_.ActiveClipIndex();
+            if (ci < a2->clips.size()) {
+                const auto dm = a2->clips[ci].dirMode;
+                if (dm != aero_engine::anim2d::Anim2DDirectionMode::Single &&
+                    dm != aero_engine::anim2d::Anim2DDirectionMode::FlipX2Way) {
+                    const std::uint32_t curSlot = motionEditor_.Anim2dCurrentDirSlot(ci);
+                    const std::uint32_t maxSlot = (dm == aero_engine::anim2d::Anim2DDirectionMode::Way17FlipX)
+                        ? 16u
+                        : aero_engine::anim2d::Anim2DControllerAsset::ExpectedDirSlotCount(dm);
+                    char dbuf[64]{};
+                    std::snprintf(dbuf, sizeof(dbuf), "Dir %02u / %u · Single Cycle", curSlot, maxSlot);
+                    dirSummary = dbuf;
+                    if (motionEditor_.Anim2dIsCurrentDirMirrored(ci)) {
+                        dirSummary += " · Mirror";
+                    }
+                    if (anim2dTurntableActive_) {
+                        dirSummary += " · Turntable";
+                    }
+                }
+            }
+        }
+        status = (isZhUi ? "就绪 · " : "Ready · ") + animFile + dirtyTag + " (Actor2D v3)  ·  " + dirSummary;
+    } else {
+        status = isZhUi
+            ? ("文档: " + docTitle + dirtyTag +
+               " | 节点: " + std::to_string(schemaDoc_.NodeCount()) +
+               " (已选: " + std::to_string(selectedEntityIds_.size()) + ")" +
+               " | 撤销: " + std::to_string(transactionBus_.UndoCount()) +
+               " | 资源: " + std::to_string(assetDb_.AllAssets().size()) +
+               " | 缩放: " + std::to_string(dpiPercent) + "%")
+            : ("Doc: " + docTitle + dirtyTag +
+               " | Nodes: " + std::to_string(schemaDoc_.NodeCount()) +
+               " (Sel: " + std::to_string(selectedEntityIds_.size()) + ")" +
+               " | Undo: " + std::to_string(transactionBus_.UndoCount()) +
+               " | Assets: " + std::to_string(assetDb_.AllAssets().size()) +
+               " | Lang: " + activeLanguageCode_ +
+               " | Theme: " + activeThemeId_ +
+               " | UI: " + uiBackendStr +
+               " | DPI: " + std::to_string(dpiPercent) + "%");
+    }
 
     if (status != lastSyncedStatusText_ || modeStr != lastSyncedStatusMode_ || vpBadge != lastSyncedVpBadge_) {
         lastSyncedStatusText_ = status;
@@ -2732,6 +2764,35 @@ void StudioWorkbenchSession::StepFrame(float dtSeconds) {
     }
     if (motionEditor_.IsPlaying() || wasMotionPlaying) {
         SyncMotionPlaybackTickToUi();
+    }
+    if (motionEditor_.IsLoaded() && motionEditor_.IsAnim2d() && anim2dTurntableActive_) {
+        if (const auto* a2 = motionEditor_.GetAnim2DAsset()) {
+            const std::uint32_t ci = motionEditor_.ActiveClipIndex();
+            if (ci < a2->clips.size()) {
+                const auto dm = a2->clips[ci].dirMode;
+                if (dm == aero_engine::anim2d::Anim2DDirectionMode::Single ||
+                    dm == aero_engine::anim2d::Anim2DDirectionMode::FlipX2Way) {
+                    anim2dTurntableActive_ = false;
+                    SyncMotionStageToUi();
+                } else {
+                    const int step = (dm == aero_engine::anim2d::Anim2DDirectionMode::Way4)
+                        ? 8
+                        : ((dm == aero_engine::anim2d::Anim2DDirectionMode::Way8) ? 4 : 1);
+                    const float interval = (step == 8) ? 0.65f : ((step == 4) ? 0.42f : 0.18f);
+                    anim2dTurntableAccumSec_ += dtSeconds;
+                    if (anim2dTurntableAccumSec_ >= interval) {
+                        anim2dTurntableAccumSec_ = std::fmod(anim2dTurntableAccumSec_, interval);
+                        const std::int32_t nextDir = (motionEditor_.Anim2DDirectionIndex() + step) % 32;
+                        if (motionEditor_.SetAnim2DDirectionIndex(nextDir)) {
+                            SyncMotionStageToUi();
+                            SyncMotionTimelineToUi();
+                            SyncStatusBarToUi();
+                            (void)RenderMotionViewportAndPublishTexture();
+                        }
+                    }
+                }
+            }
+        }
     }
     RenderSceneViewportIfNeeded(false);
     RenderMotionViewportIfNeeded(false);

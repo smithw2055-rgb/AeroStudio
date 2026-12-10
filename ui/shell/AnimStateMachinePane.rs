@@ -357,9 +357,16 @@ public partial class StudioShell {
         this._smNewParamKindBtn.SetContent("Float");
         this.StyleFlatButton(this._smNewParamKindBtn);
         this._smNewParamKindBtn.Click += (object s, RoutedEventArgs e) => {
-            if (self._smNewParamKind == 0) { self._smNewParamKind = 2; self._smNewParamKindBtn.SetContent("Bool"); }
-            else if (self._smNewParamKind == 2) { self._smNewParamKind = 3; self._smNewParamKindBtn.SetContent("Trig"); }
-            else { self._smNewParamKind = 0; self._smNewParamKindBtn.SetContent("Float"); }
+            if (self._motionAnim2dActive) {
+                if (self._smNewParamKind == 0) { self._smNewParamKind = 1; self._smNewParamKindBtn.SetContent("Int"); }
+                else if (self._smNewParamKind == 1) { self._smNewParamKind = 2; self._smNewParamKindBtn.SetContent("Bool"); }
+                else if (self._smNewParamKind == 2) { self._smNewParamKind = 3; self._smNewParamKindBtn.SetContent("Trig"); }
+                else { self._smNewParamKind = 0; self._smNewParamKindBtn.SetContent("Float"); }
+            } else {
+                if (self._smNewParamKind == 0) { self._smNewParamKind = 2; self._smNewParamKindBtn.SetContent("Bool"); }
+                else if (self._smNewParamKind == 2) { self._smNewParamKind = 3; self._smNewParamKindBtn.SetContent("Trig"); }
+                else { self._smNewParamKind = 0; self._smNewParamKindBtn.SetContent("Float"); }
+            }
         };
         UIElement.SetGridColumn(this._smNewParamKindBtn, 1);
 
@@ -372,7 +379,8 @@ public partial class StudioShell {
                 pName = "Param_" + EditorMath.IntToStr(self._smParamNames.Length + 1);
             }
             int kVal = 0;
-            if (self._smNewParamKind == 2) { kVal = self._motionAnim2dActive ? 2 : 1; }
+            if (self._smNewParamKind == 1) { kVal = self._motionAnim2dActive ? 1 : 0; }
+            else if (self._smNewParamKind == 2) { kVal = self._motionAnim2dActive ? 2 : 1; }
             else if (self._smNewParamKind == 3) { kVal = self._motionAnim2dActive ? 3 : 2; }
             string enc = self.EncodePayloadPair("textPayload", pName)
                 + self.EncodePayloadPair("extra.name", pName)
@@ -455,6 +463,7 @@ public partial class StudioShell {
             if (this._animSmAddBsBtn != null) {
                 this._animSmAddBsBtn.Visibility = this._motionAnim2dActive ? Visibility.Visible : Visibility.Collapsed;
             }
+            this.RefreshAnim2dV4SmButtons(this._motionAnim2dActive);
             if (this._animSmDockBtn != null) {
                 this._animSmDockBtn.Visibility = this._motionAnim2dActive ? Visibility.Visible : Visibility.Collapsed;
             }
@@ -632,7 +641,7 @@ public partial class StudioShell {
             if (self.MotionSmOverlayCanvas != null) { self.MotionSmOverlayCanvas.InvalidateDraw(); }
         };
 
-        this._animSmDockBtn = this.MakeTinyButton("↙ Dock", "Dock AnimationTree back to bottom tab", "Theme.BgInput", "Theme.AccentHover", "");
+        this._animSmDockBtn = this.MakeTinyButton("↙ Dock", "Dock State Machine back to bottom tab", "Theme.BgInput", "Theme.AccentHover", "");
         this._animSmDockBtn.Height = 22.0f;
         this._animSmDockBtn.Visibility = Visibility.Collapsed;
         this._animSmDockBtn.Click += (object s, RoutedEventArgs e) => {
@@ -643,6 +652,7 @@ public partial class StudioShell {
         hBtns.AddChild(this._animSmLayerBtn);
         hBtns.AddChild(this._animSmAddStateBtn);
         hBtns.AddChild(this._animSmAddBsBtn);
+        this.BuildAnim2dV4SmButtons(hBtns);
         hBtns.AddChild(this._animSmAddTransBtn);
         hBtns.AddChild(this._animSmAddCondBtn);
         hBtns.AddChild(this._animSmForceBtn);
@@ -941,14 +951,15 @@ public partial class StudioShell {
                 this.BindThemeForeground(ttl, "Theme.TextPrimary");
                 col.AddChild(ttl);
 
-                if (this._mSmSelectedKind == 4 && this._motionAnim2dActive) {
-                    var blLbl = new TextBlock("BlendSpace2D: " + (this._mSmSelectedBlendSummary.Length > 0 ? this._mSmSelectedBlendSummary : "<Empty>"));
+                if ((this._mSmSelectedKind == 4 || this._mSmSelectedKind == 6) && this._motionAnim2dActive) {
+                    bool is1D = (this._mSmSelectedKind == 6);
+                    var blLbl = new TextBlock((is1D ? "BlendSpace1D: " : "BlendSpace2D: ") + (this._mSmSelectedBlendSummary.Length > 0 ? this._mSmSelectedBlendSummary : "<Empty>"));
                     blLbl.FontSize = 11.0f;
                     blLbl.TextWrapping = TextWrapping.Wrap;
                     this.BindThemeForeground(blLbl, "Theme.TextSecondary");
                     col.AddChild(blLbl);
 
-                    var openBsBtn = this.MakeTinyButton("Open BlendSpace2D ↗", "Edit 2D Direction Grid & Sample Clips", "Theme.Accent", "Theme.TextOnAccent", "");
+                    var openBsBtn = this.MakeTinyButton(is1D ? "Open BlendSpace1D ↗" : "Open BlendSpace2D ↗", "Edit BlendSpace Axis & Sample Clips", "Theme.Accent", "Theme.TextOnAccent", "");
                     openBsBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
                     openBsBtn.Height = 24.0f;
                     openBsBtn.Click += (object s, RoutedEventArgs e) => {
@@ -961,6 +972,20 @@ public partial class StudioShell {
                         }
                     };
                     col.AddChild(openBsBtn);
+                } else if (this._mSmSelectedKind == 7 && this._motionAnim2dActive) {
+                    var subLbl = new TextBlock("Sub-StateMachine Container");
+                    subLbl.FontSize = 11.0f;
+                    this.BindThemeForeground(subLbl, "Theme.Info");
+                    col.AddChild(subLbl);
+
+                    string capSubTitle = stTitle;
+                    var enterSubBtn = this.MakeTinyButton("Enter SubStateMachine ↗", "Drill into nested SubStateMachine graph", "Theme.Accent", "Theme.TextOnAccent", "");
+                    enterSubBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+                    enterSubBtn.Height = 24.0f;
+                    enterSubBtn.Click += (object s, RoutedEventArgs e) => {
+                        self.DispatchCommand("anim2d_enter_subsm", self.EncodePayloadPair("textPayload", capSubTitle));
+                    };
+                    col.AddChild(enterSubBtn);
                 } else if (this._mSmSelectedKind >= 4) {
                     var blLbl = new TextBlock("Blend1D: " + (this._mSmSelectedBlendSummary.Length > 0 ? this._mSmSelectedBlendSummary : "<Empty>"));
                     blLbl.FontSize = 11.0f;
@@ -1149,7 +1174,7 @@ public partial class StudioShell {
                     TextBox capExit = exitBox;
                     exitBox.KeyDown += (object s, KeyEventArgs ke) => {
                         if (ke.Key == KeyCode.Enter) {
-                            float nv = Math.Clampf(ParseUtil.ParseFloat(capExit.Text, exitNorm), 0.0f, 1.0f);
+                            float nv = Math.Clampf(ParseUtil.ParseFloat(capExit.Text, exitNorm), 0.0f, 10.0f);
                             string enc = self.EncodePayloadPair("propPath", "MotionTransition/" + EditorMath.IntToStr(trIdx) + "/ExitTime")
                                        + self.EncodePayloadPair("valueKind", "float")
                                        + self.EncodePayloadPair("floatVal", self.FloatToStr(nv));
@@ -1163,6 +1188,34 @@ public partial class StudioShell {
                     tmRow.AddChild(exitToggle);
                     tmRow.AddChild(exitBox);
                     trCol.AddChild(tmRow);
+
+                    if (this._motionAnim2dActive) {
+                        var v4TrRow = new StackPanel();
+                        v4TrRow.Orientation = Orientation.Horizontal;
+                        v4TrRow.Spacing = 4.0f;
+                        var prioBtn = this.MakeTinyButton("Prio+10", "Boost Transition Priority (v5)", "Theme.BgInput", "Theme.Warning", "");
+                        prioBtn.Height = 19.0f;
+                        prioBtn.Click += (object s, RoutedEventArgs e) => {
+                            string enc = self.EncodePayloadPair("extra.transitionIndex", EditorMath.IntToStr(trIdx))
+                                       + self.EncodePayloadPair("extra.fadeSec", self.FloatToStr(blendDur))
+                                       + self.EncodePayloadPair("extra.priority", "10")
+                                       + self.EncodePayloadPair("extra.interruptSource", "3")
+                                       + self.EncodePayloadPair("extra.hasExitTime", hasExit ? "1" : "0")
+                                       + self.EncodePayloadPair("extra.exitTime", self.FloatToStr(exitNorm));
+                            self.DispatchCommand("anim2d_patch_transition_v4", enc);
+                        };
+                        var winBtn = this.MakeTinyButton("+Win(Cancel)", "Add Combat Cancel Window Condition", "Theme.BgInput", "Theme.Info", "");
+                        winBtn.Height = 19.0f;
+                        winBtn.Click += (object s, RoutedEventArgs e) => {
+                            string enc = self.EncodePayloadPair("extra.transitionIndex", EditorMath.IntToStr(trIdx))
+                                       + self.EncodePayloadPair("extra.windowKind", "Cancel")
+                                       + self.EncodePayloadPair("extra.tag", "");
+                            self.DispatchCommand("anim2d_add_window_cond", enc);
+                        };
+                        v4TrRow.AddChild(prioBtn);
+                        v4TrRow.AddChild(winBtn);
+                        trCol.AddChild(v4TrRow);
+                    }
 
                     // Conditions for this Transition
                     for (int ci = 0; ci < this._smCondTransIdx.Length; ci += 1) {
@@ -1968,7 +2021,7 @@ public partial class StudioShell {
         row.SetColumnDefinitions("Auto,Auto,*,Auto");
         row.ColumnSpacing = 6.0f;
 
-        var backBtn = this.MakeTinyButton("← AnimationTree", "Return to Layer AnimationTree Graph", "Theme.BgInput", "Theme.TextPrimary", "");
+        var backBtn = this.MakeTinyButton("← State Machine", "Return to Layer State Machine Graph", "Theme.BgInput", "Theme.TextPrimary", "");
         backBtn.Height = 22.0f;
         backBtn.Click += (object s, RoutedEventArgs e) => {
             string enc = self.EncodePayloadPair("textPayload", "tree")

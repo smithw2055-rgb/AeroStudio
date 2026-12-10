@@ -4,397 +4,645 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
-#include <filesystem>
-#include <fstream>
+#include <cstring>
+#include <functional>
 #include <map>
-#include <regex>
+#include <set>
 #include <sstream>
 
 namespace aero_studio {
+
 namespace {
 
-constexpr float kAnim2dArtboardSize = 512.0f;
-constexpr float kAnim2dArtboardHalf = 256.0f;
+using namespace aero_engine::anim2d;
+
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kDegToRad = kPi / 180.0f;
 constexpr float kRadToDeg = 180.0f / kPi;
 
-class Anim2dTextSnapshotCommand final : public IEditorCommand {
+class Anim2dAssetSnapshotCommand final : public IEditorCommand {
 public:
-    Anim2dTextSnapshotCommand(
+    Anim2dAssetSnapshotCommand(
         std::string description,
-        std::string beforeText,
-        std::string afterText,
-        std::function<bool(std::string_view)> applyFn,
-        std::string mergeKey = {},
-        bool alreadyAppliedOnce = false)
+        std::string mergeKey,
+        std::shared_ptr<const Anim2DControllerAsset> beforeAsset,
+        std::shared_ptr<const Anim2DControllerAsset> afterAsset,
+        std::function<bool(std::shared_ptr<const Anim2DControllerAsset>)> applyFn)
         : description_(std::move(description)),
-          beforeText_(std::move(beforeText)),
-          afterText_(std::move(afterText)),
-          applyFn_(std::move(applyFn)),
           mergeKey_(std::move(mergeKey)),
-          alreadyAppliedOnce_(alreadyAppliedOnce) {}
-
-    bool Execute() override {
-        if (alreadyAppliedOnce_) {
-            alreadyAppliedOnce_ = false;
-            return true;
-        }
-        return applyFn_ ? applyFn_(afterText_) : false;
-    }
-
-    void Undo() override {
-        if (applyFn_) {
-            (void)applyFn_(beforeText_);
-        }
-    }
+          beforeAsset_(std::move(beforeAsset)),
+          afterAsset_(std::move(afterAsset)),
+          applyFn_(std::move(applyFn)) {}
 
     [[nodiscard]] std::string Description() const override { return description_; }
     [[nodiscard]] std::string MergeKey() const override { return mergeKey_; }
 
-    bool TryMergeWith(const IEditorCommand& newerCmd) override {
-        if (mergeKey_.empty()) return false;
-        const auto* other = dynamic_cast<const Anim2dTextSnapshotCommand*>(&newerCmd);
-        if (!other || other->mergeKey_ != mergeKey_) return false;
-        afterText_ = other->afterText_;
+    bool Execute() override {
+        return applyFn_ && afterAsset_ && applyFn_(afterAsset_);
+    }
+
+    void Undo() override {
+        if (applyFn_ && beforeAsset_) {
+            (void)applyFn_(beforeAsset_);
+        }
+    }
+
+    bool TryMergeWith(const IEditorCommand& newer) override {
+        if (mergeKey_.empty() || newer.MergeKey() != mergeKey_) return false;
+        const auto* other = dynamic_cast<const Anim2dAssetSnapshotCommand*>(&newer);
+        if (!other || !other->afterAsset_) return false;
+        afterAsset_ = other->afterAsset_;
         description_ = other->description_;
         return true;
     }
 
 private:
     std::string description_;
-    std::string beforeText_;
-    std::string afterText_;
-    std::function<bool(std::string_view)> applyFn_;
     std::string mergeKey_;
-    bool alreadyAppliedOnce_ = false;
+    std::shared_ptr<const Anim2DControllerAsset> beforeAsset_;
+    std::shared_ptr<const Anim2DControllerAsset> afterAsset_;
+    std::function<bool(std::shared_ptr<const Anim2DControllerAsset>)> applyFn_;
 };
 
-[[nodiscard]] std::string ToLowerStr(std::string_view sv) {
-    std::string s(sv);
-    for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    return s;
+std::uint64_t MakeSmNodePosKey(std::uint32_t layerIdx, std::uint32_t stateIdx) noexcept {
+    return (static_cast<std::uint64_t>(layerIdx) << 32u) | static_cast<std::uint64_t>(stateIdx);
 }
 
-[[nodiscard]] const char* CondOpLabel2D(aero_engine::anim2d::Anim2DCondOp op) noexcept {
-    return aero_engine::anim2d::CondOpToString(op);
+std::string ToLowerAscii(std::string_view s) {
+    std::string out(s);
+    for (char& ch : out) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return out;
+}
+
+void RecomputeVisualTrackFrameStarts(Anim2DVisualTrackDef& vt, float fallbackFps) {
+    if (vt.frames.empty()) return;
+    const float defDur = 1.0f / std::max(0.1f, fallbackFps);
+    float t = std::max(0.0f, vt.frames.front().startTimeSec);
+    for (auto& vf : vt.frames) {
+        vf.durationSec = std::max(0.01f, (vf.durationSec > 0.0f) ? vf.durationSec : defDur);
+        vf.startTimeSec = t;
+        t += vf.durationSec;
+    }
+}
+
+std::string MakeUniqueClipName(const Anim2DControllerAsset& asset, std::string_view desired) {
+    const std::string base = desired.empty() ? std::string("Anim") : std::string(desired);
+    auto exists = [&](const std::string& cand) {
+        for (const auto& c : asset.clips) {
+            if (c.name == cand) return true;
+        }
+        return false;
+    };
+    if (!exists(base)) return base;
+    for (int suffix = 2; suffix < 10000; ++suffix) {
+        const std::string cand = base + "_" + std::to_string(suffix);
+        if (!exists(cand)) return cand;
+    }
+    return base + "_New";
+}
+
+void SortTrackKeyframes(std::vector<Anim2DTrackKeyframe>& kfs) {
+    std::stable_sort(
+        kfs.begin(),
+        kfs.end(),
+        [](const Anim2DTrackKeyframe& a, const Anim2DTrackKeyframe& b) {
+            return a.timeSec < b.timeSec;
+        });
+}
+
+std::vector<Anim2DTrackKeyframe>* ResolveTrackKeyframesMut(
+    Anim2DClipDef& clip,
+    std::string_view kind,
+    std::uint32_t idx) noexcept {
+    if (kind == "visual" || kind == "body") {
+        if (idx < clip.visualTracks.size()) return &clip.visualTracks[idx].keyframes;
+        return nullptr;
+    }
+    if (kind == "mount") {
+        if (idx < clip.mounts.size()) return &clip.mounts[idx].keyframes;
+        return nullptr;
+    }
+    if (kind == "audio") {
+        if (idx < clip.audios.size()) return &clip.audios[idx].keyframes;
+        return nullptr;
+    }
+    return nullptr;
+}
+
+std::string DetectSlicePatternFromNames(const std::vector<std::string>& names) {
+    if (names.size() < 2u) return {};
+    struct Seg {
+        bool isNum = false;
+        std::string text;
+        std::size_t width = 0u;
+    };
+    auto tokenize = [](const std::string& s) {
+        std::vector<Seg> segs;
+        for (std::size_t i = 0u; i < s.size(); ) {
+            const bool dig = std::isdigit(static_cast<unsigned char>(s[i])) != 0;
+            const std::size_t start = i;
+            while (i < s.size() && ((std::isdigit(static_cast<unsigned char>(s[i])) != 0) == dig)) ++i;
+            Seg sg{};
+            sg.isNum = dig;
+            sg.text = s.substr(start, i - start);
+            sg.width = i - start;
+            segs.push_back(std::move(sg));
+        }
+        return segs;
+    };
+    const auto baseSegs = tokenize(names.front());
+    std::vector<std::vector<Seg>> allSegs;
+    allSegs.reserve(names.size());
+    for (const auto& nm : names) {
+        auto segs = tokenize(nm);
+        if (segs.size() != baseSegs.size()) return {};
+        for (std::size_t k = 0u; k < segs.size(); ++k) {
+            if (segs[k].isNum != baseSegs[k].isNum) return {};
+            if (!segs[k].isNum && segs[k].text != baseSegs[k].text) return {};
+        }
+        allSegs.push_back(std::move(segs));
+    }
+
+    std::vector<std::size_t> varyingNumSlots;
+    for (std::size_t k = 0u; k < baseSegs.size(); ++k) {
+        if (!baseSegs[k].isNum) continue;
+        bool varies = false;
+        for (std::size_t i = 1u; i < allSegs.size(); ++i) {
+            if (allSegs[i][k].text != baseSegs[k].text) { varies = true; break; }
+        }
+        if (varies) varyingNumSlots.push_back(k);
+    }
+    if (varyingNumSlots.empty()) return {};
+
+    auto makeTok = [&](const char* varName, std::size_t slotIdx) -> std::string {
+        const std::size_t minW = baseSegs[slotIdx].width;
+        bool allSameWidth = true;
+        for (const auto& sg : allSegs) {
+            if (sg[slotIdx].width != minW) allSameWidth = false;
+        }
+        if (allSameWidth && minW >= 2u) {
+            return std::string("{") + varName + ":0" + std::to_string(minW) + "}";
+        }
+        return std::string("{") + varName + "}";
+    };
+
+    std::size_t dirSlot = static_cast<std::size_t>(-1);
+    std::size_t frameSlot = static_cast<std::size_t>(-1);
+    auto hasDirHint = [&](std::size_t slotIdx) -> bool {
+        if (slotIdx == 0u || baseSegs[slotIdx - 1u].isNum) return false;
+        const std::string low = ToLowerAscii(baseSegs[slotIdx - 1u].text);
+        return (!low.empty() && low.back() == 'd') ||
+               (low.size() >= 3u && low.compare(low.size() - 3u, 3u, "dir") == 0) ||
+               (low.size() >= 4u && low.compare(low.size() - 4u, 4u, "dir_") == 0);
+    };
+    if (varyingNumSlots.size() == 1u) {
+        const std::size_t s0 = varyingNumSlots[0];
+        if (hasDirHint(s0)) dirSlot = s0;
+        else frameSlot = s0;
+        // Also promote any constant numeric slot with an explicit dir hint (e.g. walk_d00_f00..f02 -> walk_d{dir:02}_f{frame:02})
+        if (dirSlot == static_cast<std::size_t>(-1)) {
+            for (std::size_t k = 0u; k < baseSegs.size(); ++k) {
+                if (k != frameSlot && baseSegs[k].isNum && hasDirHint(k)) {
+                    dirSlot = k;
+                    break;
+                }
+            }
+        }
+    } else {
+        for (const std::size_t s : varyingNumSlots) {
+            if (dirSlot == static_cast<std::size_t>(-1) && hasDirHint(s)) dirSlot = s;
+            else if (frameSlot == static_cast<std::size_t>(-1)) frameSlot = s;
+        }
+        if (dirSlot == static_cast<std::size_t>(-1)) {
+            dirSlot = varyingNumSlots.back();
+            frameSlot = varyingNumSlots.front();
+        }
+    }
+
+    std::string out;
+    for (std::size_t k = 0u; k < baseSegs.size(); ++k) {
+        if (k == frameSlot) out += makeTok("frame", k);
+        else if (k == dirSlot) out += makeTok("dir", k);
+        else out += baseSegs[k].text;
+    }
+    return out;
 }
 
 } // namespace
+
+// ============================================================================
+// Document Lifecycle & Runtime Synchronization
+// ============================================================================
 
 bool MotionAuthoringController::CreateBlankAnim2dDocument(
     std::string_view actorName,
     float pixelsPerUnit,
     float defaultFps,
     std::string* outError) {
-    DetachLive();
-    auto asset = std::make_shared<aero_engine::anim2d::Anim2DControllerAsset>();
-    asset->name = actorName.empty() ? "NewActor2D" : std::string(actorName);
-    asset->pixelsPerUnit = std::max(1.0f, pixelsPerUnit);
-    asset->defaultFps = std::max(0.1f, defaultFps);
+    Unload();
+
+    auto asset = std::make_shared<Anim2DControllerAsset>();
+    asset->formatVersion = kAnim2DFormatVersion;
+    asset->name = actorName.empty() ? std::string("NewActor2D") : std::string(actorName);
     asset->defaultState = "Idle";
-    asset->defaultMaterial = "default";
+    asset->defaultSlot = "body";
+    asset->pixelsPerUnit = std::max(1.0f, pixelsPerUnit);
+    asset->defaultFps = std::max(1.0f, defaultFps);
 
-    aero_engine::anim2d::Anim2DMaterialDef mat{};
-    mat.name = "default";
-    asset->materials.push_back(mat);
+    Anim2DSlotDef defSlot{};
+    defSlot.name = "body";
+    defSlot.lit2D = true;
+    asset->slots.push_back(std::move(defSlot));
 
-    aero_engine::anim2d::Anim2DClipDef clip{};
-    clip.name = "Idle";
-    clip.materialName = "default";
-    clip.dirMode = aero_engine::anim2d::Anim2DDirectionMode::Single;
-    clip.loopMode = aero_engine::anim2d::Anim2DLoopMode::Loop;
-    clip.fps = asset->defaultFps;
-    aero_engine::anim2d::Anim2DFrameDef fr{};
-    fr.dirs.push_back(aero_engine::anim2d::Anim2DSpriteSample{"default", "", false, false, 0.5f, 0.5f, 0.0f, 0.0f});
-    clip.frames.push_back(std::move(fr));
-    asset->clips.push_back(std::move(clip));
+    Anim2DClipDef idle{};
+    idle.name = "Idle";
+    idle.defaultSlot = "body";
+    idle.dirMode = Anim2DDirectionMode::Single;
+    idle.loopMode = Anim2DLoopMode::Loop;
+    idle.fps = asset->defaultFps;
 
-    aero_engine::anim2d::Anim2DSmParamDef pMoveX{};
-    pMoveX.name = "MoveX";
-    pMoveX.kind = aero_engine::anim2d::Anim2DParamKind::Float;
-    pMoveX.defaultValue = 0.0f;
-    asset->params.push_back(std::move(pMoveX));
+    Anim2DVisualTrackDef bodyTrack{};
+    bodyTrack.name = "Body";
+    bodyTrack.slotName = "body";
+    bodyTrack.sortingOrderOffset = 0;
+    Anim2DVisualFrameDef f0{};
+    f0.startTimeSec = 0.0f;
+    f0.durationSec = 1.0f / asset->defaultFps;
+    bodyTrack.frames.push_back(std::move(f0));
+    idle.visualTracks.push_back(std::move(bodyTrack));
+    asset->clips.push_back(std::move(idle));
 
-    aero_engine::anim2d::Anim2DSmParamDef pMoveY{};
-    pMoveY.name = "MoveY";
-    pMoveY.kind = aero_engine::anim2d::Anim2DParamKind::Float;
-    pMoveY.defaultValue = -1.0f;
-    asset->params.push_back(std::move(pMoveY));
+    Anim2DSmLayerDef baseLayer{};
+    baseLayer.name = "Base";
+    baseLayer.entryState = "Idle";
+    baseLayer.defaultWeight = 1.0f;
+    baseLayer.enabled = true;
+    baseLayer.blendMode = Anim2DLayerBlendMode::Override;
 
-    aero_engine::anim2d::Anim2DSmLayerDef baseLay{};
-    baseLay.name = "Base";
-    baseLay.entryState = "Idle";
-    baseLay.defaultWeight = 1.0f;
-    baseLay.enabled = true;
-    baseLay.blendMode = aero_engine::anim2d::Anim2DLayerBlendMode::Override;
-    aero_engine::anim2d::Anim2DSmStateDef stBaseAny{};
-    stBaseAny.name = "AnyState";
-    stBaseAny.kind = aero_engine::anim2d::Anim2DSmStateKind::AnyState;
-    stBaseAny.editorX = 60.0f;
-    stBaseAny.editorY = 240.0f;
-    baseLay.states.push_back(std::move(stBaseAny));
-    aero_engine::anim2d::Anim2DSmStateDef stIdle{};
+    Anim2DSmStateDef stEntry{};
+    stEntry.name = "Entry";
+    stEntry.kind = Anim2DSmStateKind::Entry;
+    stEntry.editorX = 40.0f;
+    stEntry.editorY = 120.0f;
+    baseLayer.states.push_back(std::move(stEntry));
+
+    Anim2DSmStateDef stIdle{};
     stIdle.name = "Idle";
-    stIdle.kind = aero_engine::anim2d::Anim2DSmStateKind::Clip;
+    stIdle.kind = Anim2DSmStateKind::Clip;
     stIdle.clipName = "Idle";
-    stIdle.editorX = 220.0f;
+    stIdle.editorX = 180.0f;
     stIdle.editorY = 120.0f;
-    baseLay.states.push_back(std::move(stIdle));
-    asset->layers.push_back(std::move(baseLay));
+    baseLayer.states.push_back(std::move(stIdle));
+    asset->layers.push_back(std::move(baseLayer));
 
-    aero_engine::anim2d::Anim2DSmLayerDef ovLay{};
-    ovLay.name = "Overlay";
-    ovLay.entryState = "Empty";
-    ovLay.defaultWeight = 1.0f;
-    ovLay.enabled = true;
-    ovLay.blendMode = aero_engine::anim2d::Anim2DLayerBlendMode::Additive;
-    aero_engine::anim2d::Anim2DSmStateDef stOvAny{};
-    stOvAny.name = "AnyState";
-    stOvAny.kind = aero_engine::anim2d::Anim2DSmStateKind::AnyState;
-    stOvAny.editorX = 60.0f;
-    stOvAny.editorY = 240.0f;
-    ovLay.states.push_back(std::move(stOvAny));
-    aero_engine::anim2d::Anim2DSmStateDef stEmpty{};
+    Anim2DSmLayerDef overlayLayer{};
+    overlayLayer.name = "Overlay";
+    overlayLayer.entryState = "Empty";
+    overlayLayer.defaultWeight = 1.0f;
+    overlayLayer.enabled = false;
+    overlayLayer.blendMode = Anim2DLayerBlendMode::Override;
+
+    Anim2DSmStateDef stAny{};
+    stAny.name = "AnyState";
+    stAny.kind = Anim2DSmStateKind::AnyState;
+    stAny.editorX = 40.0f;
+    stAny.editorY = 60.0f;
+    overlayLayer.states.push_back(std::move(stAny));
+
+    Anim2DSmStateDef stEmpty{};
     stEmpty.name = "Empty";
-    stEmpty.kind = aero_engine::anim2d::Anim2DSmStateKind::Empty;
-    stEmpty.editorX = 220.0f;
+    stEmpty.kind = Anim2DSmStateKind::Empty;
+    stEmpty.editorX = 180.0f;
     stEmpty.editorY = 120.0f;
-    ovLay.states.push_back(std::move(stEmpty));
-    asset->layers.push_back(std::move(ovLay));
+    overlayLayer.states.push_back(std::move(stEmpty));
+    asset->layers.push_back(std::move(overlayLayer));
 
     asset->RebuildLookup();
 
-    activeFormat_ = MotionDocumentFormat::Anim2D;
     anim2dAsset_ = std::move(asset);
-    anim2dPatchRevision_ = 1u;
+    activeFormat_ = MotionDocumentFormat::Anim2D;
     loaded_ = true;
     playing_ = false;
-    autoKeyEnabled_ = false;
     currentTimeSec_ = 0.0f;
     activeClipIdx_ = 0u;
-    activeLocalTrackIdx_ = 0u;
     activeLayerIdx_ = 0u;
+    activeLocalTrackIdx_ = 0u;
     selectedNodeIdx_ = 0u;
-    selectedStateIdx_ = MOTION_EDITOR_INVALID_INDEX;
-    scrubPoseActive_ = false;
-    activeFilePath_.clear();
-    lastDiagnostics_.clear();
+    selectedStateIdx_ = 0u;
+    anim2dDir32_ = 16;
+    anim2dPreviewSkin_.clear();
+    anim2dPatchRevision_ = 1u;
     Anim2dRebuildRuntime();
     if (outError) outError->clear();
+    return true;
+}
+
+bool MotionAuthoringController::SaveAnim2dFile(
+    const std::filesystem::path& path,
+    std::string* outError) {
+    if (!loaded_ || activeFormat_ != MotionDocumentFormat::Anim2D || !anim2dAsset_) {
+        if (outError) *outError = "No .anim2d document is currently loaded.";
+        return false;
+    }
+    const std::filesystem::path target = path.empty() ? activeFilePath_ : path;
+    if (target.empty()) {
+        if (outError) *outError = "Target .anim2d path is empty.";
+        return false;
+    }
+    if (!anim2dAsset_->SaveToFile(target, outError)) {
+        return false;
+    }
+    activeFilePath_ = target;
     return true;
 }
 
 bool MotionAuthoringController::LoadAnim2dFile(
     const std::filesystem::path& path,
     std::string* outError) {
-    auto loaded = std::make_shared<aero_engine::anim2d::Anim2DControllerAsset>();
-    if (!aero_engine::anim2d::Anim2DControllerAsset::LoadFromFile(path, *loaded, outError)) {
+    auto asset = std::make_shared<Anim2DControllerAsset>();
+    if (!Anim2DControllerAsset::LoadFromFile(path, *asset, outError)) {
         return false;
     }
-    DetachLive();
+    Unload();
+    anim2dAsset_ = std::move(asset);
     activeFormat_ = MotionDocumentFormat::Anim2D;
-    anim2dAsset_ = std::move(loaded);
-    anim2dPatchRevision_ = 1u;
+    activeFilePath_ = path;
     loaded_ = true;
     playing_ = false;
-    autoKeyEnabled_ = false;
     currentTimeSec_ = 0.0f;
     activeClipIdx_ = 0u;
-    activeLocalTrackIdx_ = 0u;
     activeLayerIdx_ = 0u;
+    activeLocalTrackIdx_ = 0u;
     selectedNodeIdx_ = 0u;
-    selectedStateIdx_ = MOTION_EDITOR_INVALID_INDEX;
-    scrubPoseActive_ = false;
-    activeFilePath_ = path;
-    lastDiagnostics_.clear();
+    selectedStateIdx_ = (!anim2dAsset_->layers.empty() && !anim2dAsset_->layers[0].states.empty())
+        ? 0u
+        : MOTION_EDITOR_INVALID_INDEX;
+    anim2dDir32_ = 16;
+    anim2dPreviewSkin_ = anim2dAsset_->defaultSkin;
+    anim2dPatchRevision_ = 1u;
     Anim2dRebuildRuntime();
+    if (outError) outError->clear();
     return true;
 }
 
 bool MotionAuthoringController::LoadAnim2dText(
     std::string_view text,
     std::string* outError) {
-    auto loaded = std::make_shared<aero_engine::anim2d::Anim2DControllerAsset>();
-    if (!aero_engine::anim2d::Anim2DControllerAsset::ParseFromText(text, *loaded, outError)) {
+    auto asset = std::make_shared<Anim2DControllerAsset>();
+    if (!Anim2DControllerAsset::ParseFromText(text, *asset, outError)) {
         return false;
     }
-    DetachLive();
+    Unload();
+    anim2dAsset_ = std::move(asset);
     activeFormat_ = MotionDocumentFormat::Anim2D;
-    anim2dAsset_ = std::move(loaded);
-    anim2dPatchRevision_ = 1u;
     loaded_ = true;
     playing_ = false;
     currentTimeSec_ = 0.0f;
     activeClipIdx_ = 0u;
-    activeLocalTrackIdx_ = 0u;
     activeLayerIdx_ = 0u;
+    activeLocalTrackIdx_ = 0u;
     selectedNodeIdx_ = 0u;
-    selectedStateIdx_ = MOTION_EDITOR_INVALID_INDEX;
-    scrubPoseActive_ = false;
-    lastDiagnostics_.clear();
+    selectedStateIdx_ = (!anim2dAsset_->layers.empty() && !anim2dAsset_->layers[0].states.empty())
+        ? 0u
+        : MOTION_EDITOR_INVALID_INDEX;
+    anim2dDir32_ = 16;
+    anim2dPreviewSkin_ = anim2dAsset_->defaultSkin;
+    anim2dPatchRevision_ = 1u;
     Anim2dRebuildRuntime();
+    if (outError) outError->clear();
     return true;
 }
 
-const aero_engine::anim2d::Anim2DEvaluatedPose* MotionAuthoringController::GetAnim2DEvaluatedPose() const noexcept {
+const Anim2DEvaluatedPose* MotionAuthoringController::GetAnim2DEvaluatedPose() const noexcept {
     if (!IsAnim2d() || !anim2dRuntime_ || !anim2dInstance_.IsValid()) return nullptr;
     return anim2dRuntime_->GetEvaluatedPose(anim2dInstance_);
 }
 
 bool MotionAuthoringController::SetAnim2DDirectionIndex(std::int32_t dir32) {
+    if (!IsAnim2d()) return false;
     anim2dDir32_ = ((dir32 % 32) + 32) % 32;
-    if (!IsAnim2d() || !anim2dRuntime_ || !anim2dInstance_.IsValid()) return false;
-    return anim2dRuntime_->SetDirectionIndex(anim2dInstance_, anim2dDir32_);
+    if (anim2dRuntime_ && anim2dInstance_.IsValid()) {
+        (void)anim2dRuntime_->SetDirectionIndex(anim2dInstance_, anim2dDir32_);
+        if (anim2dAsset_ && activeClipIdx_ < anim2dAsset_->clips.size()) {
+            (void)anim2dRuntime_->EvaluateClipAt(anim2dInstance_, activeClipIdx_, currentTimeSec_);
+        }
+    }
+    ++anim2dPatchRevision_;
+    return true;
 }
 
-bool MotionAuthoringController::Anim2dRestoreText(std::string_view text) {
-    auto parsed = std::make_shared<aero_engine::anim2d::Anim2DControllerAsset>();
-    if (!aero_engine::anim2d::Anim2DControllerAsset::ParseFromText(text, *parsed, nullptr)) {
-        return false;
+bool MotionAuthoringController::SetPreviewSkinAnim2D(std::string_view skinName) {
+    if (!IsAnim2d() || !anim2dAsset_) return false;
+    anim2dPreviewSkin_ = std::string(skinName);
+    if (anim2dRuntime_ && anim2dInstance_.IsValid()) {
+        (void)anim2dRuntime_->SetSkin(anim2dInstance_, anim2dPreviewSkin_);
+        if (activeClipIdx_ < anim2dAsset_->clips.size()) {
+            (void)anim2dRuntime_->EvaluateClipAt(anim2dInstance_, activeClipIdx_, currentTimeSec_);
+        }
     }
-    anim2dAsset_ = std::move(parsed);
+    ++anim2dPatchRevision_;
+    return true;
+}
+
+bool MotionAuthoringController::Anim2dRestoreAsset(
+    std::shared_ptr<const Anim2DControllerAsset> assetSnapshot) {
+    if (!assetSnapshot) return false;
+    auto copy = std::make_shared<Anim2DControllerAsset>(*assetSnapshot);
+    copy->RebuildLookup();
+    anim2dAsset_ = std::move(copy);
     ++anim2dPatchRevision_;
     Anim2dRebuildRuntime();
+    ClampSelectionAndIndices();
     return true;
 }
 
 bool MotionAuthoringController::Anim2dCommitAsset(
     std::string description,
-    aero_engine::anim2d::Anim2DControllerAsset nextAsset,
-    std::string beforeText,
+    Anim2DControllerAsset nextAsset,
+    std::shared_ptr<const Anim2DControllerAsset> beforeAsset,
     std::string mergeKey) {
+    if (!IsAnim2d()) return false;
     nextAsset.RebuildLookup();
-    const std::string afterText = nextAsset.SerializeToText();
-    auto applied = std::make_shared<aero_engine::anim2d::Anim2DControllerAsset>(std::move(nextAsset));
-    anim2dAsset_ = applied;
-    ++anim2dPatchRevision_;
-    Anim2dRebuildRuntime();
+    if (liveDragActive_) {
+        anim2dAsset_ = std::make_shared<Anim2DControllerAsset>(std::move(nextAsset));
+        ++anim2dPatchRevision_;
+        Anim2dRebuildRuntime();
+        return true;
+    }
+    auto beforeSnap = beforeAsset
+        ? std::move(beforeAsset)
+        : (anim2dAsset_ ? std::make_shared<const Anim2DControllerAsset>(*anim2dAsset_) : nullptr);
+    auto afterSnap = std::make_shared<const Anim2DControllerAsset>(std::move(nextAsset));
 
-    return transactionBus_.Commit(std::make_unique<Anim2dTextSnapshotCommand>(
+    auto cmd = std::make_unique<Anim2dAssetSnapshotCommand>(
         std::move(description),
-        std::move(beforeText),
-        afterText,
-        [this](std::string_view txt) { return Anim2dRestoreText(txt); },
         std::move(mergeKey),
-        /*alreadyAppliedOnce=*/true));
+        std::move(beforeSnap),
+        std::move(afterSnap),
+        [this](std::shared_ptr<const Anim2DControllerAsset> snap) {
+            return Anim2dRestoreAsset(std::move(snap));
+        });
+    return transactionBus_.Commit(std::move(cmd));
 }
 
 void MotionAuthoringController::Anim2dRebuildRuntime() {
+    if (!anim2dAsset_) return;
     if (!anim2dRuntime_) {
-        anim2dRuntime_ = std::make_unique<aero_engine::anim2d::Anim2DRuntime>();
+        anim2dRuntime_ = std::make_unique<Anim2DRuntime>();
     }
-    if (anim2dInstance_.IsValid()) {
-        if (!anim2dRuntime_->SwapAsset(anim2dInstance_, anim2dAsset_)) {
-            anim2dRuntime_->DestroyInstanceDeferred(anim2dInstance_);
-            anim2dRuntime_->FlushDeferredDestroys();
-            anim2dInstance_ = anim2dRuntime_->CreateInstance(anim2dAsset_);
-        }
-    } else if (anim2dAsset_) {
+    if (anim2dInstance_.IsValid() && anim2dRuntime_->IsAlive(anim2dInstance_)) {
+        (void)anim2dRuntime_->SwapAsset(anim2dInstance_, anim2dAsset_);
+    } else {
         anim2dInstance_ = anim2dRuntime_->CreateInstance(anim2dAsset_);
     }
-    if (anim2dRuntime_ && anim2dInstance_.IsValid()) {
+    if (anim2dInstance_.IsValid()) {
         (void)anim2dRuntime_->SetDirectionIndex(anim2dInstance_, anim2dDir32_);
         (void)anim2dRuntime_->SetSpeed(anim2dInstance_, speed_);
         (void)anim2dRuntime_->SetPaused(anim2dInstance_, !playing_);
-        if (scrubPoseActive_ && anim2dAsset_ && scrubClipIdx_ < anim2dAsset_->clips.size()) {
-            (void)anim2dRuntime_->EvaluateClipAt(anim2dInstance_, scrubClipIdx_, scrubTimeSec_);
+        if (!anim2dPreviewSkin_.empty()) {
+            (void)anim2dRuntime_->SetSkin(anim2dInstance_, anim2dPreviewSkin_);
+        }
+        if (activeClipIdx_ < anim2dAsset_->clips.size()) {
+            (void)anim2dRuntime_->EvaluateClipAt(anim2dInstance_, activeClipIdx_, currentTimeSec_);
         }
     }
 }
 
-bool MotionAuthoringController::Anim2dStep(float dtSec, std::vector<MotionEventKeyView>* outFiredEvents) {
-    if (!IsAnim2d() || !anim2dRuntime_ || !anim2dInstance_.IsValid() || !anim2dAsset_) return false;
-    const float clampedDt = std::max(0.0f, dtSec);
-    if (scrubPoseActive_ && playing_) {
+bool MotionAuthoringController::Anim2dStep(
+    float dtSec,
+    std::vector<MotionEventKeyView>* outFiredEvents) {
+    if (outFiredEvents) outFiredEvents->clear();
+    if (!loaded_ || !anim2dAsset_ || !anim2dRuntime_ || !anim2dInstance_.IsValid()) return false;
+    if (!playing_ || dtSec <= 0.0f) return false;
+
+    const float adv = dtSec * std::max(0.01f, speed_);
+    if (scrubPoseActive_ && activeClipIdx_ < anim2dAsset_->clips.size()) {
+        const auto& clip = anim2dAsset_->clips[activeClipIdx_];
+        const float fullDur = std::max(0.01f, clip.cachedDurationSec);
+        const bool useWorkArea = anim2dWorkArea_.enabled && (anim2dWorkArea_.endSec > anim2dWorkArea_.startSec + 0.01f);
+        const float rangeStart = useWorkArea ? std::clamp(anim2dWorkArea_.startSec, 0.0f, fullDur) : 0.0f;
+        const float rangeEnd = useWorkArea ? std::clamp(anim2dWorkArea_.endSec, rangeStart + 0.01f, fullDur) : fullDur;
+        const float dur = std::max(0.01f, rangeEnd - rangeStart);
         const float prevT = currentTimeSec_;
-        const float rawNext = prevT + clampedDt * speed_;
-        if (scrubClipIdx_ < anim2dAsset_->clips.size()) {
-            const auto& cl = anim2dAsset_->clips[scrubClipIdx_];
-            const float dur = std::max(cl.cachedDurationSec, 1e-4f);
-            bool wrapped = false;
-            if (cl.loopMode == aero_engine::anim2d::Anim2DLoopMode::Loop) {
-                const float modT = std::fmod(rawNext, dur);
-                if (rawNext >= dur) wrapped = true;
-                currentTimeSec_ = modT;
-            } else if (cl.loopMode == aero_engine::anim2d::Anim2DLoopMode::OneShot && rawNext >= dur) {
-                currentTimeSec_ = dur;
+        float nextT = prevT + adv;
+        bool wrapped = false;
+        bool reversePingPong = false;
+        if (clip.loopMode == Anim2DLoopMode::Loop || useWorkArea) {
+            float rel = (anim2dScrubRawTimeSec_ - rangeStart) + adv;
+            rel = std::fmod(rel, dur);
+            if (rel < 0.0f) rel += dur;
+            anim2dScrubRawTimeSec_ = rangeStart + rel;
+            nextT = anim2dScrubRawTimeSec_;
+            wrapped = (prevT + adv >= rangeEnd) || (nextT < prevT);
+        } else if (clip.loopMode == Anim2DLoopMode::PingPong) {
+            const float cycle = dur * 2.0f;
+            anim2dScrubRawTimeSec_ = std::fmod(anim2dScrubRawTimeSec_ + adv, cycle);
+            if (anim2dScrubRawTimeSec_ < 0.0f) anim2dScrubRawTimeSec_ += cycle;
+            nextT = (anim2dScrubRawTimeSec_ <= dur) ? anim2dScrubRawTimeSec_ : (cycle - anim2dScrubRawTimeSec_);
+            reversePingPong = (nextT < prevT);
+        } else {
+            anim2dScrubRawTimeSec_ = std::min(dur, anim2dScrubRawTimeSec_ + adv);
+            nextT = anim2dScrubRawTimeSec_;
+            if (nextT >= dur) {
                 playing_ = false;
-            } else {
-                currentTimeSec_ = rawNext;
             }
-            scrubTimeSec_ = currentTimeSec_;
-            (void)anim2dRuntime_->EvaluateClipAt(anim2dInstance_, scrubClipIdx_, scrubTimeSec_);
-            if (outFiredEvents) {
-                outFiredEvents->clear();
-                for (std::uint32_t ei = 0u; ei < static_cast<std::uint32_t>(cl.events.size()); ++ei) {
-                    const auto& ev = cl.events[ei];
-                    const bool hit = wrapped
-                        ? (ev.timeSec > prevT || ev.timeSec <= currentTimeSec_)
-                        : ((prevT <= 1e-6f ? (ev.timeSec >= prevT) : (ev.timeSec > prevT)) &&
-                           ev.timeSec <= currentTimeSec_);
-                    if (hit) {
-                        MotionEventKeyView mv{};
-                        mv.localIndex = ei;
-                        mv.eventId = ei;
-                        mv.timeSec = ev.timeSec;
-                        mv.intArg = ev.intArg;
-                        mv.floatArg = ev.floatArg;
-                        mv.name = ev.name;
-                        mv.stringArg = ev.stringArg;
-                        outFiredEvents->push_back(std::move(mv));
-                    }
+        }
+        currentTimeSec_ = nextT;
+        scrubTimeSec_ = nextT;
+        (void)anim2dRuntime_->EvaluateClipAt(anim2dInstance_, activeClipIdx_, nextT);
+        auto hitTime = [&](float tEv) -> bool {
+            if (reversePingPong) return (tEv < prevT && tEv >= nextT);
+            if (wrapped) return (tEv > prevT || tEv <= nextT);
+            return (tEv > prevT && tEv <= nextT);
+        };
+        for (const auto& aud : clip.audios) {
+            if (!aud.visible || aud.audioPath.empty()) continue;
+            if (hitTime(aud.timeSec)) {
+                aero_engine::anim2d::Anim2DFiredAudio fa{};
+                fa.source = anim2dInstance_;
+                fa.name = aud.name;
+                fa.audioPath = aud.audioPath;
+                fa.timeSec = aud.timeSec;
+                fa.volume = aud.volume;
+                fa.pitch = aud.pitch;
+                anim2dPendingPreviewAudios_.push_back(std::move(fa));
+            }
+        }
+        if (outFiredEvents) {
+            for (std::uint32_t ei = 0u; ei < static_cast<std::uint32_t>(clip.events.size()); ++ei) {
+                const auto& ev = clip.events[ei];
+                if (!ev.visible) continue;
+                if (hitTime(ev.timeSec)) {
+                    MotionEventKeyView v{};
+                    v.localIndex = ei;
+                    v.timeSec = ev.timeSec;
+                    v.intArg = ev.intArg;
+                    v.floatArg = ev.floatArg;
+                    v.name = ev.name;
+                    v.stringArg = ev.stringArg;
+                    outFiredEvents->push_back(std::move(v));
                 }
             }
         }
         return true;
     }
 
-    (void)anim2dRuntime_->SetPaused(anim2dInstance_, !playing_);
+    (void)anim2dRuntime_->SetPaused(anim2dInstance_, false);
     (void)anim2dRuntime_->SetSpeed(anim2dInstance_, speed_);
-    if (!anim2dRuntime_->StepDeterministic(clampedDt)) return false;
-    currentTimeSec_ += clampedDt * speed_;
-
+    anim2dRuntime_->ClearEvents();
+    anim2dRuntime_->ClearAudios();
+    (void)anim2dRuntime_->StepDeterministic(dtSec);
+    if (anim2dRuntime_->AudioCount() > 0u && anim2dRuntime_->AudiosData() != nullptr) {
+        const std::size_t an = anim2dRuntime_->AudioCount();
+        const auto* ad = anim2dRuntime_->AudiosData();
+        for (std::size_t ai = 0u; ai < an; ++ai) {
+            anim2dPendingPreviewAudios_.push_back(ad[ai]);
+        }
+    }
+    if (const auto* pose = anim2dRuntime_->GetEvaluatedPose(anim2dInstance_)) {
+        currentTimeSec_ = pose->clipTimeSec;
+        if (pose->clipIndex < anim2dAsset_->clips.size()) {
+            activeClipIdx_ = pose->clipIndex;
+        }
+    }
     if (outFiredEvents) {
-        outFiredEvents->clear();
         const std::size_t n = anim2dRuntime_->EventCount();
-        const auto* evs = anim2dRuntime_->EventsData();
+        const auto* data = anim2dRuntime_->EventsData();
         for (std::size_t i = 0u; i < n; ++i) {
             MotionEventKeyView v{};
             v.localIndex = static_cast<std::uint32_t>(i);
-            v.timeSec = evs[i].timeSec;
-            v.intArg = evs[i].intArg;
-            v.floatArg = evs[i].floatArg;
-            v.name = evs[i].name;
-            v.stringArg = evs[i].stringArg;
+            v.timeSec = data[i].timeSec;
+            v.intArg = data[i].intArg;
+            v.floatArg = data[i].floatArg;
+            v.name = data[i].name;
+            v.stringArg = data[i].stringArg;
             outFiredEvents->push_back(std::move(v));
         }
-        anim2dRuntime_->ClearEvents();
     }
     return true;
 }
 
 bool MotionAuthoringController::Anim2dScrubClip(std::uint32_t clipIdx, float timeSec) {
-    if (!IsAnim2d() || !anim2dRuntime_ || !anim2dInstance_.IsValid() || !anim2dAsset_) return false;
+    if (!loaded_ || !anim2dAsset_ || !anim2dRuntime_ || !anim2dInstance_.IsValid()) return false;
     if (clipIdx >= anim2dAsset_->clips.size()) return false;
-    const float clampedT = std::max(0.0f, timeSec);
-    if (!anim2dRuntime_->EvaluateClipAt(anim2dInstance_, clipIdx, clampedT)) return false;
     activeClipIdx_ = clipIdx;
-    currentTimeSec_ = clampedT;
-    scrubPoseActive_ = true;
+    const float dur = std::max(0.01f, anim2dAsset_->clips[clipIdx].cachedDurationSec);
+    const float clamped = std::clamp(timeSec, 0.0f, dur);
+    currentTimeSec_ = clamped;
     scrubClipIdx_ = clipIdx;
-    scrubTimeSec_ = clampedT;
-    return true;
+    scrubTimeSec_ = clamped;
+    anim2dScrubRawTimeSec_ = clamped;
+    scrubPoseActive_ = true;
+    return anim2dRuntime_->EvaluateClipAt(anim2dInstance_, clipIdx, clamped);
 }
 
 bool MotionAuthoringController::Anim2dSelectClip(std::uint32_t clipIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
     activeClipIdx_ = clipIdx;
-    activeLocalTrackIdx_ = 0u;
     currentTimeSec_ = 0.0f;
-    scrubPoseActive_ = true;
     scrubClipIdx_ = clipIdx;
     scrubTimeSec_ = 0.0f;
+    scrubPoseActive_ = true;
     if (anim2dRuntime_ && anim2dInstance_.IsValid()) {
         (void)anim2dRuntime_->EvaluateClipAt(anim2dInstance_, clipIdx, 0.0f);
     }
@@ -402,206 +650,134 @@ bool MotionAuthoringController::Anim2dSelectClip(std::uint32_t clipIdx) {
 }
 
 bool MotionAuthoringController::Anim2dSetInputFloat(std::uint32_t inputIdx, float value) {
-    if (!IsAnim2d() || !anim2dAsset_ || inputIdx >= anim2dAsset_->params.size()) return false;
+    if (!loaded_ || !anim2dAsset_ || !anim2dRuntime_ || !anim2dInstance_.IsValid()) return false;
+    if (inputIdx >= anim2dAsset_->params.size()) return false;
     return Anim2dSetInputFloatByName(anim2dAsset_->params[inputIdx].name, value);
 }
 
 bool MotionAuthoringController::Anim2dSetInputFloatByName(std::string_view name, float value) {
-    if (!IsAnim2d() || !anim2dRuntime_ || !anim2dInstance_.IsValid()) return false;
-    scrubPoseActive_ = false;
-    return anim2dRuntime_->SetFloat(anim2dInstance_, name, value);
+    if (!loaded_ || !anim2dAsset_ || !anim2dRuntime_ || !anim2dInstance_.IsValid()) return false;
+    const std::uint32_t idx = anim2dAsset_->FindParamIndex(name);
+    if (idx == kInvalidIndex) return false;
+    const auto& p = anim2dAsset_->params[idx];
+    switch (p.kind) {
+        case Anim2DParamKind::Int:
+            return anim2dRuntime_->SetInt(anim2dInstance_, name, static_cast<std::int32_t>(std::lround(value)));
+        case Anim2DParamKind::Bool:
+            return anim2dRuntime_->SetBool(anim2dInstance_, name, value >= 0.5f);
+        case Anim2DParamKind::Trigger:
+            return value >= 0.5f ? anim2dRuntime_->FireTrigger(anim2dInstance_, name) : true;
+        case Anim2DParamKind::Float:
+        default:
+            return anim2dRuntime_->SetFloat(anim2dInstance_, name, value);
+    }
 }
 
 bool MotionAuthoringController::Anim2dFireTrigger(std::uint32_t inputIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || inputIdx >= anim2dAsset_->params.size()) return false;
+    if (!loaded_ || !anim2dAsset_ || inputIdx >= anim2dAsset_->params.size()) return false;
     return Anim2dFireTriggerByName(anim2dAsset_->params[inputIdx].name);
 }
 
 bool MotionAuthoringController::Anim2dFireTriggerByName(std::string_view name) {
-    if (!IsAnim2d() || !anim2dRuntime_ || !anim2dInstance_.IsValid()) return false;
+    if (!loaded_ || !anim2dRuntime_ || !anim2dInstance_.IsValid()) return false;
     scrubPoseActive_ = false;
     return anim2dRuntime_->FireTrigger(anim2dInstance_, name);
 }
 
 bool MotionAuthoringController::Anim2dForceStateTransition(std::uint32_t layerIdx, std::uint32_t targetStateIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || !anim2dRuntime_ || !anim2dInstance_.IsValid()) return false;
+    if (!loaded_ || !anim2dAsset_ || !anim2dRuntime_ || !anim2dInstance_.IsValid()) return false;
     if (layerIdx >= anim2dAsset_->layers.size()) return false;
-    const auto& states = anim2dAsset_->layers[layerIdx].states;
-    if (targetStateIdx >= states.size()) return false;
+    const auto& lay = anim2dAsset_->layers[layerIdx];
+    if (targetStateIdx >= lay.states.size()) return false;
     scrubPoseActive_ = false;
-    return anim2dRuntime_->PlayState(anim2dInstance_, states[targetStateIdx].name, 0.0f);
+    return anim2dRuntime_->PlayLayerState(anim2dInstance_, layerIdx, lay.states[targetStateIdx].name, 0.0f);
 }
 
+// ============================================================================
+// Readback Queries (Unified Motion Interface for Anim2D v3)
+// ============================================================================
+
 MotionSummaryView MotionAuthoringController::Anim2dGetSummary() const {
-    MotionSummaryView sum{};
-    if (!IsAnim2d() || !anim2dAsset_) return sum;
-    sum.artboardCount = 1u;
-    if (!anim2dAsset_->parts.empty()) {
-        sum.nodeCount = static_cast<std::uint32_t>(anim2dAsset_->parts.size());
-    } else {
-        sum.nodeCount = 1u + static_cast<std::uint32_t>(anim2dAsset_->defaultSockets.size());
-    }
-    sum.clipCount = static_cast<std::uint32_t>(anim2dAsset_->clips.size());
+    MotionSummaryView s{};
+    if (!anim2dAsset_) return s;
+    s.artboardCount = 1u;
+    s.clipCount = static_cast<std::uint32_t>(anim2dAsset_->clips.size());
+    s.stateMachineCount = anim2dAsset_->layers.empty() ? 0u : 1u;
+    s.layerCount = static_cast<std::uint32_t>(anim2dAsset_->layers.size());
+    s.inputCount = static_cast<std::uint32_t>(anim2dAsset_->params.size());
+    s.patchRevision = anim2dPatchRevision_;
     if (activeClipIdx_ < anim2dAsset_->clips.size()) {
-        const auto& actClip = anim2dAsset_->clips[activeClipIdx_];
-        sum.trackCount = (!actClip.partTracks.empty())
-            ? static_cast<std::uint32_t>(actClip.partTracks.size())
-            : (1u + static_cast<std::uint32_t>(anim2dAsset_->defaultSockets.size()));
+        const auto& c = anim2dAsset_->clips[activeClipIdx_];
+        s.nodeCount = 1u + static_cast<std::uint32_t>(c.mounts.size());
+        s.trackCount = static_cast<std::uint32_t>(c.visualTracks.size() + c.mounts.size() + c.audios.size());
+        s.eventCount = static_cast<std::uint32_t>(c.events.size());
+        for (const auto& vt : c.visualTracks) s.keyframeCount += static_cast<std::uint32_t>(vt.keyframes.size());
+        for (const auto& m : c.mounts) {
+            s.keyframeCount += static_cast<std::uint32_t>(m.keyframes.size());
+            if (m.kind != Anim2DMountKind::AnchorPoint) ++s.colliderCount;
+        }
+        for (const auto& au : c.audios) s.keyframeCount += static_cast<std::uint32_t>(au.keyframes.size());
     }
-    std::uint32_t evCnt = 0u, colCnt = 0u;
-    for (const auto& c : anim2dAsset_->clips) {
-        evCnt += static_cast<std::uint32_t>(c.events.size());
-        colCnt += static_cast<std::uint32_t>(c.colliders.size());
-    }
-    sum.eventCount = evCnt;
-    sum.colliderCount = colCnt;
-    sum.stateMachineCount = anim2dAsset_->layers.empty() ? 0u : 1u;
-    sum.inputCount = static_cast<std::uint32_t>(anim2dAsset_->params.size());
-    sum.layerCount = static_cast<std::uint32_t>(anim2dAsset_->layers.size());
-    sum.patchRevision = anim2dPatchRevision_;
-    sum.isAttachedLive = (anim2dRuntime_ && anim2dInstance_.IsValid());
-    return sum;
+    return s;
 }
 
 std::vector<MotionNodeView> MotionAuthoringController::Anim2dGetNodes() const {
     std::vector<MotionNodeView> out;
-    if (!IsAnim2d() || !anim2dAsset_) return out;
-    const float ppu = std::max(1.0f, anim2dAsset_->pixelsPerUnit);
+    if (!anim2dAsset_) return out;
+    MotionNodeView root{};
+    root.index = 0u;
+    root.parentIndex = MOTION_EDITOR_INVALID_INDEX;
+    root.kind = 0u;
+    root.x = 256.0f;
+    root.y = 256.0f;
+    root.name = anim2dAsset_->name.empty() ? "Actor2D" : anim2dAsset_->name;
+    out.push_back(std::move(root));
 
-    if (!anim2dAsset_->parts.empty()) {
-        out.reserve(anim2dAsset_->parts.size());
-        auto mapPartKind = [](aero_engine::anim2d::Anim2DPartKind pk) -> std::uint8_t {
-            switch (pk) {
-            case aero_engine::anim2d::Anim2DPartKind::Root: return 0u;
-            case aero_engine::anim2d::Anim2DPartKind::Sprite: return 3u;
-            case aero_engine::anim2d::Anim2DPartKind::AnimatedSprite: return 4u;
-            case aero_engine::anim2d::Anim2DPartKind::Socket: return 6u;
-            case aero_engine::anim2d::Anim2DPartKind::Hitbox: return 5u;
-            case aero_engine::anim2d::Anim2DPartKind::AnimationPlayer: return 7u;
-            case aero_engine::anim2d::Anim2DPartKind::AnimationTree: return 8u;
-            }
-            return 4u;
-        };
-        for (std::uint32_t pi = 0u; pi < static_cast<std::uint32_t>(anim2dAsset_->parts.size()); ++pi) {
-            const auto& pt = anim2dAsset_->parts[pi];
-            MotionNodeView nv{};
-            nv.index = pi;
-            nv.parentIndex = (pt.compiledParentIdx < anim2dAsset_->parts.size())
-                ? pt.compiledParentIdx
-                : MOTION_EDITOR_INVALID_INDEX;
-            nv.kind = mapPartKind(pt.kind);
-            nv.hidden = !pt.visible;
-            nv.x = kAnim2dArtboardHalf + pt.x * ppu;
-            nv.y = kAnim2dArtboardHalf - pt.y * ppu;
-            nv.rotationRad = -pt.rotationDeg * kDegToRad;
-            nv.scaleX = pt.scaleX;
-            nv.scaleY = pt.scaleY;
-            nv.opacity = 1.0f;
-            nv.name = pt.name;
-            out.push_back(std::move(nv));
+    if (activeClipIdx_ < anim2dAsset_->clips.size()) {
+        const float ppu = std::max(1.0f, anim2dAsset_->pixelsPerUnit);
+        const auto& mounts = anim2dAsset_->clips[activeClipIdx_].mounts;
+        for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(mounts.size()); ++i) {
+            const auto& m = mounts[i];
+            MotionNodeView n{};
+            n.index = 1u + i;
+            n.parentIndex = 0u;
+            n.kind = (m.kind == Anim2DMountKind::AnchorPoint) ? 1u : 3u;
+            n.hidden = !m.visible;
+            n.x = 256.0f + m.x * ppu;
+            n.y = 256.0f - m.y * ppu;
+            n.rotationRad = -m.rotationDeg * kDegToRad;
+            n.name = m.name;
+            out.push_back(std::move(n));
         }
-        return out;
-    }
-
-    MotionNodeView body{};
-    body.index = 0u;
-    body.parentIndex = MOTION_EDITOR_INVALID_INDEX;
-    body.kind = 4u; // Slot / Sprite Body
-    body.hidden = false;
-    body.x = kAnim2dArtboardHalf;
-    body.y = kAnim2dArtboardHalf;
-    body.rotationRad = 0.0f;
-    body.scaleX = 1.0f;
-    body.scaleY = 1.0f;
-    body.opacity = 1.0f;
-    body.name = anim2dAsset_->name.empty() ? "Body" : anim2dAsset_->name;
-    out.push_back(std::move(body));
-
-    for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(anim2dAsset_->defaultSockets.size()); ++i) {
-        const auto& sk = anim2dAsset_->defaultSockets[i];
-        MotionNodeView nv{};
-        nv.index = 1u + i;
-        nv.parentIndex = 0u;
-        nv.kind = 3u; // Group/Bone/Socket marker
-        nv.hidden = !sk.visible;
-        nv.x = kAnim2dArtboardHalf + sk.x * ppu;
-        nv.y = kAnim2dArtboardHalf - sk.y * ppu;
-        nv.rotationRad = -sk.rotationDeg * kDegToRad;
-        nv.scaleX = sk.scaleX;
-        nv.scaleY = sk.scaleY;
-        nv.opacity = 1.0f;
-        nv.name = sk.socketName;
-        out.push_back(std::move(nv));
     }
     return out;
 }
 
 std::vector<motion_editor_node_pose_t> MotionAuthoringController::Anim2dGetEvaluatedNodes() const {
     std::vector<motion_editor_node_pose_t> out;
-    if (!IsAnim2d() || !anim2dAsset_) return out;
-    const float ppu = std::max(1.0f, anim2dAsset_->pixelsPerUnit);
+    const auto nodes = Anim2dGetNodes();
+    out.reserve(nodes.size());
+    const float ppu = anim2dAsset_ ? std::max(1.0f, anim2dAsset_->pixelsPerUnit) : 32.0f;
     const auto* pose = GetAnim2DEvaluatedPose();
-
-    if (!anim2dAsset_->parts.empty()) {
-        out.reserve(anim2dAsset_->parts.size());
-        const bool hasEvalParts = (pose != nullptr) && (pose->parts.size() == anim2dAsset_->parts.size());
-        for (std::uint32_t pi = 0u; pi < static_cast<std::uint32_t>(anim2dAsset_->parts.size()); ++pi) {
-            motion_editor_node_pose_t p{};
-            p.node_index = pi;
-            p.opacity = 1.0f;
-            if (hasEvalParts) {
-                const auto& ep = pose->parts[pi];
-                p.x = kAnim2dArtboardHalf + ep.worldX * ppu;
-                p.y = kAnim2dArtboardHalf - ep.worldY * ppu;
-                p.rotation_rad = -ep.worldRotationDeg * kDegToRad;
-                p.scale_x = ep.worldScaleX;
-                p.scale_y = ep.worldScaleY;
-                p.hidden = ep.visible ? 0u : 1u;
-            } else {
-                const auto& pt = anim2dAsset_->parts[pi];
-                p.x = kAnim2dArtboardHalf + pt.x * ppu;
-                p.y = kAnim2dArtboardHalf - pt.y * ppu;
-                p.rotation_rad = -pt.rotationDeg * kDegToRad;
-                p.scale_x = pt.scaleX;
-                p.scale_y = pt.scaleY;
-                p.hidden = pt.visible ? 0u : 1u;
-            }
-            out.push_back(p);
-        }
-        return out;
-    }
-
-    motion_editor_node_pose_t bodyPose{};
-    bodyPose.node_index = 0u;
-    bodyPose.x = kAnim2dArtboardHalf;
-    bodyPose.y = kAnim2dArtboardHalf;
-    bodyPose.rotation_rad = 0.0f;
-    bodyPose.scale_x = 1.0f;
-    bodyPose.scale_y = 1.0f;
-    bodyPose.opacity = 1.0f;
-    bodyPose.hidden = 0u;
-    out.push_back(bodyPose);
-
-    for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(anim2dAsset_->defaultSockets.size()); ++i) {
-        const auto& defSk = anim2dAsset_->defaultSockets[i];
+    for (const auto& n : nodes) {
         motion_editor_node_pose_t p{};
-        p.node_index = 1u + i;
-        p.x = kAnim2dArtboardHalf + defSk.x * ppu;
-        p.y = kAnim2dArtboardHalf - defSk.y * ppu;
-        p.rotation_rad = -defSk.rotationDeg * kDegToRad;
-        p.scale_x = defSk.scaleX;
-        p.scale_y = defSk.scaleY;
-        p.opacity = 1.0f;
-        p.hidden = defSk.visible ? 0u : 1u;
-        if (pose) {
-            for (const auto& esk : pose->sockets) {
-                if (esk.name == defSk.socketName) {
-                    p.x = kAnim2dArtboardHalf + esk.localX * ppu;
-                    p.y = kAnim2dArtboardHalf - esk.localY * ppu;
-                    p.rotation_rad = -esk.rotationDeg * kDegToRad;
-                    p.scale_x = esk.scaleX;
-                    p.scale_y = esk.scaleY;
-                    p.hidden = esk.visible ? 0u : 1u;
+        p.node_index = n.index;
+        p.x = n.x;
+        p.y = n.y;
+        p.rotation_rad = n.rotationRad;
+        p.scale_x = n.scaleX;
+        p.scale_y = n.scaleY;
+        p.opacity = n.hidden ? 0.0f : 1.0f;
+        p.hidden = n.hidden ? 1u : 0u;
+        if (pose && n.index > 0u) {
+            for (const auto& sk : pose->sockets) {
+                if (sk.name == n.name) {
+                    p.x = 256.0f + sk.localX * ppu;
+                    p.y = 256.0f - sk.localY * ppu;
+                    p.rotation_rad = -sk.rotationDeg * kDegToRad;
+                    p.scale_x = sk.scaleX;
+                    p.scale_y = sk.scaleY;
+                    p.hidden = sk.visible ? 0u : 1u;
                     break;
                 }
             }
@@ -613,230 +789,161 @@ std::vector<motion_editor_node_pose_t> MotionAuthoringController::Anim2dGetEvalu
 
 std::vector<MotionClipView> MotionAuthoringController::Anim2dGetClips() const {
     std::vector<MotionClipView> out;
-    if (!IsAnim2d() || !anim2dAsset_) return out;
+    if (!anim2dAsset_) return out;
+    out.reserve(anim2dAsset_->clips.size());
     for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(anim2dAsset_->clips.size()); ++i) {
         const auto& c = anim2dAsset_->clips[i];
-        MotionClipView cv{};
-        cv.index = i;
-        cv.durationSec = c.cachedDurationSec;
-        cv.fps = c.fps;
-        cv.loopMode = static_cast<std::uint8_t>(c.loopMode);
-        cv.eventCount = static_cast<std::uint32_t>(c.events.size());
-        cv.name = c.name;
-        cv.groupName = c.groupName;
-        out.push_back(std::move(cv));
+        MotionClipView v{};
+        v.index = i;
+        v.durationSec = std::max(0.05f, c.cachedDurationSec);
+        v.fps = std::max(1.0f, c.fps);
+        v.loopMode = static_cast<std::uint8_t>(c.loopMode);
+        v.trackCount = static_cast<std::uint32_t>(c.visualTracks.size() + c.mounts.size() + c.audios.size());
+        v.eventCount = static_cast<std::uint32_t>(c.events.size());
+        v.name = c.name;
+        v.groupName = c.groupName;
+        out.push_back(std::move(v));
     }
     return out;
 }
 
 std::vector<MotionSpriteFrameView> MotionAuthoringController::Anim2dGetSpriteFrames() const {
     std::vector<MotionSpriteFrameView> out;
-    if (!IsAnim2d() || !anim2dAsset_) return out;
-    if (activeClipIdx_ >= anim2dAsset_->clips.size()) return out;
+    if (!anim2dAsset_ || activeClipIdx_ >= anim2dAsset_->clips.size()) return out;
     const auto& clip = anim2dAsset_->clips[activeClipIdx_];
-    out.reserve(clip.frames.size());
-    for (std::uint32_t fi = 0u; fi < static_cast<std::uint32_t>(clip.frames.size()); ++fi) {
-        const auto& fr = clip.frames[fi];
-        MotionSpriteFrameView v{};
-        v.index = fi;
-        v.ownerNodeIndex = 0u;
-        std::uint32_t dirSlot = 0u;
-        bool mirrorX = false;
-        if (!fr.dirs.empty()) {
-            aero_engine::anim2d::Anim2DControllerAsset::MapDir32ToSlot(
-                clip.dirMode, anim2dDir32_, static_cast<std::uint32_t>(fr.dirs.size()), dirSlot, mirrorX);
-            const auto& smp = fr.dirs[dirSlot];
-            v.pivotX = smp.pivotX;
-            v.pivotY = smp.pivotY;
-            v.flipFlags = ((smp.flipX ^ mirrorX) ? 1u : 0u) | (smp.flipY ? 2u : 0u);
-            v.sliceName = smp.sliceName;
-            const std::string_view effMat = !smp.materialName.empty()
-                ? std::string_view(smp.materialName)
-                : (!clip.materialName.empty() ? std::string_view(clip.materialName) : std::string_view(anim2dAsset_->defaultMaterial));
-            const std::uint32_t matIdx = anim2dAsset_->FindMaterialIndex(effMat);
-            if (matIdx < anim2dAsset_->materials.size()) {
-                v.textureUri = anim2dAsset_->materials[matIdx].baseColorPath;
-            }
-        }
-        out.push_back(std::move(v));
+    if (clip.visualTracks.empty()) return out;
+    const auto& vt0 = clip.visualTracks[0];
+    for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(vt0.frames.size()); ++i) {
+        const auto& vf = vt0.frames[i];
+        MotionSpriteFrameView sf{};
+        sf.index = i;
+        sf.ownerNodeIndex = 0u;
+        sf.pivotX = vf.pivotX;
+        sf.pivotY = vf.pivotY;
+        sf.flipFlags = (vf.flipX ? 1u : 0u) | (vf.flipY ? 2u : 0u);
+        sf.textureUri = vf.texturePath;
+        sf.sliceName = vf.sliceName;
+        out.push_back(std::move(sf));
     }
     return out;
 }
 
-std::uint32_t MotionAuthoringController::Anim2dFrameIndexAtTime(std::uint32_t clipIdx, float timeSec) const {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return 0u;
-    const auto& clip = anim2dAsset_->clips[clipIdx];
-    if (clip.frames.empty()) return 0u;
-    const float defaultDur = 1.0f / std::max(0.1f, clip.fps);
-    float acc = 0.0f;
-    for (std::uint32_t fi = 0u; fi < static_cast<std::uint32_t>(clip.frames.size()); ++fi) {
-        const float fd = (clip.frames[fi].durationSec > 0.0f) ? clip.frames[fi].durationSec : defaultDur;
-        acc += fd;
-        if (timeSec + 1e-5f < acc) return fi;
-    }
-    return static_cast<std::uint32_t>(clip.frames.size() - 1u);
-}
-
-float MotionAuthoringController::Anim2dFrameStartTime(std::uint32_t clipIdx, std::uint32_t frameIdx) const {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return 0.0f;
-    const auto& clip = anim2dAsset_->clips[clipIdx];
-    const float defaultDur = 1.0f / std::max(0.1f, clip.fps);
-    float acc = 0.0f;
-    const std::uint32_t limit = std::min<std::uint32_t>(frameIdx, static_cast<std::uint32_t>(clip.frames.size()));
-    for (std::uint32_t fi = 0u; fi < limit; ++fi) {
-        acc += (clip.frames[fi].durationSec > 0.0f) ? clip.frames[fi].durationSec : defaultDur;
-    }
-    return acc;
-}
-
-std::uint32_t MotionAuthoringController::Anim2dCurrentDirSlot(std::uint32_t clipIdx, std::uint32_t frameIdx) const {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return 0u;
-    const auto& clip = anim2dAsset_->clips[clipIdx];
-    std::uint32_t avail = aero_engine::anim2d::Anim2DControllerAsset::ExpectedDirSlotCount(clip.dirMode);
-    if (frameIdx < clip.frames.size() && !clip.frames[frameIdx].dirs.empty()) {
-        avail = static_cast<std::uint32_t>(clip.frames[frameIdx].dirs.size());
-    }
-    std::uint32_t dirSlot = 0u;
-    bool mirrorX = false;
-    aero_engine::anim2d::Anim2DControllerAsset::MapDir32ToSlot(clip.dirMode, anim2dDir32_, avail, dirSlot, mirrorX);
-    return dirSlot;
-}
-
-namespace {
-struct Anim2dResolvedSocketKeyRef {
-    std::uint32_t rawSocketIdx = 0u;
-    std::int32_t frameIndex = -1;
-    std::int32_t dirIndex = -1;
-    float timeSec = 0.0f;
-    float scalarVal = 0.0f;
-};
-
-[[nodiscard]] std::vector<Anim2dResolvedSocketKeyRef> CollectResolvedSocketKeysForTrack(
-    const aero_engine::anim2d::Anim2DControllerAsset& asset,
+std::uint32_t MotionAuthoringController::Anim2dFrameIndexAtTime(
     std::uint32_t clipIdx,
-    std::string_view socketName,
-    std::int32_t dir32) {
-    std::vector<Anim2dResolvedSocketKeyRef> out;
-    if (clipIdx >= asset.clips.size()) return out;
-    const auto& clip = asset.clips[clipIdx];
-    const float defaultDur = 1.0f / std::max(0.1f, clip.fps);
-
-    auto frameStart = [&](std::int32_t fi) -> float {
-        if (fi <= 0 || clip.frames.empty()) return 0.0f;
-        float t = 0.0f;
-        const std::size_t lim = std::min<std::size_t>(static_cast<std::size_t>(fi), clip.frames.size());
-        for (std::size_t k = 0u; k < lim; ++k) {
-            t += (clip.frames[k].durationSec > 0.0f) ? clip.frames[k].durationSec : defaultDur;
-        }
-        return t;
-    };
-
-    const std::uint32_t expectedDirs = aero_engine::anim2d::Anim2DControllerAsset::ExpectedDirSlotCount(clip.dirMode);
-    std::uint32_t wantSlot = 0u;
-    bool mirrorX = false;
-    aero_engine::anim2d::Anim2DControllerAsset::MapDir32ToSlot(clip.dirMode, dir32, expectedDirs, wantSlot, mirrorX);
-
-    std::map<std::int32_t, std::pair<int, Anim2dResolvedSocketKeyRef>> bestByFrame;
-    for (std::uint32_t idx = 0u; idx < static_cast<std::uint32_t>(clip.sockets.size()); ++idx) {
-        const auto& sk = clip.sockets[idx];
-        if (sk.socketName != socketName) continue;
-        int priority = 0;
-        if (sk.dirIndex == static_cast<std::int32_t>(wantSlot)) priority = 2;
-        else if (sk.dirIndex < 0) priority = 1;
-        else continue;
-
-        const std::int32_t keyFrame = sk.frameIndex;
-        auto it = bestByFrame.find(keyFrame);
-        if (it == bestByFrame.end() || priority >= it->second.first) {
-            Anim2dResolvedSocketKeyRef ref{};
-            ref.rawSocketIdx = idx;
-            ref.frameIndex = keyFrame;
-            ref.dirIndex = sk.dirIndex;
-            ref.timeSec = frameStart(keyFrame);
-            ref.scalarVal = sk.x;
-            bestByFrame[keyFrame] = {priority, ref};
-        }
+    float timeSec,
+    std::uint32_t vtIdx) const {
+    if (!anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return 0u;
+    const auto& clip = anim2dAsset_->clips[clipIdx];
+    if (vtIdx >= clip.visualTracks.size()) return 0u;
+    const auto& frames = clip.visualTracks[vtIdx].frames;
+    if (frames.empty()) return 0u;
+    const float t = std::max(0.0f, timeSec);
+    for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(frames.size()); ++i) {
+        const float start = frames[i].startTimeSec;
+        const float end = start + std::max(0.01f, frames[i].durationSec);
+        if (t >= start && t < end) return i;
     }
-    for (const auto& kv : bestByFrame) {
-        out.push_back(kv.second.second);
-    }
-    return out;
+    return static_cast<std::uint32_t>(frames.size() - 1u);
 }
-} // namespace
+
+float MotionAuthoringController::Anim2dFrameStartTime(
+    std::uint32_t clipIdx,
+    std::uint32_t frameIdx,
+    std::uint32_t vtIdx) const {
+    if (!anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return 0.0f;
+    const auto& clip = anim2dAsset_->clips[clipIdx];
+    if (vtIdx >= clip.visualTracks.size()) return 0.0f;
+    const auto& frames = clip.visualTracks[vtIdx].frames;
+    if (frameIdx >= frames.size()) return 0.0f;
+    return frames[frameIdx].startTimeSec;
+}
+
+std::uint32_t MotionAuthoringController::Anim2dCurrentDirSlot(std::uint32_t clipIdx) const {
+    if (!anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return 0u;
+    const auto& clip = anim2dAsset_->clips[clipIdx];
+    const std::uint32_t expected = Anim2DControllerAsset::ExpectedDirSlotCount(clip.dirMode);
+    std::uint32_t slotIdx = 0u;
+    bool mirrorX = false;
+    Anim2DControllerAsset::MapDir32ToSlot(clip.dirMode, anim2dDir32_, expected, slotIdx, mirrorX);
+    return slotIdx;
+}
+
+bool MotionAuthoringController::Anim2dIsCurrentDirMirrored(std::uint32_t clipIdx) const {
+    if (!anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    const auto& clip = anim2dAsset_->clips[clipIdx];
+    const std::uint32_t expected = Anim2DControllerAsset::ExpectedDirSlotCount(clip.dirMode);
+    std::uint32_t slotIdx = 0u;
+    bool mirrorX = false;
+    Anim2DControllerAsset::MapDir32ToSlot(clip.dirMode, anim2dDir32_, expected, slotIdx, mirrorX);
+    return mirrorX;
+}
 
 std::vector<MotionTrackView> MotionAuthoringController::Anim2dGetClipTracks(std::uint32_t clipIdx) const {
     std::vector<MotionTrackView> out;
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return out;
+    if (!anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return out;
     const auto& clip = anim2dAsset_->clips[clipIdx];
-
-    MotionTrackView bodyTrack{};
-    bodyTrack.globalIndex = ((clipIdx & 0xFFFFu) << 16u) | 0u;
-    bodyTrack.localIndex = 0u;
-    bodyTrack.targetNodeIndex = 0u;
-    bodyTrack.targetNodeName = anim2dAsset_->name.empty() ? "Body" : anim2dAsset_->name;
-    bodyTrack.propTarget = static_cast<std::uint16_t>(aero::motion::MotionPropTarget::SlotAttachment);
-    bodyTrack.propTargetName = "SpriteFrames";
-    bodyTrack.valueKind = 2u;
-    bodyTrack.keyframeCount = static_cast<std::uint32_t>(clip.frames.size());
-    out.push_back(std::move(bodyTrack));
-
-    for (std::uint32_t si = 0u; si < static_cast<std::uint32_t>(anim2dAsset_->defaultSockets.size()); ++si) {
-        const auto& sk = anim2dAsset_->defaultSockets[si];
-        const auto refs = CollectResolvedSocketKeysForTrack(*anim2dAsset_, clipIdx, sk.socketName, anim2dDir32_);
-        const std::uint32_t localIdx = 1u + si;
-        MotionTrackView tr{};
-        tr.globalIndex = ((clipIdx & 0xFFFFu) << 16u) | (localIdx & 0xFFFFu);
-        tr.localIndex = localIdx;
-        tr.targetNodeIndex = 1u + si;
-        tr.targetNodeName = sk.socketName;
-        tr.propTarget = static_cast<std::uint16_t>(aero::motion::MotionPropTarget::X);
-        tr.propTargetName = "SocketKey";
-        tr.valueKind = 0u;
-        tr.keyframeCount = static_cast<std::uint32_t>(refs.size());
-        out.push_back(std::move(tr));
+    std::uint32_t idx = 0u;
+    for (const auto& vt : clip.visualTracks) {
+        MotionTrackView t{};
+        t.globalIndex = idx;
+        t.localIndex = idx;
+        t.targetNodeIndex = 0u;
+        t.targetNodeName = vt.name;
+        t.propTarget = static_cast<std::uint16_t>(aero::motion::MotionPropTarget::SlotAttachment);
+        t.propTargetName = "Visual";
+        t.keyframeCount = static_cast<std::uint32_t>(vt.keyframes.size());
+        out.push_back(std::move(t));
+        ++idx;
+    }
+    for (std::uint32_t mi = 0u; mi < static_cast<std::uint32_t>(clip.mounts.size()); ++mi) {
+        const auto& m = clip.mounts[mi];
+        MotionTrackView t{};
+        t.globalIndex = idx;
+        t.localIndex = idx;
+        t.targetNodeIndex = 1u + mi;
+        t.targetNodeName = m.name;
+        t.propTarget = static_cast<std::uint16_t>(aero::motion::MotionPropTarget::X);
+        t.propTargetName = MountKindToString(m.kind);
+        t.keyframeCount = static_cast<std::uint32_t>(m.keyframes.size());
+        out.push_back(std::move(t));
+        ++idx;
+    }
+    for (const auto& au : clip.audios) {
+        MotionTrackView t{};
+        t.globalIndex = idx;
+        t.localIndex = idx;
+        t.targetNodeIndex = 0u;
+        t.targetNodeName = au.name;
+        t.propTarget = static_cast<std::uint16_t>(aero::motion::MotionPropTarget::Opacity);
+        t.propTargetName = "Audio";
+        t.keyframeCount = static_cast<std::uint32_t>(au.keyframes.size());
+        out.push_back(std::move(t));
+        ++idx;
     }
     return out;
 }
 
 std::vector<MotionKeyframeView> MotionAuthoringController::Anim2dGetTrackKeyframes(std::uint32_t trackGlobalIdx) const {
     std::vector<MotionKeyframeView> out;
-    if (!IsAnim2d() || !anim2dAsset_) return out;
-    const std::uint32_t clipIdx = (trackGlobalIdx >> 16u) & 0xFFFFu;
-    const std::uint32_t localTrackIdx = trackGlobalIdx & 0xFFFFu;
-    if (clipIdx >= anim2dAsset_->clips.size()) return out;
-    const auto& clip = anim2dAsset_->clips[clipIdx];
-
-    if (localTrackIdx == 0u) {
-        const float defaultDur = 1.0f / std::max(0.1f, clip.fps);
-        float acc = 0.0f;
-        out.reserve(clip.frames.size());
-        for (std::uint32_t fi = 0u; fi < static_cast<std::uint32_t>(clip.frames.size()); ++fi) {
-            MotionKeyframeView kv{};
-            kv.globalIndex = ((clipIdx & 0xFFu) << 20u) | (fi & 0xFFFu);
-            kv.localIndex = fi;
-            kv.timeSec = acc;
-            kv.scalarValue = static_cast<float>(fi);
-            kv.rgbaOrU32 = fi;
-            kv.interpKind = 1u; // Hold
-            out.push_back(kv);
-            acc += (clip.frames[fi].durationSec > 0.0f) ? clip.frames[fi].durationSec : defaultDur;
-        }
-        return out;
+    if (!anim2dAsset_ || activeClipIdx_ >= anim2dAsset_->clips.size()) return out;
+    const auto& clip = anim2dAsset_->clips[activeClipIdx_];
+    const std::vector<Anim2DTrackKeyframe>* src = nullptr;
+    if (trackGlobalIdx < clip.visualTracks.size()) {
+        src = &clip.visualTracks[trackGlobalIdx].keyframes;
+    } else if (trackGlobalIdx < clip.visualTracks.size() + clip.mounts.size()) {
+        src = &clip.mounts[trackGlobalIdx - clip.visualTracks.size()].keyframes;
+    } else if (trackGlobalIdx < clip.visualTracks.size() + clip.mounts.size() + clip.audios.size()) {
+        src = &clip.audios[trackGlobalIdx - clip.visualTracks.size() - clip.mounts.size()].keyframes;
     }
-
-    const std::uint32_t sockIdx = localTrackIdx - 1u;
-    if (sockIdx >= anim2dAsset_->defaultSockets.size()) return out;
-    const auto refs = CollectResolvedSocketKeysForTrack(
-        *anim2dAsset_, clipIdx, anim2dAsset_->defaultSockets[sockIdx].socketName, anim2dDir32_);
-    out.reserve(refs.size());
-    for (std::uint32_t ki = 0u; ki < static_cast<std::uint32_t>(refs.size()); ++ki) {
+    if (!src) return out;
+    for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(src->size()); ++i) {
+        const auto& k = (*src)[i];
         MotionKeyframeView kv{};
-        kv.globalIndex = ((clipIdx & 0xFFu) << 20u) | ((localTrackIdx & 0xFFu) << 12u) | (ki & 0xFFFu);
-        kv.localIndex = ki;
-        kv.timeSec = refs[ki].timeSec;
-        kv.scalarValue = refs[ki].scalarVal;
-        kv.rgbaOrU32 = static_cast<std::uint32_t>(std::max<std::int32_t>(0, refs[ki].frameIndex));
-        kv.interpKind = 1u;
+        kv.globalIndex = i;
+        kv.localIndex = i;
+        kv.timeSec = k.timeSec;
+        kv.scalarValue = k.x;
+        kv.interpKind = static_cast<std::uint8_t>(k.interp);
         out.push_back(kv);
     }
     return out;
@@ -844,16 +951,17 @@ std::vector<MotionKeyframeView> MotionAuthoringController::Anim2dGetTrackKeyfram
 
 std::vector<MotionEventKeyView> MotionAuthoringController::Anim2dGetClipEventKeys(std::uint32_t clipIdx) const {
     std::vector<MotionEventKeyView> out;
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return out;
-    const auto& evs = anim2dAsset_->clips[clipIdx].events;
-    for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(evs.size()); ++i) {
+    if (!anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return out;
+    const auto& events = anim2dAsset_->clips[clipIdx].events;
+    for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(events.size()); ++i) {
+        const auto& ev = events[i];
         MotionEventKeyView v{};
         v.localIndex = i;
-        v.timeSec = evs[i].timeSec;
-        v.intArg = evs[i].intArg;
-        v.floatArg = evs[i].floatArg;
-        v.name = evs[i].name;
-        v.stringArg = evs[i].stringArg;
+        v.timeSec = ev.timeSec;
+        v.intArg = ev.intArg;
+        v.floatArg = ev.floatArg;
+        v.name = ev.name;
+        v.stringArg = ev.stringArg;
         out.push_back(std::move(v));
     }
     return out;
@@ -861,84 +969,75 @@ std::vector<MotionEventKeyView> MotionAuthoringController::Anim2dGetClipEventKey
 
 std::vector<MotionInputView> MotionAuthoringController::Anim2dGetInputs() const {
     std::vector<MotionInputView> out;
-    if (!IsAnim2d() || !anim2dAsset_) return out;
+    if (!anim2dAsset_) return out;
     for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(anim2dAsset_->params.size()); ++i) {
         const auto& p = anim2dAsset_->params[i];
-        MotionInputView iv{};
-        iv.index = i;
-        iv.kind = static_cast<std::uint8_t>(p.kind);
-        iv.defaultValue = p.defaultValue;
-        iv.currentValue = (anim2dRuntime_ && anim2dInstance_.IsValid())
+        MotionInputView v{};
+        v.index = i;
+        v.kind = static_cast<std::uint8_t>(p.kind);
+        v.defaultValue = p.defaultValue;
+        v.currentValue = (anim2dRuntime_ && anim2dInstance_.IsValid())
             ? anim2dRuntime_->GetParamValue(anim2dInstance_, p.name, p.defaultValue)
             : p.defaultValue;
-        iv.name = p.name;
-        out.push_back(std::move(iv));
+        v.name = p.name;
+        out.push_back(std::move(v));
     }
     return out;
 }
 
 std::vector<MotionColliderView> MotionAuthoringController::Anim2dGetColliders() const {
     std::vector<MotionColliderView> out;
-    if (!IsAnim2d() || !anim2dAsset_) return out;
+    if (!anim2dAsset_ || activeClipIdx_ >= anim2dAsset_->clips.size()) return out;
     const float ppu = std::max(1.0f, anim2dAsset_->pixelsPerUnit);
-    auto pushCol = [&](std::uint32_t idx, const aero_engine::anim2d::Anim2DColliderDef& c) {
-        MotionColliderView v{};
-        v.index = idx;
-        v.boneNodeIndex = 0u;
-        if (!c.socketName.empty()) {
-            for (std::uint32_t si = 0u; si < static_cast<std::uint32_t>(anim2dAsset_->defaultSockets.size()); ++si) {
-                if (anim2dAsset_->defaultSockets[si].socketName == c.socketName) {
-                    v.boneNodeIndex = 1u + si;
-                    break;
-                }
-            }
-        }
-        v.boneNodeName = c.socketName.empty() ? anim2dAsset_->name : c.socketName;
-        v.shape = static_cast<std::uint8_t>(c.shape);
-        v.role = static_cast<std::uint8_t>(c.role);
-        v.layerMask = c.layerMask;
-        v.offsetX = c.offsetX * ppu;
-        v.offsetY = -c.offsetY * ppu;
-        v.halfW = c.halfW * ppu;
-        v.halfH = c.halfH * ppu;
-        v.rotationRad = -c.rotationDeg * kDegToRad;
-        v.name = c.name;
-        out.push_back(std::move(v));
-    };
-    for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(anim2dAsset_->defaultColliders.size()); ++i) {
-        pushCol(static_cast<std::uint32_t>(out.size()), anim2dAsset_->defaultColliders[i]);
-    }
-    for (const auto& clip : anim2dAsset_->clips) {
-        for (const auto& col : clip.colliders) {
-            pushCol(static_cast<std::uint32_t>(out.size()), col);
-        }
+    const auto& mounts = anim2dAsset_->clips[activeClipIdx_].mounts;
+    std::uint32_t idx = 0u;
+    for (const auto& m : mounts) {
+        if (m.kind == Anim2DMountKind::AnchorPoint) continue;
+        MotionColliderView cv{};
+        cv.index = idx++;
+        cv.boneNodeIndex = 0u;
+        cv.boneNodeName = m.attachMountName.empty() ? anim2dAsset_->name : m.attachMountName;
+        cv.shape = static_cast<std::uint8_t>(m.shape);
+        cv.role = static_cast<std::uint8_t>(m.kind);
+        cv.layerMask = m.layerMask;
+        cv.offsetX = m.x * ppu;
+        cv.offsetY = -m.y * ppu;
+        cv.halfW = m.halfW * ppu;
+        cv.halfH = m.halfH * ppu;
+        cv.rotationRad = -m.rotationDeg * kDegToRad;
+        cv.name = m.name;
+        out.push_back(std::move(cv));
     }
     return out;
 }
 
 std::vector<MotionWorldColliderView> MotionAuthoringController::Anim2dQueryWorldColliders() const {
     std::vector<MotionWorldColliderView> out;
-    if (!IsAnim2d() || !anim2dAsset_ || !anim2dRuntime_ || !anim2dInstance_.IsValid()) return out;
+    if (!anim2dAsset_ || !anim2dRuntime_ || !anim2dInstance_.IsValid()) return out;
     const float ppu = std::max(1.0f, anim2dAsset_->pixelsPerUnit);
-    std::vector<aero_engine::anim2d::Anim2DWorldCollider> wcs;
-    anim2dRuntime_->CollectWorldColliders(anim2dInstance_, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, wcs);
-    for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(wcs.size()); ++i) {
-        const auto& wc = wcs[i];
+    std::vector<Anim2DWorldCollider> worldCols;
+    anim2dRuntime_->CollectWorldColliders(anim2dInstance_, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, worldCols);
+    for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(worldCols.size()); ++i) {
+        const auto& wc = worldCols[i];
         MotionWorldColliderView v{};
         v.colliderIndex = i;
+        v.boneNodeIndex = 0u;
         v.shape = static_cast<std::uint8_t>(wc.shape);
         v.role = static_cast<std::uint8_t>(wc.role);
         v.layerMask = wc.layerMask;
-        v.centerX = kAnim2dArtboardHalf + wc.centerX * ppu;
-        v.centerY = kAnim2dArtboardHalf - wc.centerY * ppu;
-        v.axisXX = std::cos(-wc.rotationRad);
-        v.axisXY = std::sin(-wc.rotationRad);
-        v.axisYX = -v.axisXY;
-        v.axisYY = v.axisXX;
+        v.centerX = 256.0f + wc.centerX * ppu;
+        v.centerY = 256.0f - wc.centerY * ppu;
+        const float r = -wc.rotationRad;
+        const float cs = std::cos(r);
+        const float sn = std::sin(r);
+        v.axisXX = cs;
+        v.axisXY = sn;
+        v.axisYX = -sn;
+        v.axisYY = cs;
         v.halfW = wc.halfW * ppu;
         v.halfH = wc.halfH * ppu;
-        const float ex = std::fabs(v.axisXX) * v.halfW + std::fabs(v.axisYX) * v.halfH;
-        const float ey = std::fabs(v.axisXY) * v.halfW + std::fabs(v.axisYY) * v.halfH;
+        const float ex = std::fabs(cs) * v.halfW + std::fabs(sn) * v.halfH;
+        const float ey = std::fabs(sn) * v.halfW + std::fabs(cs) * v.halfH;
         v.aabbMinX = v.centerX - ex;
         v.aabbMinY = v.centerY - ey;
         v.aabbMaxX = v.centerX + ex;
@@ -951,22 +1050,25 @@ std::vector<MotionWorldColliderView> MotionAuthoringController::Anim2dQueryWorld
 
 std::vector<MotionLayerRuntimeView> MotionAuthoringController::Anim2dQueryLayerStates() const {
     std::vector<MotionLayerRuntimeView> out;
-    if (!IsAnim2d() || !anim2dRuntime_ || !anim2dInstance_.IsValid()) return out;
-    const auto ls = anim2dRuntime_->QueryLayerStates(anim2dInstance_);
-    for (const auto& s : ls) {
+    if (!anim2dAsset_) return out;
+    const auto rt = (anim2dRuntime_ && anim2dInstance_.IsValid())
+        ? anim2dRuntime_->QueryLayerStates(anim2dInstance_)
+        : std::vector<Anim2DLayerRuntimeState>{};
+    for (std::uint32_t li = 0u; li < static_cast<std::uint32_t>(anim2dAsset_->layers.size()); ++li) {
+        const auto& lay = anim2dAsset_->layers[li];
         MotionLayerRuntimeView v{};
-        v.layerIndex = s.layerIndex;
-        v.currentStateIndex = s.currentStateIndex;
-        v.stateTimeSec = s.stateTimeSec;
-        v.stateFinished = s.stateFinished;
-        v.layerName = s.layerName;
-        v.currentStateName = s.currentStateName;
-        v.resolvedClipName = s.resolvedClipName;
-        v.layerWeight = s.weight;
-        v.enabled = s.enabled;
-        if (anim2dAsset_ && s.layerIndex < anim2dAsset_->layers.size()) {
-            v.blendMode = static_cast<std::uint8_t>(anim2dAsset_->layers[s.layerIndex].blendMode);
-            v.partMask = anim2dAsset_->layers[s.layerIndex].partMask;
+        v.layerIndex = li;
+        v.layerName = lay.name;
+        v.layerWeight = lay.defaultWeight;
+        v.enabled = lay.enabled;
+        v.blendMode = static_cast<std::uint8_t>(lay.blendMode);
+        v.trackMask = lay.trackMask;
+        if (li < rt.size()) {
+            v.currentStateIndex = rt[li].currentStateIndex;
+            v.currentStateName = rt[li].currentStateName;
+            v.resolvedClipName = rt[li].resolvedClipName;
+            v.stateTimeSec = rt[li].stateTimeSec;
+            v.stateFinished = rt[li].stateFinished;
         }
         out.push_back(std::move(v));
     }
@@ -975,25 +1077,27 @@ std::vector<MotionLayerRuntimeView> MotionAuthoringController::Anim2dQueryLayerS
 
 std::vector<MotionStateView> MotionAuthoringController::Anim2dGetLayerStates(std::uint32_t layerIdx) const {
     std::vector<MotionStateView> out;
-    if (!IsAnim2d() || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return out;
-    const auto& layer = anim2dAsset_->layers[layerIdx];
-    for (std::uint32_t si = 0u; si < static_cast<std::uint32_t>(layer.states.size()); ++si) {
-        const auto& st = layer.states[si];
+    if (!anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return out;
+    const auto& lay = anim2dAsset_->layers[layerIdx];
+    for (std::uint32_t si = 0u; si < static_cast<std::uint32_t>(lay.states.size()); ++si) {
+        const auto& st = lay.states[si];
         MotionStateView v{};
         v.localIndex = si;
         v.kind = static_cast<std::uint8_t>(st.kind);
-        v.clipIndex = st.compiledClipIdx;
+        v.clipIndex = (st.compiledClipIdx != kInvalidIndex) ? st.compiledClipIdx : MOTION_EDITOR_INVALID_INDEX;
         v.name = st.name;
-        if (st.kind == aero_engine::anim2d::Anim2DSmStateKind::BlendSpace2D) {
-            v.kindLabel = "BlendSpace2D";
-        } else if (st.kind == aero_engine::anim2d::Anim2DSmStateKind::Empty) {
-            v.kindLabel = "Empty";
-        } else if (st.kind == aero_engine::anim2d::Anim2DSmStateKind::AnyState) {
-            v.kindLabel = "AnyState";
-        } else {
-            v.kindLabel = "Clip";
+        v.isEntry = (st.name == lay.entryState);
+        switch (st.kind) {
+            case Anim2DSmStateKind::Entry: v.kindLabel = "Entry"; break;
+            case Anim2DSmStateKind::AnyState: v.kindLabel = "AnyState"; break;
+            case Anim2DSmStateKind::Exit: v.kindLabel = "Exit"; break;
+            case Anim2DSmStateKind::BlendSpace1D: v.kindLabel = "BlendSpace1D"; break;
+            case Anim2DSmStateKind::BlendSpace2D: v.kindLabel = "BlendSpace2D"; break;
+            case Anim2DSmStateKind::SubStateMachine: v.kindLabel = "SubStateMachine"; break;
+            case Anim2DSmStateKind::Empty: v.kindLabel = "Empty"; break;
+            case Anim2DSmStateKind::Clip:
+            default: v.kindLabel = "Clip"; break;
         }
-        v.isEntry = (si == layer.compiledEntryStateIdx);
         out.push_back(std::move(v));
     }
     return out;
@@ -1001,298 +1105,344 @@ std::vector<MotionStateView> MotionAuthoringController::Anim2dGetLayerStates(std
 
 std::vector<MotionTransitionView> MotionAuthoringController::Anim2dGetLayerTransitions(std::uint32_t layerIdx) const {
     std::vector<MotionTransitionView> out;
-    if (!IsAnim2d() || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return out;
-    const auto& layer = anim2dAsset_->layers[layerIdx];
-    auto findStateIdx = [&](std::string_view n) -> std::uint32_t {
-        if (n == "*" || n == "AnyState") return layer.compiledAnyStateIdx;
-        for (std::uint32_t si = 0u; si < static_cast<std::uint32_t>(layer.states.size()); ++si) {
-            if (layer.states[si].name == n) return si;
+    if (!anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return out;
+    const auto& lay = anim2dAsset_->layers[layerIdx];
+    std::uint32_t baseGlobal = 0u;
+    for (std::uint32_t l = 0u; l < layerIdx; ++l) {
+        baseGlobal += static_cast<std::uint32_t>(anim2dAsset_->layers[l].transitions.size());
+    }
+    auto findStateIdx = [&](const std::string& name) -> std::uint32_t {
+        for (std::uint32_t si = 0u; si < static_cast<std::uint32_t>(lay.states.size()); ++si) {
+            if (lay.states[si].name == name) return si;
+            if ((name == "*" || name == "AnyState") && lay.states[si].kind == Anim2DSmStateKind::AnyState) return si;
         }
         return MOTION_EDITOR_INVALID_INDEX;
     };
-    for (std::uint32_t ti = 0u; ti < static_cast<std::uint32_t>(layer.transitions.size()); ++ti) {
-        const auto& tr = layer.transitions[ti];
-        MotionTransitionView tv{};
-        tv.globalIndex = ti;
-        tv.layerIndex = layerIdx;
-        tv.fromStateIndex = findStateIdx(tr.fromState);
-        tv.toStateIndex = tr.compiledToStateIdx;
-        tv.durationSec = tr.durationSec;
-        tv.exitTimeNormalized = tr.exitTimeNormalized;
-        tv.hasExitTime = tr.hasExitTime;
-        tv.canInterrupt = tr.canInterrupt;
-        tv.conditionCount = static_cast<std::uint32_t>(tr.conditions.size());
-        tv.fromStateName = tr.fromState;
-        tv.toStateName = tr.toState;
-        if (!tr.conditions.empty()) {
-            const auto& c = tr.conditions[0];
-            tv.label = (c.op == aero_engine::anim2d::Anim2DCondOp::TriggerFired)
-                ? c.paramName
-                : (c.paramName + " " + CondOpLabel2D(c.op));
-        }
-        out.push_back(std::move(tv));
+    for (std::uint32_t ti = 0u; ti < static_cast<std::uint32_t>(lay.transitions.size()); ++ti) {
+        const auto& tr = lay.transitions[ti];
+        MotionTransitionView v{};
+        v.globalIndex = baseGlobal + ti;
+        v.layerIndex = layerIdx;
+        v.fromStateIndex = findStateIdx(tr.fromState);
+        v.toStateIndex = findStateIdx(tr.toState);
+        v.durationSec = tr.durationSec;
+        v.exitTimeNormalized = tr.exitTimeNormalized;
+        v.hasExitTime = tr.hasExitTime;
+        v.canInterrupt = tr.canInterrupt;
+        v.conditionCount = static_cast<std::uint32_t>(tr.conditions.size());
+        v.fromStateName = tr.fromState;
+        v.toStateName = tr.toState;
+        v.label = tr.conditions.empty()
+            ? (tr.hasExitTime ? "ExitTime" : "Auto")
+            : (tr.conditions[0].op == Anim2DCondOp::WindowActive
+                ? ("window(" + tr.conditions[0].paramName + (tr.conditions[0].windowTag.empty() ? "" : ("," + tr.conditions[0].windowTag)) + ")")
+                : (tr.conditions[0].paramName + " " + CondOpToString(tr.conditions[0].op)));
+        out.push_back(std::move(v));
     }
     return out;
 }
 
-std::vector<MotionConditionView> MotionAuthoringController::Anim2dGetTransitionConditions(std::uint32_t transitionGlobalIdx) const {
+std::vector<MotionConditionView> MotionAuthoringController::Anim2dGetTransitionConditions(
+    std::uint32_t transitionGlobalIdx) const {
     std::vector<MotionConditionView> out;
-    if (!IsAnim2d() || !anim2dAsset_ || activeLayerIdx_ >= anim2dAsset_->layers.size()) return out;
-    const auto& layer = anim2dAsset_->layers[activeLayerIdx_];
-    if (transitionGlobalIdx >= layer.transitions.size()) return out;
-    const auto& tr = layer.transitions[transitionGlobalIdx];
-    for (std::uint32_t ci = 0u; ci < static_cast<std::uint32_t>(tr.conditions.size()); ++ci) {
-        const auto& c = tr.conditions[ci];
-        MotionConditionView v{};
-        v.globalIndex = ci;
-        v.localIndex = ci;
-        v.transitionGlobalIndex = transitionGlobalIdx;
-        v.inputIndex = c.compiledParamIdx;
-        v.op = static_cast<std::uint8_t>(c.op);
-        v.threshold = c.threshold;
-        v.inputName = c.paramName;
-        v.opLabel = CondOpLabel2D(c.op);
-        out.push_back(std::move(v));
+    if (!anim2dAsset_) return out;
+    std::uint32_t trCursor = 0u;
+    std::uint32_t condCursor = 0u;
+    for (const auto& lay : anim2dAsset_->layers) {
+        for (const auto& tr : lay.transitions) {
+            if (trCursor == transitionGlobalIdx) {
+                for (std::uint32_t ci = 0u; ci < static_cast<std::uint32_t>(tr.conditions.size()); ++ci) {
+                    const auto& c = tr.conditions[ci];
+                    MotionConditionView cv{};
+                    cv.globalIndex = condCursor + ci;
+                    cv.localIndex = ci;
+                    cv.transitionGlobalIndex = transitionGlobalIdx;
+                    cv.inputIndex = anim2dAsset_->FindParamIndex(c.paramName);
+                    cv.op = static_cast<std::uint8_t>(c.op);
+                    cv.threshold = c.threshold;
+                    cv.inputName = c.paramName;
+                    cv.opLabel = CondOpToString(c.op);
+                    out.push_back(std::move(cv));
+                }
+                return out;
+            }
+            condCursor += static_cast<std::uint32_t>(tr.conditions.size());
+            ++trCursor;
+        }
     }
     return out;
 }
 
 MotionGraphProjection MotionAuthoringController::Anim2dBuildStateMachineGraphView(std::uint32_t layerIdx) const {
     MotionGraphProjection proj{};
+    if (!anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return proj;
+    const auto& lay = anim2dAsset_->layers[layerIdx];
+    proj.stateMachineName = anim2dAsset_->name.empty() ? "Actor2D" : anim2dAsset_->name;
+    proj.layerName = anim2dActiveSubSmName_.empty()
+        ? lay.name
+        : (lay.name + " > " + anim2dActiveSubSmName_);
     proj.layerIndex = layerIdx;
-    if (!IsAnim2d() || !anim2dAsset_ || anim2dAsset_->layers.empty()) return proj;
-    if (layerIdx >= anim2dAsset_->layers.size()) {
-        layerIdx = 0u;
-        proj.layerIndex = 0u;
-    }
-    proj.stateMachineName = anim2dAsset_->name;
-    const auto& layer = anim2dAsset_->layers[layerIdx];
-    proj.layerName = layer.name;
 
-    std::uint32_t activeStateIdx = MOTION_EDITOR_INVALID_INDEX;
-    for (const auto& ls : Anim2dQueryLayerStates()) {
-        if (ls.layerIndex == layerIdx) {
-            activeStateIdx = ls.currentStateIndex;
-            break;
+    std::uint32_t activeStateIdx = kInvalidIndex;
+    const auto rt = Anim2dQueryLayerStates();
+    if (layerIdx < rt.size()) activeStateIdx = rt[layerIdx].currentStateIndex;
+
+    std::string activeScopeEntry = lay.entryState;
+    if (!anim2dActiveSubSmName_.empty()) {
+        for (const auto& st : lay.states) {
+            if (st.name == anim2dActiveSubSmName_ && st.kind == Anim2DSmStateKind::SubStateMachine) {
+                activeScopeEntry = st.subSmEntryState;
+                break;
+            }
         }
     }
 
-    for (std::uint32_t si = 0u; si < static_cast<std::uint32_t>(layer.states.size()); ++si) {
-        const auto& st = layer.states[si];
+    auto stateInScope = [&](const Anim2DSmStateDef& st) -> bool {
+        return st.parentSubSmName == anim2dActiveSubSmName_;
+    };
+
+    for (std::uint32_t si = 0u; si < static_cast<std::uint32_t>(lay.states.size()); ++si) {
+        const auto& st = lay.states[si];
+        if (!stateInScope(st)) continue;
         VisualGraphViewNode vn{};
         vn.id = "sm_l" + std::to_string(layerIdx) + "_s" + std::to_string(si);
         vn.title = st.name;
-        if (st.kind == aero_engine::anim2d::Anim2DSmStateKind::AnyState) {
-            vn.category = "AnyState";
-        } else if (st.kind == aero_engine::anim2d::Anim2DSmStateKind::Entry) {
-            vn.category = "Entry";
-        } else if (st.kind == aero_engine::anim2d::Anim2DSmStateKind::Exit) {
-            vn.category = "Exit";
-        } else if (st.kind == aero_engine::anim2d::Anim2DSmStateKind::BlendSpace2D) {
-            vn.category = "BlendSpace2D";
-        } else if (st.kind == aero_engine::anim2d::Anim2DSmStateKind::Empty) {
-            vn.category = "Empty";
-        } else {
-            vn.category = "Clip";
+        vn.x = st.editorX;
+        vn.y = st.editorY;
+        const auto itPos = stateGraphNodePositions_.find(MakeSmNodePosKey(layerIdx, si));
+        if (itPos != stateGraphNodePositions_.end()) {
+            vn.x = itPos->second.first;
+            vn.y = itPos->second.second;
         }
-        const std::uint64_t posKey = (static_cast<std::uint64_t>(layerIdx) << 32u) | static_cast<std::uint64_t>(si);
-        if (const auto it = stateGraphNodePositions_.find(posKey); it != stateGraphNodePositions_.end()) {
-            vn.x = it->second.first;
-            vn.y = it->second.second;
-        } else {
-            vn.x = st.editorX;
-            vn.y = st.editorY;
-        }
-        vn.inputs = {"In"};
-        vn.outputs = {"Out"};
-        vn.isInitial = (si == layer.compiledEntryStateIdx);
+        vn.isInitial = (st.name == activeScopeEntry);
         vn.isActiveRuntime = (si == activeStateIdx);
+        switch (st.kind) {
+            case Anim2DSmStateKind::Entry: vn.category = "Entry"; break;
+            case Anim2DSmStateKind::AnyState: vn.category = "AnyState"; break;
+            case Anim2DSmStateKind::Exit: vn.category = "Exit"; break;
+            case Anim2DSmStateKind::BlendSpace1D: vn.category = "BlendSpace1D"; break;
+            case Anim2DSmStateKind::BlendSpace2D: vn.category = "BlendSpace2D"; break;
+            case Anim2DSmStateKind::SubStateMachine: vn.category = "SubStateMachine"; break;
+            case Anim2DSmStateKind::Empty: vn.category = "Empty"; break;
+            case Anim2DSmStateKind::Clip:
+            default: vn.category = "Clip"; break;
+        }
         proj.nodes.push_back(std::move(vn));
     }
 
-    for (const auto& tr : layer.transitions) {
-        std::uint32_t fromIdx = MOTION_EDITOR_INVALID_INDEX;
-        if (tr.fromState == "*" || tr.fromState == "AnyState") {
-            fromIdx = layer.compiledAnyStateIdx;
-        } else {
-            for (std::uint32_t si = 0u; si < static_cast<std::uint32_t>(layer.states.size()); ++si) {
-                if (layer.states[si].name == tr.fromState) {
-                    fromIdx = si;
-                    break;
-                }
+    bool hasExplicitAnyState = false;
+    bool hasAnyStateTransition = false;
+    bool hasSubSmExitTransition = false;
+    for (const auto& st : lay.states) {
+        if (stateInScope(st) && (st.kind == Anim2DSmStateKind::AnyState || st.name == "AnyState")) {
+            hasExplicitAnyState = true;
+            break;
+        }
+    }
+    for (const auto& tr : lay.transitions) {
+        if (tr.fromState == "*" || tr.fromState == "AnyState") hasAnyStateTransition = true;
+        if (tr.toState == "@Exit" || tr.toState == "Exit") hasSubSmExitTransition = true;
+    }
+    const std::string virtualAnyId = "sm_l" + std::to_string(layerIdx) + "_anystate";
+    if (anim2dActiveSubSmName_.empty() && hasAnyStateTransition && !hasExplicitAnyState) {
+        VisualGraphViewNode anyVn{};
+        anyVn.id = virtualAnyId;
+        anyVn.title = "AnyState";
+        anyVn.x = 120.0f;
+        anyVn.y = 280.0f;
+        anyVn.category = "AnyState";
+        proj.nodes.push_back(std::move(anyVn));
+    }
+    const std::string virtualExitId = "sm_l" + std::to_string(layerIdx) + "_exit";
+    if (!anim2dActiveSubSmName_.empty() && hasSubSmExitTransition) {
+        VisualGraphViewNode exVn{};
+        exVn.id = virtualExitId;
+        exVn.title = "@Exit";
+        exVn.x = 520.0f;
+        exVn.y = 140.0f;
+        exVn.category = "Exit";
+        proj.nodes.push_back(std::move(exVn));
+    }
+
+    auto findNodeId = [&](const std::string& stName) -> std::string {
+        for (std::uint32_t si = 0u; si < static_cast<std::uint32_t>(lay.states.size()); ++si) {
+            if (!stateInScope(lay.states[si])) continue;
+            if (lay.states[si].name == stName) {
+                return "sm_l" + std::to_string(layerIdx) + "_s" + std::to_string(si);
+            }
+            if ((stName == "*" || stName == "AnyState") && lay.states[si].kind == Anim2DSmStateKind::AnyState) {
+                return "sm_l" + std::to_string(layerIdx) + "_s" + std::to_string(si);
             }
         }
-        if (fromIdx == MOTION_EDITOR_INVALID_INDEX || tr.compiledToStateIdx >= layer.states.size()) continue;
+        if (anim2dActiveSubSmName_.empty() && (stName == "*" || stName == "AnyState")) {
+            return virtualAnyId;
+        }
+        if (!anim2dActiveSubSmName_.empty() && (stName == "@Exit" || stName == "Exit")) {
+            return virtualExitId;
+        }
+        return {};
+    };
+    for (const auto& tr : lay.transitions) {
+        const std::string fromId = findNodeId(tr.fromState);
+        const std::string toId = findNodeId(tr.toState);
+        if (fromId.empty() || toId.empty()) continue;
         VisualGraphViewLink vl{};
-        vl.fromNodeId = "sm_l" + std::to_string(layerIdx) + "_s" + std::to_string(fromIdx);
-        vl.fromPin = "Out";
-        vl.toNodeId = "sm_l" + std::to_string(layerIdx) + "_s" + std::to_string(tr.compiledToStateIdx);
-        vl.toPin = "In";
-        if (!tr.conditions.empty()) {
-            const auto& c = tr.conditions[0];
-            if (c.op == aero_engine::anim2d::Anim2DCondOp::TriggerFired) {
-                vl.label = c.paramName;
-            } else {
-                char buf[64]{};
-                std::snprintf(buf, sizeof(buf), "%s %s %.1f", c.paramName.c_str(), CondOpLabel2D(c.op), c.threshold);
-                vl.label = buf;
-            }
-        } else if (tr.hasExitTime) {
-            vl.label = "OnExit";
-        }
+        vl.fromNodeId = fromId;
+        vl.toNodeId = toId;
+        vl.isHotRuntime = false;
+        vl.label = tr.conditions.empty()
+            ? (tr.hasExitTime ? "Exit" : "")
+            : (tr.conditions[0].op == Anim2DCondOp::WindowActive
+                ? ("window(" + tr.conditions[0].paramName + (tr.conditions[0].windowTag.empty() ? "" : ("," + tr.conditions[0].windowTag)) + ")")
+                : (tr.conditions[0].paramName + " " + CondOpToString(tr.conditions[0].op)));
         proj.links.push_back(std::move(vl));
     }
     return proj;
 }
 
 bool MotionAuthoringController::Anim2dGetArtboardSize(float& outWidth, float& outHeight) const {
-    outWidth = kAnim2dArtboardSize;
-    outHeight = kAnim2dArtboardSize;
-    return IsAnim2d();
+    outWidth = 512.0f;
+    outHeight = 512.0f;
+    return anim2dAsset_ != nullptr;
 }
 
-bool MotionAuthoringController::Anim2dComputeNodeWorldMatrices(std::vector<aero::motion::MotionMat2D>& outWorldMats) const {
+bool MotionAuthoringController::Anim2dComputeNodeWorldMatrices(
+    std::vector<aero::motion::MotionMat2D>& outWorldMats) const {
     outWorldMats.clear();
-    const auto eval = Anim2dGetEvaluatedNodes();
-    outWorldMats.reserve(eval.size());
-    for (const auto& p : eval) {
-        const float cs = std::cos(p.rotation_rad);
-        const float sn = std::sin(p.rotation_rad);
+    const auto evalNodes = Anim2dGetEvaluatedNodes();
+    outWorldMats.reserve(evalNodes.size());
+    for (const auto& n : evalNodes) {
         aero::motion::MotionMat2D m{};
-        m.m00 = cs * p.scale_x;
-        m.m01 = -sn * p.scale_y;
-        m.m10 = sn * p.scale_x;
-        m.m11 = cs * p.scale_y;
-        m.tx = p.x;
-        m.ty = p.y;
+        const float cs = std::cos(n.rotation_rad);
+        const float sn = std::sin(n.rotation_rad);
+        m.m00 = cs * n.scale_x;
+        m.m01 = -sn * n.scale_y;
+        m.m10 = sn * n.scale_x;
+        m.m11 = cs * n.scale_y;
+        m.tx = n.x;
+        m.ty = n.y;
         outWorldMats.push_back(m);
     }
+    return !outWorldMats.empty();
+}
+
+// ============================================================================
+// Generic Node / Mount Live-Drag & Generic Controller Bridge
+// ============================================================================
+
+bool MotionAuthoringController::Anim2dPatchNodeRestTransformLive(
+    std::uint32_t nodeLocalIdx,
+    float x,
+    float y,
+    float rotationRad,
+    float /*scaleX*/,
+    float /*scaleY*/,
+    bool hidden) {
+    if (!loaded_ || !anim2dAsset_ || nodeLocalIdx == 0u) return false;
+    if (activeClipIdx_ >= anim2dAsset_->clips.size()) return false;
+    const std::uint32_t mountIdx = nodeLocalIdx - 1u;
+    auto& mounts = anim2dAsset_->clips[activeClipIdx_].mounts;
+    if (mountIdx >= mounts.size()) return false;
+    auto& m = mounts[mountIdx];
+    if (m.locked) return false;
+
+    const float ppu = std::max(1.0f, anim2dAsset_->pixelsPerUnit);
+    const bool mirrorX = Anim2dIsCurrentDirMirrored(activeClipIdx_);
+    const float rawLocalX = (x - 256.0f) / ppu;
+    const float rawLocalY = (256.0f - y) / ppu;
+    const float rawRotDeg = -rotationRad * kRadToDeg;
+    const float unflippedX = (mirrorX && m.inheritFlipX) ? -rawLocalX : rawLocalX;
+    const float unflippedRot = (mirrorX && m.inheritFlipX) ? -rawRotDeg : rawRotDeg;
+
+    if (m.byDir) {
+        const std::int32_t dirSlot = static_cast<std::int32_t>(Anim2dCurrentDirSlot(activeClipIdx_));
+        Anim2DMountDirKey* found = nullptr;
+        for (auto& dk : m.dirKeys) {
+            if (dk.dirIndex == dirSlot) {
+                found = &dk;
+                break;
+            }
+        }
+        if (!found) {
+            Anim2DMountDirKey dk{};
+            dk.dirIndex = dirSlot;
+            dk.halfW = m.halfW;
+            dk.halfH = m.halfH;
+            m.dirKeys.push_back(dk);
+            std::sort(m.dirKeys.begin(), m.dirKeys.end(),
+                [](const Anim2DMountDirKey& a, const Anim2DMountDirKey& b) { return a.dirIndex < b.dirIndex; });
+            for (auto& k : m.dirKeys) {
+                if (k.dirIndex == dirSlot) { found = &k; break; }
+            }
+        }
+        if (found) {
+            found->x = unflippedX;
+            found->y = rawLocalY;
+            found->rotationDeg = unflippedRot;
+            found->visible = !hidden;
+        }
+    } else {
+        m.x = unflippedX;
+        m.y = rawLocalY;
+        m.rotationDeg = unflippedRot;
+        m.visible = !hidden;
+    }
+    ++anim2dPatchRevision_;
+    Anim2dRebuildRuntime();
     return true;
 }
 
-bool MotionAuthoringController::Anim2dAddNode(std::string_view name, float x, float y, std::uint32_t* outNodeLocalIdx) {
-    if (!IsAnim2d() || !anim2dAsset_) return false;
-    if (!anim2dAsset_->parts.empty()) {
-        std::string parentName;
-        if (selectedNodeIdx_ < anim2dAsset_->parts.size()) {
-            parentName = anim2dAsset_->parts[selectedNodeIdx_].name;
-        } else {
-            parentName = anim2dAsset_->parts[0].name;
-        }
-        const float ppu = std::max(1.0f, anim2dAsset_->pixelsPerUnit);
-        const float lx = (x - kAnim2dArtboardHalf) / ppu;
-        const float ly = (kAnim2dArtboardHalf - y) / ppu;
-        return AddPartAnim2D(
-            name.empty() ? ("socket_" + std::to_string(anim2dAsset_->parts.size())) : name,
-            parentName,
-            static_cast<std::uint8_t>(aero_engine::anim2d::Anim2DPartKind::Socket),
-            {},
-            lx,
-            ly,
-            outNodeLocalIdx);
-    }
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    const float ppu = std::max(1.0f, next.pixelsPerUnit);
-    aero_engine::anim2d::Anim2DSocketKey sk{};
-    sk.socketName = name.empty() ? ("socket_" + std::to_string(next.defaultSockets.size())) : std::string(name);
-    if (sk.socketName == "Bone") {
-        sk.socketName = "socket_" + std::to_string(next.defaultSockets.size());
-    }
-    sk.x = (x - kAnim2dArtboardHalf) / ppu;
-    sk.y = (kAnim2dArtboardHalf - y) / ppu;
-    const std::uint32_t nodeIdx = 1u + static_cast<std::uint32_t>(next.defaultSockets.size());
-    next.defaultSockets.push_back(sk);
-    if (outNodeLocalIdx) *outNodeLocalIdx = nodeIdx;
-    selectedNodeIdx_ = nodeIdx;
-    return Anim2dCommitAsset("Add 2D Socket " + sk.socketName, std::move(next), before);
+bool MotionAuthoringController::Anim2dAddNode(
+    std::string_view name,
+    float x,
+    float y,
+    std::uint32_t* outNodeLocalIdx) {
+    if (!loaded_ || !anim2dAsset_ || activeClipIdx_ >= anim2dAsset_->clips.size()) return false;
+    const float ppu = std::max(1.0f, anim2dAsset_->pixelsPerUnit);
+    Anim2DMountDef m{};
+    m.name = name.empty() ? "Anchor" : std::string(name);
+    m.kind = Anim2DMountKind::AnchorPoint;
+    m.x = (x - 256.0f) / ppu;
+    m.y = (256.0f - y) / ppu;
+    std::uint32_t mIdx = 0u;
+    if (!AddMountAnim2D(activeClipIdx_, m, &mIdx)) return false;
+    if (outNodeLocalIdx) *outNodeLocalIdx = 1u + mIdx;
+    return true;
 }
 
 bool MotionAuthoringController::Anim2dRemoveNode(std::uint32_t nodeLocalIdx) {
-    if (!IsAnim2d() || !anim2dAsset_) return false;
-    if (!anim2dAsset_->parts.empty()) {
-        return RemovePartAnim2D(nodeLocalIdx);
-    }
-    if (nodeLocalIdx == 0u) return false;
-    const std::uint32_t sockIdx = nodeLocalIdx - 1u;
-    if (sockIdx >= anim2dAsset_->defaultSockets.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    const std::string deadName = next.defaultSockets[sockIdx].socketName;
-    next.defaultSockets.erase(next.defaultSockets.begin() + static_cast<std::ptrdiff_t>(sockIdx));
-    for (auto& clip : next.clips) {
-        clip.sockets.erase(
-            std::remove_if(clip.sockets.begin(), clip.sockets.end(), [&](const auto& csk) {
-                return csk.socketName == deadName;
-            }),
-            clip.sockets.end());
-    }
-    selectedNodeIdx_ = 0u;
-    ClampSelectionAndIndices();
-    return Anim2dCommitAsset("Remove 2D Socket", std::move(next), before);
+    if (!loaded_ || !anim2dAsset_ || nodeLocalIdx == 0u || activeClipIdx_ >= anim2dAsset_->clips.size()) return false;
+    return RemoveMountAnim2D(activeClipIdx_, nodeLocalIdx - 1u);
 }
 
 bool MotionAuthoringController::Anim2dRenameNode(std::uint32_t nodeLocalIdx, std::string_view newName) {
-    if (!IsAnim2d() || !anim2dAsset_ || newName.empty()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+    if (!loaded_ || !anim2dAsset_ || newName.empty()) return false;
     auto next = *anim2dAsset_;
-    if (!next.parts.empty()) {
-        if (nodeLocalIdx >= next.parts.size()) return false;
-        const std::string oldName = next.parts[nodeLocalIdx].name;
-        if (newName == oldName) return true;
-        if (next.FindPartIndex(newName) < next.parts.size()) return false;
-        const std::string nextName = std::string(newName);
-        next.parts[nodeLocalIdx].name = nextName;
-        for (auto& pt : next.parts) {
-            if (pt.parentName == oldName) pt.parentName = nextName;
-        }
-        for (auto& clip : next.clips) {
-            for (auto& tr : clip.partTracks) {
-                if (tr.partName == oldName) tr.partName = nextName;
-            }
-        }
-        for (auto& lay : next.layers) {
-            for (auto& pm : lay.partMask) {
-                if (pm == oldName) pm = nextName;
-            }
-        }
-        return Anim2dCommitAsset("Rename 2D Part", std::move(next), before);
-    }
     if (nodeLocalIdx == 0u) {
         next.name = std::string(newName);
-        return Anim2dCommitAsset("Rename 2D Actor", std::move(next), before);
+        return Anim2dCommitAsset("Rename Actor2D", std::move(next));
     }
-    const std::uint32_t sockIdx = nodeLocalIdx - 1u;
-    if (sockIdx >= next.defaultSockets.size()) return false;
-    const std::string oldName = next.defaultSockets[sockIdx].socketName;
-    next.defaultSockets[sockIdx].socketName = std::string(newName);
-    for (auto& clip : next.clips) {
-        for (auto& sk : clip.sockets) {
-            if (sk.socketName == oldName) sk.socketName = std::string(newName);
-        }
-    }
-    return Anim2dCommitAsset("Rename 2D Socket", std::move(next), before);
+    if (activeClipIdx_ >= next.clips.size()) return false;
+    const std::uint32_t mIdx = nodeLocalIdx - 1u;
+    if (mIdx >= next.clips[activeClipIdx_].mounts.size()) return false;
+    next.clips[activeClipIdx_].mounts[mIdx].name = std::string(newName);
+    return Anim2dCommitAsset("Rename Mount", std::move(next));
 }
 
 bool MotionAuthoringController::Anim2dReparentNode(std::uint32_t nodeLocalIdx, std::uint32_t newParentLocalIdx) {
-    if (!anim2dAsset_ || nodeLocalIdx == 0u) return false;
-    const auto& parts = anim2dAsset_->parts;
-    if (nodeLocalIdx >= parts.size() || newParentLocalIdx >= parts.size()) return false;
-    std::uint32_t ancestor = newParentLocalIdx;
-    std::size_t remaining = parts.size();
-    while (ancestor < parts.size()) {
-        if (ancestor == nodeLocalIdx || remaining == 0u) return false;
-        --remaining;
-        const auto parent = parts[ancestor].compiledParentIdx;
-        if (parent == ancestor && ancestor == 0u) break;
-        ancestor = parent;
-    }
-    const auto& parentName = parts[newParentLocalIdx].name;
-    if (parts[nodeLocalIdx].parentName == parentName) return true;
-    const std::string before = anim2dAsset_->SerializeToText();
+    if (!loaded_ || !anim2dAsset_ || nodeLocalIdx == 0u || activeClipIdx_ >= anim2dAsset_->clips.size()) return false;
     auto next = *anim2dAsset_;
-    next.parts[nodeLocalIdx].parentName = parentName;
-    return Anim2dCommitAsset("Reparent 2D Node", std::move(next), before);
+    auto& mounts = next.clips[activeClipIdx_].mounts;
+    const std::uint32_t mIdx = nodeLocalIdx - 1u;
+    if (mIdx >= mounts.size()) return false;
+    if (newParentLocalIdx == 0u || newParentLocalIdx == MOTION_EDITOR_INVALID_INDEX) {
+        mounts[mIdx].attachMountName.clear();
+    } else if (newParentLocalIdx - 1u < mounts.size() && newParentLocalIdx != nodeLocalIdx) {
+        mounts[mIdx].attachMountName = mounts[newParentLocalIdx - 1u].name;
+    } else {
+        return false;
+    }
+    return Anim2dCommitAsset("Reparent Mount", std::move(next));
 }
 
 bool MotionAuthoringController::Anim2dPatchNodeRestTransform(
@@ -1300,116 +1450,320 @@ bool MotionAuthoringController::Anim2dPatchNodeRestTransform(
     float x,
     float y,
     float rotationRad,
-    float scaleX,
-    float scaleY,
+    float /*scaleX*/,
+    float /*scaleY*/,
     bool hidden,
     std::string mergeKey) {
-    if (!IsAnim2d() || !anim2dAsset_) return false;
-    if (!anim2dAsset_->parts.empty()) {
-        if (nodeLocalIdx >= anim2dAsset_->parts.size()) return false;
-        const std::string before = anim2dAsset_->SerializeToText();
-        auto next = *anim2dAsset_;
-        const float ppu = std::max(1.0f, next.pixelsPerUnit);
-        auto& pt = next.parts[nodeLocalIdx];
-        const auto* pose = GetAnim2DEvaluatedPose();
-        float parentWorldX = 0.0f;
-        float parentWorldY = 0.0f;
-        float parentWorldRot = 0.0f;
-        if (pose && pt.compiledParentIdx < pose->parts.size()) {
-            parentWorldX = pose->parts[pt.compiledParentIdx].worldX;
-            parentWorldY = pose->parts[pt.compiledParentIdx].worldY;
-            parentWorldRot = pose->parts[pt.compiledParentIdx].worldRotationDeg;
-        }
-        const float absLocalX = (x - kAnim2dArtboardHalf) / ppu - parentWorldX;
-        const float absLocalY = (kAnim2dArtboardHalf - y) / ppu - parentWorldY;
-        const float absRotDeg = -rotationRad * kRadToDeg - parentWorldRot;
-        pt.x = absLocalX;
-        pt.y = absLocalY;
-        pt.rotationDeg = absRotDeg;
-        pt.scaleX = scaleX;
-        pt.scaleY = scaleY;
-        pt.visible = !hidden;
-        std::string desc = "Edit 2D Part " + pt.name;
-        return Anim2dCommitAsset(std::move(desc), std::move(next), before, std::move(mergeKey));
-    }
-    if (nodeLocalIdx == 0u) return false;
-    const std::uint32_t sockIdx = nodeLocalIdx - 1u;
-    if (sockIdx >= anim2dAsset_->defaultSockets.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+    if (!loaded_ || !anim2dAsset_ || nodeLocalIdx == 0u || activeClipIdx_ >= anim2dAsset_->clips.size()) return false;
+    const std::uint32_t mIdx = nodeLocalIdx - 1u;
+    if (mIdx >= anim2dAsset_->clips[activeClipIdx_].mounts.size()) return false;
     auto next = *anim2dAsset_;
+    auto& m = next.clips[activeClipIdx_].mounts[mIdx];
     const float ppu = std::max(1.0f, next.pixelsPerUnit);
-    const auto* pose = GetAnim2DEvaluatedPose();
-    const bool mirrorX = (pose != nullptr) && pose->mirrorX;
-    auto& defSk = next.defaultSockets[sockIdx];
-    const float rawLocalX = (x - kAnim2dArtboardHalf) / ppu;
-    const float rawLocalY = (kAnim2dArtboardHalf - y) / ppu;
+    const bool mirrorX = Anim2dIsCurrentDirMirrored(activeClipIdx_);
+    const float rawLocalX = (x - 256.0f) / ppu;
+    const float rawLocalY = (256.0f - y) / ppu;
     const float rawRotDeg = -rotationRad * kRadToDeg;
-    const float unflippedX = (mirrorX && defSk.inheritFlipX) ? -rawLocalX : rawLocalX;
-    const float unflippedRot = (mirrorX && defSk.inheritFlipX) ? -rawRotDeg : rawRotDeg;
-
-    if (autoKeyEnabled_ && activeClipIdx_ < next.clips.size()) {
-        const std::uint32_t frameIdx = Anim2dFrameIndexAtTime(activeClipIdx_, currentTimeSec_);
-        const std::uint32_t dirSlot = Anim2dCurrentDirSlot(activeClipIdx_, frameIdx);
-        auto& clipSockets = next.clips[activeClipIdx_].sockets;
-        aero_engine::anim2d::Anim2DSocketKey* target = nullptr;
-        for (auto& csk : clipSockets) {
-            if (csk.socketName == defSk.socketName &&
-                csk.frameIndex == static_cast<std::int32_t>(frameIdx) &&
-                csk.dirIndex == static_cast<std::int32_t>(dirSlot)) {
-                target = &csk;
-                break;
-            }
-        }
-        if (!target) {
-            clipSockets.push_back(defSk);
-            target = &clipSockets.back();
-            target->frameIndex = static_cast<std::int32_t>(frameIdx);
-            target->dirIndex = static_cast<std::int32_t>(dirSlot);
-        }
-        target->x = unflippedX;
-        target->y = rawLocalY;
-        target->rotationDeg = unflippedRot;
-        target->scaleX = scaleX;
-        target->scaleY = scaleY;
-        target->visible = !hidden;
-        return Anim2dCommitAsset("Key 2D Socket", std::move(next), before, std::move(mergeKey));
-    }
-
-    defSk.x = unflippedX;
-    defSk.y = rawLocalY;
-    defSk.rotationDeg = unflippedRot;
-    defSk.scaleX = scaleX;
-    defSk.scaleY = scaleY;
-    defSk.visible = !hidden;
-    return Anim2dCommitAsset("Edit 2D Socket", std::move(next), before, std::move(mergeKey));
+    m.x = (mirrorX && m.inheritFlipX) ? -rawLocalX : rawLocalX;
+    m.y = rawLocalY;
+    m.rotationDeg = (mirrorX && m.inheritFlipX) ? -rawRotDeg : rawRotDeg;
+    m.visible = !hidden;
+    return Anim2dCommitAsset("Transform Mount", std::move(next), nullptr, std::move(mergeKey));
 }
 
-bool MotionAuthoringController::Anim2dAddClip(std::string_view name, float /*durationSec*/, std::uint8_t loopMode, std::uint32_t* outClipIdx) {
-    if (!IsAnim2d() || !anim2dAsset_) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+bool MotionAuthoringController::Anim2dAddTrack(
+    std::uint32_t clipIdx,
+    std::uint32_t /*targetNodeLocalIdx*/,
+    std::uint32_t* outTrackGlobalIdx) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    Anim2DVisualTrackDef vt{};
+    vt.name = "Layer_" + std::to_string(anim2dAsset_->clips[clipIdx].visualTracks.size() + 1u);
+    vt.slotName = anim2dAsset_->clips[clipIdx].defaultSlot.empty()
+        ? anim2dAsset_->defaultSlot
+        : anim2dAsset_->clips[clipIdx].defaultSlot;
+    std::uint32_t vtIdx = 0u;
+    if (!AddVisualTrackAnim2D(clipIdx, vt, &vtIdx)) return false;
+    if (outTrackGlobalIdx) *outTrackGlobalIdx = vtIdx;
+    return true;
+}
+
+bool MotionAuthoringController::Anim2dAddKeyframe(
+    std::uint32_t trackGlobalIdx,
+    const motion_editor_keyframe_t& kf,
+    std::uint32_t* outGlobalIdx) {
+    if (!loaded_ || !anim2dAsset_ || activeClipIdx_ >= anim2dAsset_->clips.size()) return false;
+    const auto& clip = anim2dAsset_->clips[activeClipIdx_];
+    std::string_view kind = "visual";
+    std::uint32_t idx = trackGlobalIdx;
+    if (trackGlobalIdx >= clip.visualTracks.size() && trackGlobalIdx < clip.visualTracks.size() + clip.mounts.size()) {
+        kind = "mount";
+        idx = static_cast<std::uint32_t>(trackGlobalIdx - clip.visualTracks.size());
+    } else if (trackGlobalIdx >= clip.visualTracks.size() + clip.mounts.size()) {
+        kind = "audio";
+        idx = static_cast<std::uint32_t>(trackGlobalIdx - clip.visualTracks.size() - clip.mounts.size());
+    }
+    Anim2DTrackKeyframe tk{};
+    tk.timeSec = kf.time_sec;
+    tk.x = kf.scalar_value;
+    tk.interp = static_cast<Anim2DKeyframeInterp>(std::min<std::uint8_t>(kf.interp_kind, 4u));
+    std::int32_t outKi = -1;
+    if (!UpsertTrackKeyframeAnim2D(activeClipIdx_, kind, idx, kf.time_sec, tk, &outKi)) return false;
+    if (outGlobalIdx && outKi >= 0) *outGlobalIdx = static_cast<std::uint32_t>(outKi);
+    return true;
+}
+
+bool MotionAuthoringController::Anim2dRemoveKeyframe(
+    std::uint32_t trackGlobalIdx,
+    std::uint32_t keyframeLocalIdx) {
+    if (!loaded_ || !anim2dAsset_ || activeClipIdx_ >= anim2dAsset_->clips.size()) return false;
+    const auto& clip = anim2dAsset_->clips[activeClipIdx_];
+    if (trackGlobalIdx < clip.visualTracks.size()) {
+        return RemoveTrackKeyframeAnim2D(activeClipIdx_, "visual", trackGlobalIdx, keyframeLocalIdx);
+    }
+    if (trackGlobalIdx < clip.visualTracks.size() + clip.mounts.size()) {
+        return RemoveTrackKeyframeAnim2D(
+            activeClipIdx_, "mount",
+            static_cast<std::uint32_t>(trackGlobalIdx - clip.visualTracks.size()),
+            keyframeLocalIdx);
+    }
+    return RemoveTrackKeyframeAnim2D(
+        activeClipIdx_, "audio",
+        static_cast<std::uint32_t>(trackGlobalIdx - clip.visualTracks.size() - clip.mounts.size()),
+        keyframeLocalIdx);
+}
+
+bool MotionAuthoringController::Anim2dAutoKeyNodeTransform(std::uint32_t nodeLocalIdx, float timeSec) {
+    if (!loaded_ || !anim2dAsset_ || nodeLocalIdx == 0u || activeClipIdx_ >= anim2dAsset_->clips.size()) return false;
+    const std::uint32_t mIdx = nodeLocalIdx - 1u;
+    const auto& mounts = anim2dAsset_->clips[activeClipIdx_].mounts;
+    if (mIdx >= mounts.size()) return false;
+    Anim2DTrackKeyframe kf{};
+    kf.timeSec = std::max(0.0f, timeSec);
+    kf.x = mounts[mIdx].x;
+    kf.y = mounts[mIdx].y;
+    kf.rotationDeg = mounts[mIdx].rotationDeg;
+    return UpsertTrackKeyframeAnim2D(activeClipIdx_, "mount", mIdx, kf.timeSec, kf);
+}
+
+// ============================================================================
+// Actor2D Root Properties, Slots, Skins & Default Equipment
+// ============================================================================
+
+bool MotionAuthoringController::PatchActorPropsAnim2D(
+    std::string_view name,
+    std::string_view defaultState,
+    std::string_view defaultSlot,
+    std::string_view defaultSkin,
+    std::string_view controllerScript,
+    float pixelsPerUnit,
+    float defaultFps,
+    bool ySortDefault,
+    bool hasBodyBox,
+    float bodyHalfW,
+    float bodyHalfH,
+    float bodyOffsetX,
+    float bodyOffsetY,
+    std::string mergeKey) {
+    if (!loaded_ || !anim2dAsset_) return false;
     auto next = *anim2dAsset_;
-    aero_engine::anim2d::Anim2DClipDef c{};
-    c.name = name.empty() ? ("Clip_" + std::to_string(next.clips.size())) : std::string(name);
-    c.materialName = next.defaultMaterial;
-    c.loopMode = static_cast<aero_engine::anim2d::Anim2DLoopMode>(std::min<std::uint8_t>(loopMode, 2u));
-    c.fps = next.defaultFps;
-    aero_engine::anim2d::Anim2DFrameDef fr{};
-    fr.dirs.push_back(aero_engine::anim2d::Anim2DSpriteSample{c.materialName, "", false, false, 0.5f, 0.5f, 0.0f, 0.0f});
-    c.frames.push_back(std::move(fr));
-    const std::uint32_t idx = static_cast<std::uint32_t>(next.clips.size());
-    next.clips.push_back(std::move(c));
-    activeClipIdx_ = idx;
-    if (outClipIdx) *outClipIdx = idx;
-    return Anim2dCommitAsset("Add 2D Clip", std::move(next), before);
+    if (!name.empty()) next.name = std::string(name);
+    if (!defaultState.empty()) next.defaultState = std::string(defaultState);
+    if (!defaultSlot.empty()) next.defaultSlot = std::string(defaultSlot);
+    next.defaultSkin = std::string(defaultSkin);
+    next.controllerScript = std::string(controllerScript);
+    next.pixelsPerUnit = std::max(1.0f, pixelsPerUnit);
+    next.defaultFps = std::max(1.0f, defaultFps);
+    next.ySortDefault = ySortDefault;
+    next.hasBodyBox = hasBodyBox;
+    next.bodyHalfW = std::max(0.02f, bodyHalfW);
+    next.bodyHalfH = std::max(0.02f, bodyHalfH);
+    next.bodyOffsetX = bodyOffsetX;
+    next.bodyOffsetY = bodyOffsetY;
+    anim2dPreviewSkin_ = next.defaultSkin;
+    return Anim2dCommitAsset("Update Actor2D Properties", std::move(next), nullptr, std::move(mergeKey));
+}
+
+bool MotionAuthoringController::SetControllerScriptAnim2D(std::string_view scriptPath) {
+    if (!loaded_ || !anim2dAsset_) return false;
+    auto next = *anim2dAsset_;
+    next.controllerScript = std::string(scriptPath);
+    return Anim2dCommitAsset("Set Actor2D Controller Script", std::move(next));
+}
+
+bool MotionAuthoringController::AddOrPatchSlotAnim2D(
+    std::string_view name,
+    std::string_view baseColorPath,
+    std::string_view normalMapPath,
+    std::string_view emissiveMapPath,
+    std::string_view maskMapPath,
+    bool packedSpriteMaps,
+    bool lit2D,
+    bool useMaskTint,
+    std::uint8_t blendMode) {
+    if (!loaded_ || !anim2dAsset_ || name.empty()) return false;
+    auto next = *anim2dAsset_;
+    Anim2DSlotDef* dst = nullptr;
+    for (auto& sl : next.slots) {
+        if (sl.name == name) {
+            dst = &sl;
+            break;
+        }
+    }
+    if (!dst) {
+        next.slots.emplace_back();
+        dst = &next.slots.back();
+        dst->name = std::string(name);
+    }
+    dst->baseColorPath = std::string(baseColorPath);
+    dst->normalMapPath = std::string(normalMapPath);
+    dst->emissiveMapPath = std::string(emissiveMapPath);
+    dst->maskMapPath = std::string(maskMapPath);
+    dst->packedSpriteMaps = packedSpriteMaps;
+    dst->lit2D = lit2D;
+    dst->useMaskTint = useMaskTint;
+    dst->blendMode = static_cast<Anim2DBlendMode>(std::min<std::uint8_t>(blendMode, 2u));
+    if (next.defaultSlot.empty()) next.defaultSlot = dst->name;
+    return Anim2dCommitAsset("Update Slot '" + dst->name + "'", std::move(next));
+}
+
+bool MotionAuthoringController::RemoveSlotAnim2D(std::uint32_t slotIdx) {
+    if (!loaded_ || !anim2dAsset_ || slotIdx >= anim2dAsset_->slots.size()) return false;
+    auto next = *anim2dAsset_;
+    next.slots.erase(next.slots.begin() + static_cast<std::ptrdiff_t>(slotIdx));
+    if (!next.slots.empty() && next.FindSlotIndex(next.defaultSlot) == kInvalidIndex) {
+        next.defaultSlot = next.slots[0].name;
+    }
+    return Anim2dCommitAsset("Remove Slot", std::move(next));
+}
+
+bool MotionAuthoringController::AddOrPatchSkinAnim2D(
+    std::string_view skinName,
+    std::string_view slotName,
+    std::string_view baseColorPath,
+    std::string_view normalMapPath,
+    std::string_view emissiveMapPath) {
+    if (!loaded_ || !anim2dAsset_ || skinName.empty()) return false;
+    auto next = *anim2dAsset_;
+    Anim2DSkinDef* skin = nullptr;
+    for (auto& sk : next.skins) {
+        if (sk.name == skinName) {
+            skin = &sk;
+            break;
+        }
+    }
+    if (!skin) {
+        next.skins.emplace_back();
+        skin = &next.skins.back();
+        skin->name = std::string(skinName);
+    }
+    if (!slotName.empty()) {
+        Anim2DSkinOverride* ov = nullptr;
+        for (auto& o : skin->overrides) {
+            if (o.slotName == slotName) { ov = &o; break; }
+        }
+        if (!ov) {
+            skin->overrides.emplace_back();
+            ov = &skin->overrides.back();
+            ov->slotName = std::string(slotName);
+        }
+        ov->baseColorPath = std::string(baseColorPath);
+        ov->normalMapPath = std::string(normalMapPath);
+        ov->emissiveMapPath = std::string(emissiveMapPath);
+    }
+    return Anim2dCommitAsset("Update Skin '" + skin->name + "'", std::move(next));
+}
+
+bool MotionAuthoringController::RemoveSkinAnim2D(std::uint32_t skinIdx) {
+    if (!loaded_ || !anim2dAsset_ || skinIdx >= anim2dAsset_->skins.size()) return false;
+    auto next = *anim2dAsset_;
+    const std::string removedName = next.skins[skinIdx].name;
+    next.skins.erase(next.skins.begin() + static_cast<std::ptrdiff_t>(skinIdx));
+    if (next.defaultSkin == removedName) next.defaultSkin.clear();
+    if (anim2dPreviewSkin_ == removedName) anim2dPreviewSkin_.clear();
+    return Anim2dCommitAsset("Remove Skin", std::move(next));
+}
+
+bool MotionAuthoringController::AddOrPatchEquipAnim2D(
+    std::uint32_t equipIdxOrInvalid,
+    const Anim2DEquipDef& eq,
+    std::uint32_t* outIdx) {
+    if (!loaded_ || !anim2dAsset_ || eq.mountName.empty()) return false;
+    auto next = *anim2dAsset_;
+    std::uint32_t idx = equipIdxOrInvalid;
+    if (idx < next.equips.size()) {
+        next.equips[idx] = eq;
+    } else {
+        idx = static_cast<std::uint32_t>(next.equips.size());
+        next.equips.push_back(eq);
+    }
+    if (outIdx) *outIdx = idx;
+    return Anim2dCommitAsset("Update Default Equip '" + eq.mountName + "'", std::move(next));
+}
+
+bool MotionAuthoringController::RemoveEquipAnim2D(std::uint32_t equipIdx) {
+    if (!loaded_ || !anim2dAsset_ || equipIdx >= anim2dAsset_->equips.size()) return false;
+    auto next = *anim2dAsset_;
+    next.equips.erase(next.equips.begin() + static_cast<std::ptrdiff_t>(equipIdx));
+    return Anim2dCommitAsset("Remove Default Equip", std::move(next));
+}
+
+// ============================================================================
+// Animation (Clip) CRUD
+// ============================================================================
+
+bool MotionAuthoringController::Anim2dAddClip(
+    std::string_view name,
+    float durationSec,
+    std::uint8_t loopMode,
+    std::uint32_t* outClipIdx) {
+    if (!loaded_ || !anim2dAsset_) return false;
+    auto next = *anim2dAsset_;
+    std::string clipName = MakeUniqueClipName(
+        next,
+        name.empty() ? ("Anim_" + std::to_string(next.clips.size() + 1u)) : std::string(name));
+    Anim2DClipDef clip{};
+    clip.name = clipName;
+    clip.defaultSlot = next.defaultSlot.empty() ? "body" : next.defaultSlot;
+    clip.dirMode = Anim2DDirectionMode::Single;
+    clip.loopMode = static_cast<Anim2DLoopMode>(std::min<std::uint8_t>(loopMode, 2u));
+    clip.fps = std::max(1.0f, next.defaultFps);
+
+    Anim2DVisualTrackDef body{};
+    body.name = "Body";
+    body.slotName = clip.defaultSlot;
+    Anim2DVisualFrameDef f0{};
+    f0.startTimeSec = 0.0f;
+    f0.durationSec = (durationSec > 0.01f) ? durationSec : (1.0f / clip.fps);
+    body.frames.push_back(std::move(f0));
+    clip.visualTracks.push_back(std::move(body));
+
+    const std::uint32_t newIdx = static_cast<std::uint32_t>(next.clips.size());
+    next.clips.push_back(std::move(clip));
+    if (!Anim2dCommitAsset("Add Animation '" + clipName + "'", std::move(next))) return false;
+    activeClipIdx_ = newIdx;
+    if (outClipIdx) *outClipIdx = newIdx;
+    return true;
 }
 
 bool MotionAuthoringController::Anim2dRemoveClip(std::uint32_t clipIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
     auto next = *anim2dAsset_;
+    const std::string removedClip = next.clips[clipIdx].name;
     next.clips.erase(next.clips.begin() + static_cast<std::ptrdiff_t>(clipIdx));
-    if (activeClipIdx_ >= next.clips.size()) activeClipIdx_ = 0u;
-    return Anim2dCommitAsset("Remove 2D Clip", std::move(next), before);
+    const std::string fallbackClip = next.clips.empty() ? std::string{} : next.clips.front().name;
+    for (auto& lay : next.layers) {
+        for (auto& st : lay.states) {
+            if (st.clipName == removedClip) st.clipName = fallbackClip;
+            st.blendPoints.erase(
+                std::remove_if(st.blendPoints.begin(), st.blendPoints.end(),
+                    [&removedClip](const Anim2DBlendPoint2D& bp) { return bp.clipName == removedClip; }),
+                st.blendPoints.end());
+        }
+    }
+    if (activeClipIdx_ >= next.clips.size() && !next.clips.empty()) {
+        activeClipIdx_ = static_cast<std::uint32_t>(next.clips.size() - 1u);
+    }
+    return Anim2dCommitAsset("Remove Animation", std::move(next));
 }
 
 bool MotionAuthoringController::Anim2dPatchClip(
@@ -1420,127 +1774,913 @@ bool MotionAuthoringController::Anim2dPatchClip(
     std::uint8_t loopMode,
     std::string_view groupName,
     std::string mergeKey) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
     auto next = *anim2dAsset_;
     auto& c = next.clips[clipIdx];
     const std::string oldName = c.name;
     if (!name.empty()) c.name = std::string(name);
-    c.fps = std::max(0.1f, fps);
-    c.loopMode = static_cast<aero_engine::anim2d::Anim2DLoopMode>(std::min<std::uint8_t>(loopMode, 2u));
     c.groupName = std::string(groupName);
-    for (auto& lay : next.layers) {
-        for (auto& st : lay.states) {
-            if (st.clipName == oldName) st.clipName = c.name;
+    c.fps = std::max(1.0f, fps);
+    c.loopMode = static_cast<Anim2DLoopMode>(std::min<std::uint8_t>(loopMode, 2u));
+    if (oldName != c.name) {
+        for (auto& lay : next.layers) {
+            for (auto& st : lay.states) {
+                if (st.clipName == oldName) st.clipName = c.name;
+                for (auto& bp : st.blendPoints) {
+                    if (bp.clipName == oldName) bp.clipName = c.name;
+                }
+            }
         }
     }
-    return Anim2dCommitAsset("Edit 2D Clip", std::move(next), before, std::move(mergeKey));
+    return Anim2dCommitAsset("Update Animation '" + c.name + "'", std::move(next), nullptr, std::move(mergeKey));
 }
 
-bool MotionAuthoringController::Anim2dAddEventKey(std::uint32_t clipIdx, const motion_editor_event_key_t& ev) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+bool MotionAuthoringController::PatchClipAnim2D(
+    std::uint32_t clipIdx,
+    std::string_view name,
+    std::string_view groupName,
+    std::string_view defaultSlot,
+    std::uint8_t dirMode,
+    std::uint8_t loopMode,
+    float fps) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
     auto next = *anim2dAsset_;
-    aero_engine::anim2d::Anim2DEventKey ek{};
-    ek.name = ev.name;
-    ek.timeSec = std::max(0.0f, ev.time_sec);
-    ek.intArg = ev.int_arg;
-    ek.floatArg = ev.float_arg;
-    ek.stringArg = ev.string_arg;
-    next.clips[clipIdx].events.push_back(std::move(ek));
-    return Anim2dCommitAsset("Add 2D Anim Event", std::move(next), before);
+    auto& c = next.clips[clipIdx];
+    const std::string oldName = c.name;
+    if (!name.empty()) c.name = std::string(name);
+    c.groupName = std::string(groupName);
+    if (!defaultSlot.empty()) c.defaultSlot = std::string(defaultSlot);
+    c.dirMode = static_cast<Anim2DDirectionMode>(std::min<std::uint8_t>(dirMode, 5u));
+    c.loopMode = static_cast<Anim2DLoopMode>(std::min<std::uint8_t>(loopMode, 2u));
+    c.fps = std::max(1.0f, fps);
+    if (oldName != c.name) {
+        for (auto& lay : next.layers) {
+            for (auto& st : lay.states) {
+                if (st.clipName == oldName) st.clipName = c.name;
+                for (auto& bp : st.blendPoints) {
+                    if (bp.clipName == oldName) bp.clipName = c.name;
+                }
+            }
+        }
+    }
+    return Anim2dCommitAsset("Update Animation '" + c.name + "'", std::move(next));
 }
 
-bool MotionAuthoringController::Anim2dPatchEventKey(std::uint32_t clipIdx, std::uint32_t eventLocalIdx, const motion_editor_event_key_t& ev) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    if (eventLocalIdx >= anim2dAsset_->clips[clipIdx].events.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+bool MotionAuthoringController::DuplicateClipAnim2D(std::uint32_t clipIdx, std::uint32_t* outClipIdx) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
     auto next = *anim2dAsset_;
-    auto& ek = next.clips[clipIdx].events[eventLocalIdx];
-    if (ev.name[0]) ek.name = ev.name;
-    ek.timeSec = std::max(0.0f, ev.time_sec);
-    ek.intArg = ev.int_arg;
-    ek.floatArg = ev.float_arg;
-    ek.stringArg = ev.string_arg;
-    return Anim2dCommitAsset("Edit 2D Anim Event", std::move(next), before);
+    Anim2DClipDef dup = next.clips[clipIdx];
+    dup.name = MakeUniqueClipName(next, dup.name + "_Copy");
+    const std::uint32_t newIdx = static_cast<std::uint32_t>(next.clips.size());
+    next.clips.push_back(std::move(dup));
+    if (!Anim2dCommitAsset("Duplicate Animation", std::move(next))) return false;
+    activeClipIdx_ = newIdx;
+    if (outClipIdx) *outClipIdx = newIdx;
+    return true;
 }
 
-bool MotionAuthoringController::Anim2dRemoveEventKey(std::uint32_t clipIdx, std::uint32_t eventLocalIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    auto& evs = anim2dAsset_->clips[clipIdx].events;
-    if (eventLocalIdx >= evs.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+// ============================================================================
+// Group 1: Visual Tracks (Equal Single-Cycle Frame Strips + DirOverrides)
+// ============================================================================
+
+bool MotionAuthoringController::AddVisualTrackAnim2D(
+    std::uint32_t clipIdx,
+    const Anim2DVisualTrackDef& vt,
+    std::uint32_t* outIdx) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
     auto next = *anim2dAsset_;
-    next.clips[clipIdx].events.erase(next.clips[clipIdx].events.begin() + static_cast<std::ptrdiff_t>(eventLocalIdx));
-    return Anim2dCommitAsset("Remove 2D Anim Event", std::move(next), before);
+    auto& clip = next.clips[clipIdx];
+    Anim2DVisualTrackDef copy = vt;
+    if (copy.name.empty()) copy.name = "Visual_" + std::to_string(clip.visualTracks.size() + 1u);
+    if (copy.slotName.empty()) copy.slotName = clip.defaultSlot.empty() ? next.defaultSlot : clip.defaultSlot;
+    RecomputeVisualTrackFrameStarts(copy, clip.fps);
+    const std::uint32_t idx = static_cast<std::uint32_t>(clip.visualTracks.size());
+    clip.visualTracks.push_back(std::move(copy));
+    if (!Anim2dCommitAsset("Add Visual Track", std::move(next))) return false;
+    if (outIdx) *outIdx = idx;
+    return true;
+}
+
+bool MotionAuthoringController::PatchVisualTrackAnim2D(
+    std::uint32_t clipIdx,
+    std::uint32_t vtIdx,
+    const Anim2DVisualTrackDef& vt,
+    std::string mergeKey) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (vtIdx >= anim2dAsset_->clips[clipIdx].visualTracks.size()) return false;
+    auto next = *anim2dAsset_;
+    next.clips[clipIdx].visualTracks[vtIdx] = vt;
+    RecomputeVisualTrackFrameStarts(next.clips[clipIdx].visualTracks[vtIdx], next.clips[clipIdx].fps);
+    return Anim2dCommitAsset("Update Visual Track", std::move(next), nullptr, std::move(mergeKey));
+}
+
+bool MotionAuthoringController::DuplicateVisualTrackAnim2D(
+    std::uint32_t srcClipIdx,
+    std::uint32_t vtIdx,
+    std::uint32_t dstClipIdx,
+    std::uint32_t* outIdx) {
+    if (!loaded_ || !anim2dAsset_) return false;
+    if (srcClipIdx >= anim2dAsset_->clips.size() || dstClipIdx >= anim2dAsset_->clips.size()) return false;
+    if (vtIdx >= anim2dAsset_->clips[srcClipIdx].visualTracks.size()) return false;
+    auto next = *anim2dAsset_;
+    Anim2DVisualTrackDef dup = next.clips[srcClipIdx].visualTracks[vtIdx];
+    if (srcClipIdx == dstClipIdx) dup.name += "_Copy";
+    const std::uint32_t idx = static_cast<std::uint32_t>(next.clips[dstClipIdx].visualTracks.size());
+    next.clips[dstClipIdx].visualTracks.push_back(std::move(dup));
+    if (!Anim2dCommitAsset("Duplicate Visual Track", std::move(next))) return false;
+    if (outIdx) *outIdx = idx;
+    return true;
+}
+
+bool MotionAuthoringController::RemoveVisualTrackAnim2D(std::uint32_t clipIdx, std::uint32_t vtIdx) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    auto& vts = anim2dAsset_->clips[clipIdx].visualTracks;
+    if (vtIdx >= vts.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& dst = next.clips[clipIdx].visualTracks;
+    dst.erase(dst.begin() + static_cast<std::ptrdiff_t>(vtIdx));
+    return Anim2dCommitAsset("Remove Visual Track", std::move(next));
+}
+
+bool MotionAuthoringController::MoveVisualTrackAnim2D(std::uint32_t clipIdx, std::uint32_t vtIdx, int delta) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size() || delta == 0) return false;
+    const auto sz = static_cast<int>(anim2dAsset_->clips[clipIdx].visualTracks.size());
+    const int target = static_cast<int>(vtIdx) + delta;
+    if (static_cast<int>(vtIdx) >= sz || target < 0 || target >= sz) return false;
+    auto next = *anim2dAsset_;
+    std::swap(next.clips[clipIdx].visualTracks[vtIdx], next.clips[clipIdx].visualTracks[static_cast<std::size_t>(target)]);
+    return Anim2dCommitAsset("Reorder Visual Track", std::move(next));
+}
+
+bool MotionAuthoringController::InsertVisualFrameAnim2D(
+    std::uint32_t clipIdx,
+    std::uint32_t vtIdx,
+    std::uint32_t afterFrameIdx,
+    std::uint32_t* outFrameIdx) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& clip = next.clips[clipIdx];
+    if (vtIdx >= clip.visualTracks.size()) {
+        if (vtIdx == 0u) {
+            Anim2DVisualTrackDef body{};
+            body.name = "Body";
+            body.slotName = clip.defaultSlot.empty() ? next.defaultSlot : clip.defaultSlot;
+            clip.visualTracks.push_back(std::move(body));
+        } else {
+            return false;
+        }
+    }
+    auto& vt = clip.visualTracks[vtIdx];
+    Anim2DVisualFrameDef nf{};
+    nf.durationSec = 1.0f / std::max(1.0f, clip.fps);
+    if (!vt.frames.empty()) {
+        const std::uint32_t srcIdx = std::min<std::uint32_t>(afterFrameIdx, static_cast<std::uint32_t>(vt.frames.size() - 1u));
+        nf = vt.frames[srcIdx];
+    }
+    const std::uint32_t insPos = vt.frames.empty()
+        ? 0u
+        : std::min<std::uint32_t>(afterFrameIdx + 1u, static_cast<std::uint32_t>(vt.frames.size()));
+    vt.frames.insert(vt.frames.begin() + static_cast<std::ptrdiff_t>(insPos), std::move(nf));
+    RecomputeVisualTrackFrameStarts(vt, clip.fps);
+    if (!Anim2dCommitAsset("Insert Visual Frame", std::move(next))) return false;
+    if (outFrameIdx) *outFrameIdx = insPos;
+    return true;
+}
+
+bool MotionAuthoringController::RemoveVisualFrameAnim2D(
+    std::uint32_t clipIdx,
+    std::uint32_t vtIdx,
+    std::uint32_t frameIdx) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (vtIdx >= anim2dAsset_->clips[clipIdx].visualTracks.size()) return false;
+    if (frameIdx >= anim2dAsset_->clips[clipIdx].visualTracks[vtIdx].frames.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& vt = next.clips[clipIdx].visualTracks[vtIdx];
+    vt.frames.erase(vt.frames.begin() + static_cast<std::ptrdiff_t>(frameIdx));
+    RecomputeVisualTrackFrameStarts(vt, next.clips[clipIdx].fps);
+    return Anim2dCommitAsset("Remove Visual Frame", std::move(next));
+}
+
+bool MotionAuthoringController::MoveVisualFrameAnim2D(
+    std::uint32_t clipIdx,
+    std::uint32_t vtIdx,
+    std::uint32_t fromIdx,
+    std::uint32_t toIdx) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (vtIdx >= anim2dAsset_->clips[clipIdx].visualTracks.size()) return false;
+    const auto n = anim2dAsset_->clips[clipIdx].visualTracks[vtIdx].frames.size();
+    if (fromIdx >= n || toIdx >= n || fromIdx == toIdx) return false;
+    auto next = *anim2dAsset_;
+    auto& vt = next.clips[clipIdx].visualTracks[vtIdx];
+    auto item = std::move(vt.frames[fromIdx]);
+    vt.frames.erase(vt.frames.begin() + static_cast<std::ptrdiff_t>(fromIdx));
+    vt.frames.insert(vt.frames.begin() + static_cast<std::ptrdiff_t>(toIdx), std::move(item));
+    RecomputeVisualTrackFrameStarts(vt, next.clips[clipIdx].fps);
+    return Anim2dCommitAsset("Move Visual Frame", std::move(next));
+}
+
+bool MotionAuthoringController::SetVisualFrameDurationAnim2D(
+    std::uint32_t clipIdx,
+    std::uint32_t vtIdx,
+    std::uint32_t frameIdx,
+    float durationSec,
+    std::string mergeKey) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (vtIdx >= anim2dAsset_->clips[clipIdx].visualTracks.size()) return false;
+    if (frameIdx >= anim2dAsset_->clips[clipIdx].visualTracks[vtIdx].frames.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& vt = next.clips[clipIdx].visualTracks[vtIdx];
+    vt.frames[frameIdx].durationSec = std::max(0.01f, durationSec);
+    RecomputeVisualTrackFrameStarts(vt, next.clips[clipIdx].fps);
+    return Anim2dCommitAsset("Resize Frame Duration", std::move(next), nullptr, std::move(mergeKey));
+}
+
+bool MotionAuthoringController::PatchVisualFrameAnim2D(
+    std::uint32_t clipIdx,
+    std::uint32_t vtIdx,
+    std::uint32_t frameIdx,
+    const Anim2DVisualFrameDef& vf,
+    std::string mergeKey) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (vtIdx >= anim2dAsset_->clips[clipIdx].visualTracks.size()) return false;
+    if (frameIdx >= anim2dAsset_->clips[clipIdx].visualTracks[vtIdx].frames.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& vt = next.clips[clipIdx].visualTracks[vtIdx];
+    vt.frames[frameIdx] = vf;
+    RecomputeVisualTrackFrameStarts(vt, next.clips[clipIdx].fps);
+    return Anim2dCommitAsset("Update Visual Frame", std::move(next), nullptr, std::move(mergeKey));
+}
+
+bool MotionAuthoringController::AppendSliceToVisualTrackAnim2D(
+    std::uint32_t clipIdx,
+    std::uint32_t vtIdx,
+    std::string_view sliceName,
+    float durationSec) {
+    std::vector<std::string> one{std::string(sliceName)};
+    return ApplyAtlasSlicesAnim2D(clipIdx, vtIdx, one, MOTION_EDITOR_INVALID_INDEX, {}, durationSec, false, nullptr);
+}
+
+bool MotionAuthoringController::ApplyAtlasSlicesAnim2D(
+    std::uint32_t clipIdx,
+    std::uint32_t vtIdx,
+    const std::vector<std::string>& sliceNames,
+    std::uint32_t replaceFromFrame,
+    std::string_view slotName,
+    float durationSec,
+    bool autoPattern,
+    std::uint32_t* outLastFrameIdx) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size() || sliceNames.empty()) return false;
+    for (const auto& sl : sliceNames) {
+        if (sl.empty()) return false;
+    }
+    auto next = *anim2dAsset_;
+    auto& clip = next.clips[clipIdx];
+    if (vtIdx >= clip.visualTracks.size()) {
+        Anim2DVisualTrackDef vt{};
+        vt.name = (clip.visualTracks.empty()) ? "Body" : ("Visual_" + std::to_string(clip.visualTracks.size() + 1u));
+        vt.slotName = !slotName.empty() ? std::string(slotName)
+                                        : (clip.defaultSlot.empty() ? next.defaultSlot : clip.defaultSlot);
+        clip.visualTracks.push_back(std::move(vt));
+        vtIdx = static_cast<std::uint32_t>(clip.visualTracks.size() - 1u);
+    }
+    auto& vt = clip.visualTracks[vtIdx];
+    if (!slotName.empty()) vt.slotName = std::string(slotName);
+    const float defaultDur = (durationSec > 0.01f)
+        ? durationSec
+        : (!vt.frames.empty() ? std::max(0.01f, vt.frames.back().durationSec) : (1.0f / std::max(1.0f, clip.fps)));
+
+    std::uint32_t lastIdx = 0u;
+    if (replaceFromFrame != MOTION_EDITOR_INVALID_INDEX) {
+        std::uint32_t cursor = replaceFromFrame;
+        for (const auto& sl : sliceNames) {
+            if (cursor >= vt.frames.size()) {
+                Anim2DVisualFrameDef nf{};
+                nf.durationSec = (!vt.frames.empty() && durationSec <= 0.01f)
+                    ? std::max(0.01f, vt.frames.back().durationSec)
+                    : defaultDur;
+                vt.frames.push_back(std::move(nf));
+            }
+            vt.frames[cursor].sliceName = sl;
+            if (durationSec > 0.01f) vt.frames[cursor].durationSec = defaultDur;
+            lastIdx = cursor;
+            ++cursor;
+        }
+    } else {
+        for (const auto& sl : sliceNames) {
+            Anim2DVisualFrameDef nf{};
+            nf.sliceName = sl;
+            nf.durationSec = defaultDur;
+            lastIdx = static_cast<std::uint32_t>(vt.frames.size());
+            vt.frames.push_back(std::move(nf));
+        }
+    }
+
+    if (autoPattern) {
+        const std::string pat = DetectSlicePatternFromNames(sliceNames);
+        if (!pat.empty()) {
+            vt.slicePattern = pat;
+        }
+    }
+
+    RecomputeVisualTrackFrameStarts(vt, clip.fps);
+    if (!Anim2dCommitAsset("Apply Atlas Slices", std::move(next))) return false;
+    if (outLastFrameIdx) *outLastFrameIdx = lastIdx;
+    return true;
+}
+
+bool MotionAuthoringController::UpsertVisualDirOverrideAnim2D(
+    std::uint32_t clipIdx,
+    std::uint32_t vtIdx,
+    const Anim2DVisualDirOverride& ov,
+    std::string mergeKey) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (vtIdx >= anim2dAsset_->clips[clipIdx].visualTracks.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& ovs = next.clips[clipIdx].visualTracks[vtIdx].dirOverrides;
+    bool updated = false;
+    for (auto& existing : ovs) {
+        if (existing.dirIndex == ov.dirIndex && existing.frameIndex == ov.frameIndex) {
+            existing = ov;
+            updated = true;
+            break;
+        }
+    }
+    if (!updated) ovs.push_back(ov);
+    return Anim2dCommitAsset("Set Direction Override", std::move(next), nullptr, std::move(mergeKey));
+}
+
+bool MotionAuthoringController::RemoveVisualDirOverrideAnim2D(
+    std::uint32_t clipIdx,
+    std::uint32_t vtIdx,
+    std::int32_t dirIndex,
+    std::int32_t frameIndex) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (vtIdx >= anim2dAsset_->clips[clipIdx].visualTracks.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& ovs = next.clips[clipIdx].visualTracks[vtIdx].dirOverrides;
+    const auto oldSize = ovs.size();
+    ovs.erase(
+        std::remove_if(ovs.begin(), ovs.end(), [dirIndex, frameIndex](const Anim2DVisualDirOverride& o) {
+            return o.dirIndex == dirIndex && o.frameIndex == frameIndex;
+        }),
+        ovs.end());
+    if (ovs.size() == oldSize) return false;
+    return Anim2dCommitAsset("Reset Direction Override", std::move(next));
+}
+
+bool MotionAuthoringController::AutoGroupSlicesToClipsAnim2D(
+    std::string_view slotName,
+    std::string_view baseColorPath,
+    std::string_view normalMapPath,
+    std::string_view emissiveMapPath,
+    const std::vector<std::string>& sliceNames,
+    std::int32_t dirModeOverride,
+    float fps,
+    std::uint32_t* outFirstClipIdx) {
+    if (!loaded_ || !anim2dAsset_ || sliceNames.empty()) return false;
+    auto next = *anim2dAsset_;
+    const std::string resolvedSlot = slotName.empty() ? (next.defaultSlot.empty() ? "body" : next.defaultSlot) : std::string(slotName);
+    Anim2DSlotDef* slot = nullptr;
+    for (auto& sl : next.slots) {
+        if (sl.name == resolvedSlot) { slot = &sl; break; }
+    }
+    if (!slot) {
+        next.slots.emplace_back();
+        slot = &next.slots.back();
+        slot->name = resolvedSlot;
+    }
+    if (!baseColorPath.empty()) slot->baseColorPath = std::string(baseColorPath);
+    if (!normalMapPath.empty()) slot->normalMapPath = std::string(normalMapPath);
+    if (!emissiveMapPath.empty()) slot->emissiveMapPath = std::string(emissiveMapPath);
+
+    // Group slices by prefix before trailing digits (e.g., "idle_00", "run_00")
+    std::map<std::string, std::vector<std::string>> groups;
+    for (const auto& s : sliceNames) {
+        std::size_t end = s.size();
+        while (end > 0u && std::isdigit(static_cast<unsigned char>(s[end - 1u]))) --end;
+        while (end > 0u && (s[end - 1u] == '_' || s[end - 1u] == '-')) --end;
+        std::string gName = (end > 0u) ? s.substr(0u, end) : std::string("Clip");
+        groups[gName].push_back(s);
+    }
+
+    const float effFps = std::max(1.0f, fps);
+    const std::uint32_t firstIdx = static_cast<std::uint32_t>(next.clips.size());
+    for (auto& [gName, slices] : groups) {
+        Anim2DClipDef clip{};
+        clip.name = gName;
+        clip.defaultSlot = resolvedSlot;
+        clip.fps = effFps;
+        clip.loopMode = Anim2DLoopMode::Loop;
+        clip.dirMode = (dirModeOverride >= 0 && dirModeOverride <= 5)
+            ? static_cast<Anim2DDirectionMode>(dirModeOverride)
+            : Anim2DDirectionMode::Single;
+
+        Anim2DVisualTrackDef vt{};
+        vt.name = "Body";
+        vt.slotName = resolvedSlot;
+        vt.slicePattern = DetectSlicePatternFromNames(slices);
+        for (const auto& sl : slices) {
+            Anim2DVisualFrameDef vf{};
+            vf.sliceName = sl;
+            vf.durationSec = 1.0f / effFps;
+            vt.frames.push_back(std::move(vf));
+        }
+        RecomputeVisualTrackFrameStarts(vt, effFps);
+        clip.visualTracks.push_back(std::move(vt));
+        next.clips.push_back(std::move(clip));
+    }
+    if (!Anim2dCommitAsset("Auto-Group Atlas Slices", std::move(next))) return false;
+    activeClipIdx_ = firstIdx;
+    if (outFirstClipIdx) *outFirstClipIdx = firstIdx;
+    return true;
+}
+
+// ============================================================================
+// Group 2: Mount Tracks (Hitbox / Hurtbox / Trigger / AnchorPoint + dirKeys)
+// ============================================================================
+
+bool MotionAuthoringController::AddMountAnim2D(
+    std::uint32_t clipIdx,
+    const Anim2DMountDef& m,
+    std::uint32_t* outIdx) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& mounts = next.clips[clipIdx].mounts;
+    Anim2DMountDef copy = m;
+    if (copy.name.empty()) copy.name = std::string(MountKindToString(copy.kind)) + "_" + std::to_string(mounts.size() + 1u);
+    const std::uint32_t idx = static_cast<std::uint32_t>(mounts.size());
+    mounts.push_back(std::move(copy));
+    if (!Anim2dCommitAsset("Add Mount Track", std::move(next))) return false;
+    if (outIdx) *outIdx = idx;
+    return true;
+}
+
+bool MotionAuthoringController::PatchMountAnim2D(
+    std::uint32_t clipIdx,
+    std::uint32_t mIdx,
+    const Anim2DMountDef& m,
+    std::string mergeKey) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (mIdx >= anim2dAsset_->clips[clipIdx].mounts.size()) return false;
+    auto next = *anim2dAsset_;
+    next.clips[clipIdx].mounts[mIdx] = m;
+    return Anim2dCommitAsset("Update Mount Track", std::move(next), nullptr, std::move(mergeKey));
+}
+
+bool MotionAuthoringController::DuplicateMountAnim2D(
+    std::uint32_t srcClipIdx,
+    std::uint32_t mIdx,
+    std::uint32_t dstClipIdx,
+    std::uint32_t* outIdx) {
+    if (!loaded_ || !anim2dAsset_) return false;
+    if (srcClipIdx >= anim2dAsset_->clips.size() || dstClipIdx >= anim2dAsset_->clips.size()) return false;
+    if (mIdx >= anim2dAsset_->clips[srcClipIdx].mounts.size()) return false;
+    auto next = *anim2dAsset_;
+    Anim2DMountDef dup = next.clips[srcClipIdx].mounts[mIdx];
+    if (srcClipIdx == dstClipIdx) dup.name += "_Copy";
+    const std::uint32_t idx = static_cast<std::uint32_t>(next.clips[dstClipIdx].mounts.size());
+    next.clips[dstClipIdx].mounts.push_back(std::move(dup));
+    if (!Anim2dCommitAsset("Duplicate Mount Track", std::move(next))) return false;
+    if (outIdx) *outIdx = idx;
+    return true;
+}
+
+bool MotionAuthoringController::RemoveMountAnim2D(std::uint32_t clipIdx, std::uint32_t mIdx) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (mIdx >= anim2dAsset_->clips[clipIdx].mounts.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& mounts = next.clips[clipIdx].mounts;
+    mounts.erase(mounts.begin() + static_cast<std::ptrdiff_t>(mIdx));
+    return Anim2dCommitAsset("Remove Mount Track", std::move(next));
+}
+
+bool MotionAuthoringController::MoveMountAnim2D(std::uint32_t clipIdx, std::uint32_t mIdx, int delta) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size() || delta == 0) return false;
+    const auto sz = static_cast<int>(anim2dAsset_->clips[clipIdx].mounts.size());
+    const int target = static_cast<int>(mIdx) + delta;
+    if (static_cast<int>(mIdx) >= sz || target < 0 || target >= sz) return false;
+    auto next = *anim2dAsset_;
+    std::swap(next.clips[clipIdx].mounts[mIdx], next.clips[clipIdx].mounts[static_cast<std::size_t>(target)]);
+    return Anim2dCommitAsset("Reorder Mount Track", std::move(next));
+}
+
+bool MotionAuthoringController::UpsertMountDirKeyAnim2D(
+    std::uint32_t clipIdx,
+    std::uint32_t mIdx,
+    const Anim2DMountDirKey& dk,
+    std::string mergeKey) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (mIdx >= anim2dAsset_->clips[clipIdx].mounts.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& m = next.clips[clipIdx].mounts[mIdx];
+    m.byDir = true;
+    bool updated = false;
+    for (auto& existing : m.dirKeys) {
+        if (existing.dirIndex == dk.dirIndex) {
+            existing = dk;
+            updated = true;
+            break;
+        }
+    }
+    if (!updated) {
+        m.dirKeys.push_back(dk);
+        std::sort(m.dirKeys.begin(), m.dirKeys.end(),
+            [](const Anim2DMountDirKey& a, const Anim2DMountDirKey& b) { return a.dirIndex < b.dirIndex; });
+    }
+    return Anim2dCommitAsset("Set Mount Dir Key", std::move(next), nullptr, std::move(mergeKey));
+}
+
+bool MotionAuthoringController::RemoveMountDirKeyAnim2D(
+    std::uint32_t clipIdx,
+    std::uint32_t mIdx,
+    std::int32_t dirIndex) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (mIdx >= anim2dAsset_->clips[clipIdx].mounts.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& dks = next.clips[clipIdx].mounts[mIdx].dirKeys;
+    const auto oldSz = dks.size();
+    dks.erase(
+        std::remove_if(dks.begin(), dks.end(), [dirIndex](const Anim2DMountDirKey& k) { return k.dirIndex == dirIndex; }),
+        dks.end());
+    if (dks.size() == oldSz) return false;
+    return Anim2dCommitAsset("Remove Mount Dir Key", std::move(next));
 }
 
 bool MotionAuthoringController::Anim2dAddCollider(const motion_editor_collider_t& col, std::uint32_t* outColliderIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || activeClipIdx_ >= anim2dAsset_->clips.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    const float ppu = std::max(1.0f, next.pixelsPerUnit);
-    aero_engine::anim2d::Anim2DColliderDef c{};
-    c.name = col.name[0] ? col.name : "Hitbox";
-    c.shape = static_cast<aero_engine::anim2d::Anim2DColliderShape>(std::min<std::uint8_t>(col.shape, 2u));
-    c.role = static_cast<aero_engine::anim2d::Anim2DColliderRole>(std::min<std::uint8_t>(col.role, 2u));
-    c.layerMask = col.layer_mask;
-    c.offsetX = col.offset_x / ppu;
-    c.offsetY = -col.offset_y / ppu;
-    c.halfW = std::max(0.02f, col.half_w / ppu);
-    c.halfH = std::max(0.02f, col.half_h / ppu);
-    c.rotationDeg = -col.rotation_rad * kRadToDeg;
-    auto& list = next.clips[activeClipIdx_].colliders;
-    const std::uint32_t idx = static_cast<std::uint32_t>(list.size());
-    list.push_back(std::move(c));
-    if (outColliderIdx) *outColliderIdx = idx;
-    return Anim2dCommitAsset("Add 2D Collider", std::move(next), before);
+    if (!loaded_ || !anim2dAsset_ || activeClipIdx_ >= anim2dAsset_->clips.size()) return false;
+    const float ppu = std::max(1.0f, anim2dAsset_->pixelsPerUnit);
+    Anim2DMountDef m{};
+    m.name = "Collider_" + std::to_string(anim2dAsset_->clips[activeClipIdx_].mounts.size() + 1u);
+    m.kind = static_cast<Anim2DMountKind>(std::min<std::uint8_t>(col.role, 2u));
+    m.shape = static_cast<Anim2DColliderShape>(std::min<std::uint8_t>(col.shape, 2u));
+    m.layerMask = col.layer_mask;
+    m.x = col.offset_x / ppu;
+    m.y = -col.offset_y / ppu;
+    m.halfW = std::max(0.02f, col.half_w / ppu);
+    m.halfH = std::max(0.02f, col.half_h / ppu);
+    m.rotationDeg = -col.rotation_rad * kRadToDeg;
+    return AddMountAnim2D(activeClipIdx_, m, outColliderIdx);
 }
 
 bool MotionAuthoringController::Anim2dRemoveCollider(std::uint32_t colliderIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || activeClipIdx_ >= anim2dAsset_->clips.size()) return false;
-    if (colliderIdx >= anim2dAsset_->clips[activeClipIdx_].colliders.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    next.clips[activeClipIdx_].colliders.erase(
-        next.clips[activeClipIdx_].colliders.begin() + static_cast<std::ptrdiff_t>(colliderIdx));
-    return Anim2dCommitAsset("Remove 2D Collider", std::move(next), before);
+    if (!loaded_ || !anim2dAsset_ || activeClipIdx_ >= anim2dAsset_->clips.size()) return false;
+    const auto& mounts = anim2dAsset_->clips[activeClipIdx_].mounts;
+    std::uint32_t cursor = 0u;
+    for (std::uint32_t mi = 0u; mi < static_cast<std::uint32_t>(mounts.size()); ++mi) {
+        if (mounts[mi].kind == Anim2DMountKind::AnchorPoint) continue;
+        if (cursor == colliderIdx) return RemoveMountAnim2D(activeClipIdx_, mi);
+        ++cursor;
+    }
+    return false;
 }
 
-bool MotionAuthoringController::Anim2dPatchCollider(std::uint32_t colliderIdx, const motion_editor_collider_t& col, std::string mergeKey) {
-    if (!IsAnim2d() || !anim2dAsset_ || activeClipIdx_ >= anim2dAsset_->clips.size()) return false;
-    if (colliderIdx >= anim2dAsset_->clips[activeClipIdx_].colliders.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    const float ppu = std::max(1.0f, next.pixelsPerUnit);
-    auto& c = next.clips[activeClipIdx_].colliders[colliderIdx];
-    if (col.name[0]) c.name = col.name;
-    c.shape = static_cast<aero_engine::anim2d::Anim2DColliderShape>(std::min<std::uint8_t>(col.shape, 2u));
-    c.role = static_cast<aero_engine::anim2d::Anim2DColliderRole>(std::min<std::uint8_t>(col.role, 2u));
-    c.layerMask = col.layer_mask;
-    c.offsetX = col.offset_x / ppu;
-    c.offsetY = -col.offset_y / ppu;
-    c.halfW = std::max(0.02f, col.half_w / ppu);
-    c.halfH = std::max(0.02f, col.half_h / ppu);
-    c.rotationDeg = -col.rotation_rad * kRadToDeg;
-    return Anim2dCommitAsset("Edit 2D Collider", std::move(next), before, std::move(mergeKey));
+bool MotionAuthoringController::Anim2dPatchCollider(
+    std::uint32_t colliderIdx,
+    const motion_editor_collider_t& col,
+    std::string mergeKey) {
+    if (!loaded_ || !anim2dAsset_ || activeClipIdx_ >= anim2dAsset_->clips.size()) return false;
+    const auto& mounts = anim2dAsset_->clips[activeClipIdx_].mounts;
+    std::uint32_t cursor = 0u;
+    for (std::uint32_t mi = 0u; mi < static_cast<std::uint32_t>(mounts.size()); ++mi) {
+        if (mounts[mi].kind == Anim2DMountKind::AnchorPoint) continue;
+        if (cursor == colliderIdx) {
+            const float ppu = std::max(1.0f, anim2dAsset_->pixelsPerUnit);
+            Anim2DMountDef patched = mounts[mi];
+            patched.kind = static_cast<Anim2DMountKind>(std::min<std::uint8_t>(col.role, 2u));
+            patched.shape = static_cast<Anim2DColliderShape>(std::min<std::uint8_t>(col.shape, 2u));
+            patched.layerMask = col.layer_mask;
+            patched.x = col.offset_x / ppu;
+            patched.y = -col.offset_y / ppu;
+            patched.halfW = std::max(0.02f, col.half_w / ppu);
+            patched.halfH = std::max(0.02f, col.half_h / ppu);
+            patched.rotationDeg = -col.rotation_rad * kRadToDeg;
+            return PatchMountAnim2D(activeClipIdx_, mi, patched, std::move(mergeKey));
+        }
+        ++cursor;
+    }
+    return false;
 }
+
+// ============================================================================
+// Group 3: Audio Tracks
+// ============================================================================
+
+bool MotionAuthoringController::AddAudioAnim2D(
+    std::uint32_t clipIdx,
+    const Anim2DAudioDef& au,
+    std::uint32_t* outIdx) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& audios = next.clips[clipIdx].audios;
+    Anim2DAudioDef copy = au;
+    if (copy.name.empty()) copy.name = "Audio_" + std::to_string(audios.size() + 1u);
+    const std::uint32_t idx = static_cast<std::uint32_t>(audios.size());
+    audios.push_back(std::move(copy));
+    if (!Anim2dCommitAsset("Add Audio Track", std::move(next))) return false;
+    if (outIdx) *outIdx = idx;
+    return true;
+}
+
+bool MotionAuthoringController::PatchAudioAnim2D(
+    std::uint32_t clipIdx,
+    std::uint32_t aIdx,
+    const Anim2DAudioDef& au,
+    std::string mergeKey) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (aIdx >= anim2dAsset_->clips[clipIdx].audios.size()) return false;
+    auto next = *anim2dAsset_;
+    next.clips[clipIdx].audios[aIdx] = au;
+    return Anim2dCommitAsset("Update Audio Track", std::move(next), nullptr, std::move(mergeKey));
+}
+
+bool MotionAuthoringController::DuplicateAudioAnim2D(
+    std::uint32_t srcClipIdx,
+    std::uint32_t aIdx,
+    std::uint32_t dstClipIdx,
+    std::uint32_t* outIdx) {
+    if (!loaded_ || !anim2dAsset_) return false;
+    if (srcClipIdx >= anim2dAsset_->clips.size() || dstClipIdx >= anim2dAsset_->clips.size()) return false;
+    if (aIdx >= anim2dAsset_->clips[srcClipIdx].audios.size()) return false;
+    auto next = *anim2dAsset_;
+    Anim2DAudioDef dup = next.clips[srcClipIdx].audios[aIdx];
+    if (srcClipIdx == dstClipIdx) dup.name += "_Copy";
+    const std::uint32_t idx = static_cast<std::uint32_t>(next.clips[dstClipIdx].audios.size());
+    next.clips[dstClipIdx].audios.push_back(std::move(dup));
+    if (!Anim2dCommitAsset("Duplicate Audio Track", std::move(next))) return false;
+    if (outIdx) *outIdx = idx;
+    return true;
+}
+
+bool MotionAuthoringController::RemoveAudioAnim2D(std::uint32_t clipIdx, std::uint32_t aIdx) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (aIdx >= anim2dAsset_->clips[clipIdx].audios.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& audios = next.clips[clipIdx].audios;
+    audios.erase(audios.begin() + static_cast<std::ptrdiff_t>(aIdx));
+    return Anim2dCommitAsset("Remove Audio Track", std::move(next));
+}
+
+bool MotionAuthoringController::MoveAudioAnim2D(std::uint32_t clipIdx, std::uint32_t aIdx, int delta) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size() || delta == 0) return false;
+    const auto sz = static_cast<int>(anim2dAsset_->clips[clipIdx].audios.size());
+    const int target = static_cast<int>(aIdx) + delta;
+    if (static_cast<int>(aIdx) >= sz || target < 0 || target >= sz) return false;
+    auto next = *anim2dAsset_;
+    std::swap(next.clips[clipIdx].audios[aIdx], next.clips[clipIdx].audios[static_cast<std::size_t>(target)]);
+    return Anim2dCommitAsset("Reorder Audio Track", std::move(next));
+}
+
+// ============================================================================
+// Group 4: Events & Combat Windows
+// ============================================================================
+
+bool MotionAuthoringController::Anim2dAddEventKey(std::uint32_t clipIdx, const motion_editor_event_key_t& ev) {
+    Anim2DEventKey ek{};
+    ek.name = (ev.name[0] != '\0') ? std::string(ev.name) : "Event";
+    ek.timeSec = std::max(0.0f, ev.time_sec);
+    ek.intArg = ev.int_arg;
+    ek.floatArg = ev.float_arg;
+    ek.stringArg = std::string(ev.string_arg);
+    return AddEventKeyFullAnim2D(clipIdx, ek, nullptr);
+}
+
+bool MotionAuthoringController::Anim2dPatchEventKey(
+    std::uint32_t clipIdx,
+    std::uint32_t eventLocalIdx,
+    const motion_editor_event_key_t& ev) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (eventLocalIdx >= anim2dAsset_->clips[clipIdx].events.size()) return false;
+    Anim2DEventKey ek = anim2dAsset_->clips[clipIdx].events[eventLocalIdx];
+    if (ev.name[0] != '\0') ek.name = ev.name;
+    ek.timeSec = std::max(0.0f, ev.time_sec);
+    ek.intArg = ev.int_arg;
+    ek.floatArg = ev.float_arg;
+    ek.stringArg = ev.string_arg;
+    return PatchEventKeyFullAnim2D(clipIdx, eventLocalIdx, ek);
+}
+
+bool MotionAuthoringController::Anim2dRemoveEventKey(std::uint32_t clipIdx, std::uint32_t eventLocalIdx) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (eventLocalIdx >= anim2dAsset_->clips[clipIdx].events.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& evs = next.clips[clipIdx].events;
+    evs.erase(evs.begin() + static_cast<std::ptrdiff_t>(eventLocalIdx));
+    return Anim2dCommitAsset("Remove Event Key", std::move(next));
+}
+
+bool MotionAuthoringController::AddEventKeyFullAnim2D(
+    std::uint32_t clipIdx,
+    const Anim2DEventKey& ev,
+    std::uint32_t* outIdx) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& evs = next.clips[clipIdx].events;
+    const std::uint32_t idx = static_cast<std::uint32_t>(evs.size());
+    evs.push_back(ev);
+    if (!Anim2dCommitAsset("Add Event Key", std::move(next))) return false;
+    if (outIdx) *outIdx = idx;
+    return true;
+}
+
+bool MotionAuthoringController::PatchEventKeyFullAnim2D(
+    std::uint32_t clipIdx,
+    std::uint32_t evIdx,
+    const Anim2DEventKey& ev,
+    std::string mergeKey) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (evIdx >= anim2dAsset_->clips[clipIdx].events.size()) return false;
+    auto next = *anim2dAsset_;
+    next.clips[clipIdx].events[evIdx] = ev;
+    return Anim2dCommitAsset("Update Event Key", std::move(next), nullptr, std::move(mergeKey));
+}
+
+bool MotionAuthoringController::MoveEventKeyAnim2D(std::uint32_t clipIdx, std::uint32_t evIdx, int delta) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size() || delta == 0) return false;
+    const auto sz = static_cast<int>(anim2dAsset_->clips[clipIdx].events.size());
+    const int target = static_cast<int>(evIdx) + delta;
+    if (static_cast<int>(evIdx) >= sz || target < 0 || target >= sz) return false;
+    auto next = *anim2dAsset_;
+    std::swap(next.clips[clipIdx].events[evIdx], next.clips[clipIdx].events[static_cast<std::size_t>(target)]);
+    return Anim2dCommitAsset("Reorder Event Key", std::move(next));
+}
+
+bool MotionAuthoringController::AddWindowAnim2D(
+    std::uint32_t clipIdx,
+    const Anim2DWindowDef& w,
+    std::uint32_t* outIdx) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& wins = next.clips[clipIdx].windows;
+    Anim2DWindowDef copy = w;
+    if (copy.name.empty()) copy.name = std::string(WindowKindToString(copy.kind)) + "_" + std::to_string(wins.size() + 1u);
+    const std::uint32_t idx = static_cast<std::uint32_t>(wins.size());
+    wins.push_back(std::move(copy));
+    if (!Anim2dCommitAsset("Add Combat Window", std::move(next))) return false;
+    if (outIdx) *outIdx = idx;
+    return true;
+}
+
+bool MotionAuthoringController::PatchWindowAnim2D(
+    std::uint32_t clipIdx,
+    std::uint32_t wIdx,
+    const Anim2DWindowDef& w,
+    std::string mergeKey) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (wIdx >= anim2dAsset_->clips[clipIdx].windows.size()) return false;
+    auto next = *anim2dAsset_;
+    next.clips[clipIdx].windows[wIdx] = w;
+    return Anim2dCommitAsset("Update Combat Window", std::move(next), nullptr, std::move(mergeKey));
+}
+
+bool MotionAuthoringController::RemoveWindowAnim2D(std::uint32_t clipIdx, std::uint32_t wIdx) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    if (wIdx >= anim2dAsset_->clips[clipIdx].windows.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& wins = next.clips[clipIdx].windows;
+    wins.erase(wins.begin() + static_cast<std::ptrdiff_t>(wIdx));
+    return Anim2dCommitAsset("Remove Combat Window", std::move(next));
+}
+
+bool MotionAuthoringController::MoveWindowAnim2D(std::uint32_t clipIdx, std::uint32_t wIdx, int delta) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size() || delta == 0) return false;
+    const auto sz = static_cast<int>(anim2dAsset_->clips[clipIdx].windows.size());
+    const int target = static_cast<int>(wIdx) + delta;
+    if (static_cast<int>(wIdx) >= sz || target < 0 || target >= sz) return false;
+    auto next = *anim2dAsset_;
+    std::swap(next.clips[clipIdx].windows[wIdx], next.clips[clipIdx].windows[static_cast<std::size_t>(target)]);
+    return Anim2dCommitAsset("Reorder Combat Window", std::move(next));
+}
+
+// ============================================================================
+// Unified Per-Track Flags & Keyframes (Auto-Sorted!)
+// ============================================================================
+
+bool MotionAuthoringController::SetTrackVisibilityAnim2D(
+    std::uint32_t clipIdx,
+    std::string_view kind,
+    std::uint32_t idx,
+    bool visible) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& clip = next.clips[clipIdx];
+    if ((kind == "visual" || kind == "body") && idx < clip.visualTracks.size()) {
+        clip.visualTracks[idx].visible = visible;
+    } else if (kind == "mount" && idx < clip.mounts.size()) {
+        clip.mounts[idx].visible = visible;
+    } else if (kind == "audio" && idx < clip.audios.size()) {
+        clip.audios[idx].visible = visible;
+    } else if (kind == "event" && idx < clip.events.size()) {
+        clip.events[idx].visible = visible;
+    } else if (kind == "window" && idx < clip.windows.size()) {
+        clip.windows[idx].visible = visible;
+    } else {
+        return false;
+    }
+    return Anim2dCommitAsset("Toggle Track Visibility", std::move(next));
+}
+
+bool MotionAuthoringController::SetTrackLockedAnim2D(
+    std::uint32_t clipIdx,
+    std::string_view kind,
+    std::uint32_t idx,
+    bool locked) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& clip = next.clips[clipIdx];
+    if ((kind == "visual" || kind == "body") && idx < clip.visualTracks.size()) {
+        clip.visualTracks[idx].locked = locked;
+    } else if (kind == "mount" && idx < clip.mounts.size()) {
+        clip.mounts[idx].locked = locked;
+    } else if (kind == "audio" && idx < clip.audios.size()) {
+        clip.audios[idx].locked = locked;
+    } else if (kind == "event" && idx < clip.events.size()) {
+        clip.events[idx].locked = locked;
+    } else if (kind == "window" && idx < clip.windows.size()) {
+        clip.windows[idx].locked = locked;
+    } else {
+        return false;
+    }
+    return Anim2dCommitAsset("Toggle Track Lock", std::move(next));
+}
+
+bool MotionAuthoringController::UpsertTrackKeyframeAnim2D(
+    std::uint32_t clipIdx,
+    std::string_view kind,
+    std::uint32_t idx,
+    float timeSec,
+    const Anim2DTrackKeyframe& kf,
+    std::int32_t* outKeyIdx,
+    std::string mergeKey) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    auto next = *anim2dAsset_;
+    auto* kfs = ResolveTrackKeyframesMut(next.clips[clipIdx], kind, idx);
+    if (!kfs) return false;
+    Anim2DTrackKeyframe entry = kf;
+    entry.timeSec = std::max(0.0f, timeSec);
+    int matched = -1;
+    for (int i = 0; i < static_cast<int>(kfs->size()); ++i) {
+        if (std::fabs((*kfs)[static_cast<std::size_t>(i)].timeSec - entry.timeSec) <= 0.005f) {
+            (*kfs)[static_cast<std::size_t>(i)] = entry;
+            matched = i;
+            break;
+        }
+    }
+    if (matched < 0) {
+        kfs->push_back(entry);
+        SortTrackKeyframes(*kfs);
+        for (int i = 0; i < static_cast<int>(kfs->size()); ++i) {
+            if (std::fabs((*kfs)[static_cast<std::size_t>(i)].timeSec - entry.timeSec) <= 0.005f) {
+                matched = i;
+                break;
+            }
+        }
+    }
+    if (outKeyIdx) *outKeyIdx = matched;
+    return Anim2dCommitAsset("Upsert Track Keyframe", std::move(next), nullptr, std::move(mergeKey));
+}
+
+bool MotionAuthoringController::PatchTrackKeyframeAnim2D(
+    std::uint32_t clipIdx,
+    std::string_view kind,
+    std::uint32_t idx,
+    std::uint32_t kfIdx,
+    const Anim2DTrackKeyframe& kf,
+    std::string mergeKey) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    auto next = *anim2dAsset_;
+    auto* kfs = ResolveTrackKeyframesMut(next.clips[clipIdx], kind, idx);
+    if (!kfs || kfIdx >= kfs->size()) return false;
+    (*kfs)[kfIdx] = kf;
+    (*kfs)[kfIdx].timeSec = std::max(0.0f, (*kfs)[kfIdx].timeSec);
+    SortTrackKeyframes(*kfs);
+    return Anim2dCommitAsset("Update Track Keyframe", std::move(next), nullptr, std::move(mergeKey));
+}
+
+bool MotionAuthoringController::RemoveTrackKeyframeAnim2D(
+    std::uint32_t clipIdx,
+    std::string_view kind,
+    std::uint32_t idx,
+    std::uint32_t kfIdx) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    auto next = *anim2dAsset_;
+    auto* kfs = ResolveTrackKeyframesMut(next.clips[clipIdx], kind, idx);
+    if (!kfs || kfIdx >= kfs->size()) return false;
+    kfs->erase(kfs->begin() + static_cast<std::ptrdiff_t>(kfIdx));
+    return Anim2dCommitAsset("Remove Track Keyframe", std::move(next));
+}
+
+// ============================================================================
+// Multi-Layer State Machine, Transitions, Conditions & BlendSpace2D
+// ============================================================================
 
 bool MotionAuthoringController::Anim2dAddStateMachine(std::string_view name, std::uint32_t* outSmIdx) {
-    if (!IsAnim2d() || !anim2dAsset_) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    if (next.layers.empty()) {
-        aero_engine::anim2d::Anim2DSmLayerDef lay{};
-        lay.name = name.empty() ? "Base" : std::string(name);
-        if (!next.clips.empty()) {
-            lay.entryState = next.clips[0].name;
-            lay.states.push_back({next.clips[0].name, next.clips[0].groupName, aero_engine::anim2d::Anim2DSmStateKind::Clip, next.clips[0].name, 180.0f, 120.0f});
-        }
-        next.layers.push_back(std::move(lay));
+    if (!loaded_ || !anim2dAsset_) return false;
+    if (anim2dAsset_->layers.empty()) {
+        std::uint32_t li = 0u;
+        if (!AddLayerAnim2D(name.empty() ? "Base" : name, 0u, 1.0f, true, {}, &li)) return false;
     }
     if (outSmIdx) *outSmIdx = 0u;
-    return Anim2dCommitAsset("Ensure State Machine", std::move(next), before);
+    return true;
 }
 
 bool MotionAuthoringController::Anim2dAddState(
@@ -1549,31 +2689,25 @@ bool MotionAuthoringController::Anim2dAddState(
     std::uint32_t clipIdx,
     std::uint8_t kind,
     std::uint32_t* outStateLocalIdx) {
-    if (!IsAnim2d() || !anim2dAsset_) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+    if (!loaded_ || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
     auto next = *anim2dAsset_;
-    if (next.layers.empty()) next.layers.push_back(aero_engine::anim2d::Anim2DSmLayerDef{});
-    if (layerIdx >= next.layers.size()) return false;
     auto& lay = next.layers[layerIdx];
-    aero_engine::anim2d::Anim2DSmStateDef st{};
-    st.name = name.empty() ? ("State_" + std::to_string(lay.states.size())) : std::string(name);
-    st.kind = static_cast<aero_engine::anim2d::Anim2DSmStateKind>(std::min<std::uint8_t>(kind, 5u));
-    if (st.kind == aero_engine::anim2d::Anim2DSmStateKind::Clip) {
-        if (clipIdx < next.clips.size()) {
-            st.clipName = next.clips[clipIdx].name;
-        } else if (!next.clips.empty()) {
-            st.clipName = next.clips[0].name;
-        }
+    Anim2DSmStateDef st{};
+    st.name = name.empty() ? ("State_" + std::to_string(lay.states.size() + 1u)) : std::string(name);
+    st.kind = static_cast<Anim2DSmStateKind>(std::min<std::uint8_t>(kind, 5u));
+    if (clipIdx < next.clips.size()) {
+        st.clipName = next.clips[clipIdx].name;
     }
-    const std::size_t col = lay.states.size() % 3u;
-    const std::size_t row = lay.states.size() / 3u;
-    st.editorX = 80.0f + static_cast<float>(col) * 220.0f;
-    st.editorY = 80.0f + static_cast<float>(row) * 130.0f;
+    st.editorX = 140.0f + static_cast<float>(lay.states.size() % 4u) * 200.0f;
+    st.editorY = 100.0f + static_cast<float>(lay.states.size() / 4u) * 140.0f;
     const std::uint32_t idx = static_cast<std::uint32_t>(lay.states.size());
     lay.states.push_back(std::move(st));
-    selectedStateIdx_ = idx;
+    if (lay.entryState.empty() && lay.states[idx].kind == Anim2DSmStateKind::Clip) {
+        lay.entryState = lay.states[idx].name;
+    }
+    if (!Anim2dCommitAsset("Add State", std::move(next))) return false;
     if (outStateLocalIdx) *outStateLocalIdx = idx;
-    return Anim2dCommitAsset("Add 2D State", std::move(next), before);
+    return true;
 }
 
 bool MotionAuthoringController::Anim2dPatchState(
@@ -1584,39 +2718,56 @@ bool MotionAuthoringController::Anim2dPatchState(
     std::uint8_t kind,
     bool makeEntry,
     std::string mergeKey) {
-    if (!IsAnim2d() || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
+    if (!loaded_ || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
     if (stateLocalIdx >= anim2dAsset_->layers[layerIdx].states.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
     auto next = *anim2dAsset_;
     auto& lay = next.layers[layerIdx];
     auto& st = lay.states[stateLocalIdx];
     const std::string oldName = st.name;
     if (!name.empty()) st.name = std::string(name);
-    st.kind = static_cast<aero_engine::anim2d::Anim2DSmStateKind>(std::min<std::uint8_t>(kind, 5u));
-    if (clipIdx < next.clips.size()) st.clipName = next.clips[clipIdx].name;
-    if (makeEntry || lay.entryState == oldName) lay.entryState = st.name;
-    for (auto& tr : lay.transitions) {
-        if (tr.fromState == oldName) tr.fromState = st.name;
-        if (tr.toState == oldName) tr.toState = st.name;
+    st.kind = static_cast<Anim2DSmStateKind>(std::min<std::uint8_t>(kind, 5u));
+    if (clipIdx < next.clips.size()) {
+        st.clipName = next.clips[clipIdx].name;
     }
-    return Anim2dCommitAsset("Edit 2D State", std::move(next), before, std::move(mergeKey));
+    if (oldName != st.name) {
+        if (lay.entryState == oldName) lay.entryState = st.name;
+        if (next.defaultState == oldName) next.defaultState = st.name;
+        for (auto& tr : lay.transitions) {
+            if (tr.fromState == oldName) tr.fromState = st.name;
+            if (tr.toState == oldName) tr.toState = st.name;
+        }
+    }
+    if (makeEntry) {
+        lay.entryState = st.name;
+        if (layerIdx == 0u) next.defaultState = st.name;
+    }
+    return Anim2dCommitAsset("Update State", std::move(next), nullptr, std::move(mergeKey));
 }
 
 bool MotionAuthoringController::Anim2dRemoveState(std::uint32_t layerIdx, std::uint32_t stateLocalIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
+    if (!loaded_ || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
     if (stateLocalIdx >= anim2dAsset_->layers[layerIdx].states.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
     auto next = *anim2dAsset_;
     auto& lay = next.layers[layerIdx];
-    const std::string dead = lay.states[stateLocalIdx].name;
+    const std::string removed = lay.states[stateLocalIdx].name;
     lay.states.erase(lay.states.begin() + static_cast<std::ptrdiff_t>(stateLocalIdx));
     lay.transitions.erase(
-        std::remove_if(lay.transitions.begin(), lay.transitions.end(), [&dead](const auto& tr) {
-            return tr.fromState == dead || tr.toState == dead;
+        std::remove_if(lay.transitions.begin(), lay.transitions.end(), [&removed](const Anim2DSmTransitionDef& tr) {
+            return tr.fromState == removed || tr.toState == removed;
         }),
         lay.transitions.end());
-    selectedStateIdx_ = MOTION_EDITOR_INVALID_INDEX;
-    return Anim2dCommitAsset("Remove 2D State", std::move(next), before);
+    if (lay.entryState == removed) {
+        lay.entryState.clear();
+        for (const auto& cand : lay.states) {
+            if (cand.kind == Anim2DSmStateKind::Clip ||
+                cand.kind == Anim2DSmStateKind::BlendSpace2D ||
+                cand.kind == Anim2DSmStateKind::Empty) {
+                lay.entryState = cand.name;
+                break;
+            }
+        }
+    }
+    return Anim2dCommitAsset("Remove State", std::move(next));
 }
 
 bool MotionAuthoringController::Anim2dAddStateTransition(
@@ -1625,69 +2776,103 @@ bool MotionAuthoringController::Anim2dAddStateTransition(
     std::uint32_t toStateIdx,
     float durationSec,
     std::uint32_t* outGlobalIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
-    const auto& sts = anim2dAsset_->layers[layerIdx].states;
-    if (fromStateIdx >= sts.size() || toStateIdx >= sts.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+    if (!loaded_ || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
+    const auto& srcLay = anim2dAsset_->layers[layerIdx];
+    if (fromStateIdx >= srcLay.states.size() || toStateIdx >= srcLay.states.size()) return false;
     auto next = *anim2dAsset_;
-    aero_engine::anim2d::Anim2DSmTransitionDef tr{};
-    tr.fromState = sts[fromStateIdx].name;
-    tr.toState = sts[toStateIdx].name;
+    auto& lay = next.layers[layerIdx];
+    Anim2DSmTransitionDef tr{};
+    tr.fromState = lay.states[fromStateIdx].name;
+    tr.toState = lay.states[toStateIdx].name;
     tr.durationSec = std::max(0.0f, durationSec);
-    auto& trs = next.layers[layerIdx].transitions;
-    const std::uint32_t idx = static_cast<std::uint32_t>(trs.size());
-    trs.push_back(std::move(tr));
-    if (outGlobalIdx) *outGlobalIdx = idx;
-    return Anim2dCommitAsset("Add 2D Transition", std::move(next), before);
+    std::uint32_t globalIdx = 0u;
+    for (std::uint32_t l = 0u; l < layerIdx; ++l) {
+        globalIdx += static_cast<std::uint32_t>(next.layers[l].transitions.size());
+    }
+    globalIdx += static_cast<std::uint32_t>(lay.transitions.size());
+    lay.transitions.push_back(std::move(tr));
+    if (!Anim2dCommitAsset("Add Transition", std::move(next))) return false;
+    if (outGlobalIdx) *outGlobalIdx = globalIdx;
+    return true;
 }
 
 bool MotionAuthoringController::Anim2dRemoveStateTransition(std::uint32_t transitionGlobalIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || activeLayerIdx_ >= anim2dAsset_->layers.size()) return false;
-    auto& trs = anim2dAsset_->layers[activeLayerIdx_].transitions;
-    if (transitionGlobalIdx >= trs.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+    if (!loaded_ || !anim2dAsset_) return false;
     auto next = *anim2dAsset_;
-    next.layers[activeLayerIdx_].transitions.erase(
-        next.layers[activeLayerIdx_].transitions.begin() + static_cast<std::ptrdiff_t>(transitionGlobalIdx));
-    return Anim2dCommitAsset("Remove 2D Transition", std::move(next), before);
+    std::uint32_t cursor = 0u;
+    for (auto& lay : next.layers) {
+        if (transitionGlobalIdx < cursor + lay.transitions.size()) {
+            lay.transitions.erase(lay.transitions.begin() + static_cast<std::ptrdiff_t>(transitionGlobalIdx - cursor));
+            return Anim2dCommitAsset("Remove Transition", std::move(next));
+        }
+        cursor += static_cast<std::uint32_t>(lay.transitions.size());
+    }
+    return false;
 }
 
 bool MotionAuthoringController::Anim2dPatchTransition(
     std::uint32_t transitionGlobalIdx,
     const motion_editor_transition_patch_t& patch,
     std::string mergeKey) {
-    if (!IsAnim2d() || !anim2dAsset_ || activeLayerIdx_ >= anim2dAsset_->layers.size()) return false;
-    if (transitionGlobalIdx >= anim2dAsset_->layers[activeLayerIdx_].transitions.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+    if (!loaded_ || !anim2dAsset_) return false;
     auto next = *anim2dAsset_;
-    auto& tr = next.layers[activeLayerIdx_].transitions[transitionGlobalIdx];
-    tr.durationSec = std::max(0.0f, patch.duration_sec);
-    tr.hasExitTime = ((patch.flags & 1u) != 0u);
-    tr.exitTimeNormalized = std::clamp(patch.exit_time, 0.0f, 1.0f);
-    tr.canInterrupt = ((patch.flags & 4u) != 0u);
-    return Anim2dCommitAsset("Edit 2D Transition", std::move(next), before, std::move(mergeKey));
+    std::uint32_t cursor = 0u;
+    for (auto& lay : next.layers) {
+        if (transitionGlobalIdx < cursor + lay.transitions.size()) {
+            auto& tr = lay.transitions[transitionGlobalIdx - cursor];
+            tr.durationSec = std::max(0.0f, patch.duration_sec);
+            tr.exitTimeNormalized = std::clamp(patch.exit_time, 0.0f, 1.0f);
+            tr.hasExitTime = ((patch.flags & 1u) != 0u);
+            tr.canInterrupt = ((patch.flags & 4u) != 0u);
+            return Anim2dCommitAsset("Update Transition", std::move(next), nullptr, std::move(mergeKey));
+        }
+        cursor += static_cast<std::uint32_t>(lay.transitions.size());
+    }
+    return false;
 }
 
-bool MotionAuthoringController::Anim2dAddInput(std::string_view name, std::uint8_t kind, float defaultValue, std::uint32_t* outInputIdx) {
-    if (!IsAnim2d() || !anim2dAsset_) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+bool MotionAuthoringController::Anim2dAddInput(
+    std::string_view name,
+    std::uint8_t kind,
+    float defaultValue,
+    std::uint32_t* outInputIdx) {
+    if (!loaded_ || !anim2dAsset_ || name.empty()) return false;
     auto next = *anim2dAsset_;
-    aero_engine::anim2d::Anim2DSmParamDef p{};
-    p.name = name.empty() ? ("Param_" + std::to_string(next.params.size())) : std::string(name);
-    p.kind = static_cast<aero_engine::anim2d::Anim2DParamKind>(std::min<std::uint8_t>(kind, 3u));
+    for (std::uint32_t i = 0u; i < static_cast<std::uint32_t>(next.params.size()); ++i) {
+        if (next.params[i].name == name) {
+            if (outInputIdx) *outInputIdx = i;
+            return true;
+        }
+    }
+    Anim2DSmParamDef p{};
+    p.name = std::string(name);
+    p.kind = static_cast<Anim2DParamKind>(std::min<std::uint8_t>(kind, 3u));
     p.defaultValue = defaultValue;
     const std::uint32_t idx = static_cast<std::uint32_t>(next.params.size());
     next.params.push_back(std::move(p));
+    if (!Anim2dCommitAsset("Add Parameter", std::move(next))) return false;
     if (outInputIdx) *outInputIdx = idx;
-    return Anim2dCommitAsset("Add 2D Parameter", std::move(next), before);
+    return true;
 }
 
 bool MotionAuthoringController::Anim2dRemoveInput(std::uint32_t inputIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || inputIdx >= anim2dAsset_->params.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+    if (!loaded_ || !anim2dAsset_ || inputIdx >= anim2dAsset_->params.size()) return false;
     auto next = *anim2dAsset_;
+    const std::string removedParam = next.params[inputIdx].name;
     next.params.erase(next.params.begin() + static_cast<std::ptrdiff_t>(inputIdx));
-    return Anim2dCommitAsset("Remove 2D Parameter", std::move(next), before);
+    for (auto& lay : next.layers) {
+        for (auto& tr : lay.transitions) {
+            tr.conditions.erase(
+                std::remove_if(tr.conditions.begin(), tr.conditions.end(),
+                    [&removedParam](const Anim2DSmCondDef& c) { return c.paramName == removedParam; }),
+                tr.conditions.end());
+        }
+        for (auto& st : lay.states) {
+            if (st.blendParamX == removedParam) st.blendParamX.clear();
+            if (st.blendParamY == removedParam) st.blendParamY.clear();
+        }
+    }
+    return Anim2dCommitAsset("Remove Parameter", std::move(next));
 }
 
 bool MotionAuthoringController::Anim2dAddTransitionCondition(
@@ -1695,392 +2880,63 @@ bool MotionAuthoringController::Anim2dAddTransitionCondition(
     std::uint32_t inputIdx,
     std::uint8_t op,
     float threshold) {
-    if (!IsAnim2d() || !anim2dAsset_ || activeLayerIdx_ >= anim2dAsset_->layers.size()) return false;
-    if (transitionGlobalIdx >= anim2dAsset_->layers[activeLayerIdx_].transitions.size()) return false;
-    if (inputIdx >= anim2dAsset_->params.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+    if (!loaded_ || !anim2dAsset_ || inputIdx >= anim2dAsset_->params.size()) return false;
     auto next = *anim2dAsset_;
-    aero_engine::anim2d::Anim2DSmCondDef c{};
-    c.paramName = next.params[inputIdx].name;
-    c.op = static_cast<aero_engine::anim2d::Anim2DCondOp>(std::min<std::uint8_t>(op, 6u));
-    c.threshold = threshold;
-    next.layers[activeLayerIdx_].transitions[transitionGlobalIdx].conditions.push_back(std::move(c));
-    return Anim2dCommitAsset("Add 2D Transition Condition", std::move(next), before);
+    std::uint32_t cursor = 0u;
+    for (auto& lay : next.layers) {
+        if (transitionGlobalIdx < cursor + lay.transitions.size()) {
+            Anim2DSmCondDef c{};
+            c.paramName = next.params[inputIdx].name;
+            c.op = static_cast<Anim2DCondOp>(std::min<std::uint8_t>(op, 6u));
+            c.threshold = threshold;
+            lay.transitions[transitionGlobalIdx - cursor].conditions.push_back(std::move(c));
+            return Anim2dCommitAsset("Add Transition Condition", std::move(next));
+        }
+        cursor += static_cast<std::uint32_t>(lay.transitions.size());
+    }
+    return false;
 }
 
-bool MotionAuthoringController::Anim2dRemoveTransitionCondition(std::uint32_t transitionGlobalIdx, std::uint32_t condLocalIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || activeLayerIdx_ >= anim2dAsset_->layers.size()) return false;
-    if (transitionGlobalIdx >= anim2dAsset_->layers[activeLayerIdx_].transitions.size()) return false;
-    auto& cs = anim2dAsset_->layers[activeLayerIdx_].transitions[transitionGlobalIdx].conditions;
-    if (condLocalIdx >= cs.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+bool MotionAuthoringController::Anim2dRemoveTransitionCondition(
+    std::uint32_t transitionGlobalIdx,
+    std::uint32_t condLocalIdx) {
+    if (!loaded_ || !anim2dAsset_) return false;
     auto next = *anim2dAsset_;
-    auto& ncs = next.layers[activeLayerIdx_].transitions[transitionGlobalIdx].conditions;
-    ncs.erase(ncs.begin() + static_cast<std::ptrdiff_t>(condLocalIdx));
-    return Anim2dCommitAsset("Remove 2D Transition Condition", std::move(next), before);
+    std::uint32_t cursor = 0u;
+    for (auto& lay : next.layers) {
+        if (transitionGlobalIdx < cursor + lay.transitions.size()) {
+            auto& conds = lay.transitions[transitionGlobalIdx - cursor].conditions;
+            if (condLocalIdx >= conds.size()) return false;
+            conds.erase(conds.begin() + static_cast<std::ptrdiff_t>(condLocalIdx));
+            return Anim2dCommitAsset("Remove Transition Condition", std::move(next));
+        }
+        cursor += static_cast<std::uint32_t>(lay.transitions.size());
+    }
+    return false;
 }
 
 bool MotionAuthoringController::Anim2dPatchTransitionCondition(
-    std::uint32_t /*condGlobalIdx*/,
+    std::uint32_t condGlobalIdx,
     std::uint32_t inputIdx,
     std::uint8_t op,
     float threshold,
     std::string mergeKey) {
-    if (!IsAnim2d() || !anim2dAsset_ || inputIdx >= anim2dAsset_->params.size()) return false;
-    (void)op;
-    (void)threshold;
-    (void)mergeKey;
-    return false;
-}
-
-// ============================================================================
-// Public .anim2d Specialized Authoring APIs
-// ============================================================================
-
-bool MotionAuthoringController::PatchActorPropsAnim2D(
-    std::string_view name,
-    std::string_view defaultState,
-    std::string_view defaultMaterial,
-    float pixelsPerUnit,
-    float defaultFps,
-    bool ySortDefault) {
-    if (!IsAnim2d() || !anim2dAsset_) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+    if (!loaded_ || !anim2dAsset_ || inputIdx >= anim2dAsset_->params.size()) return false;
     auto next = *anim2dAsset_;
-    if (!name.empty()) next.name = std::string(name);
-    if (!defaultState.empty()) next.defaultState = std::string(defaultState);
-    if (!defaultMaterial.empty()) next.defaultMaterial = std::string(defaultMaterial);
-    next.pixelsPerUnit = std::max(1.0f, pixelsPerUnit);
-    next.defaultFps = std::max(0.1f, defaultFps);
-    next.ySortDefault = ySortDefault;
-    return Anim2dCommitAsset("Edit Actor2D Settings", std::move(next), before);
-}
-
-bool MotionAuthoringController::AddOrPatchMaterialAnim2D(
-    std::string_view name,
-    std::string_view baseColorPath,
-    std::string_view normalMapPath,
-    std::string_view emissiveMapPath,
-    std::string_view maskMapPath,
-    bool packedSpriteMaps,
-    bool lit2D,
-    bool useMaskTint,
-    std::uint8_t blendMode) {
-    if (!IsAnim2d() || !anim2dAsset_ || name.empty()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    aero_engine::anim2d::Anim2DMaterialDef* target = nullptr;
-    for (auto& m : next.materials) {
-        if (m.name == name) {
-            target = &m;
-            break;
-        }
-    }
-    if (!target) {
-        next.materials.emplace_back();
-        target = &next.materials.back();
-        target->name = std::string(name);
-    }
-    target->baseColorPath = std::string(baseColorPath);
-    target->normalMapPath = std::string(normalMapPath);
-    target->emissiveMapPath = std::string(emissiveMapPath);
-    target->maskMapPath = std::string(maskMapPath);
-    target->packedSpriteMaps = packedSpriteMaps;
-    target->lit2D = lit2D;
-    target->useMaskTint = useMaskTint;
-    target->blendMode = static_cast<aero_engine::anim2d::Anim2DBlendMode>(std::min<std::uint8_t>(blendMode, 2u));
-    if (next.defaultMaterial.empty()) next.defaultMaterial = target->name;
-    return Anim2dCommitAsset("Edit 2D Material " + target->name, std::move(next), before);
-}
-
-bool MotionAuthoringController::RemoveMaterialAnim2D(std::uint32_t matIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || matIdx >= anim2dAsset_->materials.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    next.materials.erase(next.materials.begin() + static_cast<std::ptrdiff_t>(matIdx));
-    return Anim2dCommitAsset("Remove 2D Material", std::move(next), before);
-}
-
-bool MotionAuthoringController::PatchClipAnim2D(
-    std::uint32_t clipIdx,
-    std::string_view name,
-    std::string_view groupName,
-    std::string_view materialName,
-    std::uint8_t dirMode,
-    std::uint8_t loopMode,
-    float fps) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    auto& c = next.clips[clipIdx];
-    const std::string oldName = c.name;
-    if (!name.empty()) c.name = std::string(name);
-    c.groupName = std::string(groupName);
-    c.materialName = std::string(materialName);
-    c.dirMode = static_cast<aero_engine::anim2d::Anim2DDirectionMode>(std::min<std::uint8_t>(dirMode, 5u));
-    c.loopMode = static_cast<aero_engine::anim2d::Anim2DLoopMode>(std::min<std::uint8_t>(loopMode, 2u));
-    c.fps = std::max(0.1f, fps);
+    std::uint32_t cursor = 0u;
     for (auto& lay : next.layers) {
-        for (auto& st : lay.states) {
-            if (st.clipName == oldName) st.clipName = c.name;
-        }
-    }
-    return Anim2dCommitAsset("Update 2D Clip " + c.name, std::move(next), before);
-}
-
-bool MotionAuthoringController::SetFrameDurationAnim2D(std::uint32_t clipIdx, std::uint32_t frameIdx, float durationSec) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    if (frameIdx >= anim2dAsset_->clips[clipIdx].frames.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    next.clips[clipIdx].frames[frameIdx].durationSec = std::max(0.0f, durationSec);
-    return Anim2dCommitAsset("Set Frame Duration", std::move(next), before);
-}
-
-bool MotionAuthoringController::SetClipFrameSliceAnim2D(
-    std::uint32_t clipIdx,
-    std::uint32_t frameIdx,
-    std::uint32_t dirSlot,
-    std::string_view sliceName,
-    std::string_view materialName,
-    float durationSec,
-    bool flipX,
-    bool flipY,
-    float worldW,
-    float worldH) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    auto& c = next.clips[clipIdx];
-    if (c.frames.size() <= frameIdx) c.frames.resize(frameIdx + 1u);
-    auto& fr = c.frames[frameIdx];
-    if (durationSec > 0.0f) fr.durationSec = durationSec;
-    if (fr.dirs.size() <= dirSlot) fr.dirs.resize(dirSlot + 1u);
-    auto& d = fr.dirs[dirSlot];
-    d.materialName = materialName.empty() ? c.materialName : std::string(materialName);
-    d.sliceName = std::string(sliceName);
-    d.flipX = flipX;
-    d.flipY = flipY;
-    d.worldWidth = worldW;
-    d.worldHeight = worldH;
-    return Anim2dCommitAsset("Set Frame Slice", std::move(next), before);
-}
-
-bool MotionAuthoringController::AutoGroupSlicesToClipsAnim2D(
-    std::string_view materialName,
-    std::string_view baseColorPath,
-    std::string_view normalMapPath,
-    std::string_view emissiveMapPath,
-    const std::vector<std::string>& sliceNames,
-    std::int32_t dirModeOverride,
-    float fps,
-    std::uint32_t* outFirstClipIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || sliceNames.empty()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-
-    const std::string effMat = materialName.empty() ? "default" : std::string(materialName);
-    bool foundMat = false;
-    for (auto& m : next.materials) {
-        if (m.name == effMat) {
-            if (!baseColorPath.empty()) m.baseColorPath = std::string(baseColorPath);
-            if (!normalMapPath.empty()) m.normalMapPath = std::string(normalMapPath);
-            if (!emissiveMapPath.empty()) m.emissiveMapPath = std::string(emissiveMapPath);
-            foundMat = true;
-            break;
-        }
-    }
-    if (!foundMat) {
-        aero_engine::anim2d::Anim2DMaterialDef m{};
-        m.name = effMat;
-        m.baseColorPath = std::string(baseColorPath);
-        m.normalMapPath = std::string(normalMapPath);
-        m.emissiveMapPath = std::string(emissiveMapPath);
-        next.materials.push_back(std::move(m));
-    }
-    if (next.defaultMaterial.empty()) next.defaultMaterial = effMat;
-
-    // Recognize common naming patterns:
-    //  1) <action>_f<frame>_d<dir>  or <action>_d<dir>_f<frame>  or <action>_s<seq>_d<dir>
-    //  2) <action>_f<frame>         or <action>_<frame>
-    //  3) standalone slice -> single frame in "Action" / prefix clip
-    struct Cell {
-        int frame = 0;
-        int dir = 0;
-        std::string slice;
-    };
-    std::map<std::string, std::vector<Cell>> grouped;
-    static const std::regex kRxFd("^([A-Za-z0-9_\\-]+?)[_\\-](?:f|s)(\\d+)[_\\-]d(\\d+)$", std::regex::icase);
-    static const std::regex kRxDf("^([A-Za-z0-9_\\-]+?)[_\\-]d(\\d+)[_\\-](?:f|s)(\\d+)$", std::regex::icase);
-    static const std::regex kRxF("^([A-Za-z0-9_\\-]+?)[_\\-]f?(\\d+)$", std::regex::icase);
-
-    for (const auto& sl : sliceNames) {
-        std::smatch m;
-        if (std::regex_match(sl, m, kRxFd)) {
-            grouped[m[1].str()].push_back({std::stoi(m[2].str()), std::stoi(m[3].str()), sl});
-        } else if (std::regex_match(sl, m, kRxDf)) {
-            grouped[m[1].str()].push_back({std::stoi(m[3].str()), std::stoi(m[2].str()), sl});
-        } else if (std::regex_match(sl, m, kRxF)) {
-            grouped[m[1].str()].push_back({std::stoi(m[2].str()), 0, sl});
-        } else {
-            grouped[sl].push_back({0, 0, sl});
-        }
-    }
-
-    auto findOrCreateClip = [&](const std::string& cname, std::uint32_t& outIdx) -> aero_engine::anim2d::Anim2DClipDef& {
-        for (std::uint32_t ci = 0u; ci < static_cast<std::uint32_t>(next.clips.size()); ++ci) {
-            if (ToLowerStr(next.clips[ci].name) == ToLowerStr(cname)) {
-                outIdx = ci;
-                return next.clips[ci];
+        for (auto& tr : lay.transitions) {
+            if (condGlobalIdx < cursor + tr.conditions.size()) {
+                auto& c = tr.conditions[condGlobalIdx - cursor];
+                c.paramName = next.params[inputIdx].name;
+                c.op = static_cast<Anim2DCondOp>(std::min<std::uint8_t>(op, 6u));
+                c.threshold = threshold;
+                return Anim2dCommitAsset("Update Transition Condition", std::move(next), nullptr, std::move(mergeKey));
             }
-        }
-        outIdx = static_cast<std::uint32_t>(next.clips.size());
-        next.clips.emplace_back();
-        next.clips.back().name = cname;
-        return next.clips.back();
-    };
-
-    if (next.layers.empty()) {
-        next.layers.push_back(aero_engine::anim2d::Anim2DSmLayerDef{});
-    }
-    auto& baseLay = next.layers[0];
-
-    std::uint32_t firstIdx = static_cast<std::uint32_t>(next.clips.size());
-    bool anyClipSet = false;
-
-    for (auto& [rawPrefix, cells] : grouped) {
-        std::string cname = rawPrefix;
-        if (!cname.empty()) {
-            cname[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(cname[0])));
-        }
-        int maxFrame = 0, maxDir = 0;
-        for (const auto& c : cells) {
-            if (c.frame > maxFrame) maxFrame = c.frame;
-            if (c.dir > maxDir) maxDir = c.dir;
-        }
-        aero_engine::anim2d::Anim2DDirectionMode dm = aero_engine::anim2d::Anim2DDirectionMode::Single;
-        if (dirModeOverride >= 0 && dirModeOverride <= 5) {
-            dm = static_cast<aero_engine::anim2d::Anim2DDirectionMode>(dirModeOverride);
-        } else {
-            if (maxDir >= 17) dm = aero_engine::anim2d::Anim2DDirectionMode::Way32;
-            else if (maxDir >= 8) dm = aero_engine::anim2d::Anim2DDirectionMode::Way17FlipX;
-            else if (maxDir >= 4) dm = aero_engine::anim2d::Anim2DDirectionMode::Way8;
-            else if (maxDir >= 1) dm = aero_engine::anim2d::Anim2DDirectionMode::Way4;
-        }
-
-        std::uint32_t ci = 0u;
-        auto& clip = findOrCreateClip(cname, ci);
-        if (!anyClipSet) {
-            firstIdx = ci;
-            anyClipSet = true;
-        }
-        clip.materialName = effMat;
-        clip.dirMode = dm;
-        clip.fps = std::max(0.1f, fps);
-        const int numDirs = static_cast<int>(aero_engine::anim2d::Anim2DControllerAsset::ExpectedDirSlotCount(dm));
-        clip.frames.assign(static_cast<std::size_t>(maxFrame + 1), {});
-        for (auto& fr : clip.frames) {
-            fr.dirs.resize(static_cast<std::size_t>(std::max(numDirs, maxDir + 1)));
-            for (auto& d : fr.dirs) d.materialName = effMat;
-        }
-        for (const auto& cell : cells) {
-            auto& d = clip.frames[static_cast<std::size_t>(cell.frame)].dirs[static_cast<std::size_t>(cell.dir)];
-            d.materialName = effMat;
-            d.sliceName = cell.slice;
-        }
-
-        // Ensure State Machine has a corresponding state
-        bool hasState = false;
-        for (const auto& st : baseLay.states) {
-            if (ToLowerStr(st.clipName) == ToLowerStr(clip.name) || ToLowerStr(st.name) == ToLowerStr(clip.name)) {
-                hasState = true;
-                break;
-            }
-        }
-        if (!hasState) {
-            aero_engine::anim2d::Anim2DSmStateDef st{};
-            st.name = clip.name;
-            st.clipName = clip.name;
-            st.kind = aero_engine::anim2d::Anim2DSmStateKind::Clip;
-            const std::size_t n = baseLay.states.size();
-            st.editorX = 80.0f + static_cast<float>(n % 3u) * 220.0f;
-            st.editorY = 80.0f + static_cast<float>(n / 3u) * 130.0f;
-            baseLay.states.push_back(std::move(st));
+            cursor += static_cast<std::uint32_t>(tr.conditions.size());
         }
     }
-
-    if (outFirstClipIdx) *outFirstClipIdx = firstIdx;
-    if (anyClipSet) activeClipIdx_ = firstIdx;
-    return Anim2dCommitAsset("Auto-Group Atlas Slices", std::move(next), before);
-}
-
-bool MotionAuthoringController::SetSocketKeyAnim2D(
-    std::uint32_t clipIdxOrInvalidForActorDefault,
-    std::string_view socketName,
-    std::int32_t frameIdx,
-    std::int32_t dirIdx,
-    float x,
-    float y,
-    float rotationDeg,
-    float scaleX,
-    float scaleY,
-    std::int32_t sortingOrderOffset,
-    bool visible,
-    bool inheritFlipX) {
-    if (!IsAnim2d() || !anim2dAsset_ || socketName.empty()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    std::vector<aero_engine::anim2d::Anim2DSocketKey>* list = nullptr;
-    if (clipIdxOrInvalidForActorDefault == MOTION_EDITOR_INVALID_INDEX) {
-        list = &next.defaultSockets;
-    } else if (clipIdxOrInvalidForActorDefault < next.clips.size()) {
-        list = &next.clips[clipIdxOrInvalidForActorDefault].sockets;
-    } else {
-        return false;
-    }
-
-    aero_engine::anim2d::Anim2DSocketKey* target = nullptr;
-    for (auto& sk : *list) {
-        if (sk.socketName == socketName && sk.frameIndex == frameIdx && sk.dirIndex == dirIdx) {
-            target = &sk;
-            break;
-        }
-    }
-    if (!target) {
-        list->emplace_back();
-        target = &list->back();
-    }
-    target->socketName = std::string(socketName);
-    target->frameIndex = frameIdx;
-    target->dirIndex = dirIdx;
-    target->x = x;
-    target->y = y;
-    target->rotationDeg = rotationDeg;
-    target->scaleX = scaleX;
-    target->scaleY = scaleY;
-    target->sortingOrderOffset = sortingOrderOffset;
-    target->visible = visible;
-    target->inheritFlipX = inheritFlipX;
-    return Anim2dCommitAsset("Set 2D Socket Key " + target->socketName, std::move(next), before);
-}
-
-bool MotionAuthoringController::RemoveSocketKeyAnim2D(
-    std::uint32_t clipIdxOrInvalidForActorDefault,
-    std::uint32_t socketKeyIdx) {
-    if (!IsAnim2d() || !anim2dAsset_) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    std::vector<aero_engine::anim2d::Anim2DSocketKey>* list = nullptr;
-    if (clipIdxOrInvalidForActorDefault == MOTION_EDITOR_INVALID_INDEX) {
-        list = &next.defaultSockets;
-    } else if (clipIdxOrInvalidForActorDefault < next.clips.size()) {
-        list = &next.clips[clipIdxOrInvalidForActorDefault].sockets;
-    } else {
-        return false;
-    }
-    if (socketKeyIdx >= list->size()) return false;
-    list->erase(list->begin() + static_cast<std::ptrdiff_t>(socketKeyIdx));
-    return Anim2dCommitAsset("Remove 2D Socket Key", std::move(next), before);
+    return false;
 }
 
 void MotionAuthoringController::Anim2dSetStateGraphNodePosition(
@@ -2088,423 +2944,75 @@ void MotionAuthoringController::Anim2dSetStateGraphNodePosition(
     std::uint32_t stateIdx,
     float x,
     float y) {
-    if (!IsAnim2d() || !anim2dAsset_) return;
-    if (layerIdx >= anim2dAsset_->layers.size()) return;
-    auto& states = anim2dAsset_->layers[layerIdx].states;
-    if (stateIdx >= states.size()) return;
-    states[stateIdx].editorX = x;
-    states[stateIdx].editorY = y;
-}
-
-bool MotionAuthoringController::InsertFrameAnim2D(
-    std::uint32_t clipIdx,
-    std::uint32_t afterFrameIdx,
-    std::uint32_t* outFrameIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    auto& c = next.clips[clipIdx];
-    aero_engine::anim2d::Anim2DFrameDef newFr{};
-    if (!c.frames.empty()) {
-        const std::uint32_t srcIdx = std::min<std::uint32_t>(afterFrameIdx, static_cast<std::uint32_t>(c.frames.size() - 1u));
-        newFr = c.frames[srcIdx];
-        const std::uint32_t insertPos = srcIdx + 1u;
-        for (auto& sk : c.sockets) {
-            if (sk.frameIndex >= static_cast<std::int32_t>(insertPos)) {
-                sk.frameIndex += 1;
-            }
-        }
-        c.frames.insert(c.frames.begin() + static_cast<std::ptrdiff_t>(insertPos), std::move(newFr));
-        if (outFrameIdx) *outFrameIdx = insertPos;
-    } else {
-        const std::uint32_t dirCnt = aero_engine::anim2d::Anim2DControllerAsset::ExpectedDirSlotCount(c.dirMode);
-        newFr.dirs.resize(dirCnt);
-        for (auto& d : newFr.dirs) d.materialName = c.materialName;
-        c.frames.push_back(std::move(newFr));
-        if (outFrameIdx) *outFrameIdx = 0u;
+    stateGraphNodePositions_[MakeSmNodePosKey(layerIdx, stateIdx)] = {x, y};
+    if (anim2dAsset_ && layerIdx < anim2dAsset_->layers.size() &&
+        stateIdx < anim2dAsset_->layers[layerIdx].states.size()) {
+        auto next = *anim2dAsset_;
+        next.layers[layerIdx].states[stateIdx].editorX = x;
+        next.layers[layerIdx].states[stateIdx].editorY = y;
+        const std::string mKey = "Anim2D.SmNodePos." + std::to_string(layerIdx) + "." + std::to_string(stateIdx);
+        (void)Anim2dCommitAsset("Move State Node", std::move(next), nullptr, mKey);
     }
-    return Anim2dCommitAsset("Insert 2D Frame", std::move(next), before);
-}
-
-bool MotionAuthoringController::RemoveFrameAnim2D(
-    std::uint32_t clipIdx,
-    std::uint32_t frameIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    auto& srcFrames = anim2dAsset_->clips[clipIdx].frames;
-    if (srcFrames.size() <= 1u || frameIdx >= srcFrames.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    auto& c = next.clips[clipIdx];
-    c.frames.erase(c.frames.begin() + static_cast<std::ptrdiff_t>(frameIdx));
-    c.sockets.erase(
-        std::remove_if(c.sockets.begin(), c.sockets.end(), [frameIdx](const auto& sk) {
-            return sk.frameIndex == static_cast<std::int32_t>(frameIdx);
-        }),
-        c.sockets.end());
-    for (auto& sk : c.sockets) {
-        if (sk.frameIndex > static_cast<std::int32_t>(frameIdx)) {
-            sk.frameIndex -= 1;
-        }
-    }
-    return Anim2dCommitAsset("Remove 2D Frame", std::move(next), before);
-}
-
-bool MotionAuthoringController::MoveFrameAnim2D(
-    std::uint32_t clipIdx,
-    std::uint32_t fromIdx,
-    std::uint32_t toIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    const auto frameCount = static_cast<std::uint32_t>(anim2dAsset_->clips[clipIdx].frames.size());
-    if (fromIdx >= frameCount || toIdx >= frameCount) return false;
-    if (fromIdx == toIdx) return true;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    auto& c = next.clips[clipIdx];
-    const auto fromS = static_cast<std::int32_t>(fromIdx);
-    const auto toS = static_cast<std::int32_t>(toIdx);
-    for (auto& sk : c.sockets) {
-        if (sk.frameIndex == fromS) {
-            sk.frameIndex = toS;
-        } else if (fromS < toS && sk.frameIndex > fromS && sk.frameIndex <= toS) {
-            sk.frameIndex -= 1;
-        } else if (fromS > toS && sk.frameIndex >= toS && sk.frameIndex < fromS) {
-            sk.frameIndex += 1;
-        }
-    }
-    auto moved = std::move(c.frames[fromIdx]);
-    c.frames.erase(c.frames.begin() + static_cast<std::ptrdiff_t>(fromIdx));
-    c.frames.insert(c.frames.begin() + static_cast<std::ptrdiff_t>(toIdx), std::move(moved));
-    return Anim2dCommitAsset("Reorder 2D Frame", std::move(next), before);
-}
-
-bool MotionAuthoringController::AppendFrameWithSliceAnim2D(
-    std::uint32_t clipIdx,
-    std::string_view sliceName,
-    float durationSec,
-    std::uint32_t* outFrameIdx) {
-    return ApplyAtlasSlicesAnim2D(clipIdx, {std::string(sliceName)}, MOTION_EDITOR_INVALID_INDEX, {}, durationSec, outFrameIdx);
-}
-
-bool MotionAuthoringController::ApplyAtlasSlicesAnim2D(
-    std::uint32_t clipIdx,
-    const std::vector<std::string>& sliceNames,
-    std::uint32_t replaceFromFrame,
-    std::string_view materialName,
-    float durationSec,
-    std::uint32_t* outLastFrameIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size() || sliceNames.empty()) return false;
-    if (std::any_of(sliceNames.begin(), sliceNames.end(), [](const auto& name) { return name.empty(); })) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    auto& clip = next.clips[clipIdx];
-    const auto originalCount = static_cast<std::uint32_t>(clip.frames.size());
-    std::uint32_t frameIndex = std::min(replaceFromFrame, originalCount);
-    const auto dirCount = std::max(1u, aero_engine::anim2d::Anim2DControllerAsset::ExpectedDirSlotCount(clip.dirMode));
-    const auto appendSlot = std::min(Anim2dCurrentDirSlot(clipIdx, originalCount == 0u ? 0u : originalCount - 1u), dirCount - 1u);
-    for (const auto& name : sliceNames) {
-        const bool append = frameIndex == clip.frames.size();
-        if (append) {
-            const float previousDuration = clip.frames.empty() ? 0.0f : clip.frames.back().durationSec;
-            auto& frame = clip.frames.emplace_back();
-            frame.durationSec = previousDuration > 0.001f ? previousDuration : (clip.fps > 1.0f ? 1.0f / clip.fps : 0.1f);
-            frame.dirs.resize(dirCount);
-            for (auto& sample : frame.dirs) sample.materialName = clip.materialName;
-        }
-        auto& frame = clip.frames[frameIndex];
-        const auto slot = append ? appendSlot : Anim2dCurrentDirSlot(clipIdx, frameIndex);
-        if (frame.dirs.size() <= slot) frame.dirs.resize(slot + 1u);
-        auto& sample = frame.dirs[slot];
-        sample.sliceName = name;
-        if (!materialName.empty()) sample.materialName = materialName;
-        if (durationSec > (append ? 0.001f : 0.0f)) frame.durationSec = durationSec;
-        ++frameIndex;
-    }
-    if (!Anim2dCommitAsset(replaceFromFrame < originalCount ? "Replace Atlas Frames" : "Append Atlas Frames", std::move(next), before)) return false;
-    if (outLastFrameIdx) *outLastFrameIdx = frameIndex - 1u;
-    return true;
-}
-
-bool MotionAuthoringController::Anim2dAddTrack(
-    std::uint32_t clipIdx,
-    std::uint32_t targetNodeLocalIdx,
-    std::uint32_t* outTrackGlobalIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    if (targetNodeLocalIdx == 0u) {
-        if (outTrackGlobalIdx) *outTrackGlobalIdx = ((clipIdx & 0xFFFFu) << 16u) | 0u;
-        return InsertFrameAnim2D(clipIdx, Anim2dFrameIndexAtTime(clipIdx, currentTimeSec_), nullptr);
-    }
-    const std::uint32_t sockIdx = targetNodeLocalIdx - 1u;
-    if (sockIdx >= anim2dAsset_->defaultSockets.size()) return false;
-    const std::uint32_t localTr = 1u + sockIdx;
-    const std::uint32_t trackGlobalIdx = ((clipIdx & 0xFFFFu) << 16u) | (localTr & 0xFFFFu);
-    if (outTrackGlobalIdx) *outTrackGlobalIdx = trackGlobalIdx;
-    return Anim2dAddKeyframe(trackGlobalIdx, motion_editor_keyframe_t{}, nullptr);
-}
-
-bool MotionAuthoringController::Anim2dAddKeyframe(
-    std::uint32_t trackGlobalIdx,
-    const motion_editor_keyframe_t& kf,
-    std::uint32_t* outGlobalIdx) {
-    if (!IsAnim2d() || !anim2dAsset_) return false;
-    const std::uint32_t clipIdx = (trackGlobalIdx >> 16u) & 0xFFFFu;
-    const std::uint32_t localTrackIdx = trackGlobalIdx & 0xFFFFu;
-    if (clipIdx >= anim2dAsset_->clips.size()) return false;
-
-    if (localTrackIdx == 0u) {
-        const float tRef = (kf.time_sec > 0.0f) ? kf.time_sec : currentTimeSec_;
-        const std::uint32_t curFr = Anim2dFrameIndexAtTime(clipIdx, tRef);
-        std::uint32_t inserted = curFr;
-        if (!InsertFrameAnim2D(clipIdx, curFr, &inserted)) return false;
-        if (outGlobalIdx) *outGlobalIdx = ((clipIdx & 0xFFu) << 20u) | (inserted & 0xFFFu);
-        return true;
-    }
-
-    const std::uint32_t sockIdx = localTrackIdx - 1u;
-    if (sockIdx >= anim2dAsset_->defaultSockets.size()) return false;
-    const auto& defSk = anim2dAsset_->defaultSockets[sockIdx];
-    const float tRef = (kf.time_sec > 0.0f) ? kf.time_sec : currentTimeSec_;
-    const std::uint32_t frameIdx = Anim2dFrameIndexAtTime(clipIdx, tRef);
-    const std::uint32_t dirSlot = Anim2dCurrentDirSlot(clipIdx, frameIdx);
-
-    float kx = defSk.x, ky = defSk.y, krot = defSk.rotationDeg;
-    float ksx = defSk.scaleX, ksy = defSk.scaleY;
-    bool kvis = defSk.visible;
-    if (const auto* pose = GetAnim2DEvaluatedPose()) {
-        for (const auto& esk : pose->sockets) {
-            if (esk.name == defSk.socketName) {
-                kx = (pose->mirrorX && defSk.inheritFlipX) ? -esk.localX : esk.localX;
-                ky = esk.localY;
-                krot = (pose->mirrorX && defSk.inheritFlipX) ? -esk.rotationDeg : esk.rotationDeg;
-                ksx = esk.scaleX;
-                ksy = esk.scaleY;
-                kvis = esk.visible;
-                break;
-            }
-        }
-    }
-    if (!SetSocketKeyAnim2D(
-            clipIdx,
-            defSk.socketName,
-            static_cast<std::int32_t>(frameIdx),
-            static_cast<std::int32_t>(dirSlot),
-            kx, ky, krot, ksx, ksy, defSk.sortingOrderOffset, kvis, defSk.inheritFlipX)) {
-        return false;
-    }
-    if (outGlobalIdx) *outGlobalIdx = ((clipIdx & 0xFFu) << 20u) | ((localTrackIdx & 0xFFu) << 12u) | (frameIdx & 0xFFFu);
-    return true;
-}
-
-bool MotionAuthoringController::Anim2dRemoveKeyframe(
-    std::uint32_t trackGlobalIdx,
-    std::uint32_t keyframeLocalIdx) {
-    if (!IsAnim2d() || !anim2dAsset_) return false;
-    const std::uint32_t clipIdx = (trackGlobalIdx >> 16u) & 0xFFFFu;
-    const std::uint32_t localTrackIdx = trackGlobalIdx & 0xFFFFu;
-    if (clipIdx >= anim2dAsset_->clips.size()) return false;
-
-    if (localTrackIdx == 0u) {
-        return RemoveFrameAnim2D(clipIdx, keyframeLocalIdx);
-    }
-
-    const std::uint32_t sockIdx = localTrackIdx - 1u;
-    if (sockIdx >= anim2dAsset_->defaultSockets.size()) return false;
-    const auto refs = CollectResolvedSocketKeysForTrack(
-        *anim2dAsset_, clipIdx, anim2dAsset_->defaultSockets[sockIdx].socketName, anim2dDir32_);
-    if (keyframeLocalIdx >= refs.size()) return false;
-    return RemoveSocketKeyAnim2D(clipIdx, refs[keyframeLocalIdx].rawSocketIdx);
-}
-
-bool MotionAuthoringController::Anim2dAutoKeyNodeTransform(std::uint32_t nodeLocalIdx, float timeSec) {
-    if (!autoKeyEnabled_ || !IsAnim2d() || !anim2dAsset_ || nodeLocalIdx == 0u) return false;
-    const std::uint32_t sockIdx = nodeLocalIdx - 1u;
-    if (sockIdx >= anim2dAsset_->defaultSockets.size() || activeClipIdx_ >= anim2dAsset_->clips.size()) return false;
-    const std::uint32_t trackGlobalIdx = ((activeClipIdx_ & 0xFFFFu) << 16u) | ((1u + sockIdx) & 0xFFFFu);
-    motion_editor_keyframe_t kf{};
-    kf.time_sec = std::max(0.0f, timeSec);
-    return Anim2dAddKeyframe(trackGlobalIdx, kf, nullptr);
-}
-
-bool MotionAuthoringController::SetControllerScriptAnim2D(std::string_view scriptPath) {
-    if (!IsAnim2d() || !anim2dAsset_) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    next.controllerScript = std::string(scriptPath);
-    return Anim2dCommitAsset("Set 2D Controller Script", std::move(next), before);
-}
-
-bool MotionAuthoringController::AddOverlayAnim2D(
-    std::uint32_t clipIdx,
-    const aero_engine::anim2d::Anim2DOverlayDef& ov,
-    std::uint32_t* outIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    auto& list = next.clips[clipIdx].overlays;
-    const std::uint32_t idx = static_cast<std::uint32_t>(list.size());
-    list.push_back(ov);
-    if (outIdx) *outIdx = idx;
-    return Anim2dCommitAsset("Add 2D Overlay FX", std::move(next), before);
-}
-
-bool MotionAuthoringController::PatchOverlayAnim2D(
-    std::uint32_t clipIdx,
-    std::uint32_t ovIdx,
-    const aero_engine::anim2d::Anim2DOverlayDef& ov,
-    std::string mergeKey) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    if (ovIdx >= anim2dAsset_->clips[clipIdx].overlays.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    next.clips[clipIdx].overlays[ovIdx] = ov;
-    return Anim2dCommitAsset("Edit 2D Overlay FX", std::move(next), before, std::move(mergeKey));
-}
-
-bool MotionAuthoringController::RemoveOverlayAnim2D(std::uint32_t clipIdx, std::uint32_t ovIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    if (ovIdx >= anim2dAsset_->clips[clipIdx].overlays.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    next.clips[clipIdx].overlays.erase(
-        next.clips[clipIdx].overlays.begin() + static_cast<std::ptrdiff_t>(ovIdx));
-    return Anim2dCommitAsset("Remove 2D Overlay FX", std::move(next), before);
-}
-
-bool MotionAuthoringController::AddScriptActionAnim2D(
-    std::uint32_t clipIdx,
-    const aero_engine::anim2d::Anim2DScriptActionDef& sa,
-    std::uint32_t* outIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    auto& list = next.clips[clipIdx].scriptActions;
-    const std::uint32_t idx = static_cast<std::uint32_t>(list.size());
-    list.push_back(sa);
-    if (outIdx) *outIdx = idx;
-    return Anim2dCommitAsset("Add 2D Script Action", std::move(next), before);
-}
-
-bool MotionAuthoringController::PatchScriptActionAnim2D(
-    std::uint32_t clipIdx,
-    std::uint32_t saIdx,
-    const aero_engine::anim2d::Anim2DScriptActionDef& sa,
-    std::string mergeKey) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    if (saIdx >= anim2dAsset_->clips[clipIdx].scriptActions.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    next.clips[clipIdx].scriptActions[saIdx] = sa;
-    return Anim2dCommitAsset("Edit 2D Script Action", std::move(next), before, std::move(mergeKey));
-}
-
-bool MotionAuthoringController::RemoveScriptActionAnim2D(std::uint32_t clipIdx, std::uint32_t saIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    if (saIdx >= anim2dAsset_->clips[clipIdx].scriptActions.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    next.clips[clipIdx].scriptActions.erase(
-        next.clips[clipIdx].scriptActions.begin() + static_cast<std::ptrdiff_t>(saIdx));
-    return Anim2dCommitAsset("Remove 2D Script Action", std::move(next), before);
-}
-
-bool MotionAuthoringController::AddDefaultColliderAnim2D(
-    const aero_engine::anim2d::Anim2DColliderDef& col,
-    std::uint32_t* outIdx) {
-    if (!IsAnim2d() || !anim2dAsset_) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    const std::uint32_t idx = static_cast<std::uint32_t>(next.defaultColliders.size());
-    next.defaultColliders.push_back(col);
-    if (outIdx) *outIdx = idx;
-    return Anim2dCommitAsset("Add Shared 2D Collider", std::move(next), before);
-}
-
-bool MotionAuthoringController::PatchColliderAnim2D(
-    std::uint32_t clipIdxOrInvalidForDefault,
-    std::uint32_t colIdx,
-    const aero_engine::anim2d::Anim2DColliderDef& col,
-    std::string mergeKey) {
-    if (!IsAnim2d() || !anim2dAsset_) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    if (clipIdxOrInvalidForDefault == MOTION_EDITOR_INVALID_INDEX) {
-        if (colIdx >= next.defaultColliders.size()) return false;
-        next.defaultColliders[colIdx] = col;
-    } else {
-        if (clipIdxOrInvalidForDefault >= next.clips.size()) return false;
-        if (colIdx >= next.clips[clipIdxOrInvalidForDefault].colliders.size()) return false;
-        next.clips[clipIdxOrInvalidForDefault].colliders[colIdx] = col;
-    }
-    return Anim2dCommitAsset("Edit 2D Collider", std::move(next), before, std::move(mergeKey));
-}
-
-bool MotionAuthoringController::RemoveDefaultColliderAnim2D(std::uint32_t defColIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || defColIdx >= anim2dAsset_->defaultColliders.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    next.defaultColliders.erase(
-        next.defaultColliders.begin() + static_cast<std::ptrdiff_t>(defColIdx));
-    return Anim2dCommitAsset("Remove Shared 2D Collider", std::move(next), before);
-}
-
-bool MotionAuthoringController::SetSocketFlagsAnim2D(std::uint32_t sockIdx, bool visible, bool locked) {
-    if (!IsAnim2d() || !anim2dAsset_ || sockIdx >= anim2dAsset_->defaultSockets.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    next.defaultSockets[sockIdx].visible = visible;
-    next.defaultSockets[sockIdx].locked = locked;
-    return Anim2dCommitAsset("Toggle 2D Socket Flags", std::move(next), before);
 }
 
 bool MotionAuthoringController::EnsureTwoLayersAnim2D() {
-    if (!IsAnim2d() || !anim2dAsset_) return false;
-    bool changed = false;
-    auto next = *anim2dAsset_;
-    if (next.layers.empty()) {
-        aero_engine::anim2d::Anim2DSmLayerDef baseLay{};
-        baseLay.name = "Base";
-        baseLay.entryState = next.clips.empty() ? "" : next.clips[0].name;
-        baseLay.defaultWeight = 1.0f;
-        baseLay.enabled = true;
-        baseLay.blendMode = aero_engine::anim2d::Anim2DLayerBlendMode::Override;
-        if (!next.clips.empty()) {
-            aero_engine::anim2d::Anim2DSmStateDef st{};
-            st.name = next.clips[0].name;
-            st.kind = aero_engine::anim2d::Anim2DSmStateKind::Clip;
-            st.clipName = next.clips[0].name;
-            st.editorX = 220.0f;
-            st.editorY = 120.0f;
-            baseLay.states.push_back(std::move(st));
-        }
-        next.layers.push_back(std::move(baseLay));
-        changed = true;
+    if (!loaded_ || !anim2dAsset_) return false;
+    if (anim2dAsset_->layers.size() >= 2u) return true;
+    if (anim2dAsset_->layers.empty()) {
+        (void)AddLayerAnim2D("Base", 0u, 1.0f, true);
     }
-    if (next.layers.size() < 2u) {
-        aero_engine::anim2d::Anim2DSmLayerDef ovLay{};
-        ovLay.name = "Overlay";
-        ovLay.entryState = "Empty";
-        ovLay.defaultWeight = 1.0f;
-        ovLay.enabled = true;
-        ovLay.blendMode = aero_engine::anim2d::Anim2DLayerBlendMode::Additive;
-        aero_engine::anim2d::Anim2DSmStateDef stAny{};
-        stAny.name = "AnyState";
-        stAny.kind = aero_engine::anim2d::Anim2DSmStateKind::AnyState;
-        stAny.editorX = 60.0f;
-        stAny.editorY = 240.0f;
-        ovLay.states.push_back(std::move(stAny));
-        aero_engine::anim2d::Anim2DSmStateDef stEmpty{};
-        stEmpty.name = "Empty";
-        stEmpty.kind = aero_engine::anim2d::Anim2DSmStateKind::Empty;
-        stEmpty.editorX = 220.0f;
-        stEmpty.editorY = 120.0f;
-        ovLay.states.push_back(std::move(stEmpty));
-        next.layers.push_back(std::move(ovLay));
-        changed = true;
+    if (anim2dAsset_->layers.size() < 2u) {
+        (void)AddLayerAnim2D("UpperBody", 1u, 1.0f, true);
     }
-    if (!changed) return true;
-    next.RebuildLookup();
-    anim2dAsset_ = std::make_shared<aero_engine::anim2d::Anim2DControllerAsset>(std::move(next));
-    Anim2dRebuildRuntime();
     return true;
+}
+
+bool MotionAuthoringController::AddLayerAnim2D(
+    std::string_view name,
+    std::uint8_t blendMode,
+    float weight,
+    bool enabled,
+    const std::vector<std::string>& trackMask,
+    std::uint32_t* outLayerIdx) {
+    if (!loaded_ || !anim2dAsset_) return false;
+    auto next = *anim2dAsset_;
+    Anim2DSmLayerDef lay{};
+    lay.name = name.empty() ? ("Layer_" + std::to_string(next.layers.size())) : std::string(name);
+    lay.blendMode = (blendMode == 0u) ? Anim2DLayerBlendMode::Override : Anim2DLayerBlendMode::Additive;
+    lay.defaultWeight = std::clamp(weight, 0.0f, 1.0f);
+    lay.enabled = enabled;
+    lay.trackMask = trackMask;
+    if (next.layers.empty() && !next.clips.empty()) {
+        Anim2DSmStateDef st{};
+        st.name = next.clips[0].name;
+        st.kind = Anim2DSmStateKind::Clip;
+        st.clipName = next.clips[0].name;
+        lay.entryState = st.name;
+        lay.states.push_back(std::move(st));
+    } else {
+        Anim2DSmStateDef emptySt{};
+        emptySt.name = "Empty";
+        emptySt.kind = Anim2DSmStateKind::Empty;
+        lay.entryState = "Empty";
+        lay.states.push_back(std::move(emptySt));
+    }
+    const std::uint32_t idx = static_cast<std::uint32_t>(next.layers.size());
+    next.layers.push_back(std::move(lay));
+    if (!Anim2dCommitAsset("Add Layer", std::move(next))) return false;
+    if (outLayerIdx) *outLayerIdx = idx;
+    return true;
+}
+
+bool MotionAuthoringController::RemoveLayerAnim2D(std::uint32_t layerIdx) {
+    if (!loaded_ || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size() || anim2dAsset_->layers.size() <= 1u) {
+        return false;
+    }
+    auto next = *anim2dAsset_;
+    next.layers.erase(next.layers.begin() + static_cast<std::ptrdiff_t>(layerIdx));
+    if (activeLayerIdx_ >= next.layers.size()) {
+        activeLayerIdx_ = static_cast<std::uint32_t>(next.layers.size() - 1u);
+    }
+    return Anim2dCommitAsset("Remove Layer", std::move(next));
 }
 
 bool MotionAuthoringController::SetLayerConfigAnim2D(
@@ -2512,16 +3020,22 @@ bool MotionAuthoringController::SetLayerConfigAnim2D(
     bool enabled,
     float weight,
     std::uint8_t blendMode) {
-    if (!IsAnim2d() || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+    if (!loaded_ || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
     auto next = *anim2dAsset_;
     auto& lay = next.layers[layerIdx];
     lay.enabled = enabled;
     lay.defaultWeight = std::clamp(weight, 0.0f, 1.0f);
-    lay.blendMode = (blendMode == 1u)
-        ? aero_engine::anim2d::Anim2DLayerBlendMode::Additive
-        : aero_engine::anim2d::Anim2DLayerBlendMode::Override;
-    return Anim2dCommitAsset("Configure Layer " + lay.name, std::move(next), before);
+    lay.blendMode = (blendMode == 0u) ? Anim2DLayerBlendMode::Override : Anim2DLayerBlendMode::Additive;
+    return Anim2dCommitAsset("Update Layer Config", std::move(next));
+}
+
+bool MotionAuthoringController::SetLayerTrackMaskAnim2D(
+    std::uint32_t layerIdx,
+    const std::vector<std::string>& trackMask) {
+    if (!loaded_ || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
+    auto next = *anim2dAsset_;
+    next.layers[layerIdx].trackMask = trackMask;
+    return Anim2dCommitAsset("Update Layer Track Mask", std::move(next));
 }
 
 bool MotionAuthoringController::AddBlendSpace2DStateAnim2D(
@@ -2532,42 +3046,21 @@ bool MotionAuthoringController::AddBlendSpace2DStateAnim2D(
     float editorX,
     float editorY,
     std::uint32_t* outStateLocalIdx) {
-    if (!IsAnim2d() || !anim2dAsset_) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+    if (!loaded_ || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
     auto next = *anim2dAsset_;
-    if (layerIdx >= next.layers.size()) return false;
-    auto ensureParam = [&](std::string_view pName, float defVal) {
-        if (pName.empty()) return;
-        for (const auto& p : next.params) {
-            if (p.name == pName) return;
-        }
-        aero_engine::anim2d::Anim2DSmParamDef np{};
-        np.name = std::string(pName);
-        np.kind = aero_engine::anim2d::Anim2DParamKind::Float;
-        np.defaultValue = defVal;
-        next.params.push_back(std::move(np));
-    };
-    const std::string px = paramX.empty() ? "MoveX" : std::string(paramX);
-    const std::string py = paramY.empty() ? "MoveY" : std::string(paramY);
-    ensureParam(px, 0.0f);
-    ensureParam(py, -1.0f);
-
     auto& lay = next.layers[layerIdx];
-    aero_engine::anim2d::Anim2DSmStateDef st{};
-    st.name = name.empty() ? ("BlendSpace_" + std::to_string(lay.states.size())) : std::string(name);
-    st.kind = aero_engine::anim2d::Anim2DSmStateKind::BlendSpace2D;
-    st.blendParamX = px;
-    st.blendParamY = py;
+    Anim2DSmStateDef st{};
+    st.name = name.empty() ? "Locomotion2D" : std::string(name);
+    st.kind = Anim2DSmStateKind::BlendSpace2D;
+    st.blendParamX = paramX.empty() ? "MoveX" : std::string(paramX);
+    st.blendParamY = paramY.empty() ? "MoveY" : std::string(paramY);
     st.editorX = editorX;
     st.editorY = editorY;
-    if (!next.clips.empty()) {
-        st.blendPoints.push_back({next.clips[0].name, 0.0f, -1.0f, false, aero_engine::anim2d::kInvalidIndex});
-    }
     const std::uint32_t idx = static_cast<std::uint32_t>(lay.states.size());
     lay.states.push_back(std::move(st));
-    selectedStateIdx_ = idx;
+    if (!Anim2dCommitAsset("Add BlendSpace2D State", std::move(next))) return false;
     if (outStateLocalIdx) *outStateLocalIdx = idx;
-    return Anim2dCommitAsset("Add BlendSpace2D " + lay.states[idx].name, std::move(next), before);
+    return true;
 }
 
 bool MotionAuthoringController::SetBlendSpace2DParamsAnim2D(
@@ -2575,14 +3068,13 @@ bool MotionAuthoringController::SetBlendSpace2DParamsAnim2D(
     std::uint32_t stateIdx,
     std::string_view paramX,
     std::string_view paramY) {
-    if (!IsAnim2d() || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
+    if (!loaded_ || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
     if (stateIdx >= anim2dAsset_->layers[layerIdx].states.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
     auto next = *anim2dAsset_;
     auto& st = next.layers[layerIdx].states[stateIdx];
-    if (!paramX.empty()) st.blendParamX = std::string(paramX);
-    if (!paramY.empty()) st.blendParamY = std::string(paramY);
-    return Anim2dCommitAsset("Set BlendSpace2D Params", std::move(next), before);
+    st.blendParamX = std::string(paramX);
+    st.blendParamY = std::string(paramY);
+    return Anim2dCommitAsset("Update BlendSpace2D Params", std::move(next));
 }
 
 bool MotionAuthoringController::AddOrPatchBlendPoint2DAnim2D(
@@ -2593,381 +3085,270 @@ bool MotionAuthoringController::AddOrPatchBlendPoint2DAnim2D(
     float x,
     float y,
     bool flipX) {
-    if (!IsAnim2d() || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
+    if (!loaded_ || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
     if (stateIdx >= anim2dAsset_->layers[layerIdx].states.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
     auto next = *anim2dAsset_;
-    auto& st = next.layers[layerIdx].states[stateIdx];
-    st.kind = aero_engine::anim2d::Anim2DSmStateKind::BlendSpace2D;
-    const float cx = std::clamp(x, -1.0f, 1.0f);
-    const float cy = std::clamp(y, -1.0f, 1.0f);
-    if (pointIdx >= 0 && static_cast<std::size_t>(pointIdx) < st.blendPoints.size()) {
-        auto& bp = st.blendPoints[static_cast<std::size_t>(pointIdx)];
-        if (!clipName.empty()) bp.clipName = std::string(clipName);
-        bp.x = cx;
-        bp.y = cy;
-        bp.flipX = flipX;
+    auto& pts = next.layers[layerIdx].states[stateIdx].blendPoints;
+    Anim2DBlendPoint2D bp{};
+    bp.clipName = std::string(clipName);
+    bp.x = x;
+    bp.y = y;
+    bp.flipX = flipX;
+    if (pointIdx >= 0 && static_cast<std::size_t>(pointIdx) < pts.size()) {
+        pts[static_cast<std::size_t>(pointIdx)] = std::move(bp);
     } else {
-        std::string effClip = std::string(clipName);
-        if (effClip.empty() && !next.clips.empty()) effClip = next.clips[0].name;
-        if (effClip.empty()) return false;
-        st.blendPoints.push_back({effClip, cx, cy, flipX, aero_engine::anim2d::kInvalidIndex});
+        pts.push_back(std::move(bp));
     }
-    return Anim2dCommitAsset("Edit BlendSpace2D Point", std::move(next), before);
+    return Anim2dCommitAsset("Update BlendPoint2D", std::move(next));
 }
 
 bool MotionAuthoringController::RemoveBlendPoint2DAnim2D(
     std::uint32_t layerIdx,
     std::uint32_t stateIdx,
     std::uint32_t pointIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
+    if (!loaded_ || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
     if (stateIdx >= anim2dAsset_->layers[layerIdx].states.size()) return false;
-    auto& pts = anim2dAsset_->layers[layerIdx].states[stateIdx].blendPoints;
-    if (pointIdx >= pts.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+    if (pointIdx >= anim2dAsset_->layers[layerIdx].states[stateIdx].blendPoints.size()) return false;
     auto next = *anim2dAsset_;
-    auto& npts = next.layers[layerIdx].states[stateIdx].blendPoints;
-    npts.erase(npts.begin() + static_cast<std::ptrdiff_t>(pointIdx));
-    return Anim2dCommitAsset("Remove BlendSpace2D Point", std::move(next), before);
+    auto& pts = next.layers[layerIdx].states[stateIdx].blendPoints;
+    pts.erase(pts.begin() + static_cast<std::ptrdiff_t>(pointIdx));
+    return Anim2dCommitAsset("Remove BlendPoint2D", std::move(next));
 }
 
 bool MotionAuthoringController::ApplyBlendSpace2DPresetAnim2D(
     std::uint32_t layerIdx,
     std::uint32_t stateIdx,
     std::uint8_t presetKind) {
-    if (!IsAnim2d() || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
+    if (!loaded_ || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
     if (stateIdx >= anim2dAsset_->layers[layerIdx].states.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
     auto next = *anim2dAsset_;
-    auto& st = next.layers[layerIdx].states[stateIdx];
-    st.kind = aero_engine::anim2d::Anim2DSmStateKind::BlendSpace2D;
-    const std::string fallbackClip = !next.clips.empty() ? next.clips[0].name : std::string("Idle");
-    auto pickClip = [&](std::initializer_list<const char*> hints) -> std::string {
-        for (const char* h : hints) {
-            const std::string hl = ToLowerStr(h);
-            for (const auto& c : next.clips) {
-                if (ToLowerStr(c.name).find(hl) != std::string::npos) return c.name;
-            }
-        }
-        return fallbackClip;
-    };
-    st.blendPoints.clear();
+    auto& pts = next.layers[layerIdx].states[stateIdx].blendPoints;
+    const std::string fallbackClip = next.clips.empty() ? std::string("Idle") : next.clips[0].name;
+    pts.clear();
     if (presetKind == 2u) {
-        const std::string rightClip = pickClip({"_e", "right", "run", "walk"});
-        st.blendPoints.push_back({rightClip, 1.0f, 0.0f, false, aero_engine::anim2d::kInvalidIndex});
-        st.blendPoints.push_back({rightClip, -1.0f, 0.0f, true, aero_engine::anim2d::kInvalidIndex});
+        pts.push_back({fallbackClip, 1.0f, 0.0f, false});
+        pts.push_back({fallbackClip, -1.0f, 0.0f, true});
     } else if (presetKind == 1u) {
-        const std::string nC = pickClip({"_n", "north", "up"});
-        const std::string sC = pickClip({"_s", "south", "down"});
-        const std::string eC = pickClip({"_e", "east", "right"});
-        const std::string wC = pickClip({"_w", "west", "left"});
-        st.blendPoints.push_back({nC, 0.0f, 1.0f, false, aero_engine::anim2d::kInvalidIndex});
-        st.blendPoints.push_back({pickClip({"_ne"}), 0.707f, 0.707f, false, aero_engine::anim2d::kInvalidIndex});
-        st.blendPoints.push_back({eC, 1.0f, 0.0f, false, aero_engine::anim2d::kInvalidIndex});
-        st.blendPoints.push_back({pickClip({"_se"}), 0.707f, -0.707f, false, aero_engine::anim2d::kInvalidIndex});
-        st.blendPoints.push_back({sC, 0.0f, -1.0f, false, aero_engine::anim2d::kInvalidIndex});
-        st.blendPoints.push_back({pickClip({"_sw"}), -0.707f, -0.707f, wC == fallbackClip, aero_engine::anim2d::kInvalidIndex});
-        st.blendPoints.push_back({wC == fallbackClip ? eC : wC, -1.0f, 0.0f, wC == fallbackClip, aero_engine::anim2d::kInvalidIndex});
-        st.blendPoints.push_back({pickClip({"_nw"}), -0.707f, 0.707f, wC == fallbackClip, aero_engine::anim2d::kInvalidIndex});
+        const float d = 0.70710678f;
+        pts.push_back({fallbackClip, 0.0f, 1.0f, false});
+        pts.push_back({fallbackClip, d, d, false});
+        pts.push_back({fallbackClip, 1.0f, 0.0f, false});
+        pts.push_back({fallbackClip, d, -d, false});
+        pts.push_back({fallbackClip, 0.0f, -1.0f, false});
+        pts.push_back({fallbackClip, -d, -d, true});
+        pts.push_back({fallbackClip, -1.0f, 0.0f, true});
+        pts.push_back({fallbackClip, -d, d, true});
     } else {
-        const std::string nC = pickClip({"_n", "north", "up"});
-        const std::string sC = pickClip({"_s", "south", "down"});
-        const std::string eC = pickClip({"_e", "east", "right"});
-        const std::string wC = pickClip({"_w", "west", "left"});
-        st.blendPoints.push_back({nC, 0.0f, 1.0f, false, aero_engine::anim2d::kInvalidIndex});
-        st.blendPoints.push_back({sC, 0.0f, -1.0f, false, aero_engine::anim2d::kInvalidIndex});
-        st.blendPoints.push_back({eC, 1.0f, 0.0f, false, aero_engine::anim2d::kInvalidIndex});
-        st.blendPoints.push_back({wC == fallbackClip ? eC : wC, -1.0f, 0.0f, wC == fallbackClip, aero_engine::anim2d::kInvalidIndex});
+        pts.push_back({fallbackClip, 0.0f, 1.0f, false});
+        pts.push_back({fallbackClip, 1.0f, 0.0f, false});
+        pts.push_back({fallbackClip, 0.0f, -1.0f, false});
+        pts.push_back({fallbackClip, -1.0f, 0.0f, true});
     }
-    return Anim2dCommitAsset("Apply BlendSpace2D Preset", std::move(next), before);
+    return Anim2dCommitAsset("Apply BlendSpace2D Preset", std::move(next));
 }
 
-bool MotionAuthoringController::DuplicateClipAnim2D(std::uint32_t clipIdx, std::uint32_t* outClipIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    auto copy = next.clips[clipIdx];
-    copy.name = copy.name + "_Copy";
-    copy.groupName.clear();
-    const std::uint32_t idx = static_cast<std::uint32_t>(next.clips.size());
-    next.clips.push_back(std::move(copy));
-    activeClipIdx_ = idx;
-    if (outClipIdx) *outClipIdx = idx;
-    return Anim2dCommitAsset("Duplicate 2D Clip", std::move(next), before);
-}
+// ============================================================================
+// Anim2D v4 Pro Authoring Wrappers (Delegated to Anim2DV4AuthoringService)
+// ============================================================================
 
-bool MotionAuthoringController::AddPartAnim2D(
-    std::string_view name,
-    std::string_view parentName,
-    std::uint8_t partKind,
-    std::string_view materialName,
-    float x,
-    float y,
-    std::uint32_t* outPartIdx) {
-    if (!IsAnim2d() || !anim2dAsset_) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    const bool isRoot = partKind == static_cast<std::uint8_t>(aero_engine::anim2d::Anim2DPartKind::Root);
-    if (isRoot && (!next.parts.empty() || !parentName.empty())) return false;
-    if (next.parts.empty() && !isRoot) {
-        aero_engine::anim2d::Anim2DPartDef rootPt{};
-        rootPt.name = next.name.empty() ? "ActorRoot" : next.name;
-        rootPt.kind = aero_engine::anim2d::Anim2DPartKind::Root;
-        next.parts.push_back(rootPt);
-        aero_engine::anim2d::Anim2DPartDef bodyPt{};
-        bodyPt.name = "BodySprite";
-        bodyPt.parentName = rootPt.name;
-        bodyPt.kind = aero_engine::anim2d::Anim2DPartKind::AnimatedSprite;
-        bodyPt.materialName = next.defaultMaterial;
-        next.parts.push_back(std::move(bodyPt));
-        for (const auto& sk : next.defaultSockets) {
-            aero_engine::anim2d::Anim2DPartDef sPt{};
-            sPt.name = sk.socketName;
-            sPt.parentName = "BodySprite";
-            sPt.kind = aero_engine::anim2d::Anim2DPartKind::Socket;
-            sPt.x = sk.x; sPt.y = sk.y; sPt.rotationDeg = sk.rotationDeg; sPt.visible = sk.visible;
-            next.parts.push_back(std::move(sPt));
-        }
-        aero_engine::anim2d::Anim2DPartDef apPt{};
-        apPt.name = "AnimationPlayer";
-        apPt.parentName = rootPt.name;
-        apPt.kind = aero_engine::anim2d::Anim2DPartKind::AnimationPlayer;
-        next.parts.push_back(std::move(apPt));
-        aero_engine::anim2d::Anim2DPartDef atPt{};
-        atPt.name = "AnimationTree";
-        atPt.parentName = rootPt.name;
-        atPt.kind = aero_engine::anim2d::Anim2DPartKind::AnimationTree;
-        next.parts.push_back(std::move(atPt));
-    }
-    aero_engine::anim2d::Anim2DPartDef pt{};
-    pt.name = name.empty() ? ("Part_" + std::to_string(next.parts.size())) : std::string(name);
-    if (std::any_of(next.parts.begin(), next.parts.end(), [&](const auto& existing) { return existing.name == pt.name; })) return false;
-    if (!isRoot) {
-        pt.parentName = parentName.empty() ? next.parts.front().name : std::string(parentName);
-        if (std::none_of(next.parts.begin(), next.parts.end(), [&](const auto& existing) { return existing.name == pt.parentName; })) return false;
-    }
-    if (partKind <= static_cast<std::uint8_t>(aero_engine::anim2d::Anim2DPartKind::AnimationTree)) {
-        pt.kind = static_cast<aero_engine::anim2d::Anim2DPartKind>(partKind);
-    }
-    pt.materialName = materialName.empty() ? next.defaultMaterial : std::string(materialName);
-    pt.x = x;
-    pt.y = y;
-    if (pt.kind == aero_engine::anim2d::Anim2DPartKind::Hitbox) {
-        pt.halfW = 0.5f;
-        pt.halfH = 0.5f;
-    }
-    const std::uint32_t idx = static_cast<std::uint32_t>(next.parts.size());
-    std::string desc = "Add 2D Part " + pt.name;
-    next.parts.push_back(std::move(pt));
-    if (outPartIdx) *outPartIdx = idx;
-    selectedNodeIdx_ = idx;
-    return Anim2dCommitAsset(std::move(desc), std::move(next), before);
-}
-
-bool MotionAuthoringController::RemovePartAnim2D(std::uint32_t partIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || partIdx >= anim2dAsset_->parts.size()) return false;
-    if (partIdx == 0u && anim2dAsset_->parts.size() > 1u) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    const std::string deadName = next.parts[partIdx].name;
-    const std::string deadParent = next.parts[partIdx].parentName;
-    next.parts.erase(next.parts.begin() + static_cast<std::ptrdiff_t>(partIdx));
-    for (auto& pt : next.parts) {
-        if (pt.parentName == deadName) pt.parentName = deadParent;
-    }
-    for (auto& clip : next.clips) {
-        clip.partTracks.erase(
-            std::remove_if(clip.partTracks.begin(), clip.partTracks.end(), [&](const auto& tr) {
-                return tr.partName == deadName;
-            }),
-            clip.partTracks.end());
-    }
-    for (auto& lay : next.layers) {
-        lay.partMask.erase(
-            std::remove_if(lay.partMask.begin(), lay.partMask.end(), [&](const auto& pm) {
-                return pm == deadName;
-            }),
-            lay.partMask.end());
-    }
-    selectedNodeIdx_ = next.parts.empty() ? 0u : std::min<std::uint32_t>(partIdx, static_cast<std::uint32_t>(next.parts.size() - 1u));
-    return Anim2dCommitAsset("Remove 2D Part " + deadName, std::move(next), before);
-}
-
-bool MotionAuthoringController::SetPartVisibleAnim2D(std::uint32_t partIdx, bool visible) {
-    if (!IsAnim2d() || !anim2dAsset_ || partIdx >= anim2dAsset_->parts.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    next.parts[partIdx].visible = visible;
-    std::string desc = std::string(visible ? "Show " : "Hide ") + next.parts[partIdx].name;
-    return Anim2dCommitAsset(std::move(desc), std::move(next), before);
-}
-
-bool MotionAuthoringController::SetPartDirSourceAnim2D(
-    std::uint32_t partIdx,
-    std::string_view dirSourceParam,
-    std::uint8_t dirMode) {
-    if (!IsAnim2d() || !anim2dAsset_ || partIdx >= anim2dAsset_->parts.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    auto& pt = next.parts[partIdx];
-    pt.dirSourceParam = std::string(dirSourceParam);
-    if (dirMode <= static_cast<std::uint8_t>(aero_engine::anim2d::Anim2DDirectionMode::Way32)) {
-        pt.dirMode = static_cast<aero_engine::anim2d::Anim2DDirectionMode>(dirMode);
-    }
-    if (!pt.dirSourceParam.empty()) {
-        bool hasParam = false;
-        for (const auto& p : next.params) {
-            if (p.name == pt.dirSourceParam) { hasParam = true; break; }
-        }
-        if (!hasParam) {
-            aero_engine::anim2d::Anim2DSmParamDef np{};
-            np.name = pt.dirSourceParam;
-            np.kind = aero_engine::anim2d::Anim2DParamKind::Float;
-            np.defaultValue = 0.0f;
-            next.params.push_back(std::move(np));
-        }
-    }
-    return Anim2dCommitAsset("Set Part DirSource", std::move(next), before);
-}
-
-bool MotionAuthoringController::AddPartSpriteFramesSeqAnim2D(
-    std::uint32_t partIdx,
-    std::string_view seqName,
-    std::string_view materialName,
-    std::uint8_t dirMode,
-    std::uint8_t loopMode,
-    float fps,
-    const std::vector<std::string>& sliceNames) {
-    if (!IsAnim2d() || !anim2dAsset_ || partIdx >= anim2dAsset_->parts.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    auto& pt = next.parts[partIdx];
-    aero_engine::anim2d::Anim2DSpriteFramesSeqDef seq{};
-    seq.name = seqName.empty() ? ("seq_" + std::to_string(pt.spriteFrames.size())) : std::string(seqName);
-    seq.materialName = materialName.empty() ? pt.materialName : std::string(materialName);
-    if (dirMode <= static_cast<std::uint8_t>(aero_engine::anim2d::Anim2DDirectionMode::Way32)) {
-        seq.dirMode = static_cast<aero_engine::anim2d::Anim2DDirectionMode>(dirMode);
-    }
-    if (loopMode <= static_cast<std::uint8_t>(aero_engine::anim2d::Anim2DLoopMode::PingPong)) {
-        seq.loopMode = static_cast<aero_engine::anim2d::Anim2DLoopMode>(loopMode);
-    }
-    seq.fps = std::max(0.1f, fps);
-    for (const auto& sl : sliceNames) {
-        aero_engine::anim2d::Anim2DFrameDef fr{};
-        fr.dirs.push_back(aero_engine::anim2d::Anim2DSpriteSample{
-            seq.materialName, sl, false, false, pt.pivotX, pt.pivotY, pt.worldWidth, pt.worldHeight});
-        seq.frames.push_back(std::move(fr));
-    }
-    if (pt.defaultSeqName.empty()) {
-        pt.defaultSeqName = seq.name;
-    }
-    std::string desc = "Add Part SpriteFrames " + seq.name;
-    pt.spriteFrames.push_back(std::move(seq));
-    return Anim2dCommitAsset(std::move(desc), std::move(next), before);
-}
-
-bool MotionAuthoringController::AddPartDirAnchorAnim2D(
-    std::uint32_t partIdx,
-    std::int32_t dir32,
-    float x,
-    float y,
-    float rotationDeg,
-    std::int32_t sortingOrderOffset) {
-    if (!IsAnim2d() || !anim2dAsset_ || partIdx >= anim2dAsset_->parts.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
-    auto next = *anim2dAsset_;
-    auto& pt = next.parts[partIdx];
-    const std::int32_t clampedDir = std::clamp(dir32, 0, 31);
-    aero_engine::anim2d::Anim2DSocketDirAnchor* existing = nullptr;
-    for (auto& a : pt.dirAnchors) {
-        if (a.dir32 == clampedDir) { existing = &a; break; }
-    }
-    if (existing) {
-        existing->x = x;
-        existing->y = y;
-        existing->rotationDeg = rotationDeg;
-        existing->sortingOrderOffset = sortingOrderOffset;
-    } else {
-        pt.dirAnchors.push_back({clampedDir, x, y, rotationDeg, sortingOrderOffset});
-    }
-    return Anim2dCommitAsset("Set Part Dir Anchor", std::move(next), before);
-}
-
-bool MotionAuthoringController::AddClipPartTrackAnim2D(
+bool MotionAuthoringController::UpsertVisualCurveKeyAnim2D(
     std::uint32_t clipIdx,
-    std::string_view partName,
-    std::string_view spriteSeqName,
-    bool hasVisible,
-    bool visible,
-    float x,
-    float y,
-    float rotationDeg) {
-    if (!IsAnim2d() || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size() || partName.empty()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+    std::uint32_t vtIdx,
+    Anim2DCurveChannel channel,
+    const Anim2DCurveKey& key,
+    std::string mergeKey,
+    std::int32_t replaceKeyIndex) {
+    if (!loaded_ || !anim2dAsset_) return false;
     auto next = *anim2dAsset_;
-    auto& clip = next.clips[clipIdx];
-    aero_engine::anim2d::Anim2DClipPartTrackDef tr{};
-    tr.partName = std::string(partName);
-    tr.spriteSeqName = std::string(spriteSeqName);
-    tr.hasVisible = hasVisible;
-    tr.visible = visible;
-    tr.offsetX = x;
-    tr.offsetY = y;
-    tr.rotationDeg = rotationDeg;
-    clip.partTracks.push_back(std::move(tr));
-    return Anim2dCommitAsset("Add Clip Part Track " + std::string(partName), std::move(next), before);
+    if (!Anim2DV4AuthoringService::UpsertVisualCurveKey(next, clipIdx, vtIdx, channel, key, replaceKeyIndex)) return false;
+    return Anim2dCommitAsset("Edit Curve Key", std::move(next), nullptr, std::move(mergeKey));
 }
 
-bool MotionAuthoringController::AddLayerAnim2D(
-    std::string_view name,
-    std::uint8_t blendMode,
-    float weight,
-    bool enabled,
-    const std::vector<std::string>& partMask,
-    std::uint32_t* outLayerIdx) {
-    if (!IsAnim2d() || !anim2dAsset_) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+bool MotionAuthoringController::RemoveVisualCurveKeyAnim2D(
+    std::uint32_t clipIdx,
+    std::uint32_t vtIdx,
+    Anim2DCurveChannel channel,
+    std::uint32_t keyIdx) {
+    if (!loaded_ || !anim2dAsset_) return false;
     auto next = *anim2dAsset_;
-    aero_engine::anim2d::Anim2DSmLayerDef lay{};
-    lay.name = name.empty() ? ("Layer_" + std::to_string(next.layers.size())) : std::string(name);
-    lay.blendMode = (blendMode == 1u)
-        ? aero_engine::anim2d::Anim2DLayerBlendMode::Additive
-        : aero_engine::anim2d::Anim2DLayerBlendMode::Override;
-    lay.defaultWeight = std::clamp(weight, 0.0f, 1.0f);
-    lay.enabled = enabled;
-    lay.partMask = partMask;
-    lay.entryState = "Empty";
-    aero_engine::anim2d::Anim2DSmStateDef stEmpty{};
-    stEmpty.name = "Empty";
-    stEmpty.kind = aero_engine::anim2d::Anim2DSmStateKind::Empty;
-    stEmpty.editorX = 220.0f;
-    stEmpty.editorY = 120.0f;
-    lay.states.push_back(std::move(stEmpty));
-    const std::uint32_t idx = static_cast<std::uint32_t>(next.layers.size());
-    std::string desc = "Add Layer " + lay.name;
-    next.layers.push_back(std::move(lay));
-    if (outLayerIdx) *outLayerIdx = idx;
-    return Anim2dCommitAsset(std::move(desc), std::move(next), before);
+    if (!Anim2DV4AuthoringService::RemoveVisualCurveKey(next, clipIdx, vtIdx, channel, keyIdx)) return false;
+    return Anim2dCommitAsset("Remove Curve Key", std::move(next));
 }
 
-bool MotionAuthoringController::RemoveLayerAnim2D(std::uint32_t layerIdx) {
-    if (!IsAnim2d() || !anim2dAsset_ || layerIdx == 0u || layerIdx >= anim2dAsset_->layers.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+bool MotionAuthoringController::UpsertRootMotionKeyAnim2D(
+    std::uint32_t clipIdx,
+    Anim2DCurveChannel channel,
+    const Anim2DCurveKey& key,
+    std::string mergeKey,
+    std::int32_t replaceKeyIndex) {
+    if (!loaded_ || !anim2dAsset_) return false;
     auto next = *anim2dAsset_;
-    const std::string deadName = next.layers[layerIdx].name;
-    next.layers.erase(next.layers.begin() + static_cast<std::ptrdiff_t>(layerIdx));
-    return Anim2dCommitAsset("Remove Layer " + deadName, std::move(next), before);
+    if (!Anim2DV4AuthoringService::UpsertRootMotionKey(next, clipIdx, channel, key, replaceKeyIndex)) return false;
+    return Anim2dCommitAsset("Edit Root Motion Key", std::move(next), nullptr, std::move(mergeKey));
 }
 
-bool MotionAuthoringController::SetLayerPartMaskAnim2D(
+bool MotionAuthoringController::RemoveRootMotionKeyAnim2D(
+    std::uint32_t clipIdx,
+    Anim2DCurveChannel channel,
+    std::uint32_t keyIdx) {
+    if (!loaded_ || !anim2dAsset_) return false;
+    auto next = *anim2dAsset_;
+    if (!Anim2DV4AuthoringService::RemoveRootMotionKey(next, clipIdx, channel, keyIdx)) return false;
+    return Anim2dCommitAsset("Remove Root Motion Key", std::move(next));
+}
+
+bool MotionAuthoringController::BulkAlignTrackPivotsAnim2D(
+    std::uint32_t clipIdx, std::uint32_t vtIdx, float pivotX, float pivotY) {
+    if (!loaded_ || !anim2dAsset_) return false;
+    auto next = *anim2dAsset_;
+    if (!Anim2DV4AuthoringService::BulkAlignTrackPivots(next, clipIdx, vtIdx, pivotX, pivotY)) return false;
+    return Anim2dCommitAsset("Bulk Align Track Pivots", std::move(next));
+}
+
+bool MotionAuthoringController::BulkOffsetTrackFramesAnim2D(
+    std::uint32_t clipIdx, std::uint32_t vtIdx, float deltaX, float deltaY) {
+    if (!loaded_ || !anim2dAsset_) return false;
+    auto next = *anim2dAsset_;
+    if (!Anim2DV4AuthoringService::BulkOffsetTrackFrames(next, clipIdx, vtIdx, deltaX, deltaY)) return false;
+    return Anim2dCommitAsset("Bulk Offset Track Frames", std::move(next));
+}
+
+bool MotionAuthoringController::BulkRetimeClipAnim2D(std::uint32_t clipIdx, float timeScale) {
+    if (!loaded_ || !anim2dAsset_) return false;
+    auto next = *anim2dAsset_;
+    if (!Anim2DV4AuthoringService::BulkRetimeClip(next, clipIdx, timeScale)) return false;
+    return Anim2dCommitAsset("Bulk Retime Clip", std::move(next));
+}
+
+bool MotionAuthoringController::BulkRetimeRangeAnim2D(
+    std::uint32_t clipIdx, float rangeStartSec, float rangeEndSec, float timeScale) {
+    if (!loaded_ || !anim2dAsset_) return false;
+    auto next = *anim2dAsset_;
+    if (!Anim2DV4AuthoringService::BulkRetimeRange(next, clipIdx, rangeStartSec, rangeEndSec, timeScale)) return false;
+    return Anim2dCommitAsset("Retime Range", std::move(next));
+}
+
+std::vector<aero_engine::anim2d::Anim2DFiredAudio> MotionAuthoringController::ConsumePendingPreviewAudiosAnim2D() {
+    std::vector<aero_engine::anim2d::Anim2DFiredAudio> out;
+    out.swap(anim2dPendingPreviewAudios_);
+    return out;
+}
+
+bool MotionAuthoringController::UpsertSkinSlotOverrideAnim2D(
+    std::string_view skinName, const Anim2DSkinOverride& ov) {
+    if (!loaded_ || !anim2dAsset_) return false;
+    auto next = *anim2dAsset_;
+    if (!Anim2DV4AuthoringService::UpsertSkinSlotOverride(next, skinName, ov)) return false;
+    return Anim2dCommitAsset("Update Skin Override", std::move(next));
+}
+
+bool MotionAuthoringController::RemoveSkinSlotOverrideAnim2D(
+    std::string_view skinName, std::string_view slotName) {
+    if (!loaded_ || !anim2dAsset_) return false;
+    auto next = *anim2dAsset_;
+    if (!Anim2DV4AuthoringService::RemoveSkinSlotOverride(next, skinName, slotName)) return false;
+    return Anim2dCommitAsset("Remove Skin Override", std::move(next));
+}
+
+bool MotionAuthoringController::AddSubStateMachineAnim2D(
     std::uint32_t layerIdx,
-    const std::vector<std::string>& partMask) {
-    if (!IsAnim2d() || !anim2dAsset_ || layerIdx >= anim2dAsset_->layers.size()) return false;
-    const std::string before = anim2dAsset_->SerializeToText();
+    std::string_view name,
+    std::string_view entryChildName,
+    std::string_view initialClipName,
+    float editorX,
+    float editorY,
+    std::uint32_t* outSubSmIdx) {
+    if (!loaded_ || !anim2dAsset_) return false;
     auto next = *anim2dAsset_;
-    next.layers[layerIdx].partMask = partMask;
-    std::string desc = "Set Layer Part Mask " + next.layers[layerIdx].name;
-    return Anim2dCommitAsset(std::move(desc), std::move(next), before);
+    if (!Anim2DV4AuthoringService::AddSubStateMachine(
+            next, layerIdx, name, entryChildName, initialClipName, editorX, editorY, outSubSmIdx)) {
+        return false;
+    }
+    return Anim2dCommitAsset("Add Sub-State Machine", std::move(next));
+}
+
+bool MotionAuthoringController::AddBlendSpace1DAnim2D(
+    std::uint32_t layerIdx,
+    std::string_view name,
+    std::string_view paramX,
+    float editorX,
+    float editorY,
+    std::uint32_t* outStateIdx) {
+    if (!loaded_ || !anim2dAsset_) return false;
+    auto next = *anim2dAsset_;
+    if (!Anim2DV4AuthoringService::AddBlendSpace1D(next, layerIdx, name, paramX, editorX, editorY, outStateIdx)) {
+        return false;
+    }
+    return Anim2dCommitAsset("Add BlendSpace1D", std::move(next));
+}
+
+bool MotionAuthoringController::PatchTransitionV4Anim2D(
+    std::uint32_t layerIdx,
+    std::uint32_t transitionLocalIdx,
+    float fadeSec,
+    std::int32_t priority,
+    Anim2DInterruptSource interruptSource,
+    bool hasExitTime,
+    float exitTimeNormalized) {
+    if (!loaded_ || !anim2dAsset_) return false;
+    auto next = *anim2dAsset_;
+    if (!Anim2DV4AuthoringService::PatchTransitionV4(
+            next, layerIdx, transitionLocalIdx, fadeSec, priority, interruptSource, hasExitTime, exitTimeNormalized)) {
+        return false;
+    }
+    return Anim2dCommitAsset("Update Transition v4", std::move(next));
+}
+
+bool MotionAuthoringController::AddWindowConditionAnim2D(
+    std::uint32_t layerIdx,
+    std::uint32_t transitionLocalIdx,
+    Anim2DWindowKind kind,
+    std::string_view tag) {
+    if (!loaded_ || !anim2dAsset_) return false;
+    auto next = *anim2dAsset_;
+    if (!Anim2DV4AuthoringService::AddWindowConditionToTransition(next, layerIdx, transitionLocalIdx, kind, tag)) {
+        return false;
+    }
+    return Anim2dCommitAsset("Add Window Condition", std::move(next));
+}
+
+bool MotionAuthoringController::SetRuntimeLayerWeightAnim2D(std::uint32_t layerIdx, float weight) {
+    if (!loaded_ || !anim2dRuntime_ || !anim2dInstance_.IsValid()) return false;
+    return anim2dRuntime_->SetLayerWeight(anim2dInstance_, layerIdx, weight);
+}
+
+bool MotionAuthoringController::SetClipV4PropsAnim2D(
+    std::uint32_t clipIdx, float explicitDurationSec, bool hasRootMotion) {
+    if (!loaded_ || !anim2dAsset_ || clipIdx >= anim2dAsset_->clips.size()) return false;
+    auto next = *anim2dAsset_;
+    auto& c = next.clips[clipIdx];
+    c.explicitDurationSec = std::max(0.0f, explicitDurationSec);
+    c.hasRootMotion = hasRootMotion;
+    return Anim2dCommitAsset("Update Clip v4 Properties '" + c.name + "'", std::move(next));
+}
+
+void MotionAuthoringController::SetAnim2dWorkArea(bool enabled, float startSec, float endSec) {
+    anim2dWorkArea_.enabled = enabled;
+    anim2dWorkArea_.startSec = std::max(0.0f, startSec);
+    anim2dWorkArea_.endSec = std::max(anim2dWorkArea_.startSec, endSec);
+}
+
+void MotionAuthoringController::BeginAnim2dLiveDrag() {
+    if (!loaded_ || !anim2dAsset_ || liveDragActive_) return;
+    anim2dLiveDragBefore_ = std::make_shared<Anim2DControllerAsset>(*anim2dAsset_);
+    liveDragActive_ = true;
+}
+
+void MotionAuthoringController::EndAnim2dLiveDrag(std::string description) {
+    if (!liveDragActive_) return;
+    liveDragActive_ = false;
+    if (!anim2dLiveDragBefore_ || !anim2dAsset_) {
+        anim2dLiveDragBefore_.reset();
+        return;
+    }
+    auto before = std::move(anim2dLiveDragBefore_);
+    auto afterCopy = *anim2dAsset_;
+    (void)Anim2dCommitAsset(std::move(description), std::move(afterCopy), std::move(before));
 }
 
 } // namespace aero_studio

@@ -1,217 +1,142 @@
-# AeroStudio 2D 动画系统深度审查与设计师向重设计蓝图
+# AeroStudio 2D 动画与角色系统重构架构蓝图（v4 极简一体化定稿）
 
-> **文档定位**：基于对 AeroStudio 现有源码与 `examples/2d_cyber_knight` 实战工程的穿透式审查，并结合设计师工作流对齐决议，提出**「直观、渐进、专器专用」**的下一代 2D 动画系统架构与 UI/UX 重构方案。
-
----
-
-## 一、 现状诊断：为什么现在的系统“过于复杂、非常不直观”？
-
-在走查 `ui/shell/MotionAndAnimationDeckPane.rs`、`src/editor/motion/Anim2DAuthoringBridge.cpp`、`src/editor/bindings/SessionAuthors.cpp`、`ui/shell/AssetInspectors.rs` 与 `examples/2d_cyber_knight` 后，当前系统的复杂度并非源于“功能太强”，而是源于**三种截然不同的心智模型被强行塞进了同一套 Rive 矢量骨骼 UI 外壳中**。
-
-### 1.1 源码级核心症结台账
-
-| 症结域 | 当前源码现状（Verified Findings） | 设计师真实体感痛点 |
-| :--- | :--- | :--- |
-| **三重概念混杂与硬桥接** | `MotionAuthoringController` 同时承载 `.amob`（Rive 矢量骨骼）与 `.anim2d`（2D 精灵帧控制器）；`Anim2DAuthoringBridge.cpp` 将 `Body` 强行伪装成 `kind=4` Slot 节点、将 `Socket` 伪装成 `kind=3` 骨骼、将序列帧投影成 `SpriteFrames` 数值关键帧（`scalarValue = frameIndex`）。 | 做个简单的像素跑跳帧动画，却要面对 `Artboard 512×512`、骨骼层级树和“轨道/关键帧”术语，认知门槛极高。 |
-| **重型骨骼 Chrome 压垮轻量帧动画** | `BuildMotionStagePane()` 默认渲染 8 个垂直工具（`Select V`、`Bone B`、`IK I`、`Pen P`、`Mesh M`、`Weight W`、`Physics S`、`Hitbox C`）；`BuildSharedTimelineCenterPane()` 右侧固定挂着 `224px` 的 Cubic Bezier 曲线与 Spring 物理面板（`_animSpringPanel`）。 | `.anim2d` 切帧根本不用钢笔、网格变形、权重刷、贝塞尔曲线和弹簧参数，这些常驻控件既占空间又制造强烈干扰。 |
-| **有时间轴、无“帧视觉”** | `RenderAnimTimelineDopeSheet()` 里 `SpriteFrames` 轨道只画 `22px` 高的纯色矩形并印上文本（如 `"KnightHero"`）；选切片需在右侧 Inspector 的 `Anim2D/Frame/0/0/Slice` 手敲字符串，Texture Slicer 里切片入口按钮还错误标注为 `"To .amob"`（实际底层 `motion_import_atlas_slices` 默认格式已是 `anim2d`）。 | 看不到每一帧长什么样，无法在编辑器内直观预览图集并点选/拖拽加帧，调动画节奏像在填配置表。 |
-| **状态机被挤在 `240px` 窄缝** | `MotionAndAnimationDeckPane.rs` 底部布局写死为 `"240,4,*,4,224"`：左栏 `240px` 要塞 `SM: Base`、`Layer`、`+State`、`+Trans`、`+Cond`、`Force`、`Labels` 共 7 个控件（标题被截断到 `MaxWidth = 56px`），中间状态机图几乎施展不开。 | 超过 3 个状态（如 `Idle / Run / Jump / Slash / Hurt`）就互相遮挡，拉线与看条件极度吃力。 |
-| **右侧 Inspector 9 卡轰炸与高级参数前置** | `SyncMotionContextInspectorToUi()` 打开 `.anim2d` 时一次性堆出 9 张卡片（`MotionArtboard`、`Anim2DActor`、`Anim2DClip`、`Anim2DFrame`、`Anim2DEvents`、`Anim2DMaterial`、`Anim2DSocket`、`State Machine Inputs`、`MotionCollider`），并把 `Dir 16 (S)` 与 `Preview Dir (0..31)` 常驻在顶栏与首卡。 | 90% 横版/单向 2D 游戏用不到 32 方向和 `DirSlot`，却天天被 `Dir 16`、`PPU`、`YSort` 和裸浮点属性轰炸。 |
-| **场景实体与动画绑定割裂** | 如 `NeonRuins.ascene` 所示，`CyberKnightHero` 挂 `SpriteRenderer2D`，动画却必须另建子实体 `KnightBladeRig` 挂 `Animator2D`（开启 `SyncSpriteRenderer`）和 `KnightSlashArcFX`，脚本 `KnightController.rs` 还要先 `FindEntityByUniqueName("KnightBladeRig")` 再调 `AnimSetFloat`。 | 设计师无法理解“为什么角色自己已经有 `SpriteRenderer2D`，挂动画还要建一个空子节点”。 |
-| **`.aseq` 与角色动画边界不清** | `.aseq`（`MovingBridge.aseq`、`CoinSpin.aseq`、`IntroFlyover.aseq`）是场景属性曲线时间轴，却与角色动画共享同一底部 `Animation Deck` 概念，且内部绑定写死的实体整数 ID（`entity=8`）。 | 新手分不清“平台移动 / 角色帧动画 / UI 动效”到底该新建 `.aseq`、`.anim2d` 还是 `.amob`。 |
+> **文档状态**：定稿（经架构圆桌审计 + 4 项核心拍板 + UI 融合渲染确认）  
+> **UI 视觉参考**：`docs/anim2d-workbench-v4-concept.jpg`  
+> **核心定位**：`Anim2D` 与 `UnifiedMotionRuntime`（`.amob` 矢量/骨骼 UI 动效）**保持独立**；彻底删除 Gen 1 / Gen 1.5 旧模型与每帧字符串解析的场景 Godot 动画节点，**不背历史迁移包袱**；以**「单周期时间轴 + 顶部方向罗盘 + 4 大类自由轨道 + 根节点收口右侧 Inspector + 动画/装备/皮肤/状态机/脚本一体化 `.anim2d`」**构建零冗余、零分配、确定性的游戏 2D 动画引擎与原生融合设计器。
 
 ---
 
-## 二、 行业标杆横向对标与 AeroStudio 融合策略
+## 一、 核心架构决议（v4 Design Decisions Ledger）
 
-| 维度 | **Godot 4** | **Unity 6** | **Spine / Rive** | **AeroStudio 重构融合方案** |
-| :--- | :--- | :--- | :--- | :--- |
-| **工作区形态** | `SpriteFrames` / `AnimationPlayer` 底部嵌入场景视口 | `Animation` 与 `Animator` 独立停靠窗口 | 独立专用资产工作区（`Setup` vs `Animate` / `Design` vs `Animate` + `State Machine`） | **采用独立资产编辑器标签页（Rive/Spine 模式）**，保留 `Live Backdrop` 真实关卡底图对照，但内部全面吸收 Godot 的渐进式简洁分层。 |
-| **2D 帧动画心智** | `AnimatedSprite2D`：左侧 Clip 列表 + 右侧带缩略图的帧网格 + 一键从 SpriteSheet 点选加帧 | `Animation` 窗口支持把多个 Sprite 直接拖入轨道自动排帧 | N/A（主攻骨骼/矢量） | **对标 Godot `SpriteFrames` 增强版**：可视化帧缩略图条 + 内置图集切片选帧器（点击/框选/拖拽成帧），零曲线/零骨骼干扰。 |
-| **状态机空间** | `AnimationTree` 独占底部宽画布，节点直接预览 | `Animator` 独立大画布，左侧 Parameters + Layers，右侧 Inspector 调条件 | Rive 底部/独立 State Machine 画布 + Inputs 列表 | **State Machine 升级为编辑器三大主视图之一**，独占中央大画布（左 Parameter/Layer 面板 + 中央节点连线 + 右 Transition 条件检视）。 |
-| **动作游戏辅助** | 需配合 `AnimationPlayer` 手动 K `CollisionShape2D` 与 Call Method | Animation Event + 手动 K Collider | Bounding Box 附件 + Event | **帧条下方可折叠紧凑辅助轨**：`Hitbox / Hurtbox`（色块区间条）、`Socket`（挂点关键帧）、`Event`（事件菱形），画布支持框选拖拽直编。 |
-| **场景角色组件** | `AnimatedSprite2D` 单节点即完备 | `SpriteRenderer` + `Animator` 同挂主物体 | `Spine/Rive` 专用组件 | **允许破坏性重构场景组件**：支持单实体一体化（合并或同实体直挂，淘汰强制 `KnightBladeRig` 子节点模式）。 |
+### 决议 1：`Anim2D` 与 `Motion (.amob)` 保持独立，彻底清除旧运行时
+- **引擎侧保持清晰边界**：
+  - **`Anim2DRuntime`（`.anim2d`）**：专职游戏 2D 角色/单位一体化动画（精灵帧多轨、1~32 向朝向、换肤/挂点装备、战斗碰撞框/窗口、多层状态机、控制脚本）。
+  - **`UnifiedMotionRuntime`（`.amob`）**：专职矢量/骨骼/UI 动效（Rive 风格）。
+  - **`SequencerPlayer`（`.aseq`）**：专职跨实体关卡过场演出。
+- **直接删除（不做迁移）**：
+  - 删除引擎内每帧字符串解析的 `AnimatedSprite2D` / `AnimationPlayer` / `AnimationTree` 场景动画运行时（`SceneAnimationSpecs.hpp`、`StepGodot2DAnimationNodes` 等重复管线）；
+  - 删除 `.anim2d` 内部的 Gen 1 遗留结构（`clip.frames`、`bodyKeyframes`、`clip.overlays`、`clip.sockets`、`defaultSockets`、`clip.colliders`、`defaultColliders`）与 Gen 1.5 遗留结构（`asset.parts`、`clip.partTracks`、`dirAnchors`、`spriteFrames`）；
+  - 删除原 v3 草案中的水平展开 `dirMarkers` 与 `per_segment` 冗余机制。
+
+### 决议 2：单周期时间轴 + 顶部方向罗盘（极简多方向模型）
+- **铁律**：无论动画是 `Single`（1 向）、`FlipX2Way`（2 向）、`Way4`、`Way8`、`Way17FlipX` 还是 `Way32`，**每个 Animation 的时间轴永远只有 1 个动作周期（例如 `0.00s ~ 0.32s`，4 帧）**，绝不水平拉长 17/32 倍。
+- **方向切换交互**：
+  - 单向/横版动画隐藏方向罗盘，零额外心智；
+  - 多方向动画在舞台顶栏显示极简方向罗盘 `[◀] Dir 04 (45°) [▶] [⟳ Turntable]`；
+  - **切换方向时，底部时间轴行数、时间标尺、帧格长度原地锁死不动**，仅原地刷新：
+    1. **多方向视觉轨**（如 `Body`、`Armor`）：帧格缩略图热切换为新方向对应切片（支持 `pattern` 模板批量映射与逐方向手工拖图/局部偏移覆写 `●`）；
+    2. **挂点跟随视觉轨**（如 `SlashFX @hand_r`）：时间轴缩略图不变，画布随挂点自动移动到新朝向位置；
+    3. **全向挂载轨**（如 `hurtbox · All Dirs`）：不动；
+    4. **分方向挂载轨**（如 `hand_r`、`hitbox_slash · By Dir`）：时间条不动，轨道头徽章实时显示 `◆ Key (Dir XX)`（关键方向）或 `◇ Auto`（3~5 个关键方向自动线性/角度插值，画布一拖自动转正为 `◆ Key`）；
+    5. **音频 / 事件与战斗窗口轨**：天然全方向共享，完全不动。
+  - **镜像半圆（`Way17FlipX` 的 `Dir 17..31`）**：画布与视觉缩略图实时水平镜像预览，显示 `↔ Mirror of Dir (32-d)`，拖动自动反向映射回源方向。
+
+### 决议 3：`.anim2d` 升格为「2D 角色一体化资产（Actor2D）」
+- 不再拆出 `.prefab` / `.animator` / `.skin` / `.hitbox` 碎片文件，**1 个 2D 角色/单位 = 1 个 `.anim2d` + 1 个 `.rs` 脚本**。
+- **运行时真绑定**：关卡 `.ascene` 中实体挂载 `Animator2D(controllerPath="anims/CyberKnight.anim2d")` 时，`EngineWorld` 自动加载动画、按需初始化默认物理体、并**自动挂载 `.anim2d` 声明的 `script="scripts/CyberKnight.rs"`**（关卡实例可在组件上做 `Skin` / `Equip` / `Script` 覆写）。
+- **装备与换肤融合**：
+  - **同帧换装/换皮**：每条 `visual` 轨可绑定逻辑槽位 `slot`（如 `body`、`armor`、`cargo`），通过 `.anim2d` 内的 `skin` 映射表或运行时 `AnimSetSkin` / `AnimSetSlotTexture` / `AnimSetTrackVisible` 瞬间切换；
+  - **独立挂件装备**：在 `mount kind=AnchorPoint`（如 `hand_r`、`back`、`muzzle`）上直接配置 `default_equip`（贴图切片或子 `.anim2d`），画布实时预览，运行时通过 `AnimEquipAtSocket` 热替换。
+- **PPU 单一真源**：精灵尺寸默认由 `<texture>.png.import` 的切片像素尺寸 ÷ `.import` PPU 自动推导，`.anim2d` 仅在显式缩放时覆写 `w/h`。
+
+### 决议 4：原生 AeroStudio 5 区工作台（左树去设置 + 根节点 + 全属性进右侧 Inspector）
+- **视觉体系**：100% 融合 AeroStudio 现有 UE5.5 + JetBrains 冷炭灰主题（`#0F1013` / `#131519` / `#1A1C20` / `#212429` + 钴蓝 `#3574F0`）与三区顶栏、原生停靠标签页、红绿 X/Y 数值徽章及底部状态栏。
+- **左侧停靠栏（严禁放置任何设置控件）**：
+  - 上半 **`Animation` 标签页**：顶部标题栏仅保留 `+`（新建动画）、`SM`（切换状态机）、`RS`（打开脚本）；内部为极简 2 级树：
+    - **可选中根节点**：`▾ ◆ CyberKnight [Actor2D]`（点击后在右侧 `Inspector` 编辑 Actor 全部总属性：名称、脚本、默认状态、默认 FPS、YSort、地面物理盒 `body_box`、材质槽位 `slot`、皮肤预设 `skin`、默认装备 `equip`）；
+    - **子节点（Animation 列表）**：`Idle`、`Run`、`Jump`、`Slash`、`Carry`、`Hurt`、`Die`（支持复制动画、重命名、删除）。
+  - 下半 **`Project` 标签页**：常驻项目资产树（点击 `.png` 刷新右侧 `Atlas Slices`，拖 `.wav` 进音频轨，拖 `.rs` 绑脚本）。
+- **中央舞台（`Document Stage`）**：
+  - 原生文档标签页；顶部浮条含播放控制、`Onion`（当前方向周期内回绕、全可见视觉轨）、`Mirror ↔`、以及仅多方向动画显示的 `Dir XX · Turntable` 罗盘；
+  - **画布直编**：统一 `ComputeAnim2dStageFit()` 坐标变换（按 Actor/Clip 最大包围盒稳定定帧，消除镜头呼吸抽搐），支持画布直接拖拽/四角缩放/旋转 `Mount`（`Hitbox`/`Hurtbox`/`Trigger`/`AnchorPoint`）与 `Visual` 帧偏移/Pivot，严格遵守轨道 `locked`/`visible`。
+- **底部停靠栏（`Animation | Console | Profiler | Debugger`）**：
+  - 4 大固定分组，每组内 `0..N` 条轨道**完全自由添加/复制/跨动画粘贴**：
+    1. `VISUAL [+]`：所有视觉轨平等渲染逐帧缩略图卡片，支持拖拽排序与拉边改时长（合并单步 Undo）；
+    2. `MOUNT [+]`：`Hitbox` / `Hurtbox` / `Trigger` / `AnchorPoint`；
+    3. `AUDIO [+]`：带缓存 WAV 波形的音效轨；
+    4. `EVENT & WINDOW [+]`：脚本事件回调 + 战斗窗口（`Cancel` / `Invuln` / `Armor` / `Counter`）。
+- **右侧停靠栏**：
+  - 上半 **`Inspector`**：严格上下文单卡——选中根节点看 Actor 总属性（含 Skins / Equips / Slots / Script / BodyBox），选中动画看 Animation 定义，选中轨道/帧/挂载/音频/事件/窗口看对应单卡；
+  - 下半 **`Atlas Slices`**：自动回显 `.import` 的 `PPU` 与网格 `C×R`，提供 `[Auto Pattern]` 一键生成多方向/多帧切片映射。
 
 ---
 
-## 三、 对齐后的核心架构边界（Design Decisions Ledger）
+## 二、 `.anim2d` v3 极简规范文本格式
 
-通过 `/grill-me` 对话确认，确立以下 **6 项顶层架构决议**：
+```ini
+@aero-anim2d version=3
 
-```mermaid
-flowchart TD
-    Root["AeroStudio 动画体系边界"] --> CharAnim["角色与 UI 专用动画 (独立编辑器 Tab)"]
-    Root --> SceneSeq["关卡过场与机关时间轴 (.aseq Sequencer)"]
+# 1. 角色一体化头（运行时自动挂载脚本与默认物理盒）
+actor name="CyberKnight" script="scripts/CyberKnight.rs" default_state="Idle" fps=12 ysort=false body_box=0.35,0.55
 
-    CharAnim --> Anim2D["2D 帧与动作动画 (.anim2d)\n定位: 像素/手绘角色、怪物、道具特效"]
-    CharAnim --> Amob["2D 骨骼与矢量动效 (.amob)\n定位: 骨骼蒙皮角色、Rive 交互式 UI 动效"]
-    SceneSeq --> SeqUse["场景实体属性曲线 (Transform / Light / Camera)\n定位: 移动浮桥、升降门、过场运镜"]
+# 2. 材质/外观槽位、皮肤预设与默认挂点装备（尺寸默认走 .import PPU）
+slot name="body"  tex="textures/CyberAtlas.png" lit2d=true blend=Alpha
+slot name="armor" tex="textures/CyberAtlas.png" lit2d=true blend=Alpha
+slot name="vfx"   tex="textures/SlashFX.png"    lit2d=false blend=Additive
+skin name="NeonBlue"  armor="textures/CyberAtlas.png"
+skin name="GoldArmor" armor="textures/CyberAtlas_Gold.png"
+equip mount="hand_r" asset="weapons/PlasmaBlade.anim2d"
+
+# 3. 动作 Animation：永远只有 1 个周期！
+anim name="Slash" dir_mode=FlipX2Way loop=OneShot fps=12
+  # 视觉层（所有视觉轨平等；支持显式 frames 列表 或 pattern 模板 + 稀疏方向覆写）
+  visual name="Body"    slot="body"  order=0 frames="knight_slash_0:0.08,knight_slash_1:0.08,knight_slash_2:0.08,knight_slash_3:0.08"
+  visual name="Armor"   slot="armor" order=1 pattern="armor_slash_{frame}"
+  visual name="SlashFX" slot="vfx"   order=4 attach="hand_r" blend=Additive frames="slash_0:0.08,slash_1:0.08,slash_2:0.08,slash_3:0.08"
+
+  # 挂载层（全向共享 或 by_dir 关键方向自动插值）
+  mount name="hurtbox"      kind=Hurtbox     shape=Aabb hw=0.35 hh=0.55
+  mount name="hand_r"       kind=AnchorPoint by_dir=true key dir=0 x=0.32 y=0.05 rot=0
+  mount name="hitbox_slash" kind=Hitbox      shape=Obb  attach="hand_r" x=0.85 y=0.10 hw=0.70 hh=0.45 rot=18 start=0.08 end=0.24 damage_tag="LightSlash" hit_group=1 hitstop=3
+
+  # 音频 / 事件 / 战斗窗口层（天然全方向共享）
+  audio  time=0.08 clip="audio/Slash.wav" vol=0.90
+  event  time=0.08 name="OnSlashStrike" call="OnSlashStrike" int=1 str="light"
+  window name="CancelDash" kind=Cancel tag="Dash,Jump" start=0.16 end=0.32
+
+# 4. 多层状态机（支持 track_mask 上下身分层）
+param name="Speed" kind=Float default=0
+param name="Attack" kind=Trigger default=0
+layer name="Base" entry="Idle" blend=Override weight=1.0
+  state name="Idle"  anim="Idle"  pos=100,120
+  state name="Run"   anim="Run"   pos=320,120
+  state name="Slash" anim="Slash" pos=320,280
+  transition from="Idle"  to="Run"   when="Speed > 0.1"
+  transition from="Run"   to="Idle"  when="Speed <= 0.1"
+  transition from="*"     to="Slash" when="Attack fired"
+  transition from="Slash" to="Idle"  exit_time=1.0
 ```
 
-1. **划清「角色动画」与「过场/机关时间轴 (`.aseq`)」两条线**：
-   - **`.aseq` 从“2D 动画”心智中剥离**：明确命名为 **「场景过场与机关时间轴（Scene Sequencer）」**，专职驱动场景内多个实体（浮桥、门、灯光、相机）的浮点属性插值曲线；保留其必要性，同时将后续引用从裸 `entity=8` ID 演进为路径/引用槽。
-   - **2D 动画专注两类核心资产**：
-     - **`.anim2d` — 2D 帧动画（Sprite Frame Animation）**：面向像素/手绘 2D 游戏的主力。
-     - **`.amob` — 2D 骨骼与矢量动效（Skeletal & Vector Motion）**：面向骨骼拆件角色与 HUD 矢量交互组件。
-2. **工作区模式**：延续 **独立资产编辑器标签页（Rive/Spine 模式）**——双击 `.anim2d` / `.amob` 打开专注编辑器 Tab，通过 `Live Backdrop` 可随时把当前关卡场景透传为底图参考，调完即切回场景。
-3. **三大互斥主视图（告别拥挤三栏）**：编辑器标签页顶部提供清晰的模式切换：**`Animate`（帧/动作编辑）｜ `Rig / Setup`（结构/碰撞装配）｜ `State Machine`（状态机）**。
-4. **按资产类型智能分型（Type-Specific Chrome）**：打开 `.anim2d` 时**彻底隐藏**骨骼/IK/钢笔/网格/权重/贝塞尔曲线/Spring 面板；打开 `.amob` 时仅在 `Rig / Setup` 模式展示骨骼与蒙皮工具，进入 `Animate` 模式自动收敛为选择与关键帧工具。
-5. **`.anim2d` 可视化帧条 + 内置图集选帧器**：核心创作区由「Clip 列表 + 可视化帧缩略图条 + 内置图集切片库」构成；`Hitbox/Hurtbox`、`Socket`、`Event` 作为帧条下方可折叠辅助轨；4/8/32 多方向罗盘仅在 Clip 选择多向模式时渐进显示。
-6. **允许破坏性简化场景组件与示例结构**：优化 `SpriteRenderer2D` + `Animator2D` 挂载模型（支持单实体一体化，清理 `CyberKnightHero -> KnightBladeRig` 冗余层级），统一 Texture Slicer 入口并重新对齐 `examples/2d_cyber_knight` 与 E2E 测试。
+---
+
+## 三、 双仓重构施工路线图
+
+### Phase 1：AeroEngine 底座净化与升级
+1. **删除冗余旧管线**：移除 `SceneAnimationSpecs.hpp`、`StepGodot2DAnimationNodes` 及相关重复组件/脚本绑定；清零 `Anim2DAsset` / `Anim2DRuntime` 中的 Gen 1/1.5/dirMarker 遗留字段与分支。
+2. **实装 v3 极简运行时**：
+   - 单周期 `Anim2DAnimationDef`（`visualTracks` + `pattern` + 稀疏 `dirOverrides`、`mounts` + `attach` + `byDir` 关键方向自动插值、`audios`、`events`、`windows`）、`slots` / `skins` / `equips`、`bodyBox`、`layer.trackMask`；
+   - **修复核心语义与性能缺陷**：`version=3` 严格读写、`Loop + hasExitTime` 先判跃迁再回绕、`PingPong` 事件区间、`Trigger` 碰撞派发、`EngineWorld` 调整为 **脚本 → 动画 → 挂点/碰撞派发 → LateUpdate** 消除 1 帧延迟、`AttachEntityAnimator2D` 真挂载 `controllerScript`、排序后的确定性事件/碰撞派发、`CaptureState`/`RestoreState` 快照、脏标记延迟求值 + 预分配 Pose 复用缓冲；
+   - **渲染保真与合批**：`SpriteBatch2D` / `LightRhi` / `WorldRenderer` 接入 `RhiBlendMode`（`Alpha` / `Additive` / `Multiply`），修正 `pickId` 不再打断 2D 精灵合批。
+
+### Phase 2：AeroStudio 设计器解耦与 v4 原生融合
+1. **控制器与桥接重构**：清理 `Anim2DAuthoringBridge.cpp` 中 Era 1/2 死代码与 `10000+idx` 魔数，补齐 `Anim2dPatchTransitionCondition`、关键帧重排、带 `mergeKey` 的单步拖动 Undo、WAV 波形 `(path, mtime)` 缓存，并将 `ProjectValidator.cpp` 升级为直接调用 `Anim2DControllerAsset::ParseFromText()` 校验全字段与 `.import` 切片存在性。
+2. **舞台画布统一与直编**：抽取唯一 `ComputeAnim2dStageFit()`（按 Clip/Actor 最大包围盒锁定，消除镜头呼吸抽搐并 100% 对齐拾取坐标）；实现 `VisualTrack` 与 `Mount`（移动/四角缩放/旋转/挂点）画布直编；修复单周期全可见视觉轨洋葱皮与 `Additive` 混合预览。
+3. **原生融合 UI**：
+   - 左侧停靠栏更名 `Animation`，去设置，新增可选中根节点 `Actor2D`；
+   - 中央舞台接入条件式方向罗盘 + `Turntable`；
+   - 底部单周期 4 大层时间轴（所有视觉轨平等显示帧格，切方向原地热刷新缩略图与 `◆ Key / ◇ Auto` 徽章）；
+   - 右侧严格上下文单卡 `Inspector`（根节点总属性含 Skins/Equips/Slots/Script/BodyBox）+ `Atlas Slices`（`.import` 回显 + `[Auto Pattern]`）。
+
+### Phase 3：样板净化与双仓全量回归
+- 将 `examples/2d_cyber_knight/anims/CyberKnight.anim2d` 及测试夹具升级为纯净 v4 格式，清除 `NeonRuins.ascene` 与 `CyberKnight.rs` 中的重复定义；
+- 全量通过 `AeroEngine` CTest（`/GR-` Zero-RTTI）与 `AeroStudio` CTest + Unified Workbench E2E。
 
 ---
 
-## 四、 编辑器 UI / UX 重设计蓝图
+## 四、 `@aero-anim2d version=4` 专业级演进闭环（已完成）
 
-### 4.1 顶层视图结构（3-Mode Architecture）
-
-无论打开 `.anim2d` 还是 `.amob`，顶部标签工具栏保持高度克制与一致：
-
-```text
-+---------------------------------------------------------------------------------------------------+
-| [← 返回场景]  CyberKnight.anim2d   |  (● Animate)  ( Rig/Setup )  ( State Machine )  |  [Backdrop] [Save] |
-+---------------------------------------------------------------------------------------------------+
-```
-
-#### 模式 A：`Animate` — 帧与动作编辑视图（设计师 80% 停留界面）
-
-**针对 `.anim2d` 的全新布局（对比旧版三栏彻底减负）：**
-
-```text
-+------------------+---------------------------------------------------+----------------------------+
-| 左侧: 片段与图集 | 中央: 2D 预览画布 (所见即所得直编)                 | 右侧: 精简上下文检视器      |
-|                  |                                                   |                            |
-| [Clips 片段] [+] |   顶浮动条: [▶] [⏸] [12 FPS] [Loop ▾] [洋葱皮]    | 只显示当前选中对象 (最多2卡):|
-|  ▾ Locomotion    |   (仅多向Clip显示: [🧭 8向罗盘])                   | • 选中帧 -> 切片/时长/Flip  |
-|    ● Idle        |                                                   | • 选中Hitbox -> Role/Layer |
-|    ○ Run         |            [ 角色精灵实时预览 ]                    | • 选中Socket -> X/Y/Order  |
-|  ▾ Combat        |        • 红色虚线框: 可直接拖角调 SwordArc          | • 未选中 -> Clip 基础属性   |
-|    ○ Slash       |        • 绿色十字靶: 可直接拖动 slash_fx 挂点       |                            |
-|                  |        • 蓝色锚点: 拖放 Pivot 重心                 | (彻底移除9卡轰炸与0..31滑条)|
-| ---------------- |                                                   |                            |
-| [图集切片库]     |   左下角极简工具: [选择] [调Pivot] [画Hitbox] [放Socket]|                            |
-|  [CyberAtlas ▾]  +---------------------------------------------------+----------------------------+
-|  [帧0][帧1][帧2] | 底部: 可视化帧缩略图条 (Frame Strip) + 可折叠辅助轨                              |
-|  [砍0][砍1][特效]|  帧序: [ 🖼0 (1x) ] [ 🖼1 (2x) ] [ 🖼2 (1x) ] [+ 从图集选帧]   总长: 4帧 / 0.33s |
-|  (拖/双击即入帧) |  ▾ 辅助轨 (按需展开):                                                            |
-|                  |    Hitbox : |        [████ SwordArc ████]         |  (拖拽起止帧拉长/缩短)      |
-|                  |    Socket : |   ◇                      ◇          |  (关键帧位置/显隐)         |
-|                  |    Event  : |              ◆ SlashStrike          |  (触发音效/脚本回调)       |
-+------------------+---------------------------------------------------+----------------------------+
-```
-
-**核心体验升级点：**
-1. **所见即缩略图**：帧条里每个格子显示真实裁剪后的精灵缩略图 + 帧序号 + 持续倍率/毫秒（支持左右拖拽调序、拖动右边缘改停留帧数、多选批量改 FPS）。
-2. **零手敲切片名**：左侧内置当前绑定的图集切片网格（直接复用 `.import` 切片），支持**双击追加帧 / 拖拽插入帧 / 框选多张图一键生成帧序列**；若图集尚未切片，点击 `[切片图集...]` 直接呼出内置网格/按 Alpha 自动切片浮窗，不再需要跑到主场景外手动切图再找 `"To .amob"`。
-3. **渐进式多方向披露**：默认 Clip 为 `Single` 或 `FlipX2Way` 时，界面**完全不出现**方向控制；仅当设计师在 Clip 设置里切到 `4向 / 8向 / 32向` 时，才在画布右上角浮出直观的方向罗盘（点击 `N / NE / E / SE...` 切换方向槽位，而非“Dir 16”数字）。
-4. **针对 `.amob` 的 `Animate` 模式减法**：隐藏骨骼创建（`B`）、矢量绘制（`P`）、网格切分（`M`）、权重刷（`W`），只保留「选择/姿态旋转（`V`）」「IK 拖拽（`I`）」，底部是全宽 Dope Sheet，右侧仅在切换到 Curve 视图或选中关键帧时展开紧凑的 Easing 曲线微调抽屉。
-
----
-
-#### 模式 B：`Rig / Setup` — 结构、骨骼与默认碰撞装配视图
-
-将“一次性结构搭建”与“日常 K 帧/排帧”彻底隔离，避免在调动作时误改骨骼父子关系或默认绑骨：
-- **在 `.anim2d` 下**：
-  - 展示清晰的 **Actor 基础装配**（默认材质/图集绑定、默认 PPU、默认受击框 `BodyHurtbox`、公共挂点 `Sockets` 如手部/脚底特效点）。
-  - 所有操作在中央画布通过 Gizmo 拖拽完成（拖蓝色圆点定 Pivot、拖绿色十字定 Socket 默认位置、拖橙色框定常驻 Hurtbox）。
-- **在 `.amob` 下**：
-  - 专属开放 **8 大装配工具**（`Bone`、`IK`、`Pen`、`Mesh`、`Weight`、`Physics`、`Slot`、`Hitbox`）与层级树 `Rig Hierarchy`。
-  - 工具栏随选择智能分组：做 Rive 矢量 UI 动效时高亮矢量工具；做 2D 骨骼贴图动画时高亮骨骼/网格/权重工具。
-
----
-
-#### 模式 C：`State Machine` — 独占大画布状态机视图
-
-彻底告别左下角 `240px` 狭小缝隙，升级为行业标准的 **三段式独立状态机工作区**：
-
-```text
-+--------------------+-----------------------------------------------+------------------------+
-| 左侧: 参数与图层    | 中央: 宽敞状态机节点画布 (完整 100% 高度)      | 右侧: 状态/连线检视器   |
-|                    |                                               |                        |
-| [Layers 图层] [+]  |    [Entry] ──▶ ┌──────────┐                   | 选中 Transition:       |
-|  ● Base (w=1.0)    |                │   Idle   │                   |  Idle ──▶ Run          |
-|  ○ UpperBody       |                └────┬─────┘                   |  [ ] Has Exit Time     |
-|                    |       SpeedX > 0.2  │▲  SpeedX <= 0.2         |  Blend: 0.08 s         |
-| [Parameters 参数]  |                     ▼│                        |  Conditions:       [+] |
-|  Float  SpeedX [0] |                ┌──────────┐   Attack          |   • SpeedX  >   0.2    |
-|  Trig   Attack [⚡]|                │   Run    │────────┐          |                        |
-|  Bool   IsDead [ ] |                └──────────┘        ▼          | (或选中 State 卡片:    |
-|                    |                               ┌──────────┐    |  绑定 Clip、Speed、   |
-| (运行时可在此直接   |    [Any State] ───────────────▶│  Slash   │    |  一键点击编辑该 Clip)  |
-|  拨动滑条/点⚡测试) |                               └──────────┘    |                        |
-+--------------------+-----------------------------------------------+------------------------+
-```
-
-**核心体验升级点：**
-1. **所见即测（Live Sandbox Test）**：状态机模式下右侧或画布角落自带一个小巧的 **Live Preview 小窗**，设计师在左侧直接拖动 `SpeedX` 滑条或点击 `Attack ⚡` 触发器，就能实时看到状态切换连线高亮与角色动作过渡！
-2. **自然交互**：双击状态节点直接跳转进入 `Animate` 模式编辑对应 Clip；从节点边缘拖出连线松手到其他节点即建过渡，连线条件默认清晰显示（如 `SpeedX > 0.2`），点击连线在右侧用下拉菜单选择 Parameter + 运算符（不再需要硬点顶部 `+Trans` / `+Cond` 按钮盲猜）。
-3. **支持 `Any State` 与 `Entry` 一等公民节点**：对标 Unity Animator，让受击/死亡/攻击等全局抢占状态连线一目了然（底层 `.anim2d` 文本解析已支持 `from="*"` / `AnyState`，只是旧 UI 没有可视化节点）。
-
----
-
-## 五、 场景组件模型与资产入口一体化重构（打破历史包袱）
-
-基于已确认的**允许破坏性重构场景与资产结构**边界，建议对引擎组件与资源流转做以下正本清源：
-
-### 5.1 合并 `SpriteRenderer2D` 与 `Animator2D`，消灭“傀儡子节点”
-
-- **现状问题**：`NeonRuins.ascene` 中，实体 5 `CyberKnightHero` 挂 `SpriteRenderer2D`，而实体 6 `KnightBladeRig` 只是为了挂 `Animator2D` 而存在的子节点；攻击特效 `KnightSlashArcFX`（实体 7）又需要额外脚本同步坐标与翻转。
-- **目标模型（对标 Godot `AnimatedSprite2D` + 挂点自动挂载）**：
-  1. **角色主体单实体化**：支持将 `Animator2D` 直接挂载在拥有 `SpriteRenderer2D` 的主实体上，甚至提供合并/升级后的 **`AnimatedSprite2D`** 复合能力（或使 `Animator2D` 自动接管同实体的 `SpriteRenderer2D` 与 `Collider2D`），彻底消除 `KnightBladeRig` 这种纯胶水子节点。
-  2. **检视器直达与即时预览**：`Animator2D` 检视器面板顶部提供醒目的 **`[在动画编辑器中打开 ↗]`** 按钮、当前默认状态下拉选择（自动读取 `.anim2d` 内所有 State 名称，无需手填字符串），以及在场景视口直接预览第 0 帧姿势。
-  3. **Socket 子节点自动发现**：`KnightSlashArcFX` 挂上 `SocketMount` 后，检视器 `SocketName` 改为下拉选择父实体 `.anim2d` 中定义的 Socket（如 `slash_fx`），引擎自动同步位置、旋转、层级与翻转，无需在 `KnightController.rs` 中手写大量 `SetEntityPosition(this._slashFxId, ...)` 样板代码。
-
-### 5.2 理顺资产入口与 Texture Slicer
-
-```mermaid
-flowchart LR
-    PNG["角色序列图集 (.png)"] -->|"右键 / 检视器切片"| Slicer["Texture Slicer (.import)"]
-    Slicer -->|"一键生成 / 追加 (修正旧文案 To .amob)"| Anim2D["2D 帧动画 (.anim2d)"]
-    PNG -->|"直接在 .anim2d 内绑定"| Anim2D
-    Anim2D -->|"拖入场景视口 / 实体组件"| Actor["场景 2D 角色实体"]
-    Vector["矢量 / 骨骼拆件"] -->|"新建 2D 骨骼/矢量动效"| Amob["Motion (.amob)"]
-    Amob -->|"UI 动效 / 骨骼角色"| XamlOrScene["XAML MotionView / 场景实体"]
-```
-
-- **清理命名歧义**：
-  - `AssetInspectors.rs` 中 `_btnTexToMotion` 文案由误导性的 `"To .amob"` 更正为 **`"生成 2D 帧动画 (.anim2d)"`**（与 C++ `motion_import_atlas_slices` 的真实默认格式保持一致）。
-  - 新建菜单（`File -> New` 与 `ContentDrawer` 右键 `Create`）明确语义分组：
-    - **2D 帧动画（Sprite Animation `.anim2d`）**
-    - **2D 骨骼与矢量动效（Skeletal & Vector Motion `.amob`）**
-    - **场景过场与机关时间轴（Scene Sequencer `.aseq`）**
-- **右键图集直接创建**：在 Content Drawer 对已切片的 `.png` 右键，直接提供 **`Create 2D Animation from Slices (.anim2d)`**，支持自动按命名前缀（`Idle_0`, `Run_0`）批量分 Clip 创建好 `.anim2d` 并立即打开编辑器。
-
----
-
-## 六、 分阶段重构施工路线图（Phased Roadmap）
-
-为确保每次改动都可验证、不失控，建议分 **4 个波次（Waves）** 推进落地：
-
-### Phase 1：语义正名、布局解耦与三大主视图框架（架构地基）
-- **目标**：先把最刺眼的“杂糅界面”拆干净，建立三视图骨架。
-- **主要改动**：
-  1. 在 `MotionAndAnimationDeckPane.rs`（建议拆分为 `Anim2DEditorPane.rs`、`MotionRigEditorPane.rs`、`AnimStateMachineCanvas.rs` 三个内聚模块，告别 4745 行巨石文件）实现顶栏三模式互斥切换：`Animate`｜`Rig/Setup`｜`State Machine`。
-  2. 为 `.anim2d` 建立专属视图开关：打开 `.anim2d` 时完全屏蔽 8 个 Rive 骨骼工具、`224px` 曲线/Spring 面板与 `Dir 16` 按钮（仅当当前 Clip `dirMode != Single && dirMode != FlipX2Way` 时显示方向罗盘）。
-  3. 修正 `AssetInspectors.rs`（`"To .amob"` -> `"To .anim2d"`）及全局新建菜单的中英文术语对齐。
-- **验收标准**：打开 `.anim2d` 时界面清爽度立竿见影，State Machine 拥有完整中央大画布且支持缩放/平移/`Any State` 节点显示。
-
-### Phase 2：`.anim2d` 可视化帧条 + 内置图集选帧器（设计师核心生产力）
-- **目标**：彻底消灭“手敲切片名”和“纯文本帧条”，达到 Godot `SpriteFrames` 级别的直觉体验。
-- **主要改动**：
-  1. C++ 后端（`Anim2DAuthoringBridge.cpp` / `SessionAuthors.cpp`）向 UI 暴露切片纹理 UV 矩形与已绑定图集的所有切片元数据（`HostPublishAnim2dAtlasSlices`）。
-  2. UI 侧在 `Animate` 左侧构建 **Clip 分组列表 + 图集切片库面板**，支持点击/拖拽/框选切片直接生成帧或插入指定帧位置。
-  3. 重做底部时间轴为 **真实精灵缩略图 Frame Strip**（支持拖拽重排、帧倍率/时长调整、洋葱皮前/后帧对比），并在下方提供可折叠的 **Hitbox / Socket / Event 紧凑辅助轨**。
-  4. 右侧 Inspector 收敛为上下文单卡/双卡模式（只显示当前选中的 Frame / Hitbox / Socket / Clip），移除 9 卡常驻堆叠。
-
-### Phase 3：State Machine 交互闭环 & `.amob` 工具分流
-- **目标**：打通状态机所见即所得调试体验，同时理顺 `.amob` 的设计/动画分层。
-- **主要改动**：
-  1. 完善 `State Machine` 模式的三栏交互：左侧 Parameters（支持拖拽排序、测试时直接点 Trigger/拖 Float 数值）+ Layers；中央画布支持节点拖出拉线建 Transition、右键设 Default State、画布角落嵌入实时动作预览小窗；右侧显示 Transition 混合时长、Exit Time 与条件组合列表。
-  2. 对 `.amob` 实现 `Rig/Setup` vs `Animate` 工具隔离：8 个装配工具仅在 `Rig/Setup` 激活；`Animate` 模式收敛为 Pose 选择 + IK + Dope Sheet + 按需展开的 Curve 抽屉。
-
-### Phase 4：场景组件一体化重构与 `2d_cyber_knight` / E2E 重对齐
-- **目标**：从“场景角色挂载”到“导出运行”全链路焕新并回归绿灯。
-- **主要改动**：
-  1. 优化 `SchemaDocumentHost.cpp` 与 `AeroEngine` 运行时：支持 `Animator2D` 直接挂载于 `SpriteRenderer2D` 主实体并自动接管精灵/翻转/碰撞盒同步；`Animator2D` 与 `SocketMount` 检视器支持下拉选择 `.anim2d` 状态名与 Socket 名。
-  2. 重构 `examples/2d_cyber_knight`：将 `KnightBladeRig` 合并回 `CyberKnightHero` 主实体，精简 `KnightController.rs` 中冗余的手工子节点同步逻辑，补充更丰富的多帧跑跳/挥砍示例动画。
-  3. 同步更新 `tests/unified_workbench_e2e/specs/studio_2d_showcase/S2D-02_artist_slicer_material_and_motion.e2e.json` 及相关 CTest 用例，确保 `AeroEngine` + `AeroStudio` 全量测试门禁 100% 通过。
+1. **AeroEngine 零分配与专业战斗/状态机内核**：
+   - 彻底修复镜像挂点旋转（`-deg` 替代 `180-deg`）、音频尾音拉伸剪辑时长、HitGroup 同攻击周期去重 + 自动双方 Hitstop + 3 参伤害回调 + 独立 `OnAnimTriggerEnter`/`OnAnimTriggerExit` + AABB 粗筛、`AttachEntityAnimator2D` 自动补全 `body_box` 物理盒、Trigger 输入缓冲 TTL（`buffer_sec`）、`PingPong` 完整周期与 `t=0` 首帧事件、`byDir + keyframes/curves` 叠加求值、`RebuildLookup` 零状态污染、子 `.anim2d` 装备全视觉轨渲染。
+   - 新增 `Anim2DIdleState::Sleeping` 休眠跳帧、真脏标记延迟求值、`RebuildLookup()` 预编译 `slicePattern`（运行时零字符串分配）、`WorldRenderer` 哈希纹理缓存、逐通道三次贝塞尔曲线（Transform / Opacity / TintRGB / Emissive / Audio / RootMotion）、Root Motion 增量提取、Skin Tint（`#RRGGBBAA`）、状态机 `BlendSpace1D` / `SubStateMachine` / 过渡 `fade`/`priority`/`interruptSource`/`window(Kind,Tag)` 与运行时 `SetLayerWeight`。
+2. **AeroStudio 解耦与专业级工作台**：
+   - 新增独立 `Anim2DV4AuthoringService`（`Anim2DAuthoringController.hpp/.cpp`）与模块化 `ui/shell/Anim2DV4ProToolsPane.rs`；统一单源 Inspector；补全 Live Backdrop、棋盘格/1m 网格/地面基准线、多帧洋葱皮、Root Motion 轨迹与 Tint/Emissive WYSIWYG 预览、工具栏模式与栅格吸附、单步合并画布拖拽 Undo、音频实时试听、`{dir}+{frame}` 智能切片模板识别与 `ProjectValidator` 深度资产校验。

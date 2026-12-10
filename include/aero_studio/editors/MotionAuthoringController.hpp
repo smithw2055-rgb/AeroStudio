@@ -6,6 +6,7 @@
 #include "aero_studio/motion/motion_editor_c_api.h"
 #include "aero/visual/VisualTree.hpp"
 #include "aero_studio/bridge/StudioGizmoTypes.hpp"
+#include "aero_studio/editors/Anim2DAuthoringController.hpp"
 #include "aero_studio/core/EditorTransactionBus.hpp"
 #include "aero_studio/editors/VisualGraphEditorController.hpp"
 
@@ -189,7 +190,7 @@ struct MotionLayerRuntimeView {
     std::string layerName;
     std::string currentStateName;
     std::string resolvedClipName;
-    std::vector<std::string> partMask;
+    std::vector<std::string> trackMask;
 };
 
 struct MotionStateView {
@@ -290,6 +291,7 @@ public:
         std::string* outError = nullptr);
     bool ExportAmobBytes(std::vector<std::uint8_t>& outBytes, std::string* outError = nullptr) const;
     bool SaveAmobFile(const std::filesystem::path& path = {}, std::string* outError = nullptr);
+    bool SaveAnim2dFile(const std::filesystem::path& path = {}, std::string* outError = nullptr);
 
     // Optional live attach to an in-process AeroGUI2 VisualWorld MotionScene node
     bool AttachToVisualNode(aero::VisualWorld* world, aero::VisualNodeId motionNodeId) noexcept;
@@ -555,42 +557,26 @@ public:
     // NodeGraphCanvas projection for StateMachine layers/states/transitions + live active highlight
     [[nodiscard]] MotionGraphProjection BuildStateMachineGraphView(std::uint32_t layerIdx = 0u) const;
 
-    // Engine-native .anim2d authoring APIs (materials, directional clips, sockets, events, colliders)
-    bool InsertFrameAnim2D(
-        std::uint32_t clipIdx,
-        std::uint32_t afterFrameIdx,
-        std::uint32_t* outFrameIdx = nullptr);
-    bool RemoveFrameAnim2D(
-        std::uint32_t clipIdx,
-        std::uint32_t frameIdx);
-    bool MoveFrameAnim2D(
-        std::uint32_t clipIdx,
-        std::uint32_t fromIdx,
-        std::uint32_t toIdx);
-    bool AppendFrameWithSliceAnim2D(
-        std::uint32_t clipIdx,
-        std::string_view sliceName,
-        float durationSec = 0.0f,
-        std::uint32_t* outFrameIdx = nullptr);
-    bool ApplyAtlasSlicesAnim2D(
-        std::uint32_t clipIdx,
-        const std::vector<std::string>& sliceNames,
-        std::uint32_t replaceFromFrame,
-        std::string_view materialName,
-        float durationSec,
-        std::uint32_t* outLastFrameIdx = nullptr);
-    [[nodiscard]] std::uint32_t Anim2dFrameIndexAtTime(std::uint32_t clipIdx, float timeSec) const;
-    [[nodiscard]] float Anim2dFrameStartTime(std::uint32_t clipIdx, std::uint32_t frameIdx) const;
-    [[nodiscard]] std::uint32_t Anim2dCurrentDirSlot(std::uint32_t clipIdx, std::uint32_t frameIdx) const;
-    bool Anim2dPatchEventKey(std::uint32_t clipIdx, std::uint32_t eventLocalIdx, const motion_editor_event_key_t& ev);
+    // Engine-native .anim2d v3 authoring APIs (Actor2D root, slots/skins/equips, 4-group single-cycle tracks, multi-layer SM)
+    [[nodiscard]] const std::string& Anim2DPreviewSkin() const noexcept { return anim2dPreviewSkin_; }
+    bool SetPreviewSkinAnim2D(std::string_view skinName);
     bool PatchActorPropsAnim2D(
         std::string_view name,
         std::string_view defaultState,
-        std::string_view defaultMaterial,
+        std::string_view defaultSlot,
+        std::string_view defaultSkin,
+        std::string_view controllerScript,
         float pixelsPerUnit,
         float defaultFps,
-        bool ySortDefault);
-    bool AddOrPatchMaterialAnim2D(
+        bool ySortDefault,
+        bool hasBodyBox,
+        float bodyHalfW,
+        float bodyHalfH,
+        float bodyOffsetX,
+        float bodyOffsetY,
+        std::string mergeKey = {});
+    bool SetControllerScriptAnim2D(std::string_view scriptPath);
+    bool AddOrPatchSlotAnim2D(
         std::string_view name,
         std::string_view baseColorPath,
         std::string_view normalMapPath,
@@ -600,29 +586,68 @@ public:
         bool lit2D,
         bool useMaskTint,
         std::uint8_t blendMode);
-    bool RemoveMaterialAnim2D(std::uint32_t matIdx);
+    bool RemoveSlotAnim2D(std::uint32_t slotIdx);
+    bool AddOrPatchSkinAnim2D(
+        std::string_view skinName,
+        std::string_view slotName,
+        std::string_view baseColorPath,
+        std::string_view normalMapPath = {},
+        std::string_view emissiveMapPath = {});
+    bool RemoveSkinAnim2D(std::uint32_t skinIdx);
+    bool AddOrPatchEquipAnim2D(
+        std::uint32_t equipIdxOrInvalid,
+        const aero_engine::anim2d::Anim2DEquipDef& eq,
+        std::uint32_t* outIdx = nullptr);
+    bool RemoveEquipAnim2D(std::uint32_t equipIdx);
+
+    // Animation (Clip) CRUD & single-cycle direction queries
     bool PatchClipAnim2D(
         std::uint32_t clipIdx,
         std::string_view name,
         std::string_view groupName,
-        std::string_view materialName,
+        std::string_view defaultSlot,
         std::uint8_t dirMode,
         std::uint8_t loopMode,
         float fps);
-    bool SetFrameDurationAnim2D(std::uint32_t clipIdx, std::uint32_t frameIdx, float durationSec);
-    bool SetClipFrameSliceAnim2D(
+    bool DuplicateClipAnim2D(std::uint32_t clipIdx, std::uint32_t* outClipIdx = nullptr);
+    [[nodiscard]] std::uint32_t Anim2dFrameIndexAtTime(std::uint32_t clipIdx, float timeSec, std::uint32_t vtIdx = 0u) const;
+    [[nodiscard]] float Anim2dFrameStartTime(std::uint32_t clipIdx, std::uint32_t frameIdx, std::uint32_t vtIdx = 0u) const;
+    [[nodiscard]] std::uint32_t Anim2dCurrentDirSlot(std::uint32_t clipIdx) const;
+    [[nodiscard]] bool Anim2dIsCurrentDirMirrored(std::uint32_t clipIdx) const;
+
+    // Group 1: Visual Tracks (all tracks equal, single-cycle frame strips + sparse dirOverrides)
+    bool AddVisualTrackAnim2D(std::uint32_t clipIdx, const aero_engine::anim2d::Anim2DVisualTrackDef& vt, std::uint32_t* outIdx = nullptr);
+    bool PatchVisualTrackAnim2D(std::uint32_t clipIdx, std::uint32_t vtIdx, const aero_engine::anim2d::Anim2DVisualTrackDef& vt, std::string mergeKey = {});
+    bool DuplicateVisualTrackAnim2D(std::uint32_t srcClipIdx, std::uint32_t vtIdx, std::uint32_t dstClipIdx, std::uint32_t* outIdx = nullptr);
+    bool RemoveVisualTrackAnim2D(std::uint32_t clipIdx, std::uint32_t vtIdx);
+    bool MoveVisualTrackAnim2D(std::uint32_t clipIdx, std::uint32_t vtIdx, int delta);
+    bool InsertVisualFrameAnim2D(std::uint32_t clipIdx, std::uint32_t vtIdx, std::uint32_t afterFrameIdx, std::uint32_t* outFrameIdx = nullptr);
+    bool RemoveVisualFrameAnim2D(std::uint32_t clipIdx, std::uint32_t vtIdx, std::uint32_t frameIdx);
+    bool MoveVisualFrameAnim2D(std::uint32_t clipIdx, std::uint32_t vtIdx, std::uint32_t fromIdx, std::uint32_t toIdx);
+    bool SetVisualFrameDurationAnim2D(std::uint32_t clipIdx, std::uint32_t vtIdx, std::uint32_t frameIdx, float durationSec, std::string mergeKey = {});
+    bool PatchVisualFrameAnim2D(std::uint32_t clipIdx, std::uint32_t vtIdx, std::uint32_t frameIdx, const aero_engine::anim2d::Anim2DVisualFrameDef& vf, std::string mergeKey = {});
+    bool AppendSliceToVisualTrackAnim2D(std::uint32_t clipIdx, std::uint32_t vtIdx, std::string_view sliceName, float durationSec = 0.0f);
+    bool ApplyAtlasSlicesAnim2D(
         std::uint32_t clipIdx,
-        std::uint32_t frameIdx,
-        std::uint32_t dirSlot,
-        std::string_view sliceName,
-        std::string_view materialName = {},
-        float durationSec = 0.0f,
-        bool flipX = false,
-        bool flipY = false,
-        float worldW = 0.0f,
-        float worldH = 0.0f);
+        std::uint32_t vtIdx,
+        const std::vector<std::string>& sliceNames,
+        std::uint32_t replaceFromFrame,
+        std::string_view slotName,
+        float durationSec,
+        bool autoPattern = false,
+        std::uint32_t* outLastFrameIdx = nullptr);
+    bool UpsertVisualDirOverrideAnim2D(
+        std::uint32_t clipIdx,
+        std::uint32_t vtIdx,
+        const aero_engine::anim2d::Anim2DVisualDirOverride& ov,
+        std::string mergeKey = {});
+    bool RemoveVisualDirOverrideAnim2D(
+        std::uint32_t clipIdx,
+        std::uint32_t vtIdx,
+        std::int32_t dirIndex,
+        std::int32_t frameIndex);
     bool AutoGroupSlicesToClipsAnim2D(
-        std::string_view materialName,
+        std::string_view slotName,
         std::string_view baseColorPath,
         std::string_view normalMapPath,
         std::string_view emissiveMapPath,
@@ -630,35 +655,71 @@ public:
         std::int32_t dirModeOverride = -1,
         float fps = 12.0f,
         std::uint32_t* outFirstClipIdx = nullptr);
-    bool SetSocketKeyAnim2D(
-        std::uint32_t clipIdxOrInvalidForActorDefault,
-        std::string_view socketName,
-        std::int32_t frameIdx,
-        std::int32_t dirIdx,
-        float x,
-        float y,
-        float rotationDeg,
-        float scaleX,
-        float scaleY,
-        std::int32_t sortingOrderOffset,
-        bool visible,
-        bool inheritFlipX);
-    bool RemoveSocketKeyAnim2D(std::uint32_t clipIdxOrInvalidForActorDefault, std::uint32_t socketKeyIdx);
-    bool SetControllerScriptAnim2D(std::string_view scriptPath);
-    bool AddOverlayAnim2D(std::uint32_t clipIdx, const aero_engine::anim2d::Anim2DOverlayDef& ov, std::uint32_t* outIdx = nullptr);
-    bool PatchOverlayAnim2D(std::uint32_t clipIdx, std::uint32_t ovIdx, const aero_engine::anim2d::Anim2DOverlayDef& ov, std::string mergeKey = {});
-    bool RemoveOverlayAnim2D(std::uint32_t clipIdx, std::uint32_t ovIdx);
-    bool AddScriptActionAnim2D(std::uint32_t clipIdx, const aero_engine::anim2d::Anim2DScriptActionDef& sa, std::uint32_t* outIdx = nullptr);
-    bool PatchScriptActionAnim2D(std::uint32_t clipIdx, std::uint32_t saIdx, const aero_engine::anim2d::Anim2DScriptActionDef& sa, std::string mergeKey = {});
-    bool RemoveScriptActionAnim2D(std::uint32_t clipIdx, std::uint32_t saIdx);
-    bool AddDefaultColliderAnim2D(const aero_engine::anim2d::Anim2DColliderDef& col, std::uint32_t* outIdx = nullptr);
-    bool PatchColliderAnim2D(std::uint32_t clipIdxOrInvalidForDefault, std::uint32_t colIdx, const aero_engine::anim2d::Anim2DColliderDef& col, std::string mergeKey = {});
-    bool RemoveDefaultColliderAnim2D(std::uint32_t defColIdx);
-    bool SetSocketFlagsAnim2D(std::uint32_t sockIdx, bool visible, bool locked);
 
-    // 2-Layer (Base + Overlay) & Godot AnimationTree / BlendSpace2D authoring APIs
+    // Group 2: Mount Tracks (Hitbox / Hurtbox / Trigger / AnchorPoint + byDir dirKeys)
+    bool AddMountAnim2D(std::uint32_t clipIdx, const aero_engine::anim2d::Anim2DMountDef& m, std::uint32_t* outIdx = nullptr);
+    bool PatchMountAnim2D(std::uint32_t clipIdx, std::uint32_t mIdx, const aero_engine::anim2d::Anim2DMountDef& m, std::string mergeKey = {});
+    bool DuplicateMountAnim2D(std::uint32_t srcClipIdx, std::uint32_t mIdx, std::uint32_t dstClipIdx, std::uint32_t* outIdx = nullptr);
+    bool RemoveMountAnim2D(std::uint32_t clipIdx, std::uint32_t mIdx);
+    bool MoveMountAnim2D(std::uint32_t clipIdx, std::uint32_t mIdx, int delta);
+    bool UpsertMountDirKeyAnim2D(std::uint32_t clipIdx, std::uint32_t mIdx, const aero_engine::anim2d::Anim2DMountDirKey& dk, std::string mergeKey = {});
+    bool RemoveMountDirKeyAnim2D(std::uint32_t clipIdx, std::uint32_t mIdx, std::int32_t dirIndex);
+
+    // Group 3: Audio Tracks
+    bool AddAudioAnim2D(std::uint32_t clipIdx, const aero_engine::anim2d::Anim2DAudioDef& au, std::uint32_t* outIdx = nullptr);
+    bool PatchAudioAnim2D(std::uint32_t clipIdx, std::uint32_t aIdx, const aero_engine::anim2d::Anim2DAudioDef& au, std::string mergeKey = {});
+    bool DuplicateAudioAnim2D(std::uint32_t srcClipIdx, std::uint32_t aIdx, std::uint32_t dstClipIdx, std::uint32_t* outIdx = nullptr);
+    bool RemoveAudioAnim2D(std::uint32_t clipIdx, std::uint32_t aIdx);
+    bool MoveAudioAnim2D(std::uint32_t clipIdx, std::uint32_t aIdx, int delta);
+
+    // Group 4: Event & Combat Window Tracks
+    bool AddEventKeyFullAnim2D(std::uint32_t clipIdx, const aero_engine::anim2d::Anim2DEventKey& ev, std::uint32_t* outIdx = nullptr);
+    bool PatchEventKeyFullAnim2D(std::uint32_t clipIdx, std::uint32_t evIdx, const aero_engine::anim2d::Anim2DEventKey& ev, std::string mergeKey = {});
+    bool Anim2dPatchEventKey(std::uint32_t clipIdx, std::uint32_t eventLocalIdx, const motion_editor_event_key_t& ev);
+    bool MoveEventKeyAnim2D(std::uint32_t clipIdx, std::uint32_t evIdx, int delta);
+    bool AddWindowAnim2D(std::uint32_t clipIdx, const aero_engine::anim2d::Anim2DWindowDef& w, std::uint32_t* outIdx = nullptr);
+    bool PatchWindowAnim2D(std::uint32_t clipIdx, std::uint32_t wIdx, const aero_engine::anim2d::Anim2DWindowDef& w, std::string mergeKey = {});
+    bool RemoveWindowAnim2D(std::uint32_t clipIdx, std::uint32_t wIdx);
+    bool MoveWindowAnim2D(std::uint32_t clipIdx, std::uint32_t wIdx, int delta);
+
+    // Unified per-track flags & keyframes (kind: "visual" | "mount" | "audio" | "event" | "window")
+    bool SetTrackVisibilityAnim2D(std::uint32_t clipIdx, std::string_view kind, std::uint32_t idx, bool visible);
+    bool SetTrackLockedAnim2D(std::uint32_t clipIdx, std::string_view kind, std::uint32_t idx, bool locked);
+    bool UpsertTrackKeyframeAnim2D(
+        std::uint32_t clipIdx,
+        std::string_view kind,
+        std::uint32_t idx,
+        float timeSec,
+        const aero_engine::anim2d::Anim2DTrackKeyframe& kf,
+        std::int32_t* outKeyIdx = nullptr,
+        std::string mergeKey = {});
+    bool PatchTrackKeyframeAnim2D(
+        std::uint32_t clipIdx,
+        std::string_view kind,
+        std::uint32_t idx,
+        std::uint32_t kfIdx,
+        const aero_engine::anim2d::Anim2DTrackKeyframe& kf,
+        std::string mergeKey = {});
+    bool RemoveTrackKeyframeAnim2D(
+        std::uint32_t clipIdx,
+        std::string_view kind,
+        std::uint32_t idx,
+        std::uint32_t kfIdx);
+
+    // Multi-Layer State Machine (track_mask) & BlendSpace2D authoring APIs
     bool EnsureTwoLayersAnim2D();
+    bool AddLayerAnim2D(
+        std::string_view name,
+        std::uint8_t blendMode = 1u,
+        float weight = 1.0f,
+        bool enabled = true,
+        const std::vector<std::string>& trackMask = {},
+        std::uint32_t* outLayerIdx = nullptr);
+    bool RemoveLayerAnim2D(std::uint32_t layerIdx);
     bool SetLayerConfigAnim2D(std::uint32_t layerIdx, bool enabled, float weight, std::uint8_t blendMode);
+    bool SetLayerTrackMaskAnim2D(
+        std::uint32_t layerIdx,
+        const std::vector<std::string>& trackMask);
     bool AddBlendSpace2DStateAnim2D(
         std::uint32_t layerIdx,
         std::string_view name,
@@ -684,62 +745,81 @@ public:
         std::uint32_t layerIdx,
         std::uint32_t stateIdx,
         std::uint32_t pointIdx);
+
+    // ---- Anim2D v4 Pro Authoring (Delegated to Anim2DV4AuthoringService) ----
+    bool UpsertVisualCurveKeyAnim2D(
+        std::uint32_t clipIdx,
+        std::uint32_t vtIdx,
+        aero_engine::anim2d::Anim2DCurveChannel channel,
+        const aero_engine::anim2d::Anim2DCurveKey& key,
+        std::string mergeKey = {},
+        std::int32_t replaceKeyIndex = -1);
+    bool RemoveVisualCurveKeyAnim2D(
+        std::uint32_t clipIdx,
+        std::uint32_t vtIdx,
+        aero_engine::anim2d::Anim2DCurveChannel channel,
+        std::uint32_t keyIdx);
+    bool UpsertRootMotionKeyAnim2D(
+        std::uint32_t clipIdx,
+        aero_engine::anim2d::Anim2DCurveChannel channel,
+        const aero_engine::anim2d::Anim2DCurveKey& key,
+        std::string mergeKey = {},
+        std::int32_t replaceKeyIndex = -1);
+    bool RemoveRootMotionKeyAnim2D(
+        std::uint32_t clipIdx,
+        aero_engine::anim2d::Anim2DCurveChannel channel,
+        std::uint32_t keyIdx);
+    bool BulkAlignTrackPivotsAnim2D(std::uint32_t clipIdx, std::uint32_t vtIdx, float pivotX, float pivotY);
+    bool BulkOffsetTrackFramesAnim2D(std::uint32_t clipIdx, std::uint32_t vtIdx, float deltaX, float deltaY);
+    bool BulkRetimeClipAnim2D(std::uint32_t clipIdx, float timeScale);
+    bool BulkRetimeRangeAnim2D(std::uint32_t clipIdx, float rangeStartSec, float rangeEndSec, float timeScale);
+    std::vector<aero_engine::anim2d::Anim2DFiredAudio> ConsumePendingPreviewAudiosAnim2D();
+    bool UpsertSkinSlotOverrideAnim2D(std::string_view skinName, const aero_engine::anim2d::Anim2DSkinOverride& ov);
+    bool RemoveSkinSlotOverrideAnim2D(std::string_view skinName, std::string_view slotName);
+    bool AddSubStateMachineAnim2D(
+        std::uint32_t layerIdx,
+        std::string_view name,
+        std::string_view entryChildName,
+        std::string_view initialClipName,
+        float editorX = 280.0f,
+        float editorY = 240.0f,
+        std::uint32_t* outSubSmIdx = nullptr);
+    bool AddBlendSpace1DAnim2D(
+        std::uint32_t layerIdx,
+        std::string_view name,
+        std::string_view paramX,
+        float editorX = 280.0f,
+        float editorY = 140.0f,
+        std::uint32_t* outStateIdx = nullptr);
+    bool PatchTransitionV4Anim2D(
+        std::uint32_t layerIdx,
+        std::uint32_t transitionLocalIdx,
+        float fadeSec,
+        std::int32_t priority,
+        aero_engine::anim2d::Anim2DInterruptSource interruptSource,
+        bool hasExitTime,
+        float exitTimeNormalized);
+    bool AddWindowConditionAnim2D(
+        std::uint32_t layerIdx,
+        std::uint32_t transitionLocalIdx,
+        aero_engine::anim2d::Anim2DWindowKind kind,
+        std::string_view tag);
+    bool SetRuntimeLayerWeightAnim2D(std::uint32_t layerIdx, float weight);
+    bool SetClipV4PropsAnim2D(std::uint32_t clipIdx, float explicitDurationSec, bool hasRootMotion);
+    void SetAnim2dWorkArea(bool enabled, float startSec, float endSec);
+    [[nodiscard]] Anim2DV4AuthoringService::WorkAreaRange GetAnim2dWorkArea() const noexcept { return anim2dWorkArea_; }
+    void SetAnim2dOnionSkinConfig(const Anim2DV4AuthoringService::OnionSkinConfig& cfg) noexcept { anim2dOnionSkinConfig_ = cfg; }
+    [[nodiscard]] const Anim2DV4AuthoringService::OnionSkinConfig& GetAnim2dOnionSkinConfig() const noexcept { return anim2dOnionSkinConfig_; }
+    void SetAnim2dStageGuides(const Anim2DV4AuthoringService::StageGuideConfig& cfg) noexcept { anim2dStageGuides_ = cfg; }
+    [[nodiscard]] const Anim2DV4AuthoringService::StageGuideConfig& GetAnim2dStageGuides() const noexcept { return anim2dStageGuides_; }
+    void SetAnim2dActiveSubSm(std::string_view subSmName) { anim2dActiveSubSmName_ = std::string(subSmName); }
+    [[nodiscard]] const std::string& GetAnim2dActiveSubSm() const noexcept { return anim2dActiveSubSmName_; }
+    void BeginAnim2dLiveDrag();
+    void EndAnim2dLiveDrag(std::string description);
     bool ApplyBlendSpace2DPresetAnim2D(
         std::uint32_t layerIdx,
         std::uint32_t stateIdx,
         std::uint8_t presetKind); // 0=4-Dir, 1=8-Dir, 2=2-Dir FlipX
-    bool DuplicateClipAnim2D(std::uint32_t clipIdx, std::uint32_t* outClipIdx = nullptr);
-
-    // Godot-style Part Tree, per-part SpriteFrames, dir_anchor, part_track, and Dynamic N-Layer Part Mask APIs
-    bool AddPartAnim2D(
-        std::string_view name,
-        std::string_view parentName,
-        std::uint8_t partKind,
-        std::string_view materialName = {},
-        float x = 0.0f,
-        float y = 0.0f,
-        std::uint32_t* outPartIdx = nullptr);
-    bool RemovePartAnim2D(std::uint32_t partIdx);
-    bool SetPartVisibleAnim2D(std::uint32_t partIdx, bool visible);
-    bool SetPartDirSourceAnim2D(
-        std::uint32_t partIdx,
-        std::string_view dirSourceParam,
-        std::uint8_t dirMode);
-    bool AddPartSpriteFramesSeqAnim2D(
-        std::uint32_t partIdx,
-        std::string_view seqName,
-        std::string_view materialName,
-        std::uint8_t dirMode,
-        std::uint8_t loopMode,
-        float fps,
-        const std::vector<std::string>& sliceNames);
-    bool AddPartDirAnchorAnim2D(
-        std::uint32_t partIdx,
-        std::int32_t dir32,
-        float x,
-        float y,
-        float rotationDeg = 0.0f,
-        std::int32_t sortingOrderOffset = 0);
-    bool AddClipPartTrackAnim2D(
-        std::uint32_t clipIdx,
-        std::string_view partName,
-        std::string_view spriteSeqName,
-        bool hasVisible = false,
-        bool visible = true,
-        float x = 0.0f,
-        float y = 0.0f,
-        float rotationDeg = 0.0f);
-    bool AddLayerAnim2D(
-        std::string_view name,
-        std::uint8_t blendMode = 1u,
-        float weight = 1.0f,
-        bool enabled = true,
-        const std::vector<std::string>& partMask = {},
-        std::uint32_t* outLayerIdx = nullptr);
-    bool RemoveLayerAnim2D(std::uint32_t layerIdx);
-    bool SetLayerPartMaskAnim2D(
-        std::uint32_t layerIdx,
-        const std::vector<std::string>& partMask);
 
     // 2D Viewport geometry, node picking, and Gizmo hit-test/overlay builder (artboard space)
     bool GetArtboardSize(float& outWidth, float& outHeight) const;
@@ -785,9 +865,17 @@ private:
     bool Anim2dCommitAsset(
         std::string description,
         aero_engine::anim2d::Anim2DControllerAsset nextAsset,
-        std::string beforeText,
+        std::shared_ptr<const aero_engine::anim2d::Anim2DControllerAsset> beforeAsset = nullptr,
         std::string mergeKey = {});
-    bool Anim2dRestoreText(std::string_view text);
+    bool Anim2dRestoreAsset(std::shared_ptr<const aero_engine::anim2d::Anim2DControllerAsset> assetSnapshot);
+    bool Anim2dPatchNodeRestTransformLive(
+        std::uint32_t nodeLocalIdx,
+        float x,
+        float y,
+        float rotationRad,
+        float scaleX,
+        float scaleY,
+        bool hidden);
     void Anim2dRebuildRuntime();
     bool Anim2dStep(float dtSec, std::vector<MotionEventKeyView>* outFiredEvents);
     bool Anim2dScrubClip(std::uint32_t clipIdx, float timeSec);
@@ -853,6 +941,7 @@ private:
     std::unique_ptr<aero_engine::anim2d::Anim2DRuntime> anim2dRuntime_;
     aero_engine::anim2d::Anim2DInstanceHandle anim2dInstance_{};
     std::int32_t anim2dDir32_ = 16;
+    std::string anim2dPreviewSkin_;
     std::uint64_t anim2dPatchRevision_ = 0u;
     bool loaded_ = false;
     bool playing_ = false;
@@ -867,6 +956,7 @@ private:
     bool scrubPoseActive_ = false;
     std::uint32_t scrubClipIdx_ = 0u;
     float scrubTimeSec_ = 0.0f;
+    float anim2dScrubRawTimeSec_ = 0.0f;
     std::vector<std::uint32_t> activeIkOverrideNodes_;
     std::unordered_map<std::uint64_t, std::pair<float, float>> stateGraphNodePositions_;
     std::filesystem::path activeFilePath_;
@@ -874,6 +964,12 @@ private:
 
     bool liveDragActive_ = false;
     std::vector<std::uint8_t> liveDragBeforeBytes_;
+    std::shared_ptr<const aero_engine::anim2d::Anim2DControllerAsset> anim2dLiveDragBefore_;
+    Anim2DV4AuthoringService::WorkAreaRange anim2dWorkArea_{};
+    Anim2DV4AuthoringService::OnionSkinConfig anim2dOnionSkinConfig_{};
+    Anim2DV4AuthoringService::StageGuideConfig anim2dStageGuides_{};
+    std::string anim2dActiveSubSmName_;
+    std::vector<aero_engine::anim2d::Anim2DFiredAudio> anim2dPendingPreviewAudios_;
 
     // Revision-keyed zero-copy view cache (only refreshed when patch_revision changes)
     mutable std::uint64_t cachedViewRevision_ = ~0ull;

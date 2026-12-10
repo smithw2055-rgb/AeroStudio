@@ -424,25 +424,58 @@ std::vector<SpriteSliceRect> SpriteSheetSlicer::AutoSliceByAlpha(
 
     if (gap > 0 && boxes.size() > 1u) {
         bool mergedAny = true;
-        while (mergedAny) {
+        while (mergedAny && boxes.size() > 1u) {
             mergedAny = false;
-            for (std::size_t i = 0u; i < boxes.size(); ++i) {
-                for (std::size_t j = i + 1u; j < boxes.size(); ++j) {
-                    const Box& a = boxes[i];
+            const std::size_t n = boxes.size();
+            std::vector<std::size_t> parent(n);
+            for (std::size_t i = 0u; i < n; ++i) parent[i] = i;
+            auto findRoot = [&](std::size_t x) {
+                while (parent[x] != x) {
+                    parent[x] = parent[parent[x]];
+                    x = parent[x];
+                }
+                return x;
+            };
+            std::vector<std::size_t> order(n);
+            for (std::size_t i = 0u; i < n; ++i) order[i] = i;
+            std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+                return boxes[a].x0 < boxes[b].x0;
+            });
+            for (std::size_t oi = 0u; oi < n; ++oi) {
+                const std::size_t i = order[oi];
+                const Box& a = boxes[i];
+                for (std::size_t oj = oi + 1u; oj < n; ++oj) {
+                    const std::size_t j = order[oj];
                     const Box& b = boxes[j];
-                    const bool overlapX = !(a.x1 + gap < b.x0 || b.x1 + gap < a.x0);
-                    const bool overlapY = !(a.y1 + gap < b.y0 || b.y1 + gap < a.y0);
-                    if (overlapX && overlapY) {
-                        boxes[i].x0 = std::min(a.x0, b.x0);
-                        boxes[i].y0 = std::min(a.y0, b.y0);
-                        boxes[i].x1 = std::max(a.x1, b.x1);
-                        boxes[i].y1 = std::max(a.y1, b.y1);
-                        boxes.erase(boxes.begin() + static_cast<std::ptrdiff_t>(j));
-                        mergedAny = true;
-                        break;
+                    if (b.x0 > a.x1 + gap) break;
+                    if (!(a.y1 + gap < b.y0 || b.y1 + gap < a.y0)) {
+                        const std::size_t ri = findRoot(i);
+                        const std::size_t rj = findRoot(j);
+                        if (ri != rj) {
+                            parent[rj] = ri;
+                            mergedAny = true;
+                        }
                     }
                 }
-                if (mergedAny) break;
+            }
+            if (mergedAny) {
+                std::vector<Box> nextBoxes;
+                nextBoxes.reserve(n);
+                std::vector<std::size_t> rootToOut(n, n);
+                for (std::size_t i = 0u; i < n; ++i) {
+                    const std::size_t r = findRoot(i);
+                    if (rootToOut[r] == n) {
+                        rootToOut[r] = nextBoxes.size();
+                        nextBoxes.push_back(boxes[i]);
+                    } else {
+                        Box& dst = nextBoxes[rootToOut[r]];
+                        dst.x0 = std::min(dst.x0, boxes[i].x0);
+                        dst.y0 = std::min(dst.y0, boxes[i].y0);
+                        dst.x1 = std::max(dst.x1, boxes[i].x1);
+                        dst.y1 = std::max(dst.y1, boxes[i].y1);
+                    }
+                }
+                boxes = std::move(nextBoxes);
             }
         }
     }

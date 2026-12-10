@@ -605,7 +605,6 @@ void AssetDatabase::ResolvePathDependencies(
         "prop.Sprite2D.NormalMapPath=",
         "prop.Sprite2D.EmissiveMapPath=",
         "prop.Sprite2D.MaterialPath=",
-        "prop.AnimatedSprite2D.AtlasPath=",
         "prop.SpriteRenderer2D.TexturePath=",
         "prop.SpriteRenderer2D.NormalMapPath=",
         "prop.SpriteRenderer2D.EmissiveMapPath=",
@@ -697,7 +696,7 @@ void AssetDatabase::ResolvePathDependencies(
             std::string_view line(text.data() + pos, lineEnd - pos);
             if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
             if (extLow == ".anim2d") {
-                for (std::string_view attrKey : {"base=\"", "normal=\"", "emissive=\"", "mask=\""}) {
+                for (std::string_view attrKey : {"base=\"", "normal=\"", "emissive=\"", "mask=\"", "tex=\"", "script=\"", "asset=\"", "clip=\"", "spawn=\""}) {
                     std::size_t aPos = 0u;
                     while (true) {
                         const std::size_t found = line.find(attrKey, aPos);
@@ -947,7 +946,6 @@ bool AssetDatabase::UpdateAssetPathReferences(
         "prop.Sprite2D.NormalMapPath=",
         "prop.Sprite2D.EmissiveMapPath=",
         "prop.Sprite2D.MaterialPath=",
-        "prop.AnimatedSprite2D.AtlasPath=",
         "prop.SpriteRenderer2D.TexturePath=",
         "prop.SpriteRenderer2D.NormalMapPath=",
         "prop.SpriteRenderer2D.EmissiveMapPath=",

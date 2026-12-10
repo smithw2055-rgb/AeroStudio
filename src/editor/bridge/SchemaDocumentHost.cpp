@@ -626,72 +626,6 @@ void ComponentSchemaRegistry::RegisterDefaults() {
     };
     RegisterSchema(std::move(sp2d));
 
-    ComponentTypeSchema animSp2d{};
-    animSp2d.typeId = "AnimatedSprite2D";
-    animSp2d.displayName = "AnimatedSprite2D";
-    animSp2d.category = "2D";
-    animSp2d.iconKey = "sprite";
-    animSp2d.removable = true;
-    animSp2d.actions = {
-        {"EditSpriteFrames", "Edit SpriteFrames \xE2\x86\x97"},
-    };
-    animSp2d.fields = {
-        {"AtlasPath", "Atlas Texture", FieldKind::AssetRef, 0u, 0u, "", "", 0, 0, 0, {}, {}, {}, ".png,.tga,.bmp,.jpg,.jpeg"},
-        {"Animation", "Animation", FieldKind::String, 0u, 0u, "default", "default"},
-        {"Frame", "Frame", FieldKind::Int, 0u, 4u, "0", "0", 0, 4096, 1},
-        {"Playing", "Playing", FieldKind::Bool, 0u, 1u, "true", "true"},
-        {"SpeedScale", "Speed Scale", FieldKind::Float, 0u, 4u, "1.0", "1.0", 0.0, 16.0, 0.05, "x"},
-        {"Color", "Modulate", FieldKind::Color, 0u, 16u, "#FFFFFFFF", "#FFFFFFFF"},
-        {"Size", "Size", FieldKind::Vector2, 0u, 8u, "1,1", "1,1", 0.01, 512.0, 0.1},
-        {"Pivot", "Pivot", FieldKind::Vector2, 0u, 8u, "0.5,0.5", "0.5,0.5", 0.0, 1.0, 0.05},
-        {"Offset", "Offset", FieldKind::Vector2, 0u, 8u, "0,0", "0,0", -500.0, 500.0, 0.05, "m"},
-        {"FlipH", "Flip H", FieldKind::Bool, 0u, 1u, "false", "false"},
-        {"FlipV", "Flip V", FieldKind::Bool, 0u, 1u, "false", "false"},
-        {"YSort", "Y-Sort", FieldKind::Bool, 0u, 1u, "false", "false"},
-        {"PixelSnap", "Pixel Snap", FieldKind::Bool, 0u, 1u, "false", "false"},
-        {"SortingOrder", "Order in Layer", FieldKind::Int, 0u, 4u, "0", "0", -1000, 1000, 1},
-        {"SpriteFramesSpec", "SpriteFrames Data", FieldKind::String, 0u, 0u, "", ""},
-    };
-    RegisterSchema(std::move(animSp2d));
-
-    ComponentTypeSchema animPl{};
-    animPl.typeId = "AnimationPlayer";
-    animPl.displayName = "AnimationPlayer";
-    animPl.category = "Animation";
-    animPl.iconKey = "autokey";
-    animPl.removable = true;
-    animPl.actions = {
-        {"EditAnimPlayer", "Open AnimationPlayer \xE2\x86\x97"},
-    };
-    animPl.fields = {
-        {"AssignedAnimation", "Assigned Animation", FieldKind::String, 0u, 0u, "", ""},
-        {"Autoplay", "Autoplay", FieldKind::String, 0u, 0u, "", ""},
-        {"Playing", "Playing", FieldKind::Bool, 0u, 1u, "false", "false"},
-        {"SpeedScale", "Speed Scale", FieldKind::Float, 0u, 4u, "1.0", "1.0", 0.0, 16.0, 0.05, "x"},
-        {"CurrentTime", "Current Time", FieldKind::Float, 0u, 4u, "0.0", "0.0", 0.0, 3600.0, 0.01, "s"},
-        {"RootNodePath", "Root Node", FieldKind::String, 0u, 0u, "..", ".."},
-        {"AnimationsSpec", "Animations Data", FieldKind::String, 0u, 0u, "", ""},
-    };
-    RegisterSchema(std::move(animPl));
-
-    ComponentTypeSchema animTr{};
-    animTr.typeId = "AnimationTree";
-    animTr.displayName = "AnimationTree";
-    animTr.category = "Animation";
-    animTr.iconKey = "autokey";
-    animTr.removable = true;
-    animTr.actions = {
-        {"EditAnimTree", "Open AnimationTree \xE2\x86\x97"},
-    };
-    animTr.fields = {
-        {"AnimPlayerPath", "Anim Player", FieldKind::String, 0u, 0u, "../AnimationPlayer", "../AnimationPlayer"},
-        {"Active", "Active", FieldKind::Bool, 0u, 1u, "true", "true"},
-        {"AdvanceMode", "Process Callback", FieldKind::Enum, 0u, 4u, "Idle", "Idle", 0, 2, 1, {}, {}, {"Idle", "Physics", "Manual"}},
-        {"InitialState", "Initial State", FieldKind::String, 0u, 0u, "Idle", "Idle"},
-        {"TreeSpec", "Tree Data", FieldKind::String, 0u, 0u, "", ""},
-    };
-    RegisterSchema(std::move(animTr));
-
     ComponentTypeSchema tm{};
     tm.typeId = "Tilemap2D";
     tm.displayName = "Tilemap 2D";
@@ -944,6 +878,8 @@ void ComponentSchemaRegistry::RegisterDefaults() {
     anim2d.fields = {
         {"ControllerPath", "Controller Asset", FieldKind::AssetRef, 0u, 0u, "", "", 0, 0, 0, {}, {}, {}, ".anim2d"},
         {"InitialState", "Initial State", FieldKind::String, 0u, 0u, "", ""},
+        {"PreviewClip", "Preview Clip (Scene)", FieldKind::String, 0u, 0u, "", ""},
+        {"PreviewTime", "Preview Time (s)", FieldKind::Float, 0u, 4u, "0.0", "0.0", 0.0, 5.0, 0.02},
         {"AutoPlay", "Auto Play", FieldKind::Bool, 0u, 1u, "true", "true"},
         {"Speed", "Speed", FieldKind::Float, 0u, 4u, "1.0", "1.0", 0.0, 10.0, 0.05},
         {"DirectionIndex", "Direction (0..31)", FieldKind::Int, 0u, 4u, "16", "16", 0.0, 31.0, 1.0},

@@ -1180,8 +1180,7 @@ bool MotionAuthoringController::BeginLiveDrag() {
     if (IsAnim2d()) {
         if (!loaded_ || !anim2dAsset_) return false;
         if (liveDragActive_) return true;
-        const std::string before = anim2dAsset_->SerializeToText();
-        liveDragBeforeBytes_.assign(before.begin(), before.end());
+        anim2dLiveDragBefore_ = std::make_shared<aero_engine::anim2d::Anim2DControllerAsset>(*anim2dAsset_);
         liveDragActive_ = true;
         return true;
     }
@@ -1216,56 +1215,7 @@ bool MotionAuthoringController::PatchNodeRestTransformLive(
     float opacity,
     bool hidden) {
     if (IsAnim2d()) {
-        if (!loaded_ || !anim2dAsset_ || nodeLocalIdx == 0u) return false;
-        const std::uint32_t sockIdx = nodeLocalIdx - 1u;
-        if (sockIdx >= anim2dAsset_->defaultSockets.size()) return false;
-        const float ppu = std::max(1.0f, anim2dAsset_->pixelsPerUnit);
-        const auto* pose = GetAnim2DEvaluatedPose();
-        const bool mirrorX = (pose != nullptr) && pose->mirrorX;
-        const auto& defSk = anim2dAsset_->defaultSockets[sockIdx];
-        const float rawLocalX = (x - 256.0f) / ppu;
-        const float rawLocalY = (256.0f - y) / ppu;
-        const float rawRotDeg = -rotationRad * (180.0f / 3.14159265358979323846f);
-        const float unflippedX = (mirrorX && defSk.inheritFlipX) ? -rawLocalX : rawLocalX;
-        const float unflippedRot = (mirrorX && defSk.inheritFlipX) ? -rawRotDeg : rawRotDeg;
-
-        if (autoKeyEnabled_ && activeClipIdx_ < anim2dAsset_->clips.size()) {
-            const std::uint32_t frameIdx = Anim2dFrameIndexAtTime(activeClipIdx_, currentTimeSec_);
-            const std::uint32_t dirSlot = Anim2dCurrentDirSlot(activeClipIdx_, frameIdx);
-            auto& clipSockets = anim2dAsset_->clips[activeClipIdx_].sockets;
-            aero_engine::anim2d::Anim2DSocketKey* target = nullptr;
-            for (auto& csk : clipSockets) {
-                if (csk.socketName == defSk.socketName &&
-                    csk.frameIndex == static_cast<std::int32_t>(frameIdx) &&
-                    csk.dirIndex == static_cast<std::int32_t>(dirSlot)) {
-                    target = &csk;
-                    break;
-                }
-            }
-            if (!target) {
-                clipSockets.push_back(defSk);
-                target = &clipSockets.back();
-                target->frameIndex = static_cast<std::int32_t>(frameIdx);
-                target->dirIndex = static_cast<std::int32_t>(dirSlot);
-            }
-            target->x = unflippedX;
-            target->y = rawLocalY;
-            target->rotationDeg = unflippedRot;
-            target->scaleX = scaleX;
-            target->scaleY = scaleY;
-            target->visible = !hidden;
-        } else {
-            auto& sk = anim2dAsset_->defaultSockets[sockIdx];
-            sk.x = unflippedX;
-            sk.y = rawLocalY;
-            sk.rotationDeg = unflippedRot;
-            sk.scaleX = scaleX;
-            sk.scaleY = scaleY;
-            sk.visible = !hidden;
-        }
-        ++anim2dPatchRevision_;
-        Anim2dRebuildRuntime();
-        return true;
+        return Anim2dPatchNodeRestTransformLive(nodeLocalIdx, x, y, rotationRad, scaleX, scaleY, hidden);
     }
     if (!loaded_ || !session_) return false;
     if (MotionEditor_PatchNodeRestTransform(
@@ -1280,8 +1230,8 @@ bool MotionAuthoringController::EndLiveDrag(std::string description) {
     if (IsAnim2d()) {
         if (!loaded_ || !anim2dAsset_ || !liveDragActive_) return false;
         liveDragActive_ = false;
-        std::string before(liveDragBeforeBytes_.begin(), liveDragBeforeBytes_.end());
-        liveDragBeforeBytes_.clear();
+        auto before = std::move(anim2dLiveDragBefore_);
+        anim2dLiveDragBefore_.reset();
         auto copy = *anim2dAsset_;
         return Anim2dCommitAsset(std::move(description), std::move(copy), std::move(before));
     }
@@ -1303,10 +1253,9 @@ void MotionAuthoringController::CancelLiveDrag() {
     if (!liveDragActive_) return;
     if (IsAnim2d()) {
         liveDragActive_ = false;
-        if (!liveDragBeforeBytes_.empty()) {
-            const std::string before(liveDragBeforeBytes_.begin(), liveDragBeforeBytes_.end());
-            (void)Anim2dRestoreText(before);
-            liveDragBeforeBytes_.clear();
+        if (anim2dLiveDragBefore_) {
+            (void)Anim2dRestoreAsset(anim2dLiveDragBefore_);
+            anim2dLiveDragBefore_.reset();
         }
         return;
     }
@@ -2914,6 +2863,9 @@ bool MotionAuthoringController::PatchTransitionCondition(
     std::uint8_t op,
     float threshold,
     std::string mergeKey) {
+    if (IsAnim2d()) {
+        return Anim2dPatchTransitionCondition(condGlobalIdx, inputIdx, op, threshold, std::move(mergeKey));
+    }
     if (!loaded_ || !session_) return false;
     std::vector<std::uint8_t> beforeBytes;
     if (!CaptureAmobSnapshot(beforeBytes)) return false;

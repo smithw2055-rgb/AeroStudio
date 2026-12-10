@@ -82,6 +82,7 @@ target_link_libraries(aero_studio_foundation
         RealScript::AotSupport
         AeroGUI::aerogui_app
         AeroGUI::aerogui_compiler
+        AeroEngine::Anim2D
 )
 if(WIN32)
     target_link_libraries(aero_studio_foundation PUBLIC ws2_32 gdi32 user32)
@@ -144,6 +145,7 @@ add_library(aero_studio_authoring STATIC
     src/editor/motion/RiveToMotionCompiler.cpp
     src/editor/motion/MotionEditorCApi.cpp
     src/editor/motion/Anim2DAuthoringBridge.cpp
+    src/editor/motion/Anim2DAuthoringController.cpp
     src/editor/editors/MotionAuthoringController.cpp
     src/editor/editors/SpriteSheetSlicer.cpp
     src/editor/editors/TileSetDocument.cpp

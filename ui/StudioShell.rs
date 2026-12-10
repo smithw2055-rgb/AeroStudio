@@ -1938,6 +1938,9 @@ public partial class StudioShell : Window {
         if (this._motionHierSearchBox != null) {
             this._motionHierSearchBox.PlaceholderText = this.LocText("MotHierFilterPlaceholder", "Filter bones, vectors, hitboxes...");
         }
+        if (this._anim2dHierSearchBox != null) {
+            this._anim2dHierSearchBox.PlaceholderText = this.BpLoc("FilterNodesPlaceholder", "Filter Nodes...", "过滤节点...");
+        }
         if (this._btnProjModeAssets != null) { this._btnProjModeAssets.SetContent(this.LocText("TabProjectAssets", "Assets")); }
         if (this._btnProjModeResources != null) {
             int resCnt = this._xamlResKeys != null ? this._xamlResKeys.Length : 0;
@@ -2217,7 +2220,8 @@ public partial class StudioShell : Window {
                 this.IsSameElement(cur, this.PaneRootDocumentStage)) { return "document_stage"; }
             if (this.IsSameElement(cur, this.PaneRootXamlObjects) || this.IsSameElement(cur, this.OutlinerTree) ||
                 this.IsSameElement(cur, this.OutlinerSearchBox) || this.IsSameElement(cur, this._hierarchyMotionView) ||
-                this.IsSameElement(cur, this._motionHierSearchBox) || this.IsSameElement(cur, this.PaneRootHierarchy)) { return "hierarchy"; }
+                this.IsSameElement(cur, this._motionHierSearchBox) || this.IsSameElement(cur, this._anim2dNavTree) ||
+                this.IsSameElement(cur, this._anim2dHierSearchBox) || this.IsSameElement(cur, this.PaneRootHierarchy)) { return "hierarchy"; }
             if ((this._motionStageMode != "statemachine" && this.IsSameElement(cur, this.MotionSmGraph)) || this.IsSameElement(cur, this._animTimelineDopeCanvas) ||
                 this.IsSameElement(cur, this._animEasingCanvas)) { return "animation"; }
             if (this.IsSameElement(cur, this.EntityInspector)) { return "inspector"; }
@@ -3751,6 +3755,10 @@ public partial class StudioShell : Window {
                     string lowTm = this._dndAssetPath != null ? this._dndAssetPath.ToLower() : "";
                     return lowTm.EndsWith(".png") || lowTm.EndsWith(".jpg") || lowTm.EndsWith(".jpeg") || lowTm.EndsWith(".bmp") || lowTm.EndsWith(".tga");
                 }
+                if (targetPath == "anim2d:timeline" || targetPath == "anim2d:events" || targetPath == "anim2d:stage" || targetPath == "anim2d:outliner") {
+                    string lowA2 = this._dndAssetPath != null ? this._dndAssetPath.ToLower() : "";
+                    return lowA2.EndsWith(".anim2d") || lowA2.EndsWith(".ascene") || lowA2.EndsWith(".wav") || lowA2.EndsWith(".ogg") || lowA2.EndsWith(".rs");
+                }
                 if (this._materialSlotPaths != null) {
                     for (int mi = 0; mi < this._materialSlotPaths.Length; mi += 1) {
                         if (this._materialSlotPaths[mi] == targetPath) {
@@ -4034,6 +4042,52 @@ public partial class StudioShell : Window {
                 tk = "OutlinerRoot";
                 tp = "outliner";
                 highlightEl = this.OutlinerTree;
+            }
+        }
+        if (tk == "Unknown" && this._dndKind == "asset" && this._activeStageDocKind == "motion" && this._motionAnim2dActive) {
+            string lowDrop = this._dndAssetPath != null ? this._dndAssetPath.ToLower() : "";
+            if (this._animTimelineDopeCanvas != null && this.IsPointInElement(this._animTimelineDopeCanvas, screenX, screenY)) {
+                float tlx = Visual_ScreenToLocal(this._animTimelineDopeCanvas.__nativeHandle, screenX, screenY, 0);
+                float tly = Visual_ScreenToLocal(this._animTimelineDopeCanvas.__nativeHandle, screenX, screenY, 1);
+                float tlw = Math.Maxf(40.0f, (this._animTimelineDopeCanvas.ActualWidth > 40.0f ? this._animTimelineDopeCanvas.ActualWidth : 480.0f) - 162.0f);
+                float tlh = Math.Maxf(80.0f, this._animTimelineDopeCanvas.ActualHeight > 40.0f ? this._animTimelineDopeCanvas.ActualHeight : 180.0f);
+                float dropT = this.AnimTimelineXToTime(tlx, 148.0f, tlw);
+                bool inEventsLane = (tly > tlh - 46.0f);
+                tk = "Inspector";
+                tp = "anim2d";
+                tpath = inEventsLane ? "anim2d:events" : "anim2d:timeline";
+                this._dndLastLocalX = dropT;
+                this._dndLastLocalY = tly;
+                this._dndHasLocal = true;
+                highlightEl = this._animTimelineDopeCanvas;
+                if (lowDrop.EndsWith(".anim2d")) {
+                    customStatusLabel = inEventsLane ? "Drop -> Spawn Projectile (.anim2d)" : "Drop -> Sub-Anim Track (.anim2d)";
+                } else if (lowDrop.EndsWith(".ascene")) {
+                    customStatusLabel = "Drop -> Spawn Prefab (.ascene)";
+                } else if (lowDrop.EndsWith(".wav") || lowDrop.EndsWith(".ogg")) {
+                    customStatusLabel = "Drop -> PlaySound Event";
+                } else if (lowDrop.EndsWith(".rs")) {
+                    customStatusLabel = "Drop -> Bind Controller Script (.rs)";
+                }
+            } else if (this.MotionViewport != null && this.IsPointInElement(this.MotionViewport, screenX, screenY)) {
+                tk = "Inspector";
+                tp = "anim2d";
+                tpath = "anim2d:stage";
+                this._dndLastLocalX = this._animCurTime;
+                this._dndHasLocal = true;
+                highlightEl = this.MotionViewport;
+                if (lowDrop.EndsWith(".anim2d")) { customStatusLabel = "Drop -> Attach Sub-Anim Track"; }
+                else if (lowDrop.EndsWith(".rs")) { customStatusLabel = "Drop -> Bind Controller Script (.rs)"; }
+                else if (lowDrop.EndsWith(".wav") || lowDrop.EndsWith(".ogg")) { customStatusLabel = "Drop -> Add Audio Event"; }
+            } else if (this._anim2dNavTree != null && this.IsPointInElement(this._anim2dNavTree, screenX, screenY)) {
+                tk = "Inspector";
+                tp = "anim2d";
+                tpath = "anim2d:outliner";
+                this._dndLastLocalX = this._animCurTime;
+                this._dndHasLocal = true;
+                highlightEl = this._anim2dNavTree;
+                if (lowDrop.EndsWith(".rs")) { customStatusLabel = "Drop -> Bind Controller Script (.rs)"; }
+                else if (lowDrop.EndsWith(".anim2d")) { customStatusLabel = "Drop -> Add Sub-Anim Track"; }
             }
         }
         if (tk == "Unknown" && this.IsPointInElement(this.SceneViewport, screenX, screenY)) {
@@ -4334,6 +4388,17 @@ public partial class StudioShell : Window {
         if (droppedTargetPath == "tilemap:tileset") {
             if (droppedLocalAllowed && droppedAssetPath != null && droppedAssetPath.Length > 0) {
                 this.CommitTilemapTilesetPath(droppedAssetPath);
+            }
+            if (e != null) { e.Handled = true; }
+            return;
+        }
+        if (droppedTargetPath == "anim2d:timeline" || droppedTargetPath == "anim2d:events" || droppedTargetPath == "anim2d:stage" || droppedTargetPath == "anim2d:outliner") {
+            if (droppedLocalAllowed && droppedAssetPath != null && droppedAssetPath.Length > 0) {
+                string zoneTag = droppedTargetPath == "anim2d:events" ? "events" : (droppedTargetPath == "anim2d:timeline" ? "timeline" : "stage");
+                string a2DropEnc = this.EncodePayloadPair("assetPath", droppedAssetPath)
+                                 + this.EncodePayloadPair("extra.zone", zoneTag)
+                                 + this.EncodePayloadPair("extra.timeSec", this.FloatToStr(this._dndHasLocal ? this._dndLastLocalX : this._animCurTime));
+                this.DispatchCommand("anim2d_drop_asset", a2DropEnc);
             }
             if (e != null) { e.Handled = true; }
             return;

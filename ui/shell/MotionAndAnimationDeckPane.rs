@@ -36,6 +36,11 @@ public partial class StudioShell {
     internal Button _btnMotionModeAnimate;
     internal Button _btnMotionModeStateMachine;
     internal Border _motionModeSegWrap;
+    internal Border _anim2dModeSegWrap;
+    internal Button _btnAnim2dModeStage;
+    internal Button _btnAnim2dModeSm;
+    internal Button _btnAnim2dPreviewFlipX;
+    internal bool _anim2dPreviewFlipX = false;
     internal Border _anim2dBreadcrumbWrap;
     internal TextBlock _anim2dBreadcrumbText;
     internal Grid _amobHierContent;
@@ -55,10 +60,25 @@ public partial class StudioShell {
     internal bool _motionAnim2dActive = false;
     internal int _motionAnim2dDir32 = 16;
     internal string _motionAnim2dDirMode = "";
+    internal bool _anim2dDirMirrored = false;
+    internal int _anim2dDirSlot = 0;
+    internal int _anim2dDirTotalSlots = 1;
+    internal bool _anim2dTurntableActive = false;
+    internal Grid _anim2dStageFloatingBar;
+    internal Border _anim2dStagePlayPill;
+    internal Button _btnAnim2dStagePlay;
+    internal TextBlock _txtAnim2dStageTime;
+    internal TextBlock _txtAnim2dStageFps;
+    internal Button _btnAnim2dStageOnion;
+    internal Button _btnAnim2dStageGuides;
+    internal Border _anim2dDirCompassCard;
     internal StackPanel _anim2dDirStepperBar;
     internal Button _btnAnim2dDirPrev;
+    internal Button _btnAnim2dDirReadout;
     internal TextBlock _txtAnim2dDirLabel;
     internal Button _btnAnim2dDirNext;
+    internal Button _btnAnim2dTurntable;
+    internal Border _motionRailCard;
     internal Button[] _motionRailButtons = new Button[0];
     internal string[] _motionRailIds = new string[0];
 
@@ -111,6 +131,12 @@ public partial class StudioShell {
 
     // Motion State Machine Graph state
     internal Border _animLeftHost;
+    internal Border _animTimelineToolbarBorder;
+    internal Border _animZoomWell;
+    internal TextBlock _a2TimelineCycleLabel;
+    internal Button _btnA2BarCopyTrack;
+    internal Button _btnA2BarPasteTrack;
+    internal Button _btnA2BarAddKey;
     internal Thumb _animLeftSplit;
     internal Thumb _animRightSplit;
     internal Border _animRightHost;
@@ -212,9 +238,21 @@ public partial class StudioShell {
     internal Popup _animClipPopup;
     internal StackPanel _animClipPopupList;
     internal Button _btnAnimDopeCurve;
+    internal Button _btnAnimZoomOut;
+    internal Button _btnAnimZoomFit;
+    internal Button _btnAnimZoomIn;
+    internal Button _btnAnim2dStepStart;
+    internal Button _btnAnim2dPrevFrame;
+    internal Button _btnAnim2dStepEnd;
+    internal Button _btnAnim2dLoop;
+    internal Button _btnAnim2dSpeed;
+    internal Button _btnAnim2dInterp;
+    internal Button _btnAnim2dMarkerPlay;
+    internal Button _btnAnim2dZoomFitIcon;
     internal string[] _motionRailTipKeys = new string[0];
     internal string[] _motionRailTipFallbacks = new string[0];
     internal TextBlock _animTimeReadout;
+    internal Grid _animTimelineDopeWrap;
     internal CustomDrawElement _animTimelineDopeCanvas;
     internal Grid _animLegacySeqCurveWrap;
 
@@ -515,6 +553,41 @@ public partial class StudioShell {
         segWrap.Child = segRow;
         leftRow.AddChild(segWrap);
 
+        var a2SegWrap = new Border();
+        this._anim2dModeSegWrap = a2SegWrap;
+        a2SegWrap.CornerRadius = new CornerRadius(4.0f);
+        a2SegWrap.BorderThickness = new Thickness(1.0f);
+        a2SegWrap.Padding = new Thickness(2.0f);
+        a2SegWrap.Visibility = Visibility.Collapsed;
+        this.BindThemeBackground(a2SegWrap, "Theme.BgToolbarGroup");
+        this.BindThemeBorder(a2SegWrap, "Theme.Border");
+
+        var a2SegRow = new StackPanel();
+        a2SegRow.Orientation = Orientation.Horizontal;
+        a2SegRow.Spacing = 2.0f;
+
+        this._btnAnim2dModeStage = new Button();
+        this._btnAnim2dModeStage.Height = 22.0f;
+        this._btnAnim2dModeStage.Padding = new Thickness(8.0f, 0.0f, 8.0f, 0.0f);
+        this._btnAnim2dModeStage.SetContent(this.BpLoc("ModeAnim2dStage", "Stage", "动作舞台"));
+        this._btnAnim2dModeStage.SetToolTip(this.BpLoc("TipAnim2dModeStage", "Edit 2D Clip Frames, Sub-Anims, Hitboxes & Sockets", "编辑 2D 动作帧、子动画、判定框与挂点"));
+        this._btnAnim2dModeStage.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("motion_set_edit_mode", self.EncodePayloadPair("textPayload", "animate"));
+        };
+
+        this._btnAnim2dModeSm = new Button();
+        this._btnAnim2dModeSm.Height = 22.0f;
+        this._btnAnim2dModeSm.Padding = new Thickness(8.0f, 0.0f, 8.0f, 0.0f);
+        this._btnAnim2dModeSm.SetContent(this.LocText("ModeStateMachine", "State Machine"));
+        this._btnAnim2dModeSm.SetToolTip(this.LocText("TipMotionStageStateMachine", "Edit Animation State Machine, Parameters & Transitions"));
+        this._btnAnim2dModeSm.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("motion_set_edit_mode", self.EncodePayloadPair("textPayload", "statemachine"));
+        };
+        a2SegRow.AddChild(this._btnAnim2dModeStage);
+        a2SegRow.AddChild(this._btnAnim2dModeSm);
+        a2SegWrap.Child = a2SegRow;
+        leftRow.AddChild(a2SegWrap);
+
         this._anim2dBreadcrumbWrap = new Border();
         this._anim2dBreadcrumbWrap.Height = 24.0f;
         this._anim2dBreadcrumbWrap.Padding = new Thickness(8.0f, 0.0f, 8.0f, 0.0f);
@@ -572,53 +645,16 @@ public partial class StudioShell {
         };
         leftRow.AddChild(this._btnMotionOnion);
 
-        this._anim2dDirStepperBar = new StackPanel();
-        this._anim2dDirStepperBar.Orientation = Orientation.Horizontal;
-        this._anim2dDirStepperBar.Spacing = 2.0f;
-        this._anim2dDirStepperBar.VerticalAlignment = VerticalAlignment.Center;
-        this._anim2dDirStepperBar.Visibility = Visibility.Collapsed;
-
-        this._btnAnim2dDirPrev = new Button();
-        this._btnAnim2dDirPrev.Height = 22.0f;
-        this._btnAnim2dDirPrev.Padding = new Thickness(5.0f, 0.0f, 5.0f, 0.0f);
-        this._btnAnim2dDirPrev.SetContent("◀");
-        this._btnAnim2dDirPrev.Click += (object s, RoutedEventArgs e) => {
-            int nextDir = (self._motionAnim2dDir32 + 31) % 32;
-            self.DispatchCommand("motion_set_dir32", self.EncodePayloadPair("extra.dir", EditorMath.IntToStr(nextDir)));
+        this._btnAnim2dPreviewFlipX = new Button();
+        this._btnAnim2dPreviewFlipX.Height = 22.0f;
+        this._btnAnim2dPreviewFlipX.Padding = new Thickness(8.0f, 0.0f, 8.0f, 0.0f);
+        this._btnAnim2dPreviewFlipX.CornerRadius = new CornerRadius(4.0f);
+        this._btnAnim2dPreviewFlipX.Visibility = Visibility.Collapsed;
+        this._btnAnim2dPreviewFlipX.SetContent(this.BpLoc("BtnAnim2dMirror", "Mirror", "镜像"));
+        this._btnAnim2dPreviewFlipX.SetToolTip(this.BpLoc("TipAnim2dFlipX", "Preview horizontal FlipX mirroring (Sprite + Boxes + Sockets)", "左右镜像预览（同步翻转精灵、判定框与挂点）"));
+        this._btnAnim2dPreviewFlipX.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("anim2d_toggle_preview_flipx", "");
         };
-        this._anim2dDirStepperBar.AddChild(this._btnAnim2dDirPrev);
-
-        this._txtAnim2dDirLabel = new TextBlock();
-        this._txtAnim2dDirLabel.FontSize = 11.0f;
-        this._txtAnim2dDirLabel.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
-        this._txtAnim2dDirLabel.VerticalAlignment = VerticalAlignment.Center;
-        this._txtAnim2dDirLabel.Text = "Dir 16 (S)";
-        this._txtAnim2dDirLabel.Margin = new Thickness(4.0f, 0.0f, 4.0f, 0.0f);
-        this.BindThemeForeground(this._txtAnim2dDirLabel, "Theme.TextPrimary");
-        this._anim2dDirStepperBar.AddChild(this._txtAnim2dDirLabel);
-
-        this._btnAnim2dDirNext = new Button();
-        this._btnAnim2dDirNext.Height = 22.0f;
-        this._btnAnim2dDirNext.Padding = new Thickness(5.0f, 0.0f, 5.0f, 0.0f);
-        this._btnAnim2dDirNext.SetContent("▶");
-        this._btnAnim2dDirNext.Click += (object s, RoutedEventArgs e) => {
-            int nextDir = (self._motionAnim2dDir32 + 1) % 32;
-            self.DispatchCommand("motion_set_dir32", self.EncodePayloadPair("extra.dir", EditorMath.IntToStr(nextDir)));
-        };
-        this._anim2dDirStepperBar.AddChild(this._btnAnim2dDirNext);
-        leftRow.AddChild(this._anim2dDirStepperBar);
-
-        this._btnAnim2dCompass = this.MakeDropdownButton("Dir 16 (S)", "Open 32-Direction Compass Selector", "Theme.BgInput", "Theme.Info");
-        this._btnAnim2dCompass.Height = 22.0f;
-        this._btnAnim2dCompass.Visibility = Visibility.Collapsed;
-        this.BuildAnim2dCompassPopup();
-        this._btnAnim2dCompass.Click += (object s, RoutedEventArgs e) => {
-            if (self._anim2dCompassPopup != null) {
-                if (self._anim2dCompassCanvas != null) { self._anim2dCompassCanvas.InvalidateDraw(); }
-                self._anim2dCompassPopup.IsOpen = !self._anim2dCompassPopup.IsOpen;
-            }
-        };
-        leftRow.AddChild(this._btnAnim2dCompass);
 
         this._btnMotionSave = new Button();
         this._btnMotionSave.Height = 22.0f;
@@ -717,6 +753,7 @@ public partial class StudioShell {
         vpInner.AddChild(this.MotionViewport);
 
         var railCard = new Border();
+        this._motionRailCard = railCard;
         railCard.Name = "MotionLeftToolRail";
         railCard.Width = 36.0f;
         railCard.HorizontalAlignment = HorizontalAlignment.Left;
@@ -788,6 +825,200 @@ public partial class StudioShell {
         }
         railCard.Child = railStack;
         vpInner.AddChild(railCard);
+
+        // v4 Anim2D Floating Stage Controls: Left Playback/Onion/Mirror Pill + Right Multi-Dir Compass/Turntable Pill
+        this._anim2dStageFloatingBar = new Grid();
+        this._anim2dStageFloatingBar.Name = "Anim2dStageFloatingBar";
+        this._anim2dStageFloatingBar.SetColumnDefinitions("Auto,*,Auto");
+        this._anim2dStageFloatingBar.VerticalAlignment = VerticalAlignment.Top;
+        this._anim2dStageFloatingBar.HorizontalAlignment = HorizontalAlignment.Stretch;
+        this._anim2dStageFloatingBar.Margin = new Thickness(10.0f, 10.0f, 10.0f, 0.0f);
+        this._anim2dStageFloatingBar.Visibility = Visibility.Collapsed;
+
+        // Top-Left Floating Pill: [▶] 0.12s / 0.32s  12 FPS  [Onion]  [Mirror]
+        this._anim2dStagePlayPill = new Border();
+        this._anim2dStagePlayPill.Padding = new Thickness(8.0f, 4.0f, 8.0f, 4.0f);
+        this.StyleFloatingOverlaySurface(this._anim2dStagePlayPill, 6.0f);
+        UIElement.SetGridColumn(this._anim2dStagePlayPill, 0);
+
+        var playPillRow = new StackPanel();
+        playPillRow.Orientation = Orientation.Horizontal;
+        playPillRow.Spacing = 6.0f;
+        playPillRow.VerticalAlignment = VerticalAlignment.Center;
+
+        this._btnAnim2dStagePlay = new Button();
+        this._btnAnim2dStagePlay.Width = 22.0f;
+        this._btnAnim2dStagePlay.Height = 22.0f;
+        this._btnAnim2dStagePlay.Padding = new Thickness(0.0f);
+        this._btnAnim2dStagePlay.CornerRadius = new CornerRadius(4.0f);
+        this.StyleFlatButton(this._btnAnim2dStagePlay);
+        this.SetPureIconButtonContent(this._btnAnim2dStagePlay, "play", "Theme.Success", 12.0f);
+        this._btnAnim2dStagePlay.SetToolTip(this.BpLoc("TipStagePlayPause", "Play / Pause Animation (Space)", "播放 / 暂停动画 (Space)"));
+        this._btnAnim2dStagePlay.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand(self._animPlaying ? "motion_pause" : "motion_play", "");
+        };
+
+        this._txtAnim2dStageTime = new TextBlock("0.00s / 0.32s");
+        this._txtAnim2dStageTime.FontSize = 11.5f;
+        this._txtAnim2dStageTime.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
+        this._txtAnim2dStageTime.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(this._txtAnim2dStageTime, "Theme.TextPrimary");
+
+        this._txtAnim2dStageFps = new TextBlock("12 FPS");
+        this._txtAnim2dStageFps.FontSize = 11.0f;
+        this._txtAnim2dStageFps.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
+        this._txtAnim2dStageFps.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(this._txtAnim2dStageFps, "Theme.TextMuted");
+
+        this._btnAnim2dStageOnion = new Button();
+        this._btnAnim2dStageOnion.Height = 22.0f;
+        this._btnAnim2dStageOnion.Padding = new Thickness(8.0f, 0.0f, 8.0f, 0.0f);
+        this._btnAnim2dStageOnion.CornerRadius = new CornerRadius(4.0f);
+        this._btnAnim2dStageOnion.SetContent(this.LocText("BtnOnionSkin", "Onion"));
+        this._btnAnim2dStageOnion.SetToolTip(this.BpLoc("TipOnionSkinV4", "Toggle single-cycle Onion Skin ghost frames across all visible visual tracks", "开关单周期全可见视觉轨洋葱皮预览"));
+        this._btnAnim2dStageOnion.Click += (object s, RoutedEventArgs e) => {
+            self._motionOnionSkinEnabled = !self._motionOnionSkinEnabled;
+            self.RefreshMotionStageChrome();
+            self.DispatchCommand("motion_toggle_onion_skin", "");
+            if (self.MotionViewport != null) { self.MotionViewport.InvalidateGizmos(); }
+        };
+
+        this._btnAnim2dStageGuides = new Button();
+        this._btnAnim2dStageGuides.Height = 22.0f;
+        this._btnAnim2dStageGuides.Padding = new Thickness(7.0f, 0.0f, 7.0f, 0.0f);
+        this._btnAnim2dStageGuides.CornerRadius = new CornerRadius(4.0f);
+        this.StyleFlatButton(this._btnAnim2dStageGuides);
+        this._btnAnim2dStageGuides.SetContent(this.BpLoc("BtnStageGuides", "Guides ▾", "辅助/光照 ▾"));
+        this._btnAnim2dStageGuides.SetToolTip(this.BpLoc("TipStageGuidesV5", "Configure 2D Lit/GPU Preview, Grid/Ground/RootMotion Guides & Onion Skin Frames", "配置 2D 光照/GPU 同源预览、网格/地线/根运动轨迹与洋葱皮帧数"));
+        this._btnAnim2dStageGuides.Click += (object s, RoutedEventArgs e) => {
+            self.OpenAnim2dStageGuidesMenu(self._btnAnim2dStageGuides);
+        };
+
+        playPillRow.AddChild(this._btnAnim2dStagePlay);
+        playPillRow.AddChild(this._txtAnim2dStageTime);
+        playPillRow.AddChild(this._txtAnim2dStageFps);
+        playPillRow.AddChild(this._btnAnim2dStageOnion);
+        playPillRow.AddChild(this._btnAnim2dPreviewFlipX);
+        playPillRow.AddChild(this._btnAnim2dStageGuides);
+        this._anim2dStagePlayPill.Child = playPillRow;
+
+        // Top-Right Floating Multi-Direction Compass Pill: [🧭] < Dir 04 (45°) > | [Turntable]
+        this._anim2dDirCompassCard = new Border();
+        this._anim2dDirCompassCard.Name = "Anim2dDirCompassPill";
+        this._anim2dDirCompassCard.Padding = new Thickness(7.0f, 4.0f, 7.0f, 4.0f);
+        this._anim2dDirCompassCard.Visibility = Visibility.Collapsed;
+        this.StyleFloatingOverlaySurface(this._anim2dDirCompassCard, 6.0f);
+        UIElement.SetGridColumn(this._anim2dDirCompassCard, 2);
+
+        var dirCardRow = new StackPanel();
+        dirCardRow.Orientation = Orientation.Horizontal;
+        dirCardRow.Spacing = 4.0f;
+        dirCardRow.VerticalAlignment = VerticalAlignment.Center;
+
+        this._btnAnim2dCompass = new Button();
+        this._btnAnim2dCompass.Width = 22.0f;
+        this._btnAnim2dCompass.Height = 22.0f;
+        this._btnAnim2dCompass.Padding = new Thickness(0.0f);
+        this._btnAnim2dCompass.CornerRadius = new CornerRadius(4.0f);
+        this._btnAnim2dCompass.Visibility = Visibility.Collapsed;
+        this.StyleFlatButton(this._btnAnim2dCompass);
+        this.SetPureIconButtonContent(this._btnAnim2dCompass, "compass", "Theme.TextSecondary", 13.0f);
+        this._btnAnim2dCompass.SetToolTip(this.BpLoc("TipDirCompass", "Open Interactive Direction Compass", "打开交互式方向罗盘"));
+        this.BuildAnim2dCompassPopup();
+        this._btnAnim2dCompass.Click += (object s, RoutedEventArgs e) => {
+            if (self._anim2dCompassPopup != null) {
+                if (self._anim2dCompassCanvas != null) { self._anim2dCompassCanvas.InvalidateDraw(); }
+                self._anim2dCompassPopup.IsOpen = !self._anim2dCompassPopup.IsOpen;
+            }
+        };
+
+        this._anim2dDirStepperBar = new StackPanel();
+        this._anim2dDirStepperBar.Orientation = Orientation.Horizontal;
+        this._anim2dDirStepperBar.Spacing = 2.0f;
+        this._anim2dDirStepperBar.VerticalAlignment = VerticalAlignment.Center;
+        this._anim2dDirStepperBar.Visibility = Visibility.Collapsed;
+
+        this._btnAnim2dDirPrev = new Button();
+        this._btnAnim2dDirPrev.Width = 20.0f;
+        this._btnAnim2dDirPrev.Height = 22.0f;
+        this._btnAnim2dDirPrev.Padding = new Thickness(0.0f);
+        this._btnAnim2dDirPrev.FontSize = 11.0f;
+        this._btnAnim2dDirPrev.SetContent("‹");
+        this._btnAnim2dDirPrev.SetToolTip(this.BpLoc("TipDirPrev", "Previous Direction", "上一个方向"));
+        this._btnAnim2dDirPrev.Click += (object s, RoutedEventArgs e) => {
+            int step = 1;
+            if (self._motionAnim2dDirMode == "Way4") { step = 8; }
+            else if (self._motionAnim2dDirMode == "Way8") { step = 4; }
+            int nextDir = (self._motionAnim2dDir32 + 32 - step) % 32;
+            self.DispatchCommand("motion_set_dir32", self.EncodePayloadPair("extra.dir", EditorMath.IntToStr(nextDir)));
+        };
+
+        this._btnAnim2dDirReadout = new Button();
+        this._btnAnim2dDirReadout.Height = 22.0f;
+        this._btnAnim2dDirReadout.MinWidth = 98.0f;
+        this._btnAnim2dDirReadout.Padding = new Thickness(5.0f, 0.0f, 5.0f, 0.0f);
+        this._btnAnim2dDirReadout.CornerRadius = new CornerRadius(4.0f);
+        this.StyleFlatButton(this._btnAnim2dDirReadout);
+        this._txtAnim2dDirLabel = new TextBlock("Dir 00 (0°)");
+        this._txtAnim2dDirLabel.FontSize = 11.5f;
+        this._txtAnim2dDirLabel.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
+        this._txtAnim2dDirLabel.HorizontalAlignment = HorizontalAlignment.Center;
+        this._txtAnim2dDirLabel.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(this._txtAnim2dDirLabel, "Theme.TextPrimary");
+        this._btnAnim2dDirReadout.SetContent(this._txtAnim2dDirLabel);
+        this._btnAnim2dDirReadout.SetToolTip(this.BpLoc("TipDirReadout", "Click to open Direction Compass", "点击打开方向罗盘"));
+        this._btnAnim2dDirReadout.Click += (object s, RoutedEventArgs e) => {
+            if (self._anim2dCompassPopup != null) {
+                if (self._anim2dCompassCanvas != null) { self._anim2dCompassCanvas.InvalidateDraw(); }
+                self._anim2dCompassPopup.IsOpen = !self._anim2dCompassPopup.IsOpen;
+            }
+        };
+
+        this._btnAnim2dDirNext = new Button();
+        this._btnAnim2dDirNext.Width = 20.0f;
+        this._btnAnim2dDirNext.Height = 22.0f;
+        this._btnAnim2dDirNext.Padding = new Thickness(0.0f);
+        this._btnAnim2dDirNext.FontSize = 11.0f;
+        this._btnAnim2dDirNext.SetContent("›");
+        this._btnAnim2dDirNext.SetToolTip(this.BpLoc("TipDirNext", "Next Direction", "下一个方向"));
+        this._btnAnim2dDirNext.Click += (object s, RoutedEventArgs e) => {
+            int step = 1;
+            if (self._motionAnim2dDirMode == "Way4") { step = 8; }
+            else if (self._motionAnim2dDirMode == "Way8") { step = 4; }
+            int nextDir = (self._motionAnim2dDir32 + step) % 32;
+            self.DispatchCommand("motion_set_dir32", self.EncodePayloadPair("extra.dir", EditorMath.IntToStr(nextDir)));
+        };
+
+        this._anim2dDirStepperBar.AddChild(this._btnAnim2dDirPrev);
+        this._anim2dDirStepperBar.AddChild(this._btnAnim2dDirReadout);
+        this._anim2dDirStepperBar.AddChild(this._btnAnim2dDirNext);
+
+        var dirSep = new Border();
+        dirSep.Width = 1.0f;
+        dirSep.Height = 14.0f;
+        dirSep.Margin = new Thickness(2.0f, 0.0f, 2.0f, 0.0f);
+        this.BindThemeBackground(dirSep, "Theme.Border");
+
+        this._btnAnim2dTurntable = new Button();
+        this._btnAnim2dTurntable.Height = 22.0f;
+        this._btnAnim2dTurntable.Padding = new Thickness(7.0f, 0.0f, 7.0f, 0.0f);
+        this._btnAnim2dTurntable.CornerRadius = new CornerRadius(4.0f);
+        this._btnAnim2dTurntable.SetContent(this.BpLoc("BtnTurntable", "Turntable", "转盘预览"));
+        this._btnAnim2dTurntable.SetToolTip(this.BpLoc("TipTurntable", "Auto-rotate through all directions to verify multi-angle continuity", "自动循环旋转所有方向以检查多朝向连贯性"));
+        this._btnAnim2dTurntable.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("anim2d_toggle_turntable", "");
+        };
+
+        dirCardRow.AddChild(this._btnAnim2dCompass);
+        dirCardRow.AddChild(this._anim2dDirStepperBar);
+        dirCardRow.AddChild(dirSep);
+        dirCardRow.AddChild(this._btnAnim2dTurntable);
+        this._anim2dDirCompassCard.Child = dirCardRow;
+
+        this._anim2dStageFloatingBar.AddChild(this._anim2dStagePlayPill);
+        this._anim2dStageFloatingBar.AddChild(this._anim2dDirCompassCard);
+        vpInner.AddChild(this._anim2dStageFloatingBar);
+
         this._motionViewportLayer.AddChild(vpInner);
 
         canvasHost.AddChild(this._motionViewportLayer);
@@ -1033,6 +1264,35 @@ public partial class StudioShell {
         this.RefreshMotionStageChrome();
     }
 
+    public void HostSetAnim2dDirectionExtras(bool isMirrored, int dirSlot, int totalSlots, bool turntableActive) {
+        this._anim2dDirMirrored = isMirrored;
+        this._anim2dDirSlot = dirSlot;
+        this._anim2dDirTotalSlots = totalSlots > 0 ? totalSlots : 1;
+        this._anim2dTurntableActive = turntableActive;
+        this.RefreshMotionStageChrome();
+        if (this._anim2dCompassCanvas != null) {
+            this._anim2dCompassCanvas.InvalidateDraw();
+        }
+    }
+
+    internal void RefreshAnim2dStageFloatingReadout() {
+        if (this._txtAnim2dStageTime != null) {
+            this._txtAnim2dStageTime.Text = this.FormatFixed2(this._animCurTime) + "s / " + this.FormatFixed2(this._animDuration) + "s";
+        }
+        if (this._txtAnim2dStageFps != null) {
+            float fps = (this._animClipFps > 0.5f) ? this._animClipFps : 12.0f;
+            this._txtAnim2dStageFps.Text = EditorMath.IntToStr(EditorMath.RoundToInt(fps)) + " FPS";
+        }
+        if (this._btnAnim2dStagePlay != null) {
+            this.SetPureIconButtonContent(this._btnAnim2dStagePlay, this._animPlaying ? "pause" : "play", "Theme.Success", 12.0f);
+        }
+    }
+
+    public void HostSetAnim2dPreviewFlipX(bool flipX) {
+        this._anim2dPreviewFlipX = flipX;
+        this.RefreshMotionStageChrome();
+    }
+
     public string HostGetMotionZoomLabel() {
         return EditorMath.IntToStr(EditorMath.RoundToInt(this._motionZoomPct)) + "%";
     }
@@ -1051,18 +1311,24 @@ public partial class StudioShell {
         string designLoc = this.LocText("ModeDesign", "Rig / Setup");
         string smLoc = this.LocText("ModeStateMachine", "State Machine");
         string dirModeSafe = this._motionAnim2dDirMode != null ? this._motionAnim2dDirMode : "";
+        string mirrorSafe = this._a2MarkerPlayName != null ? this._a2MarkerPlayName : "";
         string a2KindSafe = this._anim2dCanvasKind != null ? this._anim2dCanvasKind : "";
         string a2CrumbSafe = this._anim2dBreadcrumb != null ? this._anim2dBreadcrumb : "";
         string sig = this._motionStageMode + "|" + EditorMath.IntToStr(zoomInt)
             + "|" + (this._motionIkPoseEnabled ? "1" : "0")
             + "|" + (this._motionHitboxEnabled ? "1" : "0")
             + "|" + (this._motionOnionSkinEnabled ? "1" : "0")
+            + "|" + (this._anim2dPreviewFlipX ? "1" : "0")
+            + "|" + (this._anim2dDirMirrored ? "1" : "0")
+            + "|" + EditorMath.IntToStr(this._anim2dDirSlot)
+            + "|" + EditorMath.IntToStr(this._anim2dDirTotalSlots)
+            + "|" + (this._anim2dTurntableActive ? "1" : "0")
             + "|" + (this._motionLiveBackdropEnabled ? "1" : "0")
             + "|" + (this._splitRsActive ? "1" : "0")
             + "|" + (this._motionAnim2dActive ? "1" : "0")
             + "|" + a2KindSafe + "|" + a2CrumbSafe
             + "|" + EditorMath.IntToStr(this._motionAnim2dDir32)
-            + "|" + dirModeSafe
+            + "|" + dirModeSafe + "|" + mirrorSafe
             + "|" + EditorMath.IntToStr(awInt) + "x" + EditorMath.IntToStr(ahInt)
             + "|" + this._motionActiveTool + "|" + designLoc + "|" + smLoc;
         if (this._lastMotionStageChromeSig == sig) {
@@ -1072,6 +1338,35 @@ public partial class StudioShell {
         if (this._motionModeSegWrap != null) {
             this._motionModeSegWrap.Visibility = this._motionAnim2dActive ? Visibility.Collapsed : Visibility.Visible;
         }
+        if (this._anim2dModeSegWrap != null) {
+            this._anim2dModeSegWrap.Visibility = this._motionAnim2dActive ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (this._btnAnim2dModeStage != null) {
+            this.StyleActionToggleButton(this._btnAnim2dModeStage, !isSmStage);
+            this._btnAnim2dModeStage.SetContent(this.BpLoc("ModeAnim2dStage", "Stage", "动作舞台"));
+        }
+        if (this._btnAnim2dModeSm != null) {
+            this.StyleActionToggleButton(this._btnAnim2dModeSm, isSmStage);
+            this._btnAnim2dModeSm.SetContent(smLoc);
+        }
+        if (this._btnAnim2dPreviewFlipX != null) {
+            this._btnAnim2dPreviewFlipX.Visibility = (this._motionAnim2dActive && !isSmStage) ? Visibility.Visible : Visibility.Collapsed;
+            this.StyleActionToggleButton(this._btnAnim2dPreviewFlipX, this._anim2dPreviewFlipX);
+            this._btnAnim2dPreviewFlipX.SetContent(this.BpLoc("BtnAnim2dMirror", "Mirror", "镜像"));
+        }
+        if (this._anim2dStageFloatingBar != null) {
+            this._anim2dStageFloatingBar.Visibility = (this._motionAnim2dActive && !isSmStage) ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (this._motionRailCard != null) {
+            this._motionRailCard.Margin = (this._motionAnim2dActive && !isSmStage)
+                ? new Thickness(10.0f, 52.0f, 0.0f, 0.0f)
+                : new Thickness(10.0f, 10.0f, 0.0f, 0.0f);
+        }
+        if (this._btnAnim2dStageOnion != null) {
+            this.StyleActionToggleButton(this._btnAnim2dStageOnion, this._motionOnionSkinEnabled);
+            this._btnAnim2dStageOnion.SetContent(this.LocText("BtnOnionSkin", "Onion"));
+        }
+        this.RefreshAnim2dStageFloatingReadout();
         if (this._anim2dBreadcrumbWrap != null) {
             this._anim2dBreadcrumbWrap.Visibility = this._motionAnim2dActive ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -1114,44 +1409,46 @@ public partial class StudioShell {
         }
         this.RefreshMotionHierarchyChrome();
         this.RefreshAnim2dDrawerChrome();
-        bool showMultiDir = false;
+        bool showMultiDir = this._motionAnim2dActive && !isSmStage && dirModeSafe.Length > 0 && dirModeSafe != "Single" && dirModeSafe != "FlipX2Way";
+        bool isFlipDir = showMultiDir && this._anim2dDirMirrored;
+        int angleDeg = EditorMath.RoundToInt(((float)this._motionAnim2dDir32 / 32.0f) * 360.0f) % 360;
+        int dispDirNum = this._anim2dDirMirrored ? this._motionAnim2dDir32 : this._anim2dDirSlot;
+        string dirNumStr = (dispDirNum < 10 ? "0" : "") + EditorMath.IntToStr(dispDirNum);
+        string fullDirLabel = "Dir " + dirNumStr + " (" + EditorMath.IntToStr(angleDeg) + "°)";
+        string srcStr = (this._anim2dDirSlot < 10 ? "0" : "") + EditorMath.IntToStr(this._anim2dDirSlot);
+        if (this._anim2dDirCompassCard != null) {
+            this._anim2dDirCompassCard.Visibility = showMultiDir ? Visibility.Visible : Visibility.Collapsed;
+            this.BindThemeBorder(this._anim2dDirCompassCard, isFlipDir ? "Theme.Warning" : "Theme.BorderPopup");
+        }
         if (this._anim2dDirStepperBar != null) {
             this._anim2dDirStepperBar.Visibility = showMultiDir ? Visibility.Visible : Visibility.Collapsed;
             if (this._btnAnim2dDirPrev != null) { this.StyleFlatButton(this._btnAnim2dDirPrev); }
             if (this._btnAnim2dDirNext != null) { this.StyleFlatButton(this._btnAnim2dDirNext); }
+            if (this._btnAnim2dDirReadout != null) {
+                this.StyleFlatButton(this._btnAnim2dDirReadout);
+                this._btnAnim2dDirReadout.SetToolTip(isFlipDir
+                    ? (fullDirLabel + " · FlipX Mirror of Dir " + srcStr + " (click to open compass)")
+                    : this.BpLoc("TipDirReadout", "Click to open Direction Compass", "点击打开方向罗盘"));
+            }
             if (this._txtAnim2dDirLabel != null) {
-                int oct = ((this._motionAnim2dDir32 + 2) / 4) % 8;
-                string comp = "N";
-                if (oct == 1) { comp = "NE"; }
-                else if (oct == 2) { comp = "E"; }
-                else if (oct == 3) { comp = "SE"; }
-                else if (oct == 4) { comp = "S"; }
-                else if (oct == 5) { comp = "SW"; }
-                else if (oct == 6) { comp = "W"; }
-                else if (oct == 7) { comp = "NW"; }
-                string modeTag = (this._motionAnim2dDirMode != null && this._motionAnim2dDirMode.Length > 0) ? (" · " + this._motionAnim2dDirMode) : "";
-                this._txtAnim2dDirLabel.Text = "Dir " + EditorMath.IntToStr(this._motionAnim2dDir32) + " (" + comp + ")" + modeTag;
+                this._txtAnim2dDirLabel.Text = fullDirLabel;
+                this.BindThemeForeground(this._txtAnim2dDirLabel, isFlipDir ? "Theme.Warning" : "Theme.TextPrimary");
             }
         }
         if (this._btnAnim2dCompass != null) {
-            bool showCompass = this._motionAnim2dActive && !isSmStage;
-            this._btnAnim2dCompass.Visibility = showCompass ? Visibility.Visible : Visibility.Collapsed;
-            int oct = ((this._motionAnim2dDir32 + 2) / 4) % 8;
-            string comp = "N";
-            if (oct == 1) { comp = "NE"; }
-            else if (oct == 2) { comp = "E"; }
-            else if (oct == 3) { comp = "SE"; }
-            else if (oct == 4) { comp = "S"; }
-            else if (oct == 5) { comp = "SW"; }
-            else if (oct == 6) { comp = "W"; }
-            else if (oct == 7) { comp = "NW"; }
-            this.SetDropdownButtonLabel(
-                this._btnAnim2dCompass,
-                "Dir " + EditorMath.IntToStr(this._motionAnim2dDir32) + " (" + comp + ")",
-                "Theme.Info");
-            if (this._anim2dCompassCanvas != null) {
-                this._anim2dCompassCanvas.InvalidateDraw();
-            }
+            this._btnAnim2dCompass.Visibility = showMultiDir ? Visibility.Visible : Visibility.Collapsed;
+            this.StyleFlatButton(this._btnAnim2dCompass);
+            this.SetPureIconButtonContent(this._btnAnim2dCompass, "compass", isFlipDir ? "Theme.Warning" : (showMultiDir ? "Theme.AccentHover" : "Theme.TextSecondary"), 13.0f);
+        }
+        if (this._btnAnim2dTurntable != null) {
+            this._btnAnim2dTurntable.Visibility = showMultiDir ? Visibility.Visible : Visibility.Collapsed;
+            this.StyleActionToggleButton(this._btnAnim2dTurntable, this._anim2dTurntableActive);
+            this._btnAnim2dTurntable.SetContent(this._anim2dTurntableActive
+                ? this.BpLoc("BtnTurntableActive", "⟳ Turntable", "⟳ 转盘中")
+                : this.BpLoc("BtnTurntable", "Turntable", "转盘预览"));
+        }
+        if (this._btnMotionDesignDataPreset != null) {
+            this._btnMotionDesignDataPreset.Visibility = this._motionAnim2dActive ? Visibility.Collapsed : Visibility.Visible;
         }
         this.RefreshAnim2dBottomTabsChrome();
         if (this._btnMotionHitbox != null) {
@@ -1167,7 +1464,7 @@ public partial class StudioShell {
                 11.5f);
         }
         if (this._btnMotionOnion != null) {
-            this._btnMotionOnion.Visibility = isSmStage ? Visibility.Collapsed : Visibility.Visible;
+            this._btnMotionOnion.Visibility = (isSmStage || this._motionAnim2dActive) ? Visibility.Collapsed : Visibility.Visible;
             this.StyleActionToggleButton(this._btnMotionOnion, this._motionOnionSkinEnabled);
             this.SetDualIconButtonContent(
                 this._btnMotionOnion,
@@ -2001,6 +2298,12 @@ public partial class StudioShell {
                     break;
                 }
             }
+            for (int i = 0; i < this._a2PartIdx.Length && i < this._a2PartNames.Length; i += 1) {
+                if (this._a2PartIdx[i] == nid) {
+                    this._a2PartNames[i] = nextName;
+                    break;
+                }
+            }
             string enc = this.EncodePayloadPair("extra.nodeIndex", EditorMath.IntToStr(nid))
                 + this.EncodePayloadPair("textPayload", nextName)
                 + this.EncodePayloadPair("extra.name", nextName);
@@ -2618,11 +2921,13 @@ public partial class StudioShell {
         var tabBar = this.BuildAnim2dBottomTabBar();
 
         var g = new Grid();
-        g.SetRowDefinitions("32,*");
+        g.SetRowDefinitions("Auto,*");
         UIElement.SetGridRow(g, 1);
         this._animTimelineFramePanel = g;
 
         var tbar = new Border();
+        this._animTimelineToolbarBorder = tbar;
+        tbar.Height = 32.0f;
         tbar.Padding = new Thickness(6.0f, 2.0f, 6.0f, 2.0f);
         tbar.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 1.0f);
         this.BindThemeBackground(tbar, "Theme.BgHeader");
@@ -2638,13 +2943,14 @@ public partial class StudioShell {
 
         var leftControls = new StackPanel();
         leftControls.Orientation = Orientation.Horizontal;
-        leftControls.Spacing = 2.5f;
+        leftControls.Spacing = 0.0f;
         leftControls.VerticalAlignment = VerticalAlignment.Center;
         UIElement.SetGridColumn(leftControls, 0);
 
         this._btnAnimRec = new Button();
         this._btnAnimRec.Height = 22.0f;
         this._btnAnimRec.Padding = new Thickness(5.0f, 0.0f, 5.0f, 0.0f);
+        this._btnAnimRec.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
         this._btnAnimRec.SetContent("● " + this.LocText("BtnRec", "REC"));
         this._btnAnimRec.Click += (object s, RoutedEventArgs e) => {
             if (self._animTimelineMode == "motion" || self._animTimelineMode == "seq") {
@@ -2652,10 +2958,40 @@ public partial class StudioShell {
             }
         };
 
+        this._btnAnim2dStepStart = new Button();
+        this._btnAnim2dStepStart.Width = 22.0f;
+        this._btnAnim2dStepStart.Height = 22.0f;
+        this._btnAnim2dStepStart.Padding = new Thickness(0.0f);
+        this._btnAnim2dStepStart.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
+        this._btnAnim2dStepStart.Visibility = Visibility.Collapsed;
+        this._btnAnim2dStepStart.FontSize = 10.5f;
+        this._btnAnim2dStepStart.SetContent("|<");
+        this._btnAnim2dStepStart.SetToolTip(this.BpLoc("TipAnimJumpStart", "Jump to Clip / Segment Start", "跳到开头"));
+        this._btnAnim2dStepStart.Click += (object s, RoutedEventArgs e) => {
+            float t0 = (self._a2MarkerPlayName.Length > 0 && self._a2MarkerPlayEnd > self._a2MarkerPlayStart) ? self._a2MarkerPlayStart : 0.0f;
+            self.DispatchCommand("motion_scrub", self.EncodePayloadPair("extra.timeSec", self.FloatToStr(t0)));
+        };
+
+        this._btnAnim2dPrevFrame = new Button();
+        this._btnAnim2dPrevFrame.Width = 22.0f;
+        this._btnAnim2dPrevFrame.Height = 22.0f;
+        this._btnAnim2dPrevFrame.Padding = new Thickness(0.0f);
+        this._btnAnim2dPrevFrame.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
+        this._btnAnim2dPrevFrame.Visibility = Visibility.Collapsed;
+        this._btnAnim2dPrevFrame.FontSize = 11.0f;
+        this._btnAnim2dPrevFrame.SetContent("<");
+        this._btnAnim2dPrevFrame.SetToolTip(this.BpLoc("TipAnimPrevFrame", "Previous Frame", "上一帧"));
+        this._btnAnim2dPrevFrame.Click += (object s, RoutedEventArgs e) => {
+            float fps = (self._animClipFps > 0.5f) ? self._animClipFps : 12.0f;
+            float nextT = Math.Maxf(0.0f, self._animCurTime - (1.0f / fps));
+            self.DispatchCommand("motion_scrub", self.EncodePayloadPair("extra.timeSec", self.FloatToStr(nextT)));
+        };
+
         this._btnAnimPlay = new Button();
         this._btnAnimPlay.Width = 24.0f;
         this._btnAnimPlay.Height = 22.0f;
         this._btnAnimPlay.Padding = new Thickness(0.0f);
+        this._btnAnimPlay.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
         this.SetPureIconButtonContent(this._btnAnimPlay, "play", "Theme.TextSecondary", 11.5f);
         this._btnAnimPlay.Click += (object s, RoutedEventArgs e) => {
             bool isM = (self._animTimelineMode == "motion");
@@ -2670,25 +3006,73 @@ public partial class StudioShell {
         this._btnAnimStop.Width = 24.0f;
         this._btnAnimStop.Height = 22.0f;
         this._btnAnimStop.Padding = new Thickness(0.0f);
+        this._btnAnimStop.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
         this.SetPureIconButtonContent(this._btnAnimStop, "stop", "Theme.TextSecondary", 11.0f);
         this._btnAnimStop.Click += (object s, RoutedEventArgs e) => {
             self.DispatchCommand(self._animTimelineMode == "motion" ? "motion_stop" : "seq_stop", "");
+        };
+
+        this._btnAnim2dStepEnd = new Button();
+        this._btnAnim2dStepEnd.Width = 22.0f;
+        this._btnAnim2dStepEnd.Height = 22.0f;
+        this._btnAnim2dStepEnd.Padding = new Thickness(0.0f);
+        this._btnAnim2dStepEnd.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
+        this._btnAnim2dStepEnd.Visibility = Visibility.Collapsed;
+        this._btnAnim2dStepEnd.FontSize = 10.5f;
+        this._btnAnim2dStepEnd.SetContent(">|");
+        this._btnAnim2dStepEnd.SetToolTip(this.BpLoc("TipAnimJumpEnd", "Jump to Clip / Segment End", "跳到末尾"));
+        this._btnAnim2dStepEnd.Click += (object s, RoutedEventArgs e) => {
+            float t1 = (self._a2MarkerPlayName.Length > 0 && self._a2MarkerPlayEnd > self._a2MarkerPlayStart) ? self._a2MarkerPlayEnd : Math.Maxf(0.0f, self._animDuration - 0.001f);
+            self.DispatchCommand("motion_scrub", self.EncodePayloadPair("extra.timeSec", self.FloatToStr(t1)));
         };
 
         this._animTimeReadout = new TextBlock();
         this._animTimeReadout.FontSize = 11.5f;
         this._animTimeReadout.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
         this._animTimeReadout.VerticalAlignment = VerticalAlignment.Center;
-        this._animTimeReadout.Margin = new Thickness(2.0f, 0.0f, 4.0f, 0.0f);
+        this._animTimeReadout.Margin = new Thickness(2.0f, 0.0f, 3.0f, 0.0f);
         this._animTimeReadout.Text = "0.00s / 1.00s";
         this.BindThemeForeground(this._animTimeReadout, "Theme.TextSecondary");
+
+        this._btnAnim2dLoop = new Button();
+        this._btnAnim2dLoop.Height = 22.0f;
+        this._btnAnim2dLoop.Padding = new Thickness(6.0f, 0.0f, 6.0f, 0.0f);
+        this._btnAnim2dLoop.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
+        this._btnAnim2dLoop.Visibility = Visibility.Collapsed;
+        this._btnAnim2dLoop.SetContent("⟳ Loop");
+        this._btnAnim2dLoop.SetToolTip(this.BpLoc("TipAnimLoopMode", "Cycle Loop Mode (Once / Loop / PingPong)", "切换循环模式"));
+        this._btnAnim2dLoop.Click += (object s, RoutedEventArgs e) => {
+            int nextLoop = (self._a2PlaybackLoop + 1) % 3;
+            self.DispatchCommand("anim2d_set_clip_playback", self.EncodePayloadPair("extra.loopMode", EditorMath.IntToStr(nextLoop)));
+        };
+
+        this._btnAnim2dSpeed = new Button();
+        this._btnAnim2dSpeed.Height = 22.0f;
+        this._btnAnim2dSpeed.Padding = new Thickness(6.0f, 0.0f, 6.0f, 0.0f);
+        this._btnAnim2dSpeed.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
+        this._btnAnim2dSpeed.Visibility = Visibility.Collapsed;
+        this._btnAnim2dSpeed.SetContent("Speed: 1.0x");
+        this._btnAnim2dSpeed.SetToolTip(this.BpLoc("TipAnimPlaybackSpeed", "Cycle Playback Speed", "切换播放倍速"));
+        this._btnAnim2dSpeed.Click += (object s, RoutedEventArgs e) => {
+            float cur = self._a2PlaybackSpeed;
+            float nxt = 1.0f;
+            if (cur < 0.4f) { nxt = 0.5f; }
+            else if (cur < 0.9f) { nxt = 1.0f; }
+            else if (cur < 1.4f) { nxt = 1.5f; }
+            else if (cur < 1.9f) { nxt = 2.0f; }
+            else { nxt = 0.25f; }
+            self.DispatchCommand("anim2d_set_clip_playback", self.EncodePayloadPair("extra.speed", self.FloatToStr(nxt)));
+        };
 
         this._btnAnimAddTrack = new Button();
         this._btnAnimAddTrack.Height = 22.0f;
         this._btnAnimAddTrack.Padding = new Thickness(4.5f, 0.0f, 4.5f, 0.0f);
+        this._btnAnimAddTrack.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
         this._btnAnimAddTrack.SetContent(this.LocText("BtnAnimAddTrack", "+Track"));
         this._btnAnimAddTrack.Click += (object s, RoutedEventArgs e) => {
-            if (self._animTimelineMode == "seq" || self._animTimelineMode == "motion") {
+            if (self._animTimelineMode == "motion" && self._motionAnim2dActive) {
+                self.OpenAnim2dAddTrackMenu(self._btnAnimAddTrack);
+            } else if (self._animTimelineMode == "seq" || self._animTimelineMode == "motion") {
                 self.DispatchCommand("seq_add_track", "");
             }
         };
@@ -2696,8 +3080,15 @@ public partial class StudioShell {
         this._btnAnimAddKey = new Button();
         this._btnAnimAddKey.Height = 22.0f;
         this._btnAnimAddKey.Padding = new Thickness(4.5f, 0.0f, 4.5f, 0.0f);
+        this._btnAnimAddKey.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
         this._btnAnimAddKey.SetContent(this.LocText("BtnAnimAddKey", "+Key"));
         this._btnAnimAddKey.Click += (object s, RoutedEventArgs e) => {
+            if (self._animTimelineMode == "motion" && self._motionAnim2dActive) {
+                string enc = self.EncodePayloadPair("extra.timeSec", self.FloatToStr(self._animCurTime))
+                           + self.EncodePayloadPair("extra.interp", EditorMath.IntToStr(self._a2DefaultKfInterp));
+                self.DispatchCommand("anim2d_add_track_keyframe", enc);
+                return;
+            }
             if (self._animTimelineMode == "motion" && !self._motionAnim2dActive && self._motionStageMode != "animate") {
                 self._animCurveView = true;
                 self.SyncMotionAndDeckLayout();
@@ -2708,8 +3099,21 @@ public partial class StudioShell {
         this._btnAnimDelKey = new Button();
         this._btnAnimDelKey.Height = 22.0f;
         this._btnAnimDelKey.Padding = new Thickness(4.5f, 0.0f, 4.5f, 0.0f);
+        this._btnAnimDelKey.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
         this._btnAnimDelKey.SetContent(this.LocText("BtnSeqDelete", "Del Key"));
         this._btnAnimDelKey.Click += (object s, RoutedEventArgs e) => {
+            if (self._animTimelineMode == "motion" && self._motionAnim2dActive) {
+                for (int i = 0; i < self._a2KfSel.Length; i += 1) {
+                    if (self._a2KfSel[i]) {
+                        string encKf = self.EncodePayloadPair("extra.kind", self._a2KfKind[i])
+                                     + self.EncodePayloadPair("extra.index", EditorMath.IntToStr(self._a2KfRowIdx[i]))
+                                     + self.EncodePayloadPair("extra.isDefault", self._a2KfIsDef[i] ? "1" : "0")
+                                     + self.EncodePayloadPair("extra.kfIndex", EditorMath.IntToStr(self._a2KfLocalIdx[i]));
+                        self.DispatchCommand("anim2d_remove_track_keyframe", encKf);
+                        return;
+                    }
+                }
+            }
             if (self._animTimelineMode == "seq" || self._animTimelineMode == "motion") {
                 string enc = "";
                 for (int ki = 0; ki < self._aKeySel.Length; ki += 1) {
@@ -2736,6 +3140,40 @@ public partial class StudioShell {
                 }
                 self.DispatchCommand("seq_delete_keys", enc);
             }
+        };
+
+        this._btnAnim2dInterp = new Button();
+        this._btnAnim2dInterp.Height = 22.0f;
+        this._btnAnim2dInterp.Padding = new Thickness(6.0f, 0.0f, 6.0f, 0.0f);
+        this._btnAnim2dInterp.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
+        this._btnAnim2dInterp.Visibility = Visibility.Collapsed;
+        this._btnAnim2dInterp.SetContent("Linear ▾");
+        this._btnAnim2dInterp.SetToolTip(this.BpLoc("TipAnimKfInterp", "Toggle Keyframe Interpolation (Linear / Step)", "切换关键帧插值模式（线性 / 突变）"));
+        this._btnAnim2dInterp.Click += (object s, RoutedEventArgs e) => {
+            int nextInterp = (self._a2DefaultKfInterp == 0) ? 1 : 0;
+            self._a2DefaultKfInterp = nextInterp;
+            for (int i = 0; i < self._a2KfSel.Length; i += 1) {
+                if (self._a2KfSel[i]) {
+                    string encKf = self.EncodePayloadPair("extra.kind", self._a2KfKind[i])
+                                 + self.EncodePayloadPair("extra.index", EditorMath.IntToStr(self._a2KfRowIdx[i]))
+                                 + self.EncodePayloadPair("extra.isDefault", self._a2KfIsDef[i] ? "1" : "0")
+                                 + self.EncodePayloadPair("extra.kfIndex", EditorMath.IntToStr(self._a2KfLocalIdx[i]))
+                                 + self.EncodePayloadPair("extra.interp", EditorMath.IntToStr(nextInterp));
+                    self.DispatchCommand("anim2d_patch_track_keyframe", encKf);
+                    break;
+                }
+            }
+            self.RefreshAnimTimelineChrome();
+        };
+
+        this._btnAnim2dMarkerPlay = new Button();
+        this._btnAnim2dMarkerPlay.Height = 22.0f;
+        this._btnAnim2dMarkerPlay.Padding = new Thickness(6.0f, 0.0f, 6.0f, 0.0f);
+        this._btnAnim2dMarkerPlay.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
+        this._btnAnim2dMarkerPlay.Visibility = Visibility.Collapsed;
+        this._btnAnim2dMarkerPlay.SetToolTip(this.BpLoc("TipAnimMarkerSegStop", "Playing Marker Segment (Click to Stop Segment Loop)", "正在播放标记区间（点击恢复全片播放）"));
+        this._btnAnim2dMarkerPlay.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("anim2d_clear_marker_play", "");
         };
 
         this._btnAnim2dDurMinus = new Button();
@@ -2785,13 +3223,29 @@ public partial class StudioShell {
             }
         };
 
+        this._a2TimelineCycleLabel = new TextBlock("Animation · Single Cycle");
+        this._a2TimelineCycleLabel.FontSize = 11.5f;
+        this._a2TimelineCycleLabel.FontWeight = "SemiBold";
+        this._a2TimelineCycleLabel.VerticalAlignment = VerticalAlignment.Center;
+        this._a2TimelineCycleLabel.Margin = new Thickness(2.0f, 0.0f, 8.0f, 0.0f);
+        this._a2TimelineCycleLabel.Visibility = Visibility.Collapsed;
+        this.BindThemeForeground(this._a2TimelineCycleLabel, "Theme.TextPrimary");
+
+        leftControls.AddChild(this._a2TimelineCycleLabel);
         leftControls.AddChild(this._btnAnimRec);
+        leftControls.AddChild(this._btnAnim2dStepStart);
+        leftControls.AddChild(this._btnAnim2dPrevFrame);
         leftControls.AddChild(this._btnAnimPlay);
         leftControls.AddChild(this._btnAnimStop);
+        leftControls.AddChild(this._btnAnim2dStepEnd);
         leftControls.AddChild(this._animTimeReadout);
+        leftControls.AddChild(this._btnAnim2dLoop);
+        leftControls.AddChild(this._btnAnim2dSpeed);
         leftControls.AddChild(this._btnAnimAddTrack);
         leftControls.AddChild(this._btnAnimAddKey);
         leftControls.AddChild(this._btnAnimDelKey);
+        leftControls.AddChild(this._btnAnim2dInterp);
+        leftControls.AddChild(this._btnAnim2dMarkerPlay);
         leftControls.AddChild(this._btnAnim2dDurMinus);
         leftControls.AddChild(this._btnAnim2dDurPlus);
         leftControls.AddChild(this._btnAnimAddEvent);
@@ -2862,15 +3316,112 @@ public partial class StudioShell {
         unitRow.AddChild(this._btnAnimUnitSec);
         Border unitWell = this.MakeSegmentedCapsuleHost(unitRow);
 
+        var zoomRow = new StackPanel();
+        zoomRow.Orientation = Orientation.Horizontal;
+        this._btnAnimZoomOut = new Button();
+        this._btnAnimZoomOut.Width = 20.0f;
+        this._btnAnimZoomOut.Height = 20.0f;
+        this._btnAnimZoomOut.Padding = new Thickness(0.0f);
+        this._btnAnimZoomOut.FontSize = 12.0f;
+        this._btnAnimZoomOut.SetContent("−");
+        this._btnAnimZoomOut.SetToolTip(this.BpLoc("TipTimelineZoomOut", "Zoom Out Timeline", "缩小时间线"));
+        this.StyleRestrainedTogglePill(this._btnAnimZoomOut, false, true);
+        this._btnAnimZoomOut.Click += (object s, RoutedEventArgs e) => {
+            self.ZoomAnimTimelineByFactor(1.25f);
+        };
+
+        this._btnAnimZoomFit = new Button();
+        this._btnAnimZoomFit.Height = 20.0f;
+        this._btnAnimZoomFit.Padding = new Thickness(5.0f, 0.0f, 5.0f, 0.0f);
+        this._btnAnimZoomFit.FontSize = 10.5f;
+        this._btnAnimZoomFit.SetContent("100%");
+        this._btnAnimZoomFit.SetToolTip(this.BpLoc("TipTimelineZoomFit", "Reset Timeline Zoom to Fit Clip", "重置时间线缩放到完整动作"));
+        this.StyleRestrainedTogglePill(this._btnAnimZoomFit, false, true);
+        this._btnAnimZoomFit.Click += (object s, RoutedEventArgs e) => {
+            self.ResetAnimTimelineZoom();
+        };
+
+        this._btnAnimZoomIn = new Button();
+        this._btnAnimZoomIn.Width = 20.0f;
+        this._btnAnimZoomIn.Height = 20.0f;
+        this._btnAnimZoomIn.Padding = new Thickness(0.0f);
+        this._btnAnimZoomIn.FontSize = 12.0f;
+        this._btnAnimZoomIn.SetContent("+");
+        this._btnAnimZoomIn.SetToolTip(this.BpLoc("TipTimelineZoomIn", "Zoom In Timeline", "放大时间线"));
+        this.StyleRestrainedTogglePill(this._btnAnimZoomIn, false, true);
+        this._btnAnimZoomIn.Click += (object s, RoutedEventArgs e) => {
+            self.ZoomAnimTimelineByFactor(0.8f);
+        };
+        zoomRow.AddChild(this._btnAnimZoomOut);
+        zoomRow.AddChild(this._btnAnimZoomFit);
+        zoomRow.AddChild(this._btnAnimZoomIn);
+        Border zoomWell = this.MakeSegmentedCapsuleHost(zoomRow);
+        this._animZoomWell = zoomWell;
+
+        this._btnAnim2dZoomFitIcon = new Button();
+        this._btnAnim2dZoomFitIcon.Width = 22.0f;
+        this._btnAnim2dZoomFitIcon.Height = 20.0f;
+        this._btnAnim2dZoomFitIcon.Padding = new Thickness(0.0f);
+        this._btnAnim2dZoomFitIcon.FontSize = 11.0f;
+        this._btnAnim2dZoomFitIcon.SetContent("⊡");
+        this._btnAnim2dZoomFitIcon.SetToolTip(this.BpLoc("TipTimelineZoomFit", "Reset Timeline Zoom to Fit Clip", "重置时间线缩放到完整动作"));
+        this.StyleRestrainedTogglePill(this._btnAnim2dZoomFitIcon, false, true);
+        this._btnAnim2dZoomFitIcon.Click += (object s, RoutedEventArgs e) => {
+            self.ResetAnimTimelineZoom();
+        };
+
+        this._btnA2BarCopyTrack = new Button();
+        this._btnA2BarCopyTrack.Height = 22.0f;
+        this._btnA2BarCopyTrack.Padding = new Thickness(7.0f, 0.0f, 7.0f, 0.0f);
+        this._btnA2BarCopyTrack.CornerRadius = new CornerRadius(4.0f);
+        this._btnA2BarCopyTrack.Visibility = Visibility.Collapsed;
+        this.StyleFlatButton(this._btnA2BarCopyTrack);
+        this.SetIconChipContent(this._btnA2BarCopyTrack, "copy", this.BpLoc("BtnCopyTrack", "Copy Track", "复制轨道"), "Theme.TextSecondary", "Theme.TextPrimary", 11.0f);
+        this._btnA2BarCopyTrack.SetToolTip(this.BpLoc("TipCopyTrack", "Copy Selected Track for Cross-Clip Paste", "复制当前选中的轨道以便跨动画粘贴"));
+        this._btnA2BarCopyTrack.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("anim2d_copy_track", "");
+        };
+
+        this._btnA2BarPasteTrack = new Button();
+        this._btnA2BarPasteTrack.Height = 22.0f;
+        this._btnA2BarPasteTrack.Padding = new Thickness(7.0f, 0.0f, 7.0f, 0.0f);
+        this._btnA2BarPasteTrack.CornerRadius = new CornerRadius(4.0f);
+        this._btnA2BarPasteTrack.Visibility = Visibility.Collapsed;
+        this.StyleFlatButton(this._btnA2BarPasteTrack);
+        this.SetIconChipContent(this._btnA2BarPasteTrack, "paste", this.BpLoc("BtnPasteTrackShort", "Paste", "粘贴"), "Theme.TextMuted", "Theme.TextSecondary", 11.0f);
+        this._btnA2BarPasteTrack.SetToolTip(this.BpLoc("TipPasteTrack", "Paste Copied Track into Current Animation", "粘贴已复制的轨道到当前动画"));
+        this._btnA2BarPasteTrack.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("anim2d_paste_track", "");
+        };
+
+        this._btnA2BarAddKey = new Button();
+        this._btnA2BarAddKey.Height = 22.0f;
+        this._btnA2BarAddKey.Padding = new Thickness(8.0f, 0.0f, 8.0f, 0.0f);
+        this._btnA2BarAddKey.CornerRadius = new CornerRadius(4.0f);
+        this._btnA2BarAddKey.Visibility = Visibility.Collapsed;
+        this.StyleFlatButton(this._btnA2BarAddKey);
+        this.SetIconChipContent(this._btnA2BarAddKey, "add", this.BpLoc("BtnAddKeyShort", "Key", "关键帧"), "Theme.AccentHover", "Theme.TextPrimary", 11.0f);
+        this._btnA2BarAddKey.SetToolTip(this.BpLoc("TipAddTrackKey", "Add Keyframe on Selected Track at Playhead", "在当前播放头位置添加轨道关键帧"));
+        this._btnA2BarAddKey.Click += (object s, RoutedEventArgs e) => {
+            string enc = self.EncodePayloadPair("extra.timeSec", self.FloatToStr(self._animCurTime))
+                       + self.EncodePayloadPair("extra.interp", EditorMath.IntToStr(self._a2DefaultKfInterp));
+            self.DispatchCommand("anim2d_add_track_keyframe", enc);
+        };
+
+        rightControls.AddChild(zoomWell);
+        rightControls.AddChild(this._btnAnim2dZoomFitIcon);
         rightControls.AddChild(unitWell);
+        rightControls.AddChild(this._btnA2BarCopyTrack);
+        rightControls.AddChild(this._btnA2BarPasteTrack);
+        rightControls.AddChild(this._btnA2BarAddKey);
+        this.BuildAnim2dV4TimelineButtons(rightControls);
         rightControls.AddChild(this._btnAnimAddClip);
         rightControls.AddChild(this._btnAnimClipSwitch);
         rightControls.AddChild(this._btnAnimDopeCurve);
 
         this._anim2dAudioWaveWrap = new Border();
         this._anim2dAudioWaveWrap.Height = 20.0f;
-        this._anim2dAudioWaveWrap.MinWidth = 72.0f;
-        this._anim2dAudioWaveWrap.Margin = new Thickness(8.0f, 0.0f, 8.0f, 0.0f);
+        this._anim2dAudioWaveWrap.Margin = new Thickness(6.0f, 0.0f, 6.0f, 0.0f);
         this._anim2dAudioWaveWrap.CornerRadius = new CornerRadius(3.0f);
         this._anim2dAudioWaveWrap.BorderThickness = new Thickness(1.0f);
         this._anim2dAudioWaveWrap.Visibility = Visibility.Collapsed;
@@ -2892,6 +3443,7 @@ public partial class StudioShell {
         var dopeWrap = new Grid();
         dopeWrap.ClipToBounds = true;
         UIElement.SetGridRow(dopeWrap, 1);
+        this._animTimelineDopeWrap = dopeWrap;
 
         this._animTimelineDopeCanvas = new CustomDrawElement((DrawingContext dc) => {
             self.RenderAnimTimelineDopeSheet(dc);
@@ -2901,6 +3453,9 @@ public partial class StudioShell {
         this._animTimelineDopeCanvas.Focusable = true;
         this._animTimelineDopeCanvas.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
             self.OnAnimTimelinePointerDown(e);
+        };
+        this._animTimelineDopeCanvas.MouseRightButtonUp += (object s, MouseButtonEventArgs e) => {
+            self.OnAnimTimelineRightUp(e);
         };
         this._animTimelineDopeCanvas.MouseMiddleButtonDown += (object s, MouseButtonEventArgs e) => {
             self.OnAnimTimelineMiddleDown(e);
@@ -2921,6 +3476,9 @@ public partial class StudioShell {
             self.OnAnimTimelineKeyDown(e);
         };
         dopeWrap.AddChild(this._animTimelineDopeCanvas);
+        var a2CurvePanel = this.BuildAnim2dCurveGraphPanel();
+        a2CurvePanel.Visibility = Visibility.Collapsed;
+        dopeWrap.AddChild(a2CurvePanel);
         if (this.PaneRootSequencer != null) {
             this.PaneRootSequencer.Visibility = Visibility.Collapsed;
             dopeWrap.AddChild(this.PaneRootSequencer);
@@ -3232,11 +3790,12 @@ public partial class StudioShell {
 
     internal void SyncAnim2dCenterStageAndDeck() {
         bool isMotion = (this._activeStageDocKind == "motion");
-        bool isSceneAnim = (this._activeStageDocKind == "scene") && (this._sceneAnimEntityId > 0);
         bool isA2 = isMotion && this._motionAnim2dActive;
-        bool isDock3 = isA2 || isSceneAnim;
         bool isTreeOrBs = isA2 && (this._anim2dCanvasKind == "tree" || this._anim2dCanvasKind == "blendspace2d" || this._motionStageMode == "statemachine");
 
+        if (this._paneHierarchy != null) {
+            this._paneHierarchy.Title = isA2 ? this.LocText("PaneAnimation", "Animation") : this.LocText("PaneHierarchy", "Hierarchy");
+        }
         if (this._amobHierContent != null) {
             this._amobHierContent.Visibility = isA2 ? Visibility.Collapsed : Visibility.Visible;
         }
@@ -3244,22 +3803,20 @@ public partial class StudioShell {
             this._anim2dNavHost.Visibility = isA2 ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._anim2dBottomTabBar != null) {
-            this._anim2dBottomTabBar.Visibility = (isDock3 && !isTreeOrBs) ? Visibility.Visible : Visibility.Collapsed;
+            this._anim2dBottomTabBar.Visibility = (isA2 && !isTreeOrBs) ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._animTimelineFramePanel != null) {
-            bool showPlayer = !isDock3 || (isA2 && !isTreeOrBs && this._a2BottomTab == "player");
+            bool showPlayer = !isA2 || !isTreeOrBs;
             this._animTimelineFramePanel.Visibility = showPlayer ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._anim2dSpriteFramesPanel != null) {
-            this._anim2dSpriteFramesPanel.Visibility = (isDock3 && !isTreeOrBs && this._a2BottomTab == "spriteframes") ? Visibility.Visible : Visibility.Collapsed;
+            this._anim2dSpriteFramesPanel.Visibility = Visibility.Collapsed;
         }
         if (this._anim2dTreeDockPanel != null) {
-            this._anim2dTreeDockPanel.Visibility = (isA2 && !isTreeOrBs && this._a2BottomTab == "tree") ? Visibility.Visible : Visibility.Collapsed;
+            this._anim2dTreeDockPanel.Visibility = Visibility.Collapsed;
         }
         if (this._sceneAnimNodePanel != null) {
-            bool showScenePanel = isSceneAnim && this._a2BottomTab != "spriteframes";
-            this._sceneAnimNodePanel.Visibility = showScenePanel ? Visibility.Visible : Visibility.Collapsed;
-            if (showScenePanel) { this.RebuildSceneAnimNodePanel(); }
+            this._sceneAnimNodePanel.Visibility = Visibility.Collapsed;
         }
         if (this._anim2dTreeBottomStrip != null) {
             this._anim2dTreeBottomStrip.Visibility = isTreeOrBs ? Visibility.Visible : Visibility.Collapsed;
@@ -3273,9 +3830,8 @@ public partial class StudioShell {
         this._lastSyncedAnimDocKind = k == null ? "" : k;
         bool isXaml = (k == "xaml");
         bool isMotion = (k == "motion");
-        bool isSceneAnim = (k == "scene") && (this._sceneAnimEntityId > 0);
         bool isSeq = (k == "seq") || (k == "scene" && this._animHasSceneSeq);
-        bool isIdle = !isXaml && !isMotion && !isSeq && !isSceneAnim;
+        bool isIdle = !isXaml && !isMotion && !isSeq;
 
         if (enteredXaml && this.MainDock != null) {
             this.MainDock.ActivatePane("animation");
@@ -3293,10 +3849,10 @@ public partial class StudioShell {
         }
         this.SyncMotionAndDeckLayout();
         if (this._btnAnimAddClip != null) {
-            this._btnAnimAddClip.Visibility = isMotion ? Visibility.Visible : Visibility.Collapsed;
+            this._btnAnimAddClip.Visibility = (isMotion && !this._motionAnim2dActive) ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._btnAnimClipSwitch != null) {
-            this._btnAnimClipSwitch.Visibility = isMotion ? Visibility.Visible : Visibility.Collapsed;
+            this._btnAnimClipSwitch.Visibility = (isMotion && !this._motionAnim2dActive) ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._animSpringPanel != null) {
             this._animSpringPanel.Visibility = (isMotion && !this._motionAnim2dActive) ? Visibility.Visible : Visibility.Collapsed;
@@ -3334,6 +3890,7 @@ public partial class StudioShell {
             this.StyleActionToggleButton(this._btnAnimPlay, this._animPlaying);
             this.SetPureIconButtonContent(this._btnAnimPlay, this._animPlaying ? "pause" : "play", this._animPlaying ? "Theme.Success" : "Theme.TextSecondary", 11.5f);
         }
+        this.RefreshAnim2dStageFloatingReadout();
     }
 
     public void HostSetAnimPlayheadState(string mode, float curTime, float duration, bool isPlaying, string statusText) {
@@ -3361,6 +3918,7 @@ public partial class StudioShell {
         if (this._animTimelineDopeCanvas != null) {
             this._animTimelineDopeCanvas.InvalidateDraw();
         }
+        this.RefreshAnim2dStageFloatingReadout();
     }
 
     public void HostClearAnimTimelineTracks() {
@@ -3519,8 +4077,9 @@ public partial class StudioShell {
             this.StyleActionToggleButton(this._btnAnimRec, this._animRec);
             this._btnAnimRec.SetContent("● " + this.LocText("BtnRec", "REC"));
         }
+        bool isA2CurveMode = (this._animCurveView && this._animTimelineMode == "motion" && this._motionAnim2dActive && this._a2CurveGraphRoot != null);
         if (this._btnAnimDopeCurve != null) {
-            this._btnAnimDopeCurve.Visibility = (this._animTimelineMode == "motion") ? Visibility.Collapsed : Visibility.Visible;
+            this._btnAnimDopeCurve.Visibility = (this._animTimelineMode == "motion" && !this._motionAnim2dActive) ? Visibility.Collapsed : Visibility.Visible;
             this.StyleActionToggleButton(this._btnAnimDopeCurve, this._animCurveView);
             this._btnAnimDopeCurve.SetContent(this._animCurveView
                 ? this.LocText("BtnAnimCurve", "Curve")
@@ -3528,7 +4087,13 @@ public partial class StudioShell {
         }
         bool showSeqCurve = (this._animCurveView && this._animTimelineMode == "seq" && this.PaneRootSequencer != null);
         if (this._animTimelineDopeCanvas != null) {
-            this._animTimelineDopeCanvas.Visibility = showSeqCurve ? Visibility.Collapsed : Visibility.Visible;
+            this._animTimelineDopeCanvas.Visibility = (showSeqCurve || isA2CurveMode) ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (this._a2CurveGraphRoot != null) {
+            this._a2CurveGraphRoot.Visibility = isA2CurveMode ? Visibility.Visible : Visibility.Collapsed;
+            if (isA2CurveMode && this._a2CurveCanvas != null) {
+                this._a2CurveCanvas.InvalidateDraw();
+            }
         }
         if (this.PaneRootSequencer != null) {
             this.PaneRootSequencer.Visibility = showSeqCurve ? Visibility.Visible : Visibility.Collapsed;
@@ -3543,50 +4108,121 @@ public partial class StudioShell {
             this.StyleFlatButton(this._btnAnimStop);
         }
         bool isA2Motion = (this._animTimelineMode == "motion" && this._motionAnim2dActive);
+        if (this._animTimelineToolbarBorder != null) {
+            this._animTimelineToolbarBorder.Visibility = Visibility.Visible;
+        }
+        if (this._a2TimelineCycleLabel != null) {
+            this._a2TimelineCycleLabel.Visibility = isA2Motion ? Visibility.Visible : Visibility.Collapsed;
+            if (isA2Motion) {
+                string clipLbl = this.FormatClipDisplayLabel(this._mSmActiveClipIdx, this._animClipName.Length > 0 ? this._animClipName : "Animation");
+                int nFrames = this._a2FrameSliceNames != null ? this._a2FrameSliceNames.Length : 0;
+                string cycleInfo = " · Single Cycle (" + EditorMath.IntToStr(nFrames) + " Frames · " + this.FormatFixed2(this._animDuration) + "s)";
+                this._a2TimelineCycleLabel.Text = clipLbl + cycleInfo;
+                this.BindThemeForeground(this._a2TimelineCycleLabel, (this._anim2dDirMirrored || this._anim2dPreviewFlipX) ? "Theme.Warning" : "Theme.TextPrimary");
+            }
+        }
+        if (this._btnAnimRec != null) {
+            this._btnAnimRec.Visibility = isA2Motion ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (this._btnAnimPlay != null) {
+            this._btnAnimPlay.Visibility = isA2Motion ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (this._btnAnimStop != null) {
+            this._btnAnimStop.Visibility = isA2Motion ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (this._animZoomWell != null) {
+            this._animZoomWell.Visibility = isA2Motion ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (this._btnA2BarCopyTrack != null) {
+            this._btnA2BarCopyTrack.Visibility = isA2Motion ? Visibility.Visible : Visibility.Collapsed;
+            if (isA2Motion) {
+                this.StyleFlatButton(this._btnA2BarCopyTrack);
+                this.SetIconChipContent(this._btnA2BarCopyTrack, "copy", this.BpLoc("BtnCopyTrack", "Copy Track", "复制轨道"), "Theme.TextSecondary", "Theme.TextPrimary", 11.0f);
+            }
+        }
+        if (this._btnA2BarPasteTrack != null) {
+            this._btnA2BarPasteTrack.Visibility = isA2Motion ? Visibility.Visible : Visibility.Collapsed;
+            if (isA2Motion) {
+                bool hasClip = this._a2TrackClipKind != null && this._a2TrackClipKind.Length > 0;
+                this.StyleActionToggleButton(this._btnA2BarPasteTrack, hasClip);
+                string pLbl = hasClip && this._a2TrackClipLabel != null && this._a2TrackClipLabel.Length > 0
+                    ? ("Paste " + this._a2TrackClipLabel)
+                    : this.BpLoc("BtnPasteTrackShort", "Paste", "粘贴");
+                this.SetIconChipContent(this._btnA2BarPasteTrack, "paste", pLbl, hasClip ? "Theme.AccentHover" : "Theme.TextMuted", hasClip ? "Theme.TextPrimary" : "Theme.TextMuted", 11.0f);
+            }
+        }
+        if (this._btnA2BarAddKey != null) {
+            this._btnA2BarAddKey.Visibility = isA2Motion ? Visibility.Visible : Visibility.Collapsed;
+            if (isA2Motion) {
+                this.StyleFlatButton(this._btnA2BarAddKey);
+                this.SetIconChipContent(this._btnA2BarAddKey, "add", this.BpLoc("BtnAddKeyShort", "Key", "关键帧"), "Theme.AccentHover", "Theme.TextPrimary", 11.0f);
+            }
+        }
+        this.RefreshAnim2dV4TimelineButtons(isA2Motion);
+        if (this._animTimeReadout != null) {
+            this._animTimeReadout.Visibility = isA2Motion ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (this._btnAnim2dStepStart != null) {
+            this._btnAnim2dStepStart.Visibility = Visibility.Collapsed;
+        }
+        if (this._btnAnim2dPrevFrame != null) {
+            this._btnAnim2dPrevFrame.Visibility = Visibility.Collapsed;
+        }
+        if (this._btnAnim2dStepEnd != null) {
+            this._btnAnim2dStepEnd.Visibility = Visibility.Collapsed;
+        }
+        if (this._btnAnim2dLoop != null) {
+            this._btnAnim2dLoop.Visibility = Visibility.Collapsed;
+        }
+        if (this._btnAnim2dSpeed != null) {
+            this._btnAnim2dSpeed.Visibility = Visibility.Collapsed;
+        }
+        if (this._btnAnim2dInterp != null) {
+            this._btnAnim2dInterp.Visibility = Visibility.Collapsed;
+        }
+        if (this._btnAnim2dMarkerPlay != null) {
+            this._btnAnim2dMarkerPlay.Visibility = Visibility.Collapsed;
+        }
+        if (this._btnAnim2dZoomFitIcon != null) {
+            this._btnAnim2dZoomFitIcon.Visibility = Visibility.Collapsed;
+        }
         if (this._btnAnimAddTrack != null) {
             this.StyleFlatButton(this._btnAnimAddTrack);
             this._btnAnimAddTrack.SetContent(this.LocText("BtnAnimAddTrack", "+Track"));
-            this._btnAnimAddTrack.Visibility = (this._animTimelineMode == "seq" || (this._animTimelineMode == "motion" && !this._motionAnim2dActive))
+            this._btnAnimAddTrack.Visibility = (this._animTimelineMode == "seq" || (this._animTimelineMode == "motion" && !isA2Motion))
                 ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._btnAnimAddKey != null) {
             this.StyleFlatButton(this._btnAnimAddKey);
-            this._btnAnimAddKey.SetContent(isA2Motion
-                ? this.LocText("BtnAnimAddFrame", "+Frame")
-                : this.LocText("BtnAnimAddKey", "+Key"));
-            this._btnAnimAddKey.SetToolTip(isA2Motion
-                ? "Duplicate / Insert Sprite Frame at Playhead"
-                : "Add Keyframe at Playhead");
+            this._btnAnimAddKey.SetContent(this.LocText("BtnAnimAddKey", "+Key"));
+            this._btnAnimAddKey.Visibility = (this._animTimelineMode == "seq" || (this._animTimelineMode == "motion" && !isA2Motion))
+                ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._btnAnimDelKey != null) {
             this.StyleFlatButton(this._btnAnimDelKey);
-            this._btnAnimDelKey.SetContent(isA2Motion
-                ? this.LocText("BtnAnimDelFrame", "Del Frame")
-                : this.LocText("BtnSeqDelete", "Del Key"));
-            this._btnAnimDelKey.Visibility = (this._animTimelineMode == "seq" || this._animTimelineMode == "motion") ? Visibility.Visible : Visibility.Collapsed;
+            this._btnAnimDelKey.SetContent(this.LocText("BtnSeqDelete", "Del Key"));
+            this._btnAnimDelKey.Visibility = (this._animTimelineMode == "seq" || (this._animTimelineMode == "motion" && !isA2Motion)) ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._anim2dAudioWaveWrap != null) {
-            this._anim2dAudioWaveWrap.Visibility = isA2Motion ? Visibility.Visible : Visibility.Collapsed;
-            if (isA2Motion && this._anim2dAudioWaveCanvas != null) {
-                this._anim2dAudioWaveCanvas.InvalidateDraw();
-            }
+            this._anim2dAudioWaveWrap.Visibility = Visibility.Collapsed;
         }
         if (this._btnAnim2dDurMinus != null) {
             this.StyleFlatButton(this._btnAnim2dDurMinus);
-            this._btnAnim2dDurMinus.Visibility = isA2Motion ? Visibility.Visible : Visibility.Collapsed;
+            this._btnAnim2dDurMinus.Visibility = Visibility.Collapsed;
         }
         if (this._btnAnim2dDurPlus != null) {
             this.StyleFlatButton(this._btnAnim2dDurPlus);
-            this._btnAnim2dDurPlus.Visibility = isA2Motion ? Visibility.Visible : Visibility.Collapsed;
+            this._btnAnim2dDurPlus.Visibility = Visibility.Collapsed;
         }
         if (this._btnAnimDopeCurve != null) {
-            this._btnAnimDopeCurve.Visibility = isA2Motion ? Visibility.Collapsed : Visibility.Visible;
+            this._btnAnimDopeCurve.Visibility = Visibility.Visible;
         }
         if (this._btnAnimAddEvent != null) {
             this.StyleFlatButton(this._btnAnimAddEvent);
             this._btnAnimAddEvent.SetContent(this.LocText("BtnAnimAddEvent", "+Event"));
-            this._btnAnimAddEvent.Visibility = (this._animTimelineMode == "motion") ? Visibility.Visible : Visibility.Collapsed;
+            this._btnAnimAddEvent.Visibility = (this._animTimelineMode == "motion" && !isA2Motion) ? Visibility.Visible : Visibility.Collapsed;
         }
+        this.RefreshAnimTimelineZoomReadout();
     }
 
     internal void RefreshAnimEasingChrome() {
@@ -3644,26 +4280,72 @@ public partial class StudioShell {
         return Math.Clampf(this._animViewStart + u * span, 0.0f, Math.Maxf(0.05f, maxT));
     }
 
+    internal void RefreshAnimTimelineZoomReadout() {
+        if (this._btnAnimZoomFit == null) { return; }
+        float span = this.AnimTimelineViewSpan();
+        float contentEnd = Math.Maxf(0.05f, this._animDuration);
+        int pct = EditorMath.Maxi(10, EditorMath.RoundToInt((contentEnd / Math.Maxf(0.05f, span)) * 100.0f));
+        this._btnAnimZoomFit.SetContent(EditorMath.IntToStr(pct) + "%");
+    }
+
+    internal void ZoomAnimTimelineByFactor(float factor) {
+        this.EnsureAnimTimelineViewInitialized();
+        float oldSpan = this.AnimTimelineViewSpan();
+        float contentEnd = Math.Maxf(0.05f, this._animDuration);
+        float maxTime = Math.Maxf(contentEnd * 2.5f, 10.0f);
+        float newSpan = Math.Clampf(oldSpan * factor, 0.08f, maxTime);
+        float anchor = Math.Clampf(this._animCurTime, this._animViewStart, this._animViewEnd);
+        float u = (oldSpan > 0.001f) ? ((anchor - this._animViewStart) / oldSpan) : 0.0f;
+        float maxStart = Math.Maxf(0.0f, contentEnd - newSpan);
+        float newStart = Math.Clampf(anchor - u * newSpan, 0.0f, maxStart);
+        this._animViewStart = newStart;
+        this._animViewEnd = newStart + newSpan;
+        this.RefreshAnimTimelineZoomReadout();
+        if (this._animTimelineDopeCanvas != null) { this._animTimelineDopeCanvas.InvalidateDraw(); }
+    }
+
+    internal void ResetAnimTimelineZoom() {
+        this._animViewStart = 0.0f;
+        this._animViewEnd = Math.Maxf(0.05f, this._animDuration);
+        this._animViewInitialized = true;
+        this._animViewLastDur = this._animDuration;
+        this.RefreshAnimTimelineZoomReadout();
+        if (this._animTimelineDopeCanvas != null) { this._animTimelineDopeCanvas.InvalidateDraw(); }
+    }
+
     internal void DispatchAnimScrub(float lx) {
         float w = this._animTimelineDopeCanvas != null && this._animTimelineDopeCanvas.ActualWidth > 40.0f
             ? this._animTimelineDopeCanvas.ActualWidth : 480.0f;
-        float labelW = 148.0f;
+        float labelW = (this._animTimelineMode == "motion" && this._motionAnim2dActive) ? 196.0f : 148.0f;
         float timelineW = Math.Maxf(40.0f, w - labelW - 14.0f);
         float t = Math.Clampf(this.AnimTimelineXToTime(lx, labelW, timelineW), 0.0f, Math.Maxf(0.05f, this._animDuration));
         string cmd = (this._animTimelineMode == "motion") ? "motion_scrub" : "seq_seek";
         this.DispatchCommand(cmd, this.EncodePayloadPair("sequencerTime", this.FloatToStr(t)));
     }
 
-    public void ApplyAnimTimelineWheelDelta(float dy, float dx, bool ctrl, bool shift) {
+    internal void ApplyAnimTimelineWheelDeltaAt(float dy, float dx, bool ctrl, bool shift, float lx, float ly) {
         if (this._animTimelineDopeCanvas == null) { return; }
         this.EnsureAnimTimelineViewInitialized();
         float oldSpan = this.AnimTimelineViewSpan();
         float contentEnd = Math.Maxf(0.05f, this._animDuration);
         float maxTime = Math.Maxf(contentEnd * 2.5f, 10.0f);
+        bool isA2 = (this._animTimelineMode == "motion" && this._motionAnim2dActive);
+        float labelW = isA2 ? 196.0f : 148.0f;
+        float rulerH = isA2 ? 34.0f : 22.0f;
 
-        if (!ctrl && (shift || (Math.Absf(dx) > 0.0001f && Math.Absf(dx) >= Math.Absf(dy) * 0.5f))) {
+        // 1. Wheel over Track Header column -> vertical scroll of tracks
+        if (isA2 && !ctrl && lx >= 0.0f && lx <= labelW && ly > rulerH) {
+            if (Math.Absf(dy) > 0.0001f) {
+                this.ScrollAnim2dTracksBy(-dy * 26.0f);
+            }
+            return;
+        }
+
+        // 2. Wheel over Time Ruler -> horizontal scroll left/right
+        bool onRulerPan = (lx > labelW && ly >= 0.0f && ly <= rulerH && !ctrl);
+        if (onRulerPan || (!ctrl && (shift || (Math.Absf(dx) > 0.0001f && Math.Absf(dx) >= Math.Absf(dy) * 0.5f)))) {
             float panDir = Math.Absf(dx) > 0.0001f ? dx : dy;
-            float shiftSec = -panDir * oldSpan * 0.12f;
+            float shiftSec = -panDir * oldSpan * 0.14f;
             float maxStart = Math.Maxf(0.0f, contentEnd - oldSpan);
             float nextStart = Math.Clampf(this._animViewStart + shiftSec, 0.0f, maxStart);
             this._animViewStart = nextStart;
@@ -3672,18 +4354,32 @@ public partial class StudioShell {
             return;
         }
 
+        // 3. Wheel over Timeline Body (or Ctrl+Wheel) -> zoom in/out
         if (Math.Absf(dy) > 0.0001f) {
             float clampedDy = Math.Clampf(dy, -3.0f, 3.0f);
             float factor = clampedDy >= 0.0f
-                ? (1.0f / (1.0f + 0.15f * clampedDy))
-                : (1.0f - 0.15f * clampedDy);
+                ? (1.0f / (1.0f + 0.16f * clampedDy))
+                : (1.0f - 0.16f * clampedDy);
             float newSpan = Math.Clampf(oldSpan * factor, 0.08f, maxTime);
             float maxStart = Math.Maxf(0.0f, contentEnd - newSpan);
-            float newStart = Math.Clampf(this._animViewStart, 0.0f, maxStart);
+            float newStart = this._animViewStart;
+            if (lx > labelW) {
+                float w = this._animTimelineDopeCanvas.ActualWidth > 40.0f ? this._animTimelineDopeCanvas.ActualWidth : 480.0f;
+                float timelineW = Math.Maxf(40.0f, w - labelW - 14.0f);
+                float u = Math.Clampf((lx - labelW) / timelineW, 0.0f, 1.0f);
+                float tAnchor = this._animViewStart + u * oldSpan;
+                newStart = tAnchor - u * newSpan;
+            }
+            newStart = Math.Clampf(newStart, 0.0f, maxStart);
             this._animViewStart = newStart;
             this._animViewEnd = newStart + newSpan;
+            this.RefreshAnimTimelineZoomReadout();
             this._animTimelineDopeCanvas.InvalidateDraw();
         }
+    }
+
+    public void ApplyAnimTimelineWheelDelta(float dy, float dx, bool ctrl, bool shift) {
+        this.ApplyAnimTimelineWheelDeltaAt(dy, dx, ctrl, shift, -1.0f, -1.0f);
     }
 
     internal void OnAnimTimelineWheel(MouseWheelEventArgs e) {
@@ -3692,8 +4388,20 @@ public partial class StudioShell {
         float dx = Math.Absf(e.DeltaX) >= 20.0f ? (e.DeltaX / 120.0f) : e.DeltaX;
         bool ctrl = KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl());
         bool shift = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
-        this.ApplyAnimTimelineWheelDelta(dy, dx, ctrl, shift);
+        float lx = e.X;
+        float ly = e.Y;
+        if (ParseUtil.IsValidHandle(this._animTimelineDopeCanvas.__nativeHandle)) {
+            lx = Visual_ScreenToLocal(this._animTimelineDopeCanvas.__nativeHandle, e.X, e.Y, 0);
+            ly = Visual_ScreenToLocal(this._animTimelineDopeCanvas.__nativeHandle, e.X, e.Y, 1);
+        }
+        this.ApplyAnimTimelineWheelDeltaAt(dy, dx, ctrl, shift, lx, ly);
         e.Handled = true;
+    }
+
+    internal void OnAnimTimelineRightUp(MouseButtonEventArgs e) {
+        if (this._animTimelineMode == "motion" && this._motionAnim2dActive) {
+            this.OnAnim2dStripRightUp(e);
+        }
     }
 
     internal void OnAnimTimelinePointerDown(MouseButtonEventArgs e) {
@@ -3896,7 +4604,8 @@ public partial class StudioShell {
         if (e == null || this._animTimelineDopeCanvas == null) { return; }
         if (this._aMmbPanning) {
             float w = this._animTimelineDopeCanvas.ActualWidth > 40.0f ? this._animTimelineDopeCanvas.ActualWidth : 480.0f;
-            float timelineW = Math.Maxf(40.0f, w - 148.0f - 14.0f);
+            float labelWPan = (this._animTimelineMode == "motion" && this._motionAnim2dActive) ? 196.0f : 148.0f;
+            float timelineW = Math.Maxf(40.0f, w - labelWPan - 14.0f);
             float span = this.AnimTimelineViewSpan();
             float contentEnd = Math.Maxf(0.05f, this._animDuration);
             float dtPan = -((e.X - this._aMmbStartX) / timelineW) * span;
@@ -3907,7 +4616,7 @@ public partial class StudioShell {
             e.Handled = true;
             return;
         }
-        if (this._animTimelineMode == "motion" && this._motionAnim2dActive && (this._a2DraggingFrameIdx >= 0 || this._aTimelineScrubbing)) {
+        if (this._animTimelineMode == "motion" && this._motionAnim2dActive && (this._a2DragSpanKind > 0 || this._a2DraggingFrameIdx >= 0 || this._aTimelineScrubbing)) {
             this.OnAnim2dStripPointerMove(e);
             return;
         }
@@ -3953,7 +4662,7 @@ public partial class StudioShell {
     }
 
     internal void OnAnimTimelinePointerUp(MouseButtonEventArgs e) {
-        if (this._animTimelineMode == "motion" && this._motionAnim2dActive && (this._a2DraggingFrameIdx >= 0 || this._aTimelineScrubbing)) {
+        if (this._animTimelineMode == "motion" && this._motionAnim2dActive && (this._a2DragSpanKind > 0 || this._a2DraggingFrameIdx >= 0 || this._aTimelineScrubbing)) {
             this.OnAnim2dStripPointerUp(e);
             return;
         }

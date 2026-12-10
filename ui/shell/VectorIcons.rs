@@ -29,6 +29,11 @@ public partial class StudioShell {
         if (name == "camera") { return "M3,7 H15 V17 H3 Z M15,10 L21,7 V17 L15,14 Z"; }
         if (name == "light") { return "M12,3 L14,7 H10 Z M12,17 L14,21 H10 Z M3,12 L7,10 V14 Z M17,10 L21,12 L17,14 Z M12,8 A4,4 0 1,0 12,16 A4,4 0 1,0 12,8 Z"; }
         if (name == "sprite") { return "M3,4 H21 V20 H3 Z M6,16 L10,11 L13,14 L16,10 L19,16 Z"; }
+        if (name == "anim_root") { return "M3,4 H21 V20 H3 Z M5.5,6.5 V17.5 H18.5 V6.5 Z M8,9.5 H16 V14.5 H8 Z"; }
+        if (name == "anim_group") { return "M3,7 H16 V20 H3 Z M5,9 V18 H14 V9 Z M7.5,11.2 L12.5,13.5 L7.5,15.8 Z M7,3 H20 V16 H18 V5 H7 Z"; }
+        if (name == "anim_clip") { return "M3,4 H21 V20 H3 Z M5,6 V8 H7 V6 Z M9,6 V8 H15 V6 Z M17,6 V8 H19 V6 Z M5,16 V18 H7 V16 Z M9,16 V18 H15 V16 Z M17,16 V18 H19 V16 Z M9.5,9.5 L16,12 L9.5,14.5 Z"; }
+        if (name == "anim_sprite") { return "M3,4 H21 V20 H3 Z M5,6 V8 H7 V6 Z M9,6 V8 H15 V6 Z M17,6 V8 H19 V6 Z M5,16 V18 H7 V16 Z M9,16 V18 H15 V16 Z M17,16 V18 H19 V16 Z M6.5,14.5 L10,10.5 L12.8,13 L15.2,10.5 L17.5,14.5 Z"; }
+        if (name == "anim_player") { return "M4,4 H20 V20 H4 Z M6,6 V8 H18 V6 Z M9,10.5 L16,14 L9,17.5 Z"; }
         if (name == "tilemap") { return "M3,3 H11 V11 H3 Z M13,3 H21 V11 H13 Z M3,13 H11 V21 H3 Z M13,13 H21 V21 H13 Z"; }
         if (name == "collider") { return "M4,4 H20 V20 H4 Z M7,7 V17 H17 V7 Z"; }
         if (name == "script") { return "M9,6 L3,12 L9,18 L10.5,16.5 L6,12 L10.5,7.5 Z M15,6 L21,12 L15,18 L13.5,16.5 L18,12 L13.5,7.5 Z"; }
@@ -70,6 +75,7 @@ public partial class StudioShell {
         if (name == "world") { return "M12,2 A10,10 0 1,0 12,22 A10,10 0 1,0 12,2 Z M12,4 A8,8 0 0,1 12,20 A8,8 0 0,1 12,4 Z M4,11 H20 V13 H4 Z M11,4 H13 V20 H11 Z"; }
         if (name == "local") { return "M12,3 L20,7.5 V16.5 L12,21 L4,16.5 V7.5 Z M12,5.3 L6.2,8.5 L12,11.7 L17.8,8.5 Z M11,12 H13 V19 H11 Z"; }
         if (name == "pivot") { return "M12,2 V7 H10 V2 Z M12,17 V22 H10 V17 Z M2,11 H7 V13 H2 Z M17,11 H22 V13 H17 Z M12,9 A3,3 0 1,0 12,15 A3,3 0 1,0 12,9 Z"; }
+        if (name == "compass") { return "M12,2 A10,10 0 1,0 12,22 A10,10 0 1,0 12,2 Z M12,4.2 A7.8,7.8 0 1,1 12,19.8 A7.8,7.8 0 1,1 12,4.2 Z M16.2,7.8 L13.8,13.8 L7.8,16.2 L10.2,10.2 Z"; }
         if (name == "center") { return "M4,4 H20 V6 H4 Z M4,18 H20 V20 H4 Z M4,4 H6 V20 H4 Z M18,4 H20 V20 H18 Z M12,9 A3,3 0 1,0 12,15 A3,3 0 1,0 12,9 Z"; }
         if (name == "surface_snap") { return "M6,3 H9 V10 A3,3 0 0,0 15,10 V3 H18 V10 A6,6 0 0,1 6,10 Z M3,18 H21 V21 H3 Z"; }
         if (name == "shading") { return "M12,2 A10,10 0 1,0 12,22 A10,10 0 1,0 12,2 Z M12,4 V20 A8,8 0 0,0 12,4 Z"; }

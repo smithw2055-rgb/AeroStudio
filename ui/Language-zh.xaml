@@ -504,7 +504,7 @@
   <sys:String x:Key="TipMotionStageDesign">编辑静息姿态、矢量形状与骨骼装配</sys:String>
   <sys:String x:Key="TipMotionStageAnimate">编辑帧动画、骨骼姿态与关键帧</sys:String>
   <sys:String x:Key="TipMotionStageStateMachine">编辑动画状态机、参数与过渡条件</sys:String>
-  <sys:String x:Key="HdrClips">剪辑</sys:String>
+  <sys:String x:Key="HdrClips">动画</sys:String>
   <sys:String x:Key="HdrAtlasSlices">图集切片</sys:String>
   <sys:String x:Key="BtnSliceAppend">+追加</sys:String>
   <sys:String x:Key="BtnSliceReplace">替换</sys:String>

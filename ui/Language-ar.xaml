@@ -494,7 +494,7 @@
   <sys:String x:Key="TipMotionStageDesign">تعديل الوضعية والأشكال والهيكل</sys:String>
   <sys:String x:Key="TipMotionStageAnimate">تحريك الإطارات والعظام والمفاتيح</sys:String>
   <sys:String x:Key="TipMotionStageStateMachine">تحرير آلة الحالة والمعاملات والانتقالات</sys:String>
-  <sys:String x:Key="HdrClips">المقاطع</sys:String>
+  <sys:String x:Key="HdrClips">الرسوم المتحركة</sys:String>
   <sys:String x:Key="HdrAtlasSlices">شرائح الأطلس</sys:String>
   <sys:String x:Key="BtnSliceAppend">+إلحاق</sys:String>
   <sys:String x:Key="BtnSliceReplace">استبدال</sys:String>

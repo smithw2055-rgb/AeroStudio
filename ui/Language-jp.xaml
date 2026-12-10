@@ -494,7 +494,7 @@
   <sys:String x:Key="TipMotionStageDesign">レストポーズ・ベクター・リグ編集</sys:String>
   <sys:String x:Key="TipMotionStageAnimate">フレーム・ボーン・キーフレーム編集</sys:String>
   <sys:String x:Key="TipMotionStageStateMachine">ステートマシン・パラメータ・遷移編集</sys:String>
-  <sys:String x:Key="HdrClips">クリップ</sys:String>
+  <sys:String x:Key="HdrClips">アニメーション</sys:String>
   <sys:String x:Key="HdrAtlasSlices">アトラス切り出し</sys:String>
   <sys:String x:Key="BtnSliceAppend">+追加</sys:String>
   <sys:String x:Key="BtnSliceReplace">置換</sys:String>

@@ -504,7 +504,7 @@
   <sys:String x:Key="TipMotionStageDesign">Edit Rest Pose, Vector Shapes &amp; Rig</sys:String>
   <sys:String x:Key="TipMotionStageAnimate">Animate Frames, Bones &amp; Keyframes</sys:String>
   <sys:String x:Key="TipMotionStageStateMachine">Edit Animation State Machine, Parameters &amp; Transitions</sys:String>
-  <sys:String x:Key="HdrClips">Clips</sys:String>
+  <sys:String x:Key="HdrClips">Animation</sys:String>
   <sys:String x:Key="HdrAtlasSlices">Atlas Slices</sys:String>
   <sys:String x:Key="BtnSliceAppend">+Append</sys:String>
   <sys:String x:Key="BtnSliceReplace">Replace</sys:String>

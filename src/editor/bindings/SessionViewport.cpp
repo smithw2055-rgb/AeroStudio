@@ -424,6 +424,239 @@ void BlendPixelRgba(
     rgba[off + 3u] = 255u;
 }
 
+void BlendPixelRgbaMode(
+    std::vector<std::uint8_t>& rgba,
+    std::uint32_t w,
+    std::uint32_t h,
+    int x,
+    int y,
+    std::uint8_t sr,
+    std::uint8_t sg,
+    std::uint8_t sb,
+    float a,
+    aero_engine::anim2d::Anim2DBlendMode mode) noexcept {
+    if (x < 0 || y < 0 || x >= static_cast<int>(w) || y >= static_cast<int>(h) || a <= 0.001f) return;
+    if (mode == aero_engine::anim2d::Anim2DBlendMode::Alpha) {
+        BlendPixelRgba(rgba, w, h, x, y, sr, sg, sb, a);
+        return;
+    }
+    const std::size_t off = (static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)) * 4u;
+    if (mode == aero_engine::anim2d::Anim2DBlendMode::Additive) {
+        rgba[off + 0u] = static_cast<std::uint8_t>(std::clamp(static_cast<float>(rgba[off + 0u]) + static_cast<float>(sr) * a, 0.0f, 255.0f));
+        rgba[off + 1u] = static_cast<std::uint8_t>(std::clamp(static_cast<float>(rgba[off + 1u]) + static_cast<float>(sg) * a, 0.0f, 255.0f));
+        rgba[off + 2u] = static_cast<std::uint8_t>(std::clamp(static_cast<float>(rgba[off + 2u]) + static_cast<float>(sb) * a, 0.0f, 255.0f));
+        rgba[off + 3u] = 255u;
+    } else if (mode == aero_engine::anim2d::Anim2DBlendMode::Multiply) {
+        const float mr = (static_cast<float>(rgba[off + 0u]) * static_cast<float>(sr)) / 255.0f;
+        const float mg = (static_cast<float>(rgba[off + 1u]) * static_cast<float>(sg)) / 255.0f;
+        const float mb = (static_cast<float>(rgba[off + 2u]) * static_cast<float>(sb)) / 255.0f;
+        const float inv = 1.0f - a;
+        rgba[off + 0u] = static_cast<std::uint8_t>(std::clamp(mr * a + rgba[off + 0u] * inv, 0.0f, 255.0f));
+        rgba[off + 1u] = static_cast<std::uint8_t>(std::clamp(mg * a + rgba[off + 1u] * inv, 0.0f, 255.0f));
+        rgba[off + 2u] = static_cast<std::uint8_t>(std::clamp(mb * a + rgba[off + 2u] * inv, 0.0f, 255.0f));
+        rgba[off + 3u] = 255u;
+    }
+}
+
+float ComputeAnim2dStageSpanPx(const aero_engine::anim2d::Anim2DControllerAsset* asset, std::uint32_t activeClipIdx) noexcept {
+    if (!asset) return 320.0f;
+    const float ppu = std::max(1.0f, asset->pixelsPerUnit);
+    float maxWorld = 1.6f;
+    if (asset->hasBodyBox) {
+        maxWorld = std::max(maxWorld, std::max(asset->bodyHalfW, asset->bodyHalfH) * 2.4f);
+    }
+    auto scanClip = [&](const aero_engine::anim2d::Anim2DClipDef& c) {
+        for (const auto& vt : c.visualTracks) {
+            for (const auto& vf : vt.frames) {
+                if (vf.worldWidth > 1e-4f) maxWorld = std::max(maxWorld, vf.worldWidth);
+                if (vf.worldHeight > 1e-4f) maxWorld = std::max(maxWorld, vf.worldHeight);
+            }
+        }
+        for (const auto& m : c.mounts) {
+            maxWorld = std::max(maxWorld, (std::fabs(m.x) + m.halfW) * 2.0f);
+            maxWorld = std::max(maxWorld, (std::fabs(m.y) + m.halfH) * 2.0f);
+            for (const auto& dk : m.dirKeys) {
+                maxWorld = std::max(maxWorld, (std::fabs(dk.x) + (dk.halfW > 1e-4f ? dk.halfW : m.halfW)) * 2.0f);
+                maxWorld = std::max(maxWorld, (std::fabs(dk.y) + (dk.halfH > 1e-4f ? dk.halfH : m.halfH)) * 2.0f);
+            }
+        }
+    };
+    if (activeClipIdx < asset->clips.size()) {
+        scanClip(asset->clips[activeClipIdx]);
+    } else {
+        for (const auto& c : asset->clips) scanClip(c);
+    }
+    return std::clamp(maxWorld * ppu * 1.65f, 180.0f, 1024.0f);
+}
+
+struct StageResolvedMount2D {
+    float x = 0.0f;
+    float y = 0.0f;
+    float rotDeg = 0.0f;
+    float halfW = 0.35f;
+    float halfH = 0.35f;
+    bool visible = true;
+    // Parent socket transform in stage-world space (for inverting attached mount drags)
+    bool hasParentSocket = false;
+    float parentX = 0.0f;
+    float parentY = 0.0f;
+    float parentRotDeg = 0.0f;
+    float parentScaleX = 1.0f;
+    float parentScaleY = 1.0f;
+};
+
+StageResolvedMount2D ResolveAnim2dMountForStage(
+    const aero_engine::anim2d::Anim2DEvaluatedPose* pose,
+    const aero_engine::anim2d::Anim2DClipDef& clip,
+    const aero_engine::anim2d::Anim2DMountDef& m,
+    float sampleT,
+    bool previewFlipX) noexcept {
+    constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+    StageResolvedMount2D out{};
+    out.x = m.x;
+    out.y = m.y;
+    out.rotDeg = m.rotationDeg;
+    out.halfW = m.halfW;
+    out.halfH = m.halfH;
+    out.visible = m.visible;
+
+    const std::uint32_t dirSlot = pose ? pose->dirSlotIndex : 0u;
+    const bool poseMirrorX = pose ? pose->mirrorX : false;
+    const bool effFlip = (poseMirrorX != previewFlipX) && m.inheritFlipX;
+
+    // Helper to look up evaluated parent socket in stage coordinates (with previewFlipX applied)
+    auto findParentSocket = [&](const std::string& parentName) -> const aero_engine::anim2d::Anim2DEvaluatedSocket* {
+        if (!pose || parentName.empty()) return nullptr;
+        for (const auto& sk : pose->sockets) {
+            if (sk.name == parentName) return &sk;
+        }
+        return nullptr;
+    };
+
+    if (!m.attachMountName.empty()) {
+        if (const auto* psk = findParentSocket(m.attachMountName)) {
+            out.hasParentSocket = true;
+            out.parentX = previewFlipX ? -psk->localX : psk->localX;
+            out.parentY = psk->localY;
+            out.parentRotDeg = previewFlipX ? -psk->rotationDeg : psk->rotationDeg;
+            out.parentScaleX = psk->scaleX;
+            out.parentScaleY = psk->scaleY;
+            if (!psk->visible) out.visible = false;
+        }
+    }
+
+    // AnchorPoint mounts are already fully evaluated (byDir + keyframes + parent) inside pose->sockets
+    if (m.kind == aero_engine::anim2d::Anim2DMountKind::AnchorPoint && pose) {
+        for (const auto& sk : pose->sockets) {
+            if (sk.name == m.name) {
+                out.x = previewFlipX ? -sk.localX : sk.localX;
+                out.y = sk.localY;
+                out.rotDeg = previewFlipX ? -sk.rotationDeg : sk.rotationDeg;
+                out.visible = sk.visible;
+                return out;
+            }
+        }
+    }
+
+    // 1. Evaluate byDir dirKeys (matching Anim2DRuntime::EvaluateMountLocal)
+    if (m.byDir && !m.dirKeys.empty()) {
+        const std::int32_t q = static_cast<std::int32_t>(dirSlot);
+        const auto& keys = m.dirKeys;
+        bool exact = false;
+        for (const auto& dk : keys) {
+            if (dk.dirIndex == q) {
+                out.x = dk.x; out.y = dk.y; out.rotDeg = dk.rotationDeg;
+                if (dk.halfW > 1e-4f) out.halfW = dk.halfW;
+                if (dk.halfH > 1e-4f) out.halfH = dk.halfH;
+                out.visible = out.visible && dk.visible;
+                exact = true;
+                break;
+            }
+        }
+        if (!exact) {
+            if (keys.size() == 1u || q <= keys.front().dirIndex) {
+                const auto& k = keys.front();
+                out.x = k.x; out.y = k.y; out.rotDeg = k.rotationDeg;
+                if (k.halfW > 1e-4f) out.halfW = k.halfW;
+                if (k.halfH > 1e-4f) out.halfH = k.halfH;
+                out.visible = out.visible && k.visible;
+            } else if (q >= keys.back().dirIndex) {
+                const auto& k = keys.back();
+                out.x = k.x; out.y = k.y; out.rotDeg = k.rotationDeg;
+                if (k.halfW > 1e-4f) out.halfW = k.halfW;
+                if (k.halfH > 1e-4f) out.halfH = k.halfH;
+                out.visible = out.visible && k.visible;
+            } else {
+                for (std::size_t i = 0u; i + 1u < keys.size(); ++i) {
+                    const auto& a = keys[i];
+                    const auto& b = keys[i + 1u];
+                    if (q >= a.dirIndex && q <= b.dirIndex) {
+                        const float spanD = static_cast<float>(std::max(1, b.dirIndex - a.dirIndex));
+                        const float t = static_cast<float>(q - a.dirIndex) / spanD;
+                        out.x = a.x + (b.x - a.x) * t;
+                        out.y = a.y + (b.y - a.y) * t;
+                        const float diff = std::fmod(b.rotationDeg - a.rotationDeg + 540.0f, 360.0f) - 180.0f;
+                        out.rotDeg = a.rotationDeg + diff * t;
+                        const float hwA = (a.halfW > 1e-4f) ? a.halfW : m.halfW;
+                        const float hwB = (b.halfW > 1e-4f) ? b.halfW : m.halfW;
+                        const float hhA = (a.halfH > 1e-4f) ? a.halfH : m.halfH;
+                        const float hhB = (b.halfH > 1e-4f) ? b.halfH : m.halfH;
+                        out.halfW = hwA + (hwB - hwA) * t;
+                        out.halfH = hhA + (hhB - hhA) * t;
+                        out.visible = out.visible && ((t < 0.5f) ? a.visible : b.visible);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Evaluate track keyframes (additive on byDir, absolute otherwise)
+    float scaleX = 1.0f, scaleY = 1.0f;
+    if (!m.keyframes.empty()) {
+        const bool hasDirBase = (m.byDir && !m.dirKeys.empty());
+        aero_engine::anim2d::Anim2DTrackKeyframe fallback{};
+        fallback.x = hasDirBase ? 0.0f : out.x;
+        fallback.y = hasDirBase ? 0.0f : out.y;
+        fallback.rotationDeg = hasDirBase ? 0.0f : out.rotDeg;
+        const auto mkf = aero_engine::anim2d::EvaluateTrackKeyframes(m.keyframes, sampleT, fallback);
+        if (hasDirBase) {
+            out.x += mkf.x;
+            out.y += mkf.y;
+            out.rotDeg += mkf.rotationDeg;
+        } else {
+            out.x = mkf.x;
+            out.y = mkf.y;
+            out.rotDeg = mkf.rotationDeg;
+        }
+        scaleX = mkf.scaleX;
+        scaleY = mkf.scaleY;
+    }
+
+    // 3. Apply mirror & compose with parent attachMountName socket (matching Anim2DRuntime::CollectWorldColliders)
+    float lx = effFlip ? -out.x : out.x;
+    float ly = out.y;
+    float lrot = effFlip ? -out.rotDeg : out.rotDeg;
+    if (out.hasParentSocket) {
+        const float pr = out.parentRotDeg * kDegToRad;
+        const float pc = std::cos(pr);
+        const float ps = std::sin(pr);
+        const float ox = lx * out.parentScaleX;
+        const float oy = ly * out.parentScaleY;
+        lx = out.parentX + (ox * pc - oy * ps);
+        ly = out.parentY + (ox * ps + oy * pc);
+        lrot = out.parentRotDeg + lrot;
+        scaleX *= out.parentScaleX;
+        scaleY *= out.parentScaleY;
+    }
+    out.x = lx;
+    out.y = ly;
+    out.rotDeg = lrot;
+    out.halfW = std::max(0.01f, out.halfW * std::fabs(scaleX));
+    out.halfH = std::max(0.01f, out.halfH * std::fabs(scaleY));
+    return out;
+}
+
 void FillRgbaRect(
     std::vector<std::uint8_t>& rgba,
     std::uint32_t w,
@@ -673,6 +906,11 @@ bool StudioWorkbenchSession::MotionViewportNormToArtboard(
     if (!motionEditor_.IsLoaded() || !motionEditor_.GetArtboardSize(abW, abH)) {
         return false;
     }
+    if (motionEditor_.IsAnim2d()) {
+        const float span = ComputeAnim2dStageSpanPx(motionEditor_.GetAnim2DAsset(), motionEditor_.ActiveClipIndex());
+        abW = span;
+        abH = span;
+    }
     const std::uint32_t vpW = std::clamp<std::uint32_t>(motionViewportW_, 128u, 2048u);
     const std::uint32_t vpH = std::clamp<std::uint32_t>(motionViewportH_, 128u, 2048u);
     const MotionViewportFit fit = ComputeMotionViewportFit(vpW, vpH, abW, abH, motionStageZoom_, motionStagePanX_, motionStagePanY_);
@@ -689,6 +927,11 @@ bool StudioWorkbenchSession::MotionViewportArtboardToNorm(
     float abW = 500.0f, abH = 500.0f;
     if (!motionEditor_.IsLoaded() || !motionEditor_.GetArtboardSize(abW, abH)) {
         return false;
+    }
+    if (motionEditor_.IsAnim2d()) {
+        const float span = ComputeAnim2dStageSpanPx(motionEditor_.GetAnim2DAsset(), motionEditor_.ActiveClipIndex());
+        abW = span;
+        abH = span;
     }
     const std::uint32_t vpW = std::clamp<std::uint32_t>(motionViewportW_, 128u, 2048u);
     const std::uint32_t vpH = std::clamp<std::uint32_t>(motionViewportH_, 128u, 2048u);
@@ -810,11 +1053,24 @@ void BlitAffineQuadSubrectToRgba(
     float axY,
     float ayX,
     float ayY,
-    const StudioColor& tint) {
+    const StudioColor& tint,
+    aero_engine::anim2d::Anim2DBlendMode blendMode = aero_engine::anim2d::Anim2DBlendMode::Alpha,
+    const bridge::StudioImageData* normalImg = nullptr,
+    const bridge::StudioImageData* emissiveImg = nullptr,
+    float emissiveIntensity = 1.0f,
+    bool lit2D = false,
+    float spriteRotRad = 0.0f,
+    bool flipX = false,
+    bool flipY = false,
+    bool previewLighting = false) {
     if (!img.Valid() || tint.a <= 0.005f) return;
     const float det = axX * ayY - axY * ayX;
     if (std::fabs(det) < 1e-4f) return;
-    if (std::fabs(axY) < 1e-3f && std::fabs(ayX) < 1e-3f && axX > 0.0f && ayY > 0.0f) {
+    const bool hasNormalShade = previewLighting && lit2D && normalImg && normalImg->Valid();
+    const bool hasEmissiveMap = emissiveImg && emissiveImg->Valid();
+    if (!hasNormalShade && !hasEmissiveMap &&
+        blendMode == aero_engine::anim2d::Anim2DBlendMode::Alpha &&
+        std::fabs(axY) < 1e-3f && std::fabs(ayX) < 1e-3f && axX > 0.0f && ayY > 0.0f) {
         BlitUvSubrectToRgba(rgba, vpW, vpH, img, u0, v0, u1, v1, cx - axX, cy - ayY, cx + axX, cy + ayY, tint);
         return;
     }
@@ -827,6 +1083,12 @@ void BlitAffineQuadSubrectToRgba(
     const float invDet = 1.0f / det;
     const float du = u1 - u0;
     const float dv = v1 - v0;
+    const float rotCos = std::cos(spriteRotRad);
+    const float rotSin = std::sin(spriteRotRad);
+    constexpr float kLightX = 0.421f;
+    constexpr float kLightY = 0.551f;
+    constexpr float kLightZ = 0.720f;
+    const float effEmissiveGain = std::max(0.0f, emissiveIntensity);
     for (int py = py0; py <= py1; ++py) {
         const float dy = static_cast<float>(py) + 0.5f - cy;
         for (int px = px0; px <= px1; ++px) {
@@ -843,10 +1105,39 @@ void BlitAffineQuadSubrectToRgba(
             const std::size_t sOff = (static_cast<std::size_t>(syp) * img.width + static_cast<std::size_t>(sxp)) * 4u;
             const float sa = (static_cast<float>(img.rgba[sOff + 3u]) / 255.0f) * tint.a;
             if (sa <= 0.01f) continue;
-            const auto sr = static_cast<std::uint8_t>(std::clamp(img.rgba[sOff + 0u] * tint.r, 0.0f, 255.0f));
-            const auto sg = static_cast<std::uint8_t>(std::clamp(img.rgba[sOff + 1u] * tint.g, 0.0f, 255.0f));
-            const auto sb = static_cast<std::uint8_t>(std::clamp(img.rgba[sOff + 2u] * tint.b, 0.0f, 255.0f));
-            BlendPixelRgba(rgba, vpW, vpH, px, py, sr, sg, sb, sa);
+            float rF = static_cast<float>(img.rgba[sOff + 0u]) * tint.r;
+            float gF = static_cast<float>(img.rgba[sOff + 1u]) * tint.g;
+            float bF = static_cast<float>(img.rgba[sOff + 2u]) * tint.b;
+            if (hasNormalShade) {
+                const int nxp = std::clamp(static_cast<int>(u * static_cast<float>(normalImg->width)), 0, static_cast<int>(normalImg->width) - 1);
+                const int nyp = std::clamp(static_cast<int>(v * static_cast<float>(normalImg->height)), 0, static_cast<int>(normalImg->height) - 1);
+                const std::size_t nOff = (static_cast<std::size_t>(nyp) * normalImg->width + static_cast<std::size_t>(nxp)) * 4u;
+                float nx = (static_cast<float>(normalImg->rgba[nOff + 0u]) / 127.5f) - 1.0f;
+                float ny = (static_cast<float>(normalImg->rgba[nOff + 1u]) / 127.5f) - 1.0f;
+                const float nz = std::max(0.05f, (static_cast<float>(normalImg->rgba[nOff + 2u]) / 127.5f) - 1.0f);
+                if (flipX) nx = -nx;
+                if (flipY) ny = -ny;
+                const float rnx = nx * rotCos - ny * rotSin;
+                const float rny = nx * rotSin + ny * rotCos;
+                const float nLen = std::max(1e-4f, std::sqrt(rnx * rnx + rny * rny + nz * nz));
+                const float ndotl = std::max(0.0f, (rnx * kLightX + rny * kLightY + nz * kLightZ) / nLen);
+                const float shade = 0.38f + 0.72f * ndotl;
+                rF *= shade;
+                gF *= shade;
+                bF *= shade;
+            }
+            if (hasEmissiveMap) {
+                const int exp = std::clamp(static_cast<int>(u * static_cast<float>(emissiveImg->width)), 0, static_cast<int>(emissiveImg->width) - 1);
+                const int eyp = std::clamp(static_cast<int>(v * static_cast<float>(emissiveImg->height)), 0, static_cast<int>(emissiveImg->height) - 1);
+                const std::size_t eOff = (static_cast<std::size_t>(eyp) * emissiveImg->width + static_cast<std::size_t>(exp)) * 4u;
+                rF += static_cast<float>(emissiveImg->rgba[eOff + 0u]) * effEmissiveGain;
+                gF += static_cast<float>(emissiveImg->rgba[eOff + 1u]) * effEmissiveGain;
+                bF += static_cast<float>(emissiveImg->rgba[eOff + 2u]) * effEmissiveGain;
+            }
+            const auto sr = static_cast<std::uint8_t>(std::clamp(rF, 0.0f, 255.0f));
+            const auto sg = static_cast<std::uint8_t>(std::clamp(gF, 0.0f, 255.0f));
+            const auto sb = static_cast<std::uint8_t>(std::clamp(bF, 0.0f, 255.0f));
+            BlendPixelRgbaMode(rgba, vpW, vpH, px, py, sr, sg, sb, sa, blendMode);
         }
     }
 }
@@ -1220,6 +1511,11 @@ bool StudioWorkbenchSession::RenderMotionViewportAndPublishTexture() {
     const std::uint32_t vpH = std::clamp<std::uint32_t>(motionViewportH_, 128u, 2048u);
     float abW = 500.0f, abH = 500.0f;
     (void)motionEditor_.GetArtboardSize(abW, abH);
+    if (motionEditor_.IsAnim2d()) {
+        const float span = ComputeAnim2dStageSpanPx(motionEditor_.GetAnim2DAsset(), motionEditor_.ActiveClipIndex());
+        abW = span;
+        abH = span;
+    }
     const MotionViewportFit fit = ComputeMotionViewportFit(vpW, vpH, abW, abH, motionStageZoom_, motionStagePanX_, motionStagePanY_);
 
     // Ensure live MotionPreviewWorld & Scrub node are attached and synced before reading poses/gizmos
@@ -1250,18 +1546,20 @@ bool StudioWorkbenchSession::RenderMotionViewportAndPublishTexture() {
         }
     }
 
-    // Populate dedicated Motion gizmo list (never clobbers lastPluginGizmos_)
+    // Populate dedicated Motion gizmo list (only for .amob; .anim2d renders its own single-coordinate gizmos)
     lastMotionGizmos_.Clear();
     const float handleLenArt = std::max(20.0f, 56.0f / fit.scale);
     const bool showColliders = motionShowHitboxes_ || draw2DColliderGizmos_ || drawColliderGizmos_;
-    motionEditor_.BuildViewportGizmos(
-        gizmoMode_,
-        hoveredGizmoAxis_,
-        activeGizmoAxis_,
-        showColliders,
-        lastMotionGizmos_,
-        handleLenArt,
-        activeWorldMats.empty() ? nullptr : &activeWorldMats);
+    if (!motionEditor_.IsAnim2d()) {
+        motionEditor_.BuildViewportGizmos(
+            gizmoMode_,
+            hoveredGizmoAxis_,
+            activeGizmoAxis_,
+            showColliders,
+            lastMotionGizmos_,
+            handleLenArt,
+            activeWorldMats.empty() ? nullptr : &activeWorldMats);
+    }
 
     const bool hasCompanionSprites = !motionEditor_.IsAnim2d() && motionCompanionSprite_.valid && !motionCompanionSprite_.texturePath.empty();
     const bool hasEmbeddedSprites = activeDocView && !activeDocView->spriteFrames.empty();
@@ -1273,122 +1571,625 @@ bool StudioWorkbenchSession::RenderMotionViewportAndPublishTexture() {
     if (motionEditor_.IsAnim2d()) {
         rgba.resize(static_cast<std::size_t>(vpW) * vpH * 4u);
         for (std::size_t i = 0u; i < rgba.size(); i += 4u) {
-            rgba[i + 0u] = 28u;
-            rgba[i + 1u] = 31u;
-            rgba[i + 2u] = 37u;
+            rgba[i + 0u] = 24u;
+            rgba[i + 1u] = 27u;
+            rgba[i + 2u] = 33u;
             rgba[i + 3u] = 255u;
         }
-        // Artboard center reticle for 2D ground origin alignment
         const float cxArt = fit.originX + fit.abW * 0.5f * fit.scale;
         const float cyArt = fit.originY + fit.abH * 0.5f * fit.scale;
-        DrawRgbaLine(rgba, vpW, vpH, cxArt - 14.0f, cyArt, cxArt + 14.0f, cyArt, StudioColor{0.25f, 0.32f, 0.42f, 0.7f}, 1);
-        DrawRgbaLine(rgba, vpW, vpH, cxArt, cyArt - 14.0f, cxArt, cyArt + 14.0f, StudioColor{0.25f, 0.32f, 0.42f, 0.7f}, 1);
+
+        const auto& stageGuides = motionEditor_.GetAnim2dStageGuides();
+        if (useLiveBackdrop) {
+            auto blendScaledBackdropA2 = [&](const std::vector<std::uint8_t>& src, std::uint32_t sw, std::uint32_t sh, unsigned weight255, bool useSrcAlpha) {
+                if (src.empty() || sw == 0u || sh == 0u || src.size() < static_cast<std::size_t>(sw) * sh * 4u) return;
+                for (std::uint32_t y = 0u; y < vpH; ++y) {
+                    const std::uint32_t sy = std::min(sh - 1u, (y * sh) / vpH);
+                    for (std::uint32_t x = 0u; x < vpW; ++x) {
+                        const std::uint32_t sx = std::min(sw - 1u, (x * sw) / vpW);
+                        const std::size_t sOff = (static_cast<std::size_t>(sy) * sw + sx) * 4u;
+                        const std::size_t dOff = (static_cast<std::size_t>(y) * vpW + x) * 4u;
+                        const unsigned sr = (static_cast<unsigned>(src[sOff + 0u]) * weight255) / 255u;
+                        const unsigned sg = (static_cast<unsigned>(src[sOff + 1u]) * weight255) / 255u;
+                        const unsigned sb = (static_cast<unsigned>(src[sOff + 2u]) * weight255) / 255u;
+                        if (useSrcAlpha) {
+                            const unsigned sa = (static_cast<unsigned>(src[sOff + 3u]) * weight255) / 255u;
+                            const unsigned invA = 255u - std::min(255u, sa);
+                            rgba[dOff + 0u] = static_cast<std::uint8_t>(std::min(255u, sr + (rgba[dOff + 0u] * invA) / 255u));
+                            rgba[dOff + 1u] = static_cast<std::uint8_t>(std::min(255u, sg + (rgba[dOff + 1u] * invA) / 255u));
+                            rgba[dOff + 2u] = static_cast<std::uint8_t>(std::min(255u, sb + (rgba[dOff + 2u] * invA) / 255u));
+                        } else {
+                            rgba[dOff + 0u] = static_cast<std::uint8_t>(std::min(255u, sr));
+                            rgba[dOff + 1u] = static_cast<std::uint8_t>(std::min(255u, sg));
+                            rgba[dOff + 2u] = static_cast<std::uint8_t>(std::min(255u, sb));
+                        }
+                        rgba[dOff + 3u] = 255u;
+                    }
+                }
+            };
+            if (HasExternalRuntimeConnected() && stageGuides.useGpuPreviewHost) {
+                PollExternalViewportFrame();
+            }
+            if (!HasExternalRuntimeConnected() && lastSceneTearOffRgba_.empty() && schemaDoc_.NodeCount() > 0u) {
+                RenderSceneViewportIfNeeded(true);
+            }
+            if (HasExternalRuntimeConnected() && !lastExternalFrameCache_.cpuFallback.empty() &&
+                lastExternalFrameCache_.gpuTexture.width > 0u && lastExternalFrameCache_.gpuTexture.height > 0u) {
+                blendScaledBackdropA2(
+                    lastExternalFrameCache_.cpuFallback,
+                    lastExternalFrameCache_.gpuTexture.width,
+                    lastExternalFrameCache_.gpuTexture.height,
+                    155u,
+                    false);
+            } else if (!lastSceneTearOffRgba_.empty() && lastSceneTearOffW_ > 0u && lastSceneTearOffH_ > 0u) {
+                blendScaledBackdropA2(lastSceneTearOffRgba_, lastSceneTearOffW_, lastSceneTearOffH_, 155u, false);
+            } else {
+                backdropSurface_.OnViewportResized({vpW, vpH, vpW, vpH, 1.0f});
+                backdropSurface_.OnViewportVisibilityChanged(true);
+                bridge::ViewportFrameOutput bdFrame{};
+                if (backdropSurface_.PollFrameOutput(bdFrame) && !bdFrame.cpuFallback.empty()) {
+                    blendScaledBackdropA2(bdFrame.cpuFallback, bdFrame.gpuTexture.width, bdFrame.gpuTexture.height, 150u, false);
+                }
+            }
+            if (!capturedHudBackdropRgba_.empty() && capturedHudBackdropW_ > 0u && capturedHudBackdropH_ > 0u) {
+                blendScaledBackdropA2(capturedHudBackdropRgba_, capturedHudBackdropW_, capturedHudBackdropH_, 160u, true);
+            }
+        } else if (stageGuides.showCheckerboard) {
+            // Subtle Aseprite/Spine checkerboard inside the artboard stage
+            const int abX0 = std::clamp(static_cast<int>(std::floor(fit.originX)), 0, static_cast<int>(vpW));
+            const int abY0 = std::clamp(static_cast<int>(std::floor(fit.originY)), 0, static_cast<int>(vpH));
+            const int abX1 = std::clamp(static_cast<int>(std::ceil(fit.originX + fit.abW * fit.scale)), 0, static_cast<int>(vpW));
+            const int abY1 = std::clamp(static_cast<int>(std::ceil(fit.originY + fit.abH * fit.scale)), 0, static_cast<int>(vpH));
+            for (int y = abY0; y < abY1; ++y) {
+                const int ty = (y - abY0) >> 4;
+                for (int x = abX0; x < abX1; ++x) {
+                    const bool odd = (((x - abX0) >> 4) ^ ty) & 1;
+                    const std::size_t off = (static_cast<std::size_t>(y) * vpW + static_cast<std::size_t>(x)) * 4u;
+                    rgba[off + 0u] = odd ? 31u : 27u;
+                    rgba[off + 1u] = odd ? 35u : 30u;
+                    rgba[off + 2u] = odd ? 42u : 36u;
+                    rgba[off + 3u] = 255u;
+                }
+            }
+        }
 
         const auto* a2Asset = motionEditor_.GetAnim2DAsset();
-        const auto* a2Pose = motionEditor_.GetAnim2DEvaluatedPose();
-        auto blitAnim2dPose = [&](const aero_engine::anim2d::Anim2DEvaluatedPose& p, const StudioColor& tint) {
-            if (!a2Asset) return;
-            std::string texPath = p.baseColorPath;
-            if (texPath.empty() && !a2Asset->materials.empty()) {
-                texPath = a2Asset->materials[0].baseColorPath;
-            }
-            if (texPath.empty()) return;
-            const SoftwareViewportTexCacheEntry* tex = LoadCachedViewportTexture(texPath);
-            if (!tex || !tex->img.Valid()) return;
-            float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
-            if (!p.sliceName.empty()) {
-                for (const auto& sl : tex->imp.slices) {
-                    if (sl.name == p.sliceName) {
-                        u0 = sl.u0; v0 = sl.v0; u1 = sl.u1; v1 = sl.v1;
-                        break;
+        const aero_engine::anim2d::Anim2DEvaluatedPose* a2Pose = motionEditor_.GetAnim2DEvaluatedPose();
+        // World 1-unit grid lines + emerald ground baseline (y = 0) + origin reticle (respecting StageGuideConfig)
+        if (a2Asset && stageGuides.showPixelGrid) {
+            const float unitStepPx = std::max(1.0f, a2Asset->pixelsPerUnit) * fit.scale;
+            if (unitStepPx >= 14.0f) {
+                const StudioColor gridCol{0.24f, 0.30f, 0.40f, 0.32f};
+                const float gxMin = std::max(0.0f, fit.originX);
+                const float gxMax = std::min(static_cast<float>(vpW), fit.originX + fit.abW * fit.scale);
+                const float gyMin = std::max(0.0f, fit.originY);
+                const float gyMax = std::min(static_cast<float>(vpH), fit.originY + fit.abH * fit.scale);
+                for (int k = -16; k <= 16; ++k) {
+                    if (k == 0) continue;
+                    const float gx = cxArt + static_cast<float>(k) * unitStepPx;
+                    if (gx >= gxMin && gx <= gxMax) {
+                        DrawRgbaLine(rgba, vpW, vpH, gx, gyMin, gx, gyMax, gridCol, 1);
+                    }
+                    const float gy = cyArt + static_cast<float>(k) * unitStepPx;
+                    if (gy >= gyMin && gy <= gyMax) {
+                        DrawRgbaLine(rgba, vpW, vpH, gxMin, gy, gxMax, gy, gridCol, 1);
                     }
                 }
             }
-            const float ppu = std::max(1.0f, a2Asset->pixelsPerUnit);
-            const float rawW = (p.worldWidth > 1e-4f)
-                ? (p.worldWidth * ppu)
-                : std::max(8.0f, std::fabs(u1 - u0) * static_cast<float>(tex->img.width));
-            const float rawH = (p.worldHeight > 1e-4f)
-                ? (p.worldHeight * ppu)
-                : std::max(8.0f, std::fabs(v1 - v0) * static_cast<float>(tex->img.height));
-            const float hwPx = 0.5f * rawW * fit.scale;
-            const float hhPx = 0.5f * rawH * fit.scale;
-            const float drawCx = cxArt + (0.5f - p.pivotX) * (2.0f * hwPx);
-            const float drawCy = cyArt + (p.pivotY - 0.5f) * (2.0f * hhPx);
-            BlitAffineQuadSubrectToRgba(
-                rgba, vpW, vpH, tex->img,
-                u0, v0, u1, v1,
-                drawCx, drawCy,
-                p.flipX ? -hwPx : hwPx, 0.0f,
-                0.0f, p.flipY ? -hhPx : hhPx,
-                tint);
-        };
+        }
+        // Emerald ground baseline (y = 0) and subtle vertical center guide
+        if (stageGuides.showGroundLine) {
+            DrawRgbaLine(rgba, vpW, vpH, fit.originX, cyArt, fit.originX + fit.abW * fit.scale, cyArt, StudioColor{0.22f, 0.72f, 0.54f, 0.48f}, 1);
+            DrawRgbaLine(rgba, vpW, vpH, cxArt, fit.originY, cxArt, fit.originY + fit.abH * fit.scale, StudioColor{0.30f, 0.42f, 0.58f, 0.36f}, 1);
+        }
+        if (stageGuides.showPivotCrosshair) {
+            DrawRgbaLine(rgba, vpW, vpH, cxArt - 14.0f, cyArt, cxArt + 14.0f, cyArt, StudioColor{0.34f, 0.85f, 0.65f, 0.80f}, 1);
+            DrawRgbaLine(rgba, vpW, vpH, cxArt, cyArt - 14.0f, cxArt, cyArt + 14.0f, StudioColor{0.34f, 0.85f, 0.65f, 0.80f}, 1);
+        }
 
         if (a2Asset && a2Pose) {
             const float ppu = std::max(1.0f, a2Asset->pixelsPerUnit);
-            auto blitOverlay = [&](const aero_engine::anim2d::Anim2DEvaluatedOverlay& ov) {
-                if (ov.texturePath.empty()) return;
-                const SoftwareViewportTexCacheEntry* ovTex = LoadCachedViewportTexture(ov.texturePath);
-                if (!ovTex || !ovTex->img.Valid()) return;
-                float ou0 = 0.0f, ov0 = 0.0f, ou1 = 1.0f, ov1 = 1.0f;
-                if (!ov.sliceName.empty()) {
-                    for (const auto& sl : ovTex->imp.slices) {
-                        if (sl.name == ov.sliceName) {
-                            ou0 = sl.u0; ov0 = sl.v0; ou1 = sl.u1; ov1 = sl.v1;
+            auto loadCachedSubAnim = [&](const std::string& relPath) -> const aero_engine::anim2d::Anim2DControllerAsset* {
+                if (relPath.empty()) return nullptr;
+                std::filesystem::path absP = U8Path(relPath);
+                if (!absP.is_absolute() && !assetDb_.ProjectRoot().empty()) {
+                    absP = (assetDb_.ProjectRoot() / absP).lexically_normal();
+                }
+                static std::unordered_map<std::string, std::filesystem::file_time_type> sSubAnimMtimes;
+                std::error_code ec;
+                const auto curMtime = std::filesystem::last_write_time(absP, ec);
+                auto it = anim2dSubAnimCache_.find(relPath);
+                if (it != anim2dSubAnimCache_.end() && it->second != nullptr && !ec) {
+                    const auto mtIt = sSubAnimMtimes.find(relPath);
+                    if (mtIt != sSubAnimMtimes.end() && mtIt->second == curMtime) {
+                        return it->second.get();
+                    }
+                }
+                auto loaded = std::make_shared<aero_engine::anim2d::Anim2DControllerAsset>();
+                if (!aero_engine::anim2d::Anim2DControllerAsset::LoadFromFile(absP, *loaded, nullptr)) {
+                    anim2dSubAnimCache_.erase(relPath);
+                    sSubAnimMtimes.erase(relPath);
+                    return nullptr;
+                }
+                const auto* ptr = loaded.get();
+                anim2dSubAnimCache_[relPath] = std::move(loaded);
+                if (!ec) sSubAnimMtimes[relPath] = curMtime;
+                return ptr;
+            };
+
+            auto blitLeafVisual = [&](
+                const aero_engine::anim2d::Anim2DEvaluatedVisual& vis,
+                const StudioColor& tint,
+                float parentWorldX, float parentWorldY,
+                float parentRotDeg, float parentScaleX, float parentScaleY,
+                bool parentFlipX, bool parentFlipY) {
+                std::string drawTexPath(vis.baseColorPath);
+                if (drawTexPath.empty() && !a2Asset->slots.empty()) {
+                    drawTexPath = a2Asset->slots[0].baseColorPath;
+                }
+                if (drawTexPath.empty()) return;
+                const SoftwareViewportTexCacheEntry* tex = LoadCachedViewportTexture(drawTexPath);
+                if (!tex || !tex->img.Valid()) return;
+
+                float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+                float slicePivotX = 0.5f, slicePivotY = 0.5f;
+                bool hasSlicePivot = false;
+                if (!vis.sliceName.empty()) {
+                    for (const auto& sl : tex->imp.slices) {
+                        if (sl.name == vis.sliceName) {
+                            u0 = sl.u0; v0 = sl.v0; u1 = sl.u1; v1 = sl.v1;
+                            if (std::fabs(sl.pivotX - 0.5f) > 1e-4f || std::fabs(sl.pivotY - 0.5f) > 1e-4f) {
+                                slicePivotX = sl.pivotX;
+                                slicePivotY = sl.pivotY;
+                                hasSlicePivot = true;
+                            }
                             break;
                         }
                     }
                 }
-                const float ocx = cxArt + ov.localX * ppu * fit.scale;
-                const float ocy = cyArt - ov.localY * ppu * fit.scale;
-                const float ohw = 0.5f * ov.width * ppu * fit.scale;
-                const float ohh = 0.5f * ov.height * ppu * fit.scale;
-                const float rad = -ov.rotationDeg * (3.14159265f / 180.0f);
+                // Match WorldRenderer PPU & .import slice pivot parity!
+                const float texPpu = (tex->imp.pixelsPerUnit > 0.5f) ? tex->imp.pixelsPerUnit : ppu;
+                const float ppuScale = ppu / std::max(1.0f, texPpu);
+                const float rawW = (vis.worldWidth > 1e-4f)
+                    ? (vis.worldWidth * ppu)
+                    : std::max(8.0f, std::fabs(u1 - u0) * static_cast<float>(tex->img.width) * ppuScale);
+                const float rawH = (vis.worldHeight > 1e-4f)
+                    ? (vis.worldHeight * ppu)
+                    : std::max(8.0f, std::fabs(v1 - v0) * static_cast<float>(tex->img.height) * ppuScale);
+                const bool effFlipX = ((vis.flipX != parentFlipX) != anim2dPreviewFlipX_);
+                const bool effFlipY = (vis.flipY != parentFlipY);
+                float basePivotX = vis.pivotX;
+                float basePivotY = vis.pivotY;
+                if (hasSlicePivot && std::fabs(basePivotX - 0.5f) < 1e-4f && std::fabs(basePivotY - 0.5f) < 1e-4f) {
+                    basePivotX = slicePivotX;
+                    basePivotY = slicePivotY;
+                }
+                const float effPivotX = (parentFlipX != anim2dPreviewFlipX_) ? (1.0f - basePivotX) : basePivotX;
+
+                const float lx = parentFlipX ? -vis.localX : vis.localX;
+                const float ly = parentFlipY ? -vis.localY : vis.localY;
+                const float prRad = parentRotDeg * (3.14159265f / 180.0f);
+                const float pc = std::cos(prRad), ps = std::sin(prRad);
+                const float compX = parentWorldX + (lx * pc - ly * ps) * parentScaleX;
+                const float compY = parentWorldY + (lx * ps + ly * pc) * parentScaleY;
+                const float compRot = parentRotDeg + (parentFlipX ? -vis.rotationDeg : vis.rotationDeg);
+                const float compScaleX = vis.scaleX * parentScaleX;
+                const float compScaleY = vis.scaleY * parentScaleY;
+
+                const float hwPx = 0.5f * rawW * std::fabs(compScaleX) * fit.scale;
+                const float hhPx = 0.5f * rawH * std::fabs(compScaleY) * fit.scale;
+                const float effLocalX = anim2dPreviewFlipX_ ? -compX : compX;
+                const float effRotDeg = anim2dPreviewFlipX_ ? -compRot : compRot;
+                const float rad = -effRotDeg * (3.14159265f / 180.0f);
                 const float cs = std::cos(rad);
                 const float sn = std::sin(rad);
-                const float sx = ov.flipX ? -ohw : ohw;
+                const float ox = (0.5f - effPivotX) * (2.0f * hwPx);
+                const float oy = (basePivotY - 0.5f) * (2.0f * hhPx);
+                const float drawCx = cxArt + effLocalX * ppu * fit.scale + (ox * cs - oy * sn);
+                const float drawCy = cyArt - compY * ppu * fit.scale + (ox * sn + oy * cs);
+                const float sx = effFlipX ? -hwPx : hwPx;
+                const float sy = effFlipY ? -hhPx : hhPx;
+                const bridge::StudioImageData* normImg = nullptr;
+                const bridge::StudioImageData* emisImg = nullptr;
+                if (stageGuides.useGpuPreviewHost) {
+                    if (!vis.normalMapPath.empty()) {
+                        if (const auto* nTex = LoadCachedViewportTexture(std::string(vis.normalMapPath)); nTex && nTex->img.Valid()) {
+                            normImg = &nTex->img;
+                        }
+                    }
+                    if (!vis.emissiveMapPath.empty()) {
+                        if (const auto* eTex = LoadCachedViewportTexture(std::string(vis.emissiveMapPath)); eTex && eTex->img.Valid()) {
+                            emisImg = &eTex->img;
+                        }
+                    }
+                }
+                const float emBoost = (!emisImg && vis.emissiveIntensity > 1.01f) ? vis.emissiveIntensity : 1.0f;
+                const StudioColor effTint{
+                    std::clamp(tint.r * vis.tintR * emBoost, 0.0f, 3.0f),
+                    std::clamp(tint.g * vis.tintG * emBoost, 0.0f, 3.0f),
+                    std::clamp(tint.b * vis.tintB * emBoost, 0.0f, 3.0f),
+                    std::clamp(tint.a * vis.opacity, 0.0f, 1.0f)};
                 BlitAffineQuadSubrectToRgba(
-                    rgba, vpW, vpH, ovTex->img,
-                    ou0, ov0, ou1, ov1,
-                    ocx, ocy,
+                    rgba, vpW, vpH, tex->img,
+                    u0, v0, u1, v1,
+                    drawCx, drawCy,
                     sx * cs, sx * sn,
-                    -ohh * sn, ohh * cs,
-                    StudioColor{1.0f, 1.0f, 1.0f, 1.0f});
+                    -sy * sn, sy * cs,
+                    effTint, vis.blendMode,
+                    normImg, emisImg,
+                    vis.emissiveIntensity, vis.lit2D,
+                    effRotDeg * (3.14159265f / 180.0f),
+                    effFlipX, effFlipY,
+                    stageGuides.useGpuPreviewHost && stageGuides.previewLighting);
             };
 
-            if (motionOnionSkinEnabled_ && a2Pose->clipIndex < a2Asset->clips.size()) {
+            auto blitVisual = [&](const aero_engine::anim2d::Anim2DEvaluatedVisual& vis, const StudioColor& tint) {
+                if (vis.baseColorPath.size() >= 7u &&
+                    (vis.baseColorPath.compare(vis.baseColorPath.size() - 7u, 7u, ".anim2d") == 0 ||
+                     vis.baseColorPath.compare(vis.baseColorPath.size() - 7u, 7u, ".ANIM2D") == 0)) {
+                    const auto* subA2 = loadCachedSubAnim(std::string(vis.baseColorPath));
+                    if (!subA2 || subA2->clips.empty()) return;
+                    std::uint32_t scIdx = 0u;
+                    if (!vis.sliceName.empty()) {
+                        const auto found = subA2->FindClipIndex(vis.sliceName);
+                        if (found < subA2->clips.size()) scIdx = found;
+                    }
+                    if (!aero_engine::anim2d::Anim2DRuntime::EvaluateClipPose(
+                            *subA2, scIdx, vis.localTimeSec, a2Pose->dir32, subA2->clips[scIdx].name, anim2dStageSubPoseScratch_) ||
+                        anim2dStageSubPoseScratch_.visuals.empty()) {
+                        return;
+                    }
+                    for (const auto& sv : anim2dStageSubPoseScratch_.visuals) {
+                        blitLeafVisual(
+                            sv, tint,
+                            vis.localX, vis.localY, vis.rotationDeg, vis.scaleX, vis.scaleY,
+                            vis.flipX, vis.flipY);
+                    }
+                    return;
+                }
+                blitLeafVisual(vis, tint, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, false, false);
+            };
+
+            auto blitFullPose = [&](const aero_engine::anim2d::Anim2DEvaluatedPose& p, const StudioColor& tint) {
+                for (const auto& vis : p.visuals) {
+                    blitVisual(vis, tint);
+                }
+            };
+
+            // Multi-frame configurable Onion Skinning across ALL visible visual tracks (respecting OnionSkinConfig)
+            const auto& onionCfg = motionEditor_.GetAnim2dOnionSkinConfig();
+            const bool drawOnion = (motionOnionSkinEnabled_ || onionCfg.enabled) && a2Pose->clipIndex < a2Asset->clips.size();
+            auto renderOnionGhosts = [&]() {
+                if (!drawOnion) return;
                 const auto& clip = a2Asset->clips[a2Pose->clipIndex];
                 const float dtStep = 1.0f / std::max(1.0f, clip.fps);
+                const float dur = std::max(clip.cachedDurationSec, dtStep);
+                const bool wraps = onionCfg.wrapLoop && (clip.loopMode == aero_engine::anim2d::Anim2DLoopMode::Loop);
+                const int prevCount = std::clamp(onionCfg.prevFrames, 0, 5);
+                const int nextCount = std::clamp(onionCfg.nextFrames, 0, 5);
+                const float baseAlpha = std::clamp(onionCfg.baseOpacity, 0.05f, 0.85f);
+                const std::string& skin = motionEditor_.Anim2DPreviewSkin();
                 aero_engine::anim2d::Anim2DEvaluatedPose ghostPose{};
-                if (a2Pose->clipTimeSec >= dtStep &&
-                    aero_engine::anim2d::Anim2DRuntime::EvaluateClipPose(
-                        *a2Asset, a2Pose->clipIndex, a2Pose->clipTimeSec - dtStep, a2Pose->dir32, a2Pose->currentStateName, ghostPose)) {
-                    blitAnim2dPose(ghostPose, StudioColor{0.35f, 0.78f, 1.0f, 0.36f});
+                for (int back = prevCount; back >= 1; --back) {
+                    const float rawPrev = a2Pose->clipTimeSec - dtStep * static_cast<float>(back);
+                    if (!wraps && rawPrev < -dtStep * 0.25f) continue;
+                    float prevT = rawPrev;
+                    if (prevT < 0.0f) {
+                        prevT = wraps ? std::fmod(std::fmod(prevT, dur) + dur, dur) : 0.0f;
+                    }
+                    if (std::fabs(prevT - a2Pose->clipTimeSec) < 1e-4f) continue;
+                    const float decay = static_cast<float>(prevCount - back + 1) / static_cast<float>(std::max(1, prevCount));
+                    const float alpha = baseAlpha * (0.45f + 0.55f * decay);
+                    if (aero_engine::anim2d::Anim2DRuntime::EvaluateClipPose(
+                            *a2Asset, a2Pose->clipIndex, prevT,
+                            a2Pose->dir32, a2Pose->currentStateName, ghostPose, skin)) {
+                        blitFullPose(ghostPose, StudioColor{0.32f, 0.78f, 1.0f, alpha});
+                    }
                 }
-                if (a2Pose->clipTimeSec + dtStep <= std::max(clip.cachedDurationSec, dtStep) &&
-                    aero_engine::anim2d::Anim2DRuntime::EvaluateClipPose(
-                        *a2Asset, a2Pose->clipIndex, a2Pose->clipTimeSec + dtStep, a2Pose->dir32, a2Pose->currentStateName, ghostPose)) {
-                    blitAnim2dPose(ghostPose, StudioColor{1.0f, 0.45f, 0.65f, 0.36f});
+                for (int fwd = 1; fwd <= nextCount; ++fwd) {
+                    const float rawNext = a2Pose->clipTimeSec + dtStep * static_cast<float>(fwd);
+                    if (!wraps && rawNext > dur + 1e-4f) continue;
+                    float nextT = rawNext;
+                    if (nextT >= dur) nextT = wraps ? std::fmod(nextT, dur) : dur;
+                    if (std::fabs(nextT - a2Pose->clipTimeSec) < 1e-4f) continue;
+                    const float decay = static_cast<float>(nextCount - fwd + 1) / static_cast<float>(std::max(1, nextCount));
+                    const float alpha = baseAlpha * (0.40f + 0.50f * decay);
+                    if (aero_engine::anim2d::Anim2DRuntime::EvaluateClipPose(
+                            *a2Asset, a2Pose->clipIndex, nextT,
+                            a2Pose->dir32, a2Pose->currentStateName, ghostPose, skin)) {
+                        blitFullPose(ghostPose, StudioColor{1.0f, 0.44f, 0.68f, alpha});
+                    }
                 }
-            }
-            for (const auto& ov : a2Pose->activeOverlays) {
-                if (ov.sortingOrderOffset < 0) blitOverlay(ov);
-            }
-            blitAnim2dPose(*a2Pose, StudioColor{1.0f, 1.0f, 1.0f, 1.0f});
-            for (const auto& ov : a2Pose->activeOverlays) {
-                if (ov.sortingOrderOffset >= 0) blitOverlay(ov);
+            };
+            if (!onionCfg.drawInFront) renderOnionGhosts();
+
+            // Render all unified pose.visuals (already sorted by sortingOrderOffset)
+            blitFullPose(*a2Pose, StudioColor{1.0f, 1.0f, 1.0f, 1.0f});
+            if (onionCfg.drawInFront) renderOnionGhosts();
+
+            // Root Motion Trajectory Trail overlay (respecting StageGuideConfig::showRootMotionTrail)
+            if (stageGuides.showRootMotionTrail && a2Pose->clipIndex < a2Asset->clips.size()) {
+                const auto& curClip = a2Asset->clips[a2Pose->clipIndex];
+                if (curClip.hasRootMotion && !curClip.rootMotionCurves.empty()) {
+                    const float dur = std::max(0.05f, curClip.cachedDurationSec);
+                    const float mirrorSign = (a2Pose->mirrorX != anim2dPreviewFlipX_) ? -1.0f : 1.0f;
+                    auto evalRootAt = [&](float tSec, float& ox, float& oy) {
+                        ox = 0.0f;
+                        oy = 0.0f;
+                        for (const auto& ct : curClip.rootMotionCurves) {
+                            if (ct.keys.empty()) continue;
+                            if (ct.channel == aero_engine::anim2d::Anim2DCurveChannel::RootX) {
+                                ox = aero_engine::anim2d::EvaluateCurveTrack(ct, tSec, 0.0f) * mirrorSign;
+                            } else if (ct.channel == aero_engine::anim2d::Anim2DCurveChannel::RootY) {
+                                oy = aero_engine::anim2d::EvaluateCurveTrack(ct, tSec, 0.0f);
+                            }
+                        }
+                    };
+                    constexpr int kSamples = 24;
+                    float prevPx = cxArt, prevPy = cyArt;
+                    float lastPx = cxArt, lastPy = cyArt;
+                    const StudioColor rmLineCol{0.18f, 0.90f, 0.62f, 0.85f};
+                    for (int si = 0; si <= kSamples; ++si) {
+                        const float ts = (static_cast<float>(si) / static_cast<float>(kSamples)) * dur;
+                        float rx = 0.0f, ry = 0.0f;
+                        evalRootAt(ts, rx, ry);
+                        const float px = cxArt + rx * ppu * fit.scale;
+                        const float py = cyArt - ry * ppu * fit.scale;
+                        if (si > 0) {
+                            DrawRgbaLine(rgba, vpW, vpH, prevPx, prevPy, px, py, rmLineCol, 2);
+                        }
+                        if (si == kSamples && std::hypot(px - prevPx, py - prevPy) > 2.0f) {
+                            DrawRgbaArrow(rgba, vpW, vpH, prevPx, prevPy, px, py, rmLineCol, 2);
+                        }
+                        prevPx = px; prevPy = py;
+                        lastPx = px; lastPy = py;
+                    }
+                    (void)lastPx; (void)lastPy;
+                    float curRx = 0.0f, curRy = 0.0f;
+                    evalRootAt(a2Pose->clipTimeSec, curRx, curRy);
+                    const float cpx = cxArt + curRx * ppu * fit.scale;
+                    const float cpy = cyArt - curRy * ppu * fit.scale;
+                    FillRgbaRect(rgba, vpW, vpH, cpx - 4.0f, cpy - 4.0f, cpx + 4.0f, cpy + 4.0f, StudioColor{0.45f, 1.0f, 0.78f, 1.0f});
+                }
+
+                // Selected visual track transform + pivot gizmo (bounding box, 4 corner scale handles, top rotation knob, draggable pivot)
+                if (anim2dSelectedFocusKind_ == "visual_track" &&
+                    anim2dSelectedVisualTrackIdx_ >= 0 &&
+                    static_cast<std::size_t>(anim2dSelectedVisualTrackIdx_) < curClip.visualTracks.size()) {
+                    const auto& selVt = curClip.visualTracks[static_cast<std::size_t>(anim2dSelectedVisualTrackIdx_)];
+                    for (const auto& vis : a2Pose->visuals) {
+                        if (vis.isEquip || vis.name != selVt.name) continue;
+                        float rawW = vis.worldWidth * ppu;
+                        float rawH = vis.worldHeight * ppu;
+                        float basePivotX = vis.pivotX;
+                        float basePivotY = vis.pivotY;
+                        std::string drawTexPath(vis.baseColorPath);
+                        if (drawTexPath.empty() && !a2Asset->slots.empty()) drawTexPath = a2Asset->slots[0].baseColorPath;
+                        if (!drawTexPath.empty()) {
+                            if (const auto* tex = LoadCachedViewportTexture(drawTexPath); tex && tex->img.Valid()) {
+                                float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+                                float spX = 0.5f, spY = 0.5f;
+                                bool hasSp = false;
+                                if (!vis.sliceName.empty()) {
+                                    for (const auto& sl : tex->imp.slices) {
+                                        if (sl.name == vis.sliceName) {
+                                            u0 = sl.u0; v0 = sl.v0; u1 = sl.u1; v1 = sl.v1;
+                                            if (std::fabs(sl.pivotX - 0.5f) > 1e-4f || std::fabs(sl.pivotY - 0.5f) > 1e-4f) {
+                                                spX = sl.pivotX; spY = sl.pivotY; hasSp = true;
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                                const float texPpu = (tex->imp.pixelsPerUnit > 0.5f) ? tex->imp.pixelsPerUnit : ppu;
+                                const float ppuScale = ppu / std::max(1.0f, texPpu);
+                                if (rawW <= 1e-4f) rawW = std::max(8.0f, std::fabs(u1 - u0) * static_cast<float>(tex->img.width) * ppuScale);
+                                if (rawH <= 1e-4f) rawH = std::max(8.0f, std::fabs(v1 - v0) * static_cast<float>(tex->img.height) * ppuScale);
+                                if (hasSp && std::fabs(basePivotX - 0.5f) < 1e-4f && std::fabs(basePivotY - 0.5f) < 1e-4f) {
+                                    basePivotX = spX; basePivotY = spY;
+                                }
+                            }
+                        }
+                        if (rawW <= 1e-4f) rawW = ppu;
+                        if (rawH <= 1e-4f) rawH = ppu;
+                        const float effPivotX = anim2dPreviewFlipX_ ? (1.0f - basePivotX) : basePivotX;
+                        const float effLocalX = anim2dPreviewFlipX_ ? -vis.localX : vis.localX;
+                        const float effRotDeg = anim2dPreviewFlipX_ ? -vis.rotationDeg : vis.rotationDeg;
+                        const float rad = -effRotDeg * (3.14159265f / 180.0f);
+                        const float cs = std::cos(rad);
+                        const float sn = std::sin(rad);
+                        const float hwPx = 0.5f * rawW * std::max(0.05f, std::fabs(vis.scaleX)) * fit.scale;
+                        const float hhPx = 0.5f * rawH * std::max(0.05f, std::fabs(vis.scaleY)) * fit.scale;
+                        const float pivPx = cxArt + effLocalX * ppu * fit.scale;
+                        const float pivPy = cyArt - vis.localY * ppu * fit.scale;
+                        const float ox = (0.5f - effPivotX) * (2.0f * hwPx);
+                        const float oy = (basePivotY - 0.5f) * (2.0f * hhPx);
+                        const float boxCx = pivPx + (ox * cs - oy * sn);
+                        const float boxCy = pivPy + (ox * sn + oy * cs);
+                        const float ax = cs * hwPx, ay = sn * hwPx;
+                        const float bx = -sn * hhPx, by = cs * hhPx;
+                        const Pt2D vCorners[4] = {
+                            {boxCx - ax - bx, boxCy - ay - by},
+                            {boxCx + ax - bx, boxCy + ay - by},
+                            {boxCx + ax + bx, boxCy + ay + by},
+                            {boxCx - ax + bx, boxCy - ay + by},
+                        };
+                        const StudioColor boxCol{0.34f, 0.78f, 1.0f, 0.78f};
+                        DrawRgbaLine(rgba, vpW, vpH, vCorners[0].x, vCorners[0].y, vCorners[1].x, vCorners[1].y, boxCol, 1);
+                        DrawRgbaLine(rgba, vpW, vpH, vCorners[1].x, vCorners[1].y, vCorners[2].x, vCorners[2].y, boxCol, 1);
+                        DrawRgbaLine(rgba, vpW, vpH, vCorners[2].x, vCorners[2].y, vCorners[3].x, vCorners[3].y, boxCol, 1);
+                        DrawRgbaLine(rgba, vpW, vpH, vCorners[3].x, vCorners[3].y, vCorners[0].x, vCorners[0].y, boxCol, 1);
+                        if (!selVt.locked) {
+                            for (const auto& c : vCorners) {
+                                FillRgbaRect(rgba, vpW, vpH, c.x - 4.0f, c.y - 4.0f, c.x + 4.0f, c.y + 4.0f, StudioColor{0.20f, 0.65f, 0.96f, 0.95f});
+                                FillRgbaRect(rgba, vpW, vpH, c.x - 2.5f, c.y - 2.5f, c.x + 2.5f, c.y + 2.5f, StudioColor{1.0f, 1.0f, 1.0f, 1.0f});
+                            }
+                            const float topMidX = boxCx - bx;
+                            const float topMidY = boxCy - by;
+                            const float knobScale = (hhPx + 22.0f) / std::max(1.0f, hhPx);
+                            const float knobX = boxCx - bx * knobScale;
+                            const float knobY = boxCy - by * knobScale;
+                            DrawRgbaLine(rgba, vpW, vpH, topMidX, topMidY, knobX, knobY, boxCol, 2);
+                            FillRgbaRect(rgba, vpW, vpH, knobX - 4.5f, knobY - 4.5f, knobX + 4.5f, knobY + 4.5f, StudioColor{0.24f, 0.56f, 0.98f, 1.0f});
+                            FillRgbaRect(rgba, vpW, vpH, knobX - 2.0f, knobY - 2.0f, knobX + 2.0f, knobY + 2.0f, StudioColor{1.0f, 1.0f, 1.0f, 0.95f});
+                        }
+                        const StudioColor pivCol{0.22f, 0.92f, 0.78f, 0.96f};
+                        DrawRgbaLine(rgba, vpW, vpH, pivPx - 10.0f, pivPy, pivPx + 10.0f, pivPy, pivCol, 2);
+                        DrawRgbaLine(rgba, vpW, vpH, pivPx, pivPy - 10.0f, pivPx, pivPy + 10.0f, pivCol, 2);
+                        FillRgbaRect(rgba, vpW, vpH, pivPx - 3.0f, pivPy - 3.0f, pivPx + 3.0f, pivPy + 3.0f, StudioColor{1.0f, 1.0f, 1.0f, 1.0f});
+                        break;
+                    }
+                }
             }
 
-            // Crisp green sprite bounding frame matching editor design
-            const float bw = (a2Pose->worldWidth > 1e-4f ? a2Pose->worldWidth : 1.35f) * ppu * fit.scale;
-            const float bh = (a2Pose->worldHeight > 1e-4f ? a2Pose->worldHeight : 1.35f) * ppu * fit.scale;
-            const float bx0 = cxArt - a2Pose->pivotX * bw;
-            const float by0 = cyArt - (1.0f - a2Pose->pivotY) * bh;
-            const StudioColor boxCol{0.25f, 0.85f, 0.45f, 0.85f};
-            DrawRgbaLine(rgba, vpW, vpH, bx0, by0, bx0 + bw, by0, boxCol, 1);
-            DrawRgbaLine(rgba, vpW, vpH, bx0 + bw, by0, bx0 + bw, by0 + bh, boxCol, 1);
-            DrawRgbaLine(rgba, vpW, vpH, bx0 + bw, by0 + bh, bx0, by0 + bh, boxCol, 1);
-            DrawRgbaLine(rgba, vpW, vpH, bx0, by0 + bh, bx0, by0, boxCol, 1);
+            // Optional Actor-level BodyBox gizmo (cyan)
+            if (showColliders && a2Asset->hasBodyBox) {
+                const float bcx = cxArt + (anim2dPreviewFlipX_ ? -a2Asset->bodyOffsetX : a2Asset->bodyOffsetX) * ppu * fit.scale;
+                const float bcy = cyArt - a2Asset->bodyOffsetY * ppu * fit.scale;
+                const float bhw = a2Asset->bodyHalfW * ppu * fit.scale;
+                const float bhh = a2Asset->bodyHalfH * ppu * fit.scale;
+                const StudioColor bodyCol{0.30f, 0.78f, 0.96f, 0.55f};
+                DrawRgbaLine(rgba, vpW, vpH, bcx - bhw, bcy - bhh, bcx + bhw, bcy - bhh, bodyCol, 1);
+                DrawRgbaLine(rgba, vpW, vpH, bcx + bhw, bcy - bhh, bcx + bhw, bcy + bhh, bodyCol, 1);
+                DrawRgbaLine(rgba, vpW, vpH, bcx + bhw, bcy + bhh, bcx - bhw, bcy + bhh, bodyCol, 1);
+                DrawRgbaLine(rgba, vpW, vpH, bcx - bhw, bcy + bhh, bcx - bhw, bcy - bhh, bodyCol, 1);
+            }
+
+            // Event spawnAsset trajectory arrow preview (shown near event time or when selected)
+            if (a2Pose->clipIndex < a2Asset->clips.size()) {
+                const auto& curClip = a2Asset->clips[a2Pose->clipIndex];
+                for (std::size_t ei = 0u; ei < curClip.events.size(); ++ei) {
+                    const auto& ev = curClip.events[ei];
+                    if (!ev.visible || ev.spawnAsset.empty()) continue;
+                    const bool isSelEv = (anim2dSelectedFocusKind_ == "event" && anim2dSelectedEventIdx_ == static_cast<std::int32_t>(ei));
+                    if (!isSelEv && std::fabs(a2Pose->clipTimeSec - ev.timeSec) > 0.12f) continue;
+                    float sockX = 0.0f, sockY = 0.0f;
+                    for (const auto& evSk : a2Pose->sockets) {
+                        if (evSk.name == ev.spawnMount) { sockX = evSk.localX; sockY = evSk.localY; break; }
+                    }
+                    const float effSockX = anim2dPreviewFlipX_ ? -sockX : sockX;
+                    const float dirSign = (a2Pose->mirrorX != anim2dPreviewFlipX_) ? -1.0f : 1.0f;
+                    const float mx = cxArt + effSockX * ppu * fit.scale;
+                    const float my = cyArt - sockY * ppu * fit.scale;
+                    const float ax = mx + dirSign * 34.0f;
+                    const StudioColor spawnCol{0.25f, 0.85f, 1.0f, 0.85f};
+                    DrawRgbaLine(rgba, vpW, vpH, mx, my, ax, my, spawnCol, 2);
+                    DrawRgbaLine(rgba, vpW, vpH, ax, my, ax - dirSign * 6.0f, my - 4.0f, spawnCol, 2);
+                    DrawRgbaLine(rgba, vpW, vpH, ax, my, ax - dirSign * 6.0f, my + 4.0f, spawnCol, 2);
+                }
+            }
+
+            // Mount Gizmos (Hitbox=red, Hurtbox=green, Trigger=yellow, AnchorPoint=amber crosshair) via unified resolver
+            if (showColliders && a2Pose->clipIndex < a2Asset->clips.size()) {
+                const auto& curClip = a2Asset->clips[a2Pose->clipIndex];
+                for (std::int32_t mi = 0; mi < static_cast<std::int32_t>(curClip.mounts.size()); ++mi) {
+                    const auto& m = curClip.mounts[static_cast<std::size_t>(mi)];
+                    if (!m.visible) continue;
+                    const float sampleT = a2Pose->clipTimeSec;
+                    if (sampleT + 1e-5f < m.startTimeSec) continue;
+                    if (m.endTimeSec >= 0.0f && sampleT > m.endTimeSec + 1e-5f) continue;
+
+                    const StageResolvedMount2D rm = ResolveAnim2dMountForStage(a2Pose, curClip, m, sampleT, anim2dPreviewFlipX_);
+                    if (!rm.visible) continue;
+                    const float evalHw = rm.halfW;
+                    const float evalHh = rm.halfH;
+                    const float mx = cxArt + rm.x * ppu * fit.scale;
+                    const float my = cyArt - rm.y * ppu * fit.scale;
+                    const float mRot = rm.rotDeg;
+                    const bool isSelMount = (anim2dSelectedFocusKind_ == "mount" && anim2dSelectedMountIdx_ == mi);
+
+                    if (m.kind == aero_engine::anim2d::Anim2DMountKind::AnchorPoint) {
+                        const StudioColor ancCol = isSelMount
+                            ? StudioColor{1.0f, 0.86f, 0.30f, 1.0f}
+                            : StudioColor{0.92f, 0.68f, 0.22f, 0.90f};
+                        const float rad = -mRot * (3.14159265f / 180.0f);
+                        const float cs = std::cos(rad) * (isSelMount ? 9.0f : 7.0f);
+                        const float sn = std::sin(rad) * (isSelMount ? 9.0f : 7.0f);
+                        DrawRgbaLine(rgba, vpW, vpH, mx - cs, my - sn, mx + cs, my + sn, ancCol, isSelMount ? 3 : 2);
+                        DrawRgbaLine(rgba, vpW, vpH, mx + sn, my - cs, mx - sn, my + cs, ancCol, isSelMount ? 3 : 2);
+                        // Directional facing arrow for AnchorPoint (matching v4 concept render)
+                        const float axTip = mx + std::cos(rad) * 20.0f;
+                        const float ayTip = my + std::sin(rad) * 20.0f;
+                        DrawRgbaArrow(rgba, vpW, vpH, mx, my, axTip, ayTip, ancCol, isSelMount ? 2 : 1);
+                        if (isSelMount) {
+                            FillRgbaRect(rgba, vpW, vpH, mx - 3.5f, my - 3.5f, mx + 3.5f, my + 3.5f, StudioColor{1.0f, 1.0f, 1.0f, 0.95f});
+                        }
+                    } else {
+                        const StudioColor boxC = (m.kind == aero_engine::anim2d::Anim2DMountKind::Hurtbox)
+                            ? StudioColor{0.24f, 0.90f, 0.44f, isSelMount ? 1.0f : 0.85f}
+                            : ((m.kind == aero_engine::anim2d::Anim2DMountKind::Trigger)
+                                ? StudioColor{0.96f, 0.78f, 0.22f, isSelMount ? 1.0f : 0.85f}
+                                : StudioColor{0.96f, 0.30f, 0.32f, isSelMount ? 1.0f : 0.88f});
+                        const float mhw = evalHw * ppu * fit.scale;
+                        const float mhh = evalHh * ppu * fit.scale;
+                        const float rad = (m.shape == aero_engine::anim2d::Anim2DColliderShape::Aabb)
+                            ? 0.0f
+                            : (-mRot * (3.14159265f / 180.0f));
+                        const float cs = std::cos(rad);
+                        const float sn = std::sin(rad);
+                        const float ax = cs * mhw, ay = sn * mhw;
+                        const float bx = -sn * mhh, by = cs * mhh;
+                        const Pt2D corners[4] = {
+                            {mx - ax - bx, my - ay - by},
+                            {mx + ax - bx, my + ay - by},
+                            {mx + ax + bx, my + ay + by},
+                            {mx - ax + bx, my - ay + by},
+                        };
+                        if (isSelMount) {
+                            FillRgbaConvexQuad(rgba, vpW, vpH, corners, 4, StudioColor{boxC.r, boxC.g, boxC.b, 0.14f});
+                        }
+                        const int lineW = isSelMount ? 2 : 1;
+                        if (m.shape == aero_engine::anim2d::Anim2DColliderShape::Circle) {
+                            constexpr int kSegs = 28;
+                            for (int si = 0; si < kSegs; ++si) {
+                                const float a0 = (static_cast<float>(si) / static_cast<float>(kSegs)) * 6.2831853f;
+                                const float a1 = (static_cast<float>(si + 1) / static_cast<float>(kSegs)) * 6.2831853f;
+                                DrawRgbaLine(rgba, vpW, vpH,
+                                    mx + std::cos(a0) * mhw, my + std::sin(a0) * mhh,
+                                    mx + std::cos(a1) * mhw, my + std::sin(a1) * mhh,
+                                    boxC, lineW);
+                            }
+                        } else if (m.kind == aero_engine::anim2d::Anim2DMountKind::Hurtbox && !isSelMount) {
+                            // Dashed green AABB for Hurtbox (matching v4 concept render)
+                            for (int ei = 0; ei < 4; ++ei) {
+                                const Pt2D p0 = corners[ei];
+                                const Pt2D p1 = corners[(ei + 1) % 4];
+                                const float dx = p1.x - p0.x;
+                                const float dy = p1.y - p0.y;
+                                const float segLen = std::hypot(dx, dy);
+                                const int dashes = std::max(1, static_cast<int>(segLen / 9.0f));
+                                for (int di = 0; di < dashes; di += 2) {
+                                    const float t0 = static_cast<float>(di) / static_cast<float>(dashes);
+                                    const float t1 = std::min(1.0f, static_cast<float>(di + 1) / static_cast<float>(dashes));
+                                    DrawRgbaLine(rgba, vpW, vpH,
+                                        p0.x + dx * t0, p0.y + dy * t0,
+                                        p0.x + dx * t1, p0.y + dy * t1,
+                                        boxC, lineW);
+                                }
+                            }
+                            for (const auto& c : corners) {
+                                FillRgbaRect(rgba, vpW, vpH, c.x - 2.5f, c.y - 2.5f, c.x + 2.5f, c.y + 2.5f, boxC);
+                            }
+                        } else {
+                            DrawRgbaLine(rgba, vpW, vpH, corners[0].x, corners[0].y, corners[1].x, corners[1].y, boxC, lineW);
+                            DrawRgbaLine(rgba, vpW, vpH, corners[1].x, corners[1].y, corners[2].x, corners[2].y, boxC, lineW);
+                            DrawRgbaLine(rgba, vpW, vpH, corners[2].x, corners[2].y, corners[3].x, corners[3].y, boxC, lineW);
+                            DrawRgbaLine(rgba, vpW, vpH, corners[3].x, corners[3].y, corners[0].x, corners[0].y, boxC, lineW);
+                        }
+                        if (isSelMount && !m.locked) {
+                            for (const auto& c : corners) {
+                                FillRgbaRect(rgba, vpW, vpH, c.x - 4.0f, c.y - 4.0f, c.x + 4.0f, c.y + 4.0f, StudioColor{1.0f, 1.0f, 1.0f, 0.95f});
+                            }
+                            const float topMidX = mx - bx;
+                            const float topMidY = my - by;
+                            const float knobX = mx - bx * ((mhh + 20.0f) / std::max(1.0f, mhh));
+                            const float knobY = my - by * ((mhh + 20.0f) / std::max(1.0f, mhh));
+                            DrawRgbaLine(rgba, vpW, vpH, topMidX, topMidY, knobX, knobY, boxC, 2);
+                            FillRgbaRect(rgba, vpW, vpH, knobX - 4.5f, knobY - 4.5f, knobX + 4.5f, knobY + 4.5f, StudioColor{0.21f, 0.46f, 0.94f, 1.0f});
+                        }
+                    }
+                }
+            }
         }
     } else if (motionPreviewWorld_ && motionPreviewRootId_.IsValid() && motionPreviewNodeId_.IsValid()) {
         motionPreviewWorld_->SetSize(motionPreviewRootId_, static_cast<float>(vpW), static_cast<float>(vpH));
@@ -2281,7 +3082,6 @@ void StudioWorkbenchSession::FocusCameraOnSelected() {
         if (sy > 0.01f) ry = std::max(ry, sy * 0.6f);
         if (sz > 0.01f) rz = std::max(rz, sz * 0.6f);
         std::string sprSz = schemaDoc_.GetPropertyValue(id, "Sprite2D", "Size");
-        if (sprSz.empty()) sprSz = schemaDoc_.GetPropertyValue(id, "AnimatedSprite2D", "Size");
         if (sprSz.empty()) sprSz = schemaDoc_.GetPropertyValue(id, "SpriteRenderer2D", "Size");
         if (!sprSz.empty()) {
             const auto cm = sprSz.find(',');
@@ -3467,8 +4267,8 @@ std::uint64_t StudioWorkbenchSession::PickViewportEntityAtNorm(float normX, floa
                 const auto hasCard = [&](std::string_view cid) {
                     return std::find(it->attachedCardIds.begin(), it->attachedCardIds.end(), cid) != it->attachedCardIds.end();
                 };
-                if (hasCard("Sprite2D") || hasCard("AnimatedSprite2D") || hasCard("SpriteRenderer2D")) {
-                    const std::string cid = hasCard("AnimatedSprite2D") ? "AnimatedSprite2D" : (hasCard("Sprite2D") ? "Sprite2D" : "SpriteRenderer2D");
+                if (hasCard("Sprite2D") || hasCard("SpriteRenderer2D")) {
+                    const std::string cid = hasCard("Sprite2D") ? "Sprite2D" : "SpriteRenderer2D";
                     float sw = 1.0f, sh = 1.0f;
                     const std::string sz = schemaDoc_.GetPropertyValue(it->nodeId, cid, "Size");
                     if (!sz.empty()) {
@@ -3518,6 +4318,323 @@ void StudioWorkbenchSession::HandleMotionViewportPointerDown(float normX, float 
     }
     float artX = 0.0f, artY = 0.0f;
     if (MotionViewportNormToArtboard(normX, normY, artX, artY)) {
+        // Anim2D Direct Canvas Manipulation: Mount move / corner resize / top knob rotate & VisualTrack frame drag
+        if (motionEditor_.IsAnim2d()) {
+            if (const auto* a2 = motionEditor_.GetAnim2DAsset(); a2 && motionEditor_.ActiveClipIndex() < a2->clips.size()) {
+                const std::uint32_t ci = motionEditor_.ActiveClipIndex();
+                const auto& clip = a2->clips[ci];
+                const float span = ComputeAnim2dStageSpanPx(a2, ci);
+                const float ppu = std::max(1.0f, a2->pixelsPerUnit);
+                const std::uint32_t vpW = std::clamp<std::uint32_t>(motionViewportW_, 128u, 2048u);
+                const std::uint32_t vpH = std::clamp<std::uint32_t>(motionViewportH_, 128u, 2048u);
+                const MotionViewportFit fit = ComputeMotionViewportFit(vpW, vpH, span, span, motionStageZoom_, motionStagePanX_, motionStagePanY_);
+                const float clickWorldX = (artX - span * 0.5f) / ppu;
+                const float clickWorldY = (span * 0.5f - artY) / ppu;
+                const float hitTolWorld = std::max(0.08f, 10.0f / (ppu * std::max(0.1f, fit.scale)));
+                const float tNow = motionEditor_.CurrentTime();
+                const bool selectOnlyTool = (motionToolId_ == "select");
+                const bool rotateTool = (motionToolId_ == "rotate");
+                const bool scaleTool = (motionToolId_ == "scale");
+
+                const bool showColliders = motionShowHitboxes_ || draw2DColliderGizmos_ || drawColliderGizmos_;
+                const auto* poseNow = motionEditor_.GetAnim2DEvaluatedPose();
+
+                if (showColliders && !selectOnlyTool &&
+                    anim2dSelectedFocusKind_ == "mount" &&
+                    anim2dSelectedMountIdx_ >= 0 &&
+                    static_cast<std::size_t>(anim2dSelectedMountIdx_) < clip.mounts.size()) {
+                    const auto& sm = clip.mounts[static_cast<std::size_t>(anim2dSelectedMountIdx_)];
+                    if (sm.visible && !sm.locked && sm.kind != aero_engine::anim2d::Anim2DMountKind::AnchorPoint) {
+                        const StageResolvedMount2D rm = ResolveAnim2dMountForStage(poseNow, clip, sm, tNow, anim2dPreviewFlipX_);
+                        const float effRot = (sm.shape == aero_engine::anim2d::Anim2DColliderShape::Aabb) ? 0.0f : rm.rotDeg;
+                        const float rad = effRot * (3.14159265f / 180.0f);
+                        const float cs = std::cos(rad), sn = std::sin(rad);
+                        const float knobDist = rm.halfH + 20.0f / (ppu * std::max(0.1f, fit.scale));
+                        const float kx = rm.x - sn * knobDist;
+                        const float ky = rm.y + cs * knobDist;
+                        if (sm.shape != aero_engine::anim2d::Anim2DColliderShape::Aabb &&
+                            std::hypot(clickWorldX - kx, clickWorldY - ky) <= hitTolWorld * 1.4f) {
+                            motionEditor_.BeginAnim2dLiveDrag();
+                            anim2dCanvasDragMode_ = 3;
+                            anim2dCanvasDragIndex_ = anim2dSelectedMountIdx_;
+                            anim2dDragStartWorldX_ = rm.x;
+                            anim2dDragStartWorldY_ = rm.y;
+                            anim2dDragStartRotDeg_ = rm.rotDeg;
+                            UpdateMouseCursor();
+                            return;
+                        }
+                        const float dx = clickWorldX - rm.x;
+                        const float dy = clickWorldY - rm.y;
+                        const float lx = dx * cs + dy * sn;
+                        const float ly = -dx * sn + dy * cs;
+                        if (std::fabs(std::fabs(lx) - rm.halfW) <= hitTolWorld * 1.2f &&
+                            std::fabs(std::fabs(ly) - rm.halfH) <= hitTolWorld * 1.2f) {
+                            motionEditor_.BeginAnim2dLiveDrag();
+                            anim2dCanvasDragMode_ = 2;
+                            anim2dCanvasDragIndex_ = anim2dSelectedMountIdx_;
+                            anim2dDragStartWorldX_ = rm.x;
+                            anim2dDragStartWorldY_ = rm.y;
+                            anim2dDragStartHalfW_ = rm.halfW;
+                            anim2dDragStartHalfH_ = rm.halfH;
+                            anim2dDragStartRotDeg_ = effRot;
+                            UpdateMouseCursor();
+                            return;
+                        }
+                    }
+                }
+
+                if (showColliders)
+                for (std::int32_t mi = static_cast<std::int32_t>(clip.mounts.size()) - 1; mi >= 0; --mi) {
+                    const auto& m = clip.mounts[static_cast<std::size_t>(mi)];
+                    if (!m.visible) continue;
+                    if (tNow + 1e-5f < m.startTimeSec) continue;
+                    if (m.endTimeSec >= 0.0f && tNow > m.endTimeSec + 1e-5f) continue;
+                    const StageResolvedMount2D rm = ResolveAnim2dMountForStage(poseNow, clip, m, tNow, anim2dPreviewFlipX_);
+                    if (!rm.visible) continue;
+                    bool hit = false;
+                    if (m.kind == aero_engine::anim2d::Anim2DMountKind::AnchorPoint) {
+                        hit = (std::hypot(clickWorldX - rm.x, clickWorldY - rm.y) <= hitTolWorld * 1.6f);
+                    } else {
+                        const float effRot = (m.shape == aero_engine::anim2d::Anim2DColliderShape::Aabb) ? 0.0f : rm.rotDeg;
+                        const float rad = effRot * (3.14159265f / 180.0f);
+                        const float cs = std::cos(rad), sn = std::sin(rad);
+                        const float dx = clickWorldX - rm.x;
+                        const float dy = clickWorldY - rm.y;
+                        const float lx = dx * cs + dy * sn;
+                        const float ly = -dx * sn + dy * cs;
+                        hit = (std::fabs(lx) <= rm.halfW + hitTolWorld * 0.5f && std::fabs(ly) <= rm.halfH + hitTolWorld * 0.5f);
+                    }
+                    if (hit) {
+                        anim2dSelectedFocusKind_ = "mount";
+                        anim2dSelectedMountIdx_ = mi;
+                        if (!m.locked && !selectOnlyTool) {
+                            motionEditor_.BeginAnim2dLiveDrag();
+                            if (rotateTool && m.shape != aero_engine::anim2d::Anim2DColliderShape::Aabb) {
+                                anim2dCanvasDragMode_ = 3;
+                                anim2dCanvasDragIndex_ = mi;
+                                anim2dDragStartWorldX_ = rm.x;
+                                anim2dDragStartWorldY_ = rm.y;
+                                anim2dDragStartRotDeg_ = rm.rotDeg;
+                            } else if (scaleTool && m.kind != aero_engine::anim2d::Anim2DMountKind::AnchorPoint) {
+                                anim2dCanvasDragMode_ = 2;
+                                anim2dCanvasDragIndex_ = mi;
+                                anim2dDragStartWorldX_ = rm.x;
+                                anim2dDragStartWorldY_ = rm.y;
+                                anim2dDragStartHalfW_ = rm.halfW;
+                                anim2dDragStartHalfH_ = rm.halfH;
+                                anim2dDragStartRotDeg_ = (m.shape == aero_engine::anim2d::Anim2DColliderShape::Aabb) ? 0.0f : rm.rotDeg;
+                            } else {
+                                anim2dCanvasDragMode_ = 1;
+                                anim2dCanvasDragIndex_ = mi;
+                                anim2dDragStartWorldX_ = clickWorldX;
+                                anim2dDragStartWorldY_ = clickWorldY;
+                                anim2dDragStartValX_ = rm.x;
+                                anim2dDragStartValY_ = rm.y;
+                            }
+                        }
+                        SyncMotionContextInspectorToUi();
+                        (void)RenderMotionViewportAndPublishTexture();
+                        UpdateMouseCursor();
+                        return;
+                    }
+                }
+
+                // Hit-test selected visual track gizmo handles (Pivot=7, Top Rotation Knob=6, Corner Scale=5)
+                auto resolveVisualWorldBox = [&](const aero_engine::anim2d::Anim2DEvaluatedVisual& vis,
+                    float& outWorldW, float& outWorldH, float& outBasePivX, float& outBasePivY,
+                    float& outPivWX, float& outPivWY, float& outBoxCX, float& outBoxCY,
+                    float& outHwW, float& outHhW, float& outEffRotDeg, float& outCsW, float& outSnW) {
+                    outWorldW = vis.worldWidth;
+                    outWorldH = vis.worldHeight;
+                    outBasePivX = vis.pivotX;
+                    outBasePivY = vis.pivotY;
+                    std::string drawTexPath(vis.baseColorPath);
+                    if (drawTexPath.empty() && !a2->slots.empty()) drawTexPath = a2->slots[0].baseColorPath;
+                    if (!drawTexPath.empty()) {
+                        if (const auto* tex = LoadCachedViewportTexture(drawTexPath); tex && tex->img.Valid()) {
+                            float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+                            float spX = 0.5f, spY = 0.5f;
+                            bool hasSp = false;
+                            if (!vis.sliceName.empty()) {
+                                for (const auto& sl : tex->imp.slices) {
+                                    if (sl.name == vis.sliceName) {
+                                        u0 = sl.u0; v0 = sl.v0; u1 = sl.u1; v1 = sl.v1;
+                                        if (std::fabs(sl.pivotX - 0.5f) > 1e-4f || std::fabs(sl.pivotY - 0.5f) > 1e-4f) {
+                                            spX = sl.pivotX; spY = sl.pivotY; hasSp = true;
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            const float texPpu = (tex->imp.pixelsPerUnit > 0.5f) ? tex->imp.pixelsPerUnit : ppu;
+                            if (outWorldW <= 1e-4f) outWorldW = std::max(8.0f, std::fabs(u1 - u0) * static_cast<float>(tex->img.width)) / std::max(1.0f, texPpu);
+                            if (outWorldH <= 1e-4f) outWorldH = std::max(8.0f, std::fabs(v1 - v0) * static_cast<float>(tex->img.height)) / std::max(1.0f, texPpu);
+                            if (hasSp && std::fabs(outBasePivX - 0.5f) < 1e-4f && std::fabs(outBasePivY - 0.5f) < 1e-4f) {
+                                outBasePivX = spX; outBasePivY = spY;
+                            }
+                        }
+                    }
+                    if (outWorldW <= 1e-4f) outWorldW = 1.0f;
+                    if (outWorldH <= 1e-4f) outWorldH = 1.0f;
+                    const float effPivX = anim2dPreviewFlipX_ ? (1.0f - outBasePivX) : outBasePivX;
+                    outPivWX = anim2dPreviewFlipX_ ? -vis.localX : vis.localX;
+                    outPivWY = vis.localY;
+                    outEffRotDeg = anim2dPreviewFlipX_ ? -vis.rotationDeg : vis.rotationDeg;
+                    const float radW = outEffRotDeg * (3.14159265f / 180.0f);
+                    outCsW = std::cos(radW);
+                    outSnW = std::sin(radW);
+                    outHwW = 0.5f * outWorldW * std::max(0.05f, std::fabs(vis.scaleX));
+                    outHhW = 0.5f * outWorldH * std::max(0.05f, std::fabs(vis.scaleY));
+                    const float oxW = (0.5f - effPivX) * (2.0f * outHwW);
+                    const float oyW = (0.5f - outBasePivY) * (2.0f * outHhW);
+                    outBoxCX = outPivWX + (oxW * outCsW - oyW * outSnW);
+                    outBoxCY = outPivWY + (oxW * outSnW + oyW * outCsW);
+                };
+
+                if (poseNow && !selectOnlyTool &&
+                    anim2dSelectedFocusKind_ == "visual_track" &&
+                    anim2dSelectedVisualTrackIdx_ >= 0 &&
+                    static_cast<std::size_t>(anim2dSelectedVisualTrackIdx_) < clip.visualTracks.size()) {
+                    const auto vtIdx = static_cast<std::uint32_t>(anim2dSelectedVisualTrackIdx_);
+                    const auto& selVt = clip.visualTracks[vtIdx];
+                    if (selVt.visible && !selVt.locked && !selVt.frames.empty()) {
+                        const std::uint32_t fi = motionEditor_.Anim2dFrameIndexAtTime(ci, tNow, vtIdx);
+                        if (fi < selVt.frames.size()) {
+                            for (const auto& vis : poseNow->visuals) {
+                                if (vis.isEquip || vis.name != selVt.name) continue;
+                                float wW = 1.0f, wH = 1.0f, bpX = 0.5f, bpY = 0.5f;
+                                float pivWX = 0.0f, pivWY = 0.0f, boxCX = 0.0f, boxCY = 0.0f;
+                                float hwW = 0.5f, hhW = 0.5f, effRot = 0.0f, csW = 1.0f, snW = 0.0f;
+                                resolveVisualWorldBox(vis, wW, wH, bpX, bpY, pivWX, pivWY, boxCX, boxCY, hwW, hhW, effRot, csW, snW);
+                                const float knobDist = hhW + 22.0f / (ppu * std::max(0.1f, fit.scale));
+                                const float vKnobX = boxCX - snW * knobDist;
+                                const float vKnobY = boxCY + csW * knobDist;
+                                // 1. Top rotation knob -> mode 6
+                                if (std::hypot(clickWorldX - vKnobX, clickWorldY - vKnobY) <= hitTolWorld * 1.4f) {
+                                    motionEditor_.BeginAnim2dLiveDrag();
+                                    anim2dCanvasDragMode_ = 6;
+                                    anim2dCanvasDragIndex_ = static_cast<std::int32_t>(fi);
+                                    anim2dDragStartWorldX_ = pivWX;
+                                    anim2dDragStartWorldY_ = pivWY;
+                                    anim2dDragStartRotDeg_ = vis.rotationDeg;
+                                    UpdateMouseCursor();
+                                    return;
+                                }
+                                // 2. Pivot crosshair handle -> mode 7
+                                if (std::hypot(clickWorldX - pivWX, clickWorldY - pivWY) <= hitTolWorld * 1.15f) {
+                                    motionEditor_.BeginAnim2dLiveDrag();
+                                    anim2dCanvasDragMode_ = 7;
+                                    anim2dCanvasDragIndex_ = static_cast<std::int32_t>(fi);
+                                    anim2dDragStartWorldX_ = pivWX;
+                                    anim2dDragStartWorldY_ = pivWY;
+                                    anim2dDragStartValX_ = selVt.frames[fi].x;
+                                    anim2dDragStartValY_ = selVt.frames[fi].y;
+                                    anim2dDragStartPivotX_ = bpX;
+                                    anim2dDragStartPivotY_ = bpY;
+                                    anim2dDragStartRotDeg_ = effRot;
+                                    anim2dDragSpriteWorldW_ = 2.0f * hwW;
+                                    anim2dDragSpriteWorldH_ = 2.0f * hhW;
+                                    anim2dDragSpriteCenterX_ = boxCX;
+                                    anim2dDragSpriteCenterY_ = boxCY;
+                                    UpdateMouseCursor();
+                                    return;
+                                }
+                                // 3. 4 Corner scale handles -> mode 5
+                                const float dx = clickWorldX - boxCX;
+                                const float dy = clickWorldY - boxCY;
+                                const float locX = dx * csW + dy * snW;
+                                const float locY = -dx * snW + dy * csW;
+                                if (std::fabs(std::fabs(locX) - hwW) <= hitTolWorld * 1.25f &&
+                                    std::fabs(std::fabs(locY) - hhW) <= hitTolWorld * 1.25f) {
+                                    motionEditor_.BeginAnim2dLiveDrag();
+                                    anim2dCanvasDragMode_ = 5;
+                                    anim2dCanvasDragIndex_ = static_cast<std::int32_t>(fi);
+                                    anim2dDragStartWorldX_ = boxCX;
+                                    anim2dDragStartWorldY_ = boxCY;
+                                    anim2dDragStartRotDeg_ = effRot;
+                                    anim2dDragStartScaleX_ = (std::fabs(vis.scaleX) > 1e-3f) ? vis.scaleX : 1.0f;
+                                    anim2dDragStartScaleY_ = (std::fabs(vis.scaleY) > 1e-3f) ? vis.scaleY : 1.0f;
+                                    anim2dDragSpriteWorldW_ = wW;
+                                    anim2dDragSpriteWorldH_ = wH;
+                                    UpdateMouseCursor();
+                                    return;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                // Pick top-most visible visual track whose rendered sprite bounds contain the click
+                if (poseNow) {
+                    for (std::int32_t vi = static_cast<std::int32_t>(poseNow->visuals.size()) - 1; vi >= 0; --vi) {
+                        const auto& vis = poseNow->visuals[static_cast<std::size_t>(vi)];
+                        if (vis.isEquip) continue;
+                        std::int32_t matchedVtIdx = -1;
+                        for (std::size_t ti = 0u; ti < clip.visualTracks.size(); ++ti) {
+                            if (clip.visualTracks[ti].name == vis.name) {
+                                matchedVtIdx = static_cast<std::int32_t>(ti);
+                                break;
+                            }
+                        }
+                        if (matchedVtIdx < 0) continue;
+                        const auto& vt = clip.visualTracks[static_cast<std::size_t>(matchedVtIdx)];
+                        if (!vt.visible || vt.frames.empty()) continue;
+                        float wW = 1.0f, wH = 1.0f, bpX = 0.5f, bpY = 0.5f;
+                        float pivWX = 0.0f, pivWY = 0.0f, boxCX = 0.0f, boxCY = 0.0f;
+                        float hwW = 0.5f, hhW = 0.5f, effRot = 0.0f, csW = 1.0f, snW = 0.0f;
+                        resolveVisualWorldBox(vis, wW, wH, bpX, bpY, pivWX, pivWY, boxCX, boxCY, hwW, hhW, effRot, csW, snW);
+                        const float dx = clickWorldX - boxCX;
+                        const float dy = clickWorldY - boxCY;
+                        const float locX = dx * csW + dy * snW;
+                        const float locY = -dx * snW + dy * csW;
+                        if (std::fabs(locX) <= hwW + hitTolWorld * 0.4f &&
+                            std::fabs(locY) <= hhW + hitTolWorld * 0.4f) {
+                            const std::uint32_t fi = motionEditor_.Anim2dFrameIndexAtTime(
+                                ci, tNow, static_cast<std::uint32_t>(matchedVtIdx));
+                            if (fi < vt.frames.size()) {
+                                anim2dSelectedFocusKind_ = "visual_track";
+                                anim2dSelectedVisualTrackIdx_ = matchedVtIdx;
+                                anim2dSelectedVisualFrameIdx_ = static_cast<std::int32_t>(fi);
+                                if (!vt.locked && !selectOnlyTool) {
+                                    motionEditor_.BeginAnim2dLiveDrag();
+                                    if (rotateTool) {
+                                        anim2dCanvasDragMode_ = 6;
+                                        anim2dCanvasDragIndex_ = static_cast<std::int32_t>(fi);
+                                        anim2dDragStartWorldX_ = pivWX;
+                                        anim2dDragStartWorldY_ = pivWY;
+                                        anim2dDragStartRotDeg_ = vis.rotationDeg;
+                                    } else if (scaleTool) {
+                                        anim2dCanvasDragMode_ = 5;
+                                        anim2dCanvasDragIndex_ = static_cast<std::int32_t>(fi);
+                                        anim2dDragStartWorldX_ = boxCX;
+                                        anim2dDragStartWorldY_ = boxCY;
+                                        anim2dDragStartRotDeg_ = effRot;
+                                        anim2dDragStartScaleX_ = (std::fabs(vis.scaleX) > 1e-3f) ? vis.scaleX : 1.0f;
+                                        anim2dDragStartScaleY_ = (std::fabs(vis.scaleY) > 1e-3f) ? vis.scaleY : 1.0f;
+                                        anim2dDragSpriteWorldW_ = wW;
+                                        anim2dDragSpriteWorldH_ = wH;
+                                    } else {
+                                        anim2dCanvasDragMode_ = 4;
+                                        anim2dCanvasDragIndex_ = static_cast<std::int32_t>(fi);
+                                        anim2dDragStartWorldX_ = clickWorldX;
+                                        anim2dDragStartWorldY_ = clickWorldY;
+                                        anim2dDragStartValX_ = vt.frames[fi].x;
+                                        anim2dDragStartValY_ = vt.frames[fi].y;
+                                    }
+                                }
+                                SyncMotionContextInspectorToUi();
+                                (void)RenderMotionViewportAndPublishTexture();
+                                UpdateMouseCursor();
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            UpdateMouseCursor();
+            return;
+        }
         float abW = 500.0f, abH = 500.0f;
         (void)motionEditor_.GetArtboardSize(abW, abH);
         const std::uint32_t vpW = std::clamp<std::uint32_t>(motionViewportW_, 128u, 2048u);
@@ -3640,6 +4757,245 @@ void StudioWorkbenchSession::HandleMotionViewportPointerMove(float normX, float 
 
     float artX = 0.0f, artY = 0.0f;
     if (MotionViewportNormToArtboard(normX, normY, artX, artY)) {
+        if (motionEditor_.IsAnim2d()) {
+            if (anim2dCanvasDragMode_ == 0) {
+                return; // Prevent ghost .amob gizmo hover fallthrough on .anim2d
+            }
+            if (const auto* a2 = motionEditor_.GetAnim2DAsset(); a2 && motionEditor_.ActiveClipIndex() < a2->clips.size()) {
+                const std::uint32_t ci = motionEditor_.ActiveClipIndex();
+                const auto& clip = a2->clips[ci];
+                const float span = ComputeAnim2dStageSpanPx(a2, ci);
+                const float ppu = std::max(1.0f, a2->pixelsPerUnit);
+                const float curWorldX = (artX - span * 0.5f) / ppu;
+                const float curWorldY = (span * 0.5f - artY) / ppu;
+                const bool mirrored = motionEditor_.Anim2dIsCurrentDirMirrored(ci) != anim2dPreviewFlipX_;
+                const std::int32_t curDirSlot = static_cast<std::int32_t>(motionEditor_.Anim2dCurrentDirSlot(ci));
+                const auto* poseNow = motionEditor_.GetAnim2DEvaluatedPose();
+
+                if (anim2dCanvasDragMode_ >= 1 && anim2dCanvasDragMode_ <= 3 &&
+                    anim2dCanvasDragIndex_ >= 0 && static_cast<std::size_t>(anim2dCanvasDragIndex_) < clip.mounts.size()) {
+                    const auto mIdx = static_cast<std::uint32_t>(anim2dCanvasDragIndex_);
+                    auto m = clip.mounts[mIdx];
+                    const float flipSign = (mirrored && m.inheritFlipX) ? -1.0f : 1.0f;
+                    const StageResolvedMount2D resolvedNow = ResolveAnim2dMountForStage(
+                        poseNow, clip, m, motionEditor_.CurrentTime(), anim2dPreviewFlipX_);
+                    float nextX = m.x, nextY = m.y, nextHw = m.halfW, nextHh = m.halfH, nextRot = m.rotationDeg;
+                    if (anim2dCanvasDragMode_ == 1) {
+                        const float dispX = anim2dDragStartValX_ + (curWorldX - anim2dDragStartWorldX_);
+                        const float dispY = anim2dDragStartValY_ + (curWorldY - anim2dDragStartWorldY_);
+                        if (resolvedNow.hasParentSocket) {
+                            // Invert parent socket transform so attached mounts never teleport
+                            const float pr = resolvedNow.parentRotDeg * (3.14159265f / 180.0f);
+                            const float pc = std::cos(pr), ps = std::sin(pr);
+                            const float relX = dispX - resolvedNow.parentX;
+                            const float relY = dispY - resolvedNow.parentY;
+                            const float psx = (std::fabs(resolvedNow.parentScaleX) > 1e-4f) ? resolvedNow.parentScaleX : 1.0f;
+                            const float psy = (std::fabs(resolvedNow.parentScaleY) > 1e-4f) ? resolvedNow.parentScaleY : 1.0f;
+                            const float localUnflippedX = (relX * pc + relY * ps) / psx;
+                            const float localUnflippedY = (-relX * ps + relY * pc) / psy;
+                            nextX = localUnflippedX * flipSign;
+                            nextY = localUnflippedY;
+                        } else {
+                            nextX = dispX * flipSign;
+                            nextY = dispY;
+                        }
+                    } else if (anim2dCanvasDragMode_ == 2) {
+                        const float rad = anim2dDragStartRotDeg_ * (3.14159265f / 180.0f);
+                        const float cs = std::cos(rad), sn = std::sin(rad);
+                        const float dx = curWorldX - anim2dDragStartWorldX_;
+                        const float dy = curWorldY - anim2dDragStartWorldY_;
+                        nextHw = std::max(0.04f, std::fabs(dx * cs + dy * sn));
+                        nextHh = std::max(0.04f, std::fabs(-dx * sn + dy * cs));
+                    } else if (anim2dCanvasDragMode_ == 3) {
+                        float angDeg = std::atan2(curWorldY - anim2dDragStartWorldY_, curWorldX - anim2dDragStartWorldX_) * (180.0f / 3.14159265f) - 90.0f;
+                        if (resolvedNow.hasParentSocket) angDeg -= resolvedNow.parentRotDeg;
+                        nextRot = angDeg * flipSign;
+                    }
+                    if (gizmoSnapEnabled_) {
+                        const float posStep = (snapTranslateStep_ > 1e-4f && snapTranslateStep_ <= 1.0f)
+                            ? snapTranslateStep_
+                            : std::max(0.01f, 1.0f / ppu);
+                        const float rotStep = (snapRotateStepDeg_ > 1e-4f) ? snapRotateStepDeg_ : 5.0f;
+                        if (anim2dCanvasDragMode_ == 1) {
+                            nextX = std::round(nextX / posStep) * posStep;
+                            nextY = std::round(nextY / posStep) * posStep;
+                        } else if (anim2dCanvasDragMode_ == 2) {
+                            nextHw = std::max(0.04f, std::round(nextHw / posStep) * posStep);
+                            nextHh = std::max(0.04f, std::round(nextHh / posStep) * posStep);
+                        } else if (anim2dCanvasDragMode_ == 3) {
+                            nextRot = std::round(nextRot / rotStep) * rotStep;
+                        }
+                    }
+                    const std::string mKey = "Anim2D.CanvasMount." + std::to_string(ci) + "." + std::to_string(mIdx);
+                    if (m.byDir) {
+                        aero_engine::anim2d::Anim2DMountDirKey dk{};
+                        dk.dirIndex = curDirSlot;
+                        dk.x = nextX; dk.y = nextY;
+                        dk.halfW = nextHw; dk.halfH = nextHh;
+                        dk.rotationDeg = nextRot;
+                        dk.visible = true;
+                        (void)motionEditor_.UpsertMountDirKeyAnim2D(ci, mIdx, dk, mKey);
+                    } else {
+                        m.x = nextX; m.y = nextY;
+                        m.halfW = nextHw; m.halfH = nextHh;
+                        m.rotationDeg = nextRot;
+                        (void)motionEditor_.PatchMountAnim2D(ci, mIdx, m, mKey);
+                    }
+                    (void)RenderMotionViewportAndPublishTexture();
+                } else if (anim2dCanvasDragMode_ == 4 &&
+                           anim2dSelectedVisualTrackIdx_ >= 0 &&
+                           static_cast<std::size_t>(anim2dSelectedVisualTrackIdx_) < clip.visualTracks.size()) {
+                    const auto vtIdx = static_cast<std::uint32_t>(anim2dSelectedVisualTrackIdx_);
+                    const auto& vt = clip.visualTracks[vtIdx];
+                    if (anim2dCanvasDragIndex_ >= 0 && static_cast<std::size_t>(anim2dCanvasDragIndex_) < vt.frames.size()) {
+                        const auto fi = static_cast<std::uint32_t>(anim2dCanvasDragIndex_);
+                        const float flipSign = (mirrored && vt.inheritFlipX) ? -1.0f : 1.0f;
+                        float nx = anim2dDragStartValX_ + (curWorldX - anim2dDragStartWorldX_) * flipSign;
+                        float ny = anim2dDragStartValY_ + (curWorldY - anim2dDragStartWorldY_);
+                        if (gizmoSnapEnabled_) {
+                            const float posStep = (snapTranslateStep_ > 1e-4f && snapTranslateStep_ <= 1.0f)
+                                ? snapTranslateStep_
+                                : std::max(0.01f, 1.0f / ppu);
+                            nx = std::round(nx / posStep) * posStep;
+                            ny = std::round(ny / posStep) * posStep;
+                        }
+                        const bool isMultiDir = (clip.dirMode != aero_engine::anim2d::Anim2DDirectionMode::Single &&
+                                                 clip.dirMode != aero_engine::anim2d::Anim2DDirectionMode::FlipX2Way);
+                        if (isMultiDir) {
+                            aero_engine::anim2d::Anim2DVisualDirOverride ov{};
+                            ov.dirIndex = curDirSlot;
+                            ov.frameIndex = static_cast<std::int32_t>(fi);
+                            ov.hasOffset = true;
+                            ov.x = nx;
+                            ov.y = ny;
+                            (void)motionEditor_.UpsertVisualDirOverrideAnim2D(
+                                ci, vtIdx, ov,
+                                "Anim2D.CanvasVDir." + std::to_string(ci) + "." + std::to_string(vtIdx) + "." + std::to_string(curDirSlot) + "." + std::to_string(fi));
+                        } else {
+                            auto vf = vt.frames[fi];
+                            vf.x = nx;
+                            vf.y = ny;
+                            (void)motionEditor_.PatchVisualFrameAnim2D(
+                                ci, vtIdx, fi, vf,
+                                "Anim2D.CanvasVFrame." + std::to_string(ci) + "." + std::to_string(vtIdx) + "." + std::to_string(fi));
+                        }
+                        (void)RenderMotionViewportAndPublishTexture();
+                    }
+                } else if (anim2dCanvasDragMode_ >= 5 && anim2dCanvasDragMode_ <= 7 &&
+                           anim2dSelectedVisualTrackIdx_ >= 0 &&
+                           static_cast<std::size_t>(anim2dSelectedVisualTrackIdx_) < clip.visualTracks.size()) {
+                    const auto vtIdx = static_cast<std::uint32_t>(anim2dSelectedVisualTrackIdx_);
+                    const auto& vt = clip.visualTracks[vtIdx];
+                    const float tNow = motionEditor_.CurrentTime();
+                    const float flipSign = (mirrored && vt.inheritFlipX) ? -1.0f : 1.0f;
+                    if (anim2dCanvasDragMode_ == 5) {
+                        const float radW = anim2dDragStartRotDeg_ * (3.14159265f / 180.0f);
+                        const float csW = std::cos(radW), snW = std::sin(radW);
+                        const float dx = curWorldX - anim2dDragStartWorldX_;
+                        const float dy = curWorldY - anim2dDragStartWorldY_;
+                        const float locX = std::fabs(dx * csW + dy * snW);
+                        const float locY = std::fabs(-dx * snW + dy * csW);
+                        const float signX = (anim2dDragStartScaleX_ < 0.0f) ? -1.0f : 1.0f;
+                        const float signY = (anim2dDragStartScaleY_ < 0.0f) ? -1.0f : 1.0f;
+                        float nsx = std::clamp((2.0f * locX) / std::max(0.05f, anim2dDragSpriteWorldW_), 0.05f, 16.0f);
+                        float nsy = std::clamp((2.0f * locY) / std::max(0.05f, anim2dDragSpriteWorldH_), 0.05f, 16.0f);
+                        if (gizmoSnapEnabled_) {
+                            const float step = (snapScaleStep_ > 1e-4f) ? snapScaleStep_ : 0.1f;
+                            nsx = std::max(0.05f, std::round(nsx / step) * step);
+                            nsy = std::max(0.05f, std::round(nsy / step) * step);
+                        }
+                        aero_engine::anim2d::Anim2DCurveKey kx{};
+                        kx.timeSec = tNow;
+                        kx.value = nsx * signX;
+                        kx.interp = aero_engine::anim2d::Anim2DKeyframeInterp::Bezier;
+                        kx.outTangentX = 0.33f; kx.outTangentY = 0.33f; kx.inTangentX = 0.67f; kx.inTangentY = 0.67f;
+                        aero_engine::anim2d::Anim2DCurveKey ky = kx;
+                        ky.value = nsy * signY;
+                        const std::string mKey = "Anim2D.CanvasVScale." + std::to_string(ci) + "." + std::to_string(vtIdx);
+                        (void)motionEditor_.UpsertVisualCurveKeyAnim2D(ci, vtIdx, aero_engine::anim2d::Anim2DCurveChannel::ScaleX, kx, mKey + ".x");
+                        (void)motionEditor_.UpsertVisualCurveKeyAnim2D(ci, vtIdx, aero_engine::anim2d::Anim2DCurveChannel::ScaleY, ky, mKey + ".y");
+                        (void)RenderMotionViewportAndPublishTexture();
+                    } else if (anim2dCanvasDragMode_ == 6) {
+                        float angDeg = std::atan2(curWorldY - anim2dDragStartWorldY_, curWorldX - anim2dDragStartWorldX_) * (180.0f / 3.14159265f) - 90.0f;
+                        float nextRot = angDeg * (anim2dPreviewFlipX_ ? -1.0f : 1.0f);
+                        if (gizmoSnapEnabled_) {
+                            const float rotStep = (snapRotateStepDeg_ > 1e-4f) ? snapRotateStepDeg_ : 5.0f;
+                            nextRot = std::round(nextRot / rotStep) * rotStep;
+                        }
+                        bool hasRotCurve = false;
+                        for (const auto& ct : vt.curves) {
+                            if (ct.channel == aero_engine::anim2d::Anim2DCurveChannel::RotationDeg && !ct.keys.empty()) {
+                                hasRotCurve = true;
+                                break;
+                            }
+                        }
+                        if (hasRotCurve) {
+                            aero_engine::anim2d::Anim2DCurveKey kr{};
+                            kr.timeSec = tNow;
+                            kr.value = nextRot;
+                            kr.interp = aero_engine::anim2d::Anim2DKeyframeInterp::Bezier;
+                            kr.outTangentX = 0.33f; kr.outTangentY = 0.33f; kr.inTangentX = 0.67f; kr.inTangentY = 0.67f;
+                            (void)motionEditor_.UpsertVisualCurveKeyAnim2D(
+                                ci, vtIdx, aero_engine::anim2d::Anim2DCurveChannel::RotationDeg, kr,
+                                "Anim2D.CanvasVRotC." + std::to_string(ci) + "." + std::to_string(vtIdx));
+                        } else if (anim2dCanvasDragIndex_ >= 0 && static_cast<std::size_t>(anim2dCanvasDragIndex_) < vt.frames.size()) {
+                            const auto fi = static_cast<std::uint32_t>(anim2dCanvasDragIndex_);
+                            const bool isMultiDir = (clip.dirMode != aero_engine::anim2d::Anim2DDirectionMode::Single &&
+                                                     clip.dirMode != aero_engine::anim2d::Anim2DDirectionMode::FlipX2Way);
+                            if (isMultiDir) {
+                                aero_engine::anim2d::Anim2DVisualDirOverride ov{};
+                                ov.dirIndex = curDirSlot;
+                                ov.frameIndex = static_cast<std::int32_t>(fi);
+                                ov.hasRot = true;
+                                ov.rotationDeg = nextRot;
+                                (void)motionEditor_.UpsertVisualDirOverrideAnim2D(
+                                    ci, vtIdx, ov,
+                                    "Anim2D.CanvasVRotD." + std::to_string(ci) + "." + std::to_string(vtIdx) + "." + std::to_string(curDirSlot) + "." + std::to_string(fi));
+                            } else {
+                                auto vf = vt.frames[fi];
+                                vf.rotationDeg = nextRot;
+                                (void)motionEditor_.PatchVisualFrameAnim2D(
+                                    ci, vtIdx, fi, vf,
+                                    "Anim2D.CanvasVRotF." + std::to_string(ci) + "." + std::to_string(vtIdx) + "." + std::to_string(fi));
+                            }
+                        }
+                        (void)RenderMotionViewportAndPublishTexture();
+                    } else if (anim2dCanvasDragMode_ == 7 &&
+                               anim2dCanvasDragIndex_ >= 0 &&
+                               static_cast<std::size_t>(anim2dCanvasDragIndex_) < vt.frames.size()) {
+                        const auto fi = static_cast<std::uint32_t>(anim2dCanvasDragIndex_);
+                        const float radW = anim2dDragStartRotDeg_ * (3.14159265f / 180.0f);
+                        const float csW = std::cos(radW), snW = std::sin(radW);
+                        const float dx = curWorldX - anim2dDragSpriteCenterX_;
+                        const float dy = curWorldY - anim2dDragSpriteCenterY_;
+                        const float locX = dx * csW + dy * snW;
+                        const float locY = -dx * snW + dy * csW;
+                        float newEffPivX = std::clamp(0.5f + locX / std::max(1e-4f, anim2dDragSpriteWorldW_), 0.0f, 1.0f);
+                        float newBasePivY = std::clamp(0.5f + locY / std::max(1e-4f, anim2dDragSpriteWorldH_), 0.0f, 1.0f);
+                        float newBasePivX = anim2dPreviewFlipX_ ? (1.0f - newEffPivX) : newEffPivX;
+                        if (gizmoSnapEnabled_) {
+                            newBasePivX = std::clamp(std::round(newBasePivX * 20.0f) * 0.05f, 0.0f, 1.0f);
+                            newBasePivY = std::clamp(std::round(newBasePivY * 20.0f) * 0.05f, 0.0f, 1.0f);
+                        }
+                        const float effSnapPivX = anim2dPreviewFlipX_ ? (1.0f - newBasePivX) : newBasePivX;
+                        const float newOxW = (0.5f - effSnapPivX) * anim2dDragSpriteWorldW_;
+                        const float newOyW = (0.5f - newBasePivY) * anim2dDragSpriteWorldH_;
+                        const float newPivWX = anim2dDragSpriteCenterX_ - (newOxW * csW - newOyW * snW);
+                        const float newPivWY = anim2dDragSpriteCenterY_ - (newOxW * snW + newOyW * csW);
+                        auto vf = vt.frames[fi];
+                        vf.pivotX = newBasePivX;
+                        vf.pivotY = newBasePivY;
+                        vf.x = anim2dDragStartValX_ + (newPivWX - anim2dDragStartWorldX_) * flipSign;
+                        vf.y = anim2dDragStartValY_ + (newPivWY - anim2dDragStartWorldY_);
+                        (void)motionEditor_.PatchVisualFrameAnim2D(
+                            ci, vtIdx, fi, vf,
+                            "Anim2D.CanvasVPivot." + std::to_string(ci) + "." + std::to_string(vtIdx) + "." + std::to_string(fi));
+                        (void)RenderMotionViewportAndPublishTexture();
+                    }
+                }
+            }
+            return;
+        }
         float abW = 500.0f, abH = 500.0f;
         (void)motionEditor_.GetArtboardSize(abW, abH);
         const MotionViewportFit fit = ComputeMotionViewportFit(vpW, vpH, abW, abH, motionStageZoom_, motionStagePanX_, motionStagePanY_);
@@ -3729,6 +5085,26 @@ void StudioWorkbenchSession::HandleMotionViewportPointerUp(float normX, float no
         UpdateMouseCursor();
         return;
     }
+    if (anim2dCanvasDragMode_ != 0) {
+        const char* dragDesc = "Edit Anim2D Stage";
+        switch (anim2dCanvasDragMode_) {
+        case 1: dragDesc = "Move Anim2D Mount"; break;
+        case 2: dragDesc = "Resize Anim2D Mount"; break;
+        case 3: dragDesc = "Rotate Anim2D Mount"; break;
+        case 4: dragDesc = "Drag Anim2D Visual Frame"; break;
+        case 5: dragDesc = "Scale Anim2D Visual Track"; break;
+        case 6: dragDesc = "Rotate Anim2D Visual Frame"; break;
+        case 7: dragDesc = "Move Anim2D Visual Pivot"; break;
+        default: break;
+        }
+        anim2dCanvasDragMode_ = 0;
+        anim2dCanvasDragIndex_ = -1;
+        motionEditor_.EndAnim2dLiveDrag(dragDesc);
+        SyncAnim2dPanels(Anim2DSyncMask::Stage | Anim2DSyncMask::Timeline | Anim2DSyncMask::Inspector);
+        SyncUndoHistoryToUi();
+        UpdateMouseCursor();
+        return;
+    }
     if (motionIkDragging_) {
         const std::uint32_t ikTargetIdx = motionIkDragTargetNodeIdx_;
         motionIkDragging_ = false;
@@ -3800,6 +5176,11 @@ void StudioWorkbenchSession::HandleMotionViewportWheel(float wheelDelta, float n
     if (hadAnchor) {
         float abW = 500.0f, abH = 500.0f;
         (void)motionEditor_.GetArtboardSize(abW, abH);
+        if (motionEditor_.IsAnim2d()) {
+            const float span = ComputeAnim2dStageSpanPx(motionEditor_.GetAnim2DAsset(), motionEditor_.ActiveClipIndex());
+            abW = span;
+            abH = span;
+        }
         const std::uint32_t vpW = std::clamp<std::uint32_t>(motionViewportW_, 128u, 2048u);
         const std::uint32_t vpH = std::clamp<std::uint32_t>(motionViewportH_, 128u, 2048u);
         const MotionViewportFit baseFit = ComputeMotionViewportFit(vpW, vpH, abW, abH, motionStageZoom_, 0.0f, 0.0f);
@@ -4149,8 +5530,8 @@ void StudioWorkbenchSession::HandleViewportPointerDownEx(float normX, float norm
                             return {std::max(0.05f, std::strtof(sv.substr(0u, cm).c_str(), nullptr)),
                                     std::max(0.05f, std::strtof(sv.substr(cm + 1u).c_str(), nullptr))};
                         };
-                        if (hasCard("Sprite2D") || hasCard("AnimatedSprite2D") || hasCard("SpriteRenderer2D")) {
-                            rs.cardId = hasCard("AnimatedSprite2D") ? "AnimatedSprite2D" : (hasCard("Sprite2D") ? "Sprite2D" : "SpriteRenderer2D");
+                        if (hasCard("Sprite2D") || hasCard("SpriteRenderer2D")) {
+                            rs.cardId = hasCard("Sprite2D") ? "Sprite2D" : "SpriteRenderer2D";
                             rs.propName = "Size";
                             rs.size = parseVec2Val(schemaDoc_.GetPropertyValue(id, rs.cardId, "Size"), 1.0f, 1.0f);
                         } else if (hasCard("Collision2D") || hasCard("Collider2D") || hasCard("BoxCollider2D")) {
@@ -4609,7 +5990,7 @@ void StudioWorkbenchSession::HandleViewportPointerMove(float normX, float normY,
                 const float nextW = std::max(0.1f, rs.size.x + signX * wDx);
                 const float nextH = std::max(0.1f, rs.size.y + signY * wDy);
                 lastDispSize = {nextW, nextH};
-                if (rs.cardId == "Sprite2D" || rs.cardId == "AnimatedSprite2D" || rs.cardId == "SpriteRenderer2D" || rs.isHalfExtents) {
+                if (rs.cardId == "Sprite2D" || rs.cardId == "SpriteRenderer2D" || rs.isHalfExtents) {
                     const float dW = nextW - rs.size.x;
                     const float dH = nextH - rs.size.y;
                     const float cx = rs.position.x + signX * dW * 0.5f;
@@ -5078,7 +6459,7 @@ void StudioWorkbenchSession::HandleViewportPointerUp(float normX, float normY, i
                     (void)schemaDoc_.SetPropertyDirectWithoutUndo(id, "Transform", "Scale.Z", fmtF(startTr.scale.z));
                 }
                 for (const auto& [id, rs] : rect2DDragStartStates_) {
-                    if (rs.cardId == "Sprite2D" || rs.cardId == "AnimatedSprite2D" || rs.cardId == "SpriteRenderer2D" || rs.isHalfExtents) {
+                    if (rs.cardId == "Sprite2D" || rs.cardId == "SpriteRenderer2D" || rs.isHalfExtents) {
                         const float outX = rs.isHalfExtents ? (rs.size.x * 0.5f) : rs.size.x;
                         const float outY = rs.isHalfExtents ? (rs.size.y * 0.5f) : rs.size.y;
                         (void)schemaDoc_.SetPropertyDirectWithoutUndo(id, rs.cardId, rs.propName, fmtF(outX) + "," + fmtF(outY));
@@ -5223,7 +6604,7 @@ bool StudioWorkbenchSession::CancelActiveGizmoDrag() {
             ActiveViewportBridge().PreviewTransform(id, startTr);
         }
         for (const auto& [id, rs] : rect2DDragStartStates_) {
-            if (rs.cardId == "Sprite2D" || rs.cardId == "AnimatedSprite2D" || rs.cardId == "SpriteRenderer2D" || rs.isHalfExtents) {
+            if (rs.cardId == "Sprite2D" || rs.cardId == "SpriteRenderer2D" || rs.isHalfExtents) {
                 const float outX = rs.isHalfExtents ? (rs.size.x * 0.5f) : rs.size.x;
                 const float outY = rs.isHalfExtents ? (rs.size.y * 0.5f) : rs.size.y;
                 (void)schemaDoc_.SetPropertyDirectWithoutUndo(id, rs.cardId, rs.propName, fmtF(outX) + "," + fmtF(outY));
@@ -6074,9 +7455,9 @@ void StudioWorkbenchSession::RenderSceneViewportIfNeeded(bool forceRender) {
                         const std::vector<int> cells = ReadTilemapLayerCells(schemaDoc_, n.nodeId, li, tm.width * tm.height);
                         drawSingleTileGrid(0u, tm, sx, sy, scX, scY, cells, isNavLayer, isNavLayer ? 3 : 0);
                     }
-                } else if (hasCard("Sprite2D") || hasCard("AnimatedSprite2D") || hasCard("SpriteRenderer2D")) {
-                    const std::string spCard = hasCard("AnimatedSprite2D") ? "AnimatedSprite2D" : (hasCard("Sprite2D") ? "Sprite2D" : "SpriteRenderer2D");
-                    std::string texPath = schemaDoc_.GetPropertyValue(n.nodeId, spCard, spCard == "AnimatedSprite2D" ? "AtlasPath" : "TexturePath");
+                } else if (hasCard("Sprite2D") || hasCard("SpriteRenderer2D")) {
+                    const std::string spCard = hasCard("Sprite2D") ? "Sprite2D" : "SpriteRenderer2D";
+                    std::string texPath = schemaDoc_.GetPropertyValue(n.nodeId, spCard, "TexturePath");
                     if (texPath.empty()) texPath = schemaDoc_.GetPropertyValue(n.nodeId, spCard, "TexturePath");
                     if (texPath.empty()) texPath = schemaDoc_.GetPropertyValue(n.nodeId, spCard, "tex_path");
                     if (texPath.size() >= 2u && texPath.front() == '"' && texPath.back() == '"') {
@@ -7420,8 +8801,8 @@ void StudioWorkbenchSession::SyncHardwareGizmosToUi() {
                         return {std::max(0.05f, std::strtof(s.substr(0u, cm).c_str(), nullptr)),
                                 std::max(0.05f, std::strtof(s.substr(cm + 1u).c_str(), nullptr))};
                     };
-                    if (hasCard("Sprite2D") || hasCard("AnimatedSprite2D") || hasCard("SpriteRenderer2D")) {
-                        const std::string cid = hasCard("AnimatedSprite2D") ? "AnimatedSprite2D" : (hasCard("Sprite2D") ? "Sprite2D" : "SpriteRenderer2D");
+                    if (hasCard("Sprite2D") || hasCard("SpriteRenderer2D")) {
+                        const std::string cid = hasCard("Sprite2D") ? "Sprite2D" : "SpriteRenderer2D";
                         const StudioVec2 sz = parseVec2(schemaDoc_.GetPropertyValue(selectedEntityId_, cid, "Size"), 1.0f, 1.0f);
                         rectMinWx = selPos.x - sz.x * 0.5f; rectMaxWx = selPos.x + sz.x * 0.5f;
                         rectMinWy = selPos.y - sz.y * 0.5f; rectMaxWy = selPos.y + sz.y * 0.5f;

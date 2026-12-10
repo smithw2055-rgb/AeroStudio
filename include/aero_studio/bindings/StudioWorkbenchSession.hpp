@@ -681,6 +681,7 @@ private:
     void SyncSequencerToUi();
     void SyncSequencerPlaybackTickToUi();
     void SyncMotionToUi();
+    void SyncAnim2dPanels(Anim2DSyncMask mask);
     void SyncMotionPlaybackTickToUi();
     void SyncMotionStageToUi();
     void SyncMotionHierarchyToUi();
@@ -688,7 +689,6 @@ private:
     void SyncMotionTimelineToUi();
     void SyncAnim2dAtlasSlicesToUi();
     void SyncSceneAtlasSlicerToUi(std::string_view texPath, std::string_view activeSlice);
-    void SyncSceneAnimDockToUi();
     void SyncAnim2dEventScriptsToUi();
     void SyncAnim2dBlendSpaceToUi();
     void SyncMotionContextInspectorToUi();
@@ -734,6 +734,14 @@ private:
         StudioColor color{1.0f, 1.0f, 1.0f, 1.0f};
         std::vector<MotionCompanionSocketSprite> socketSprites;
     };
+    struct WavWaveformCacheEntry {
+        std::int64_t mtimeTicks = 0;
+        float durationSec = 0.0f;
+        std::string peaksCsv;
+        std::string label;
+        bool valid = false;
+    };
+    const WavWaveformCacheEntry* LoadCachedWavWaveform(const std::string& relPath);
     const SoftwareViewportTexCacheEntry* LoadCachedViewportTexture(const std::string& relPath);
     void ResolveMotionCompanionSpriteIfNeeded();
     void AttachMotionPreviewWorld();
@@ -924,8 +932,6 @@ private:
     std::optional<PaletteAtlas> tilemapPaletteAtlas_;
     std::optional<PaletteAtlas> anim2dAtlasCache_;
     std::string activeAtlasSlicerTexPath_;
-    std::uint64_t pinnedSceneAnimEntityId_ = 0u;
-    std::filesystem::path pinnedSceneAnimScenePath_;
     bool inspectorShowingTile_ = false;
     int inspectedTileId_ = 1;
     std::vector<int> inspectedTileIds_;
@@ -1068,15 +1074,54 @@ private:
     bool motionLiveBackdrop_ = false;
     std::string motionToolId_ = "select";
     std::unordered_set<std::uint32_t> motionLockedNodes_;
-    std::string anim2dSelectedFocusKind_;
+    std::string anim2dSelectedFocusKind_; // "actor" | "clip" | "visual_track" | "mount" | "audio" | "event" | "window"
     std::string anim2dCanvasKind_ = "clip"; // "actor", "tree", "blendspace2d", "clip"
+    bool anim2dPreviewFlipX_ = false;
+    bool anim2dTurntableActive_ = false;
+    float anim2dTurntableAccumSec_ = 0.0f;
+    std::unordered_map<std::string, std::shared_ptr<aero_engine::anim2d::Anim2DControllerAsset>> anim2dSubAnimCache_;
+    std::unordered_map<std::string, WavWaveformCacheEntry> wavWaveformCache_;
     std::int32_t anim2dSelectedBlendSpaceStateIdx_ = -1;
     std::int32_t anim2dSelectedBlendPointIdx_ = -1;
-    std::int32_t anim2dSelectedOverlayIdx_ = -1;
-    std::int32_t anim2dSelectedColliderIdx_ = -1;
-    bool anim2dSelectedColliderIsDefault_ = false;
-    std::int32_t anim2dSelectedEventIdx_ = 0;
-    std::int32_t anim2dSelectedScriptIdx_ = -1;
+    std::int32_t anim2dSelectedVisualTrackIdx_ = 0;
+    std::int32_t anim2dSelectedVisualFrameIdx_ = -1;
+    std::int32_t anim2dSelectedMountIdx_ = -1;
+    std::int32_t anim2dSelectedAudioIdx_ = -1;
+    std::int32_t anim2dSelectedEventIdx_ = -1;
+    std::int32_t anim2dSelectedWindowIdx_ = -1;
+    std::int32_t anim2dSelectedKeyframeIdx_ = -1;
+    std::int32_t anim2dSelectedTransitionIdx_ = -1;
+    struct Anim2dCopiedTrackKey {
+        std::string kind;
+        std::uint32_t trackIdx = 0u;
+        float relTimeSec = 0.0f;
+        aero_engine::anim2d::Anim2DTrackKeyframe kf{};
+    };
+    std::vector<Anim2dCopiedTrackKey> anim2dKeyClipboard_;
+    std::string anim2dTrackClipboardKind_;
+    aero_engine::anim2d::Anim2DVisualTrackDef anim2dCopiedVisualTrack_{};
+    aero_engine::anim2d::Anim2DMountDef anim2dCopiedMount_{};
+    aero_engine::anim2d::Anim2DAudioDef anim2dCopiedAudio_{};
+    aero_engine::anim2d::Anim2DEventKey anim2dCopiedEvent_{};
+    aero_engine::anim2d::Anim2DWindowDef anim2dCopiedWindow_{};
+    int anim2dCanvasDragMode_ = 0; // 0=none, 1=mountMove, 2=mountResize, 3=mountRotate, 4=visualFrameMove, 5=visualFrameScale, 6=visualFrameRotate, 7=visualFramePivot
+    std::int32_t anim2dCanvasDragIndex_ = -1;
+    float anim2dDragStartWorldX_ = 0.0f;
+    float anim2dDragStartWorldY_ = 0.0f;
+    float anim2dDragStartValX_ = 0.0f;
+    float anim2dDragStartValY_ = 0.0f;
+    float anim2dDragStartHalfW_ = 0.35f;
+    float anim2dDragStartHalfH_ = 0.35f;
+    float anim2dDragStartRotDeg_ = 0.0f;
+    float anim2dDragStartScaleX_ = 1.0f;
+    float anim2dDragStartScaleY_ = 1.0f;
+    float anim2dDragStartPivotX_ = 0.5f;
+    float anim2dDragStartPivotY_ = 0.5f;
+    float anim2dDragSpriteWorldW_ = 1.0f;
+    float anim2dDragSpriteWorldH_ = 1.0f;
+    float anim2dDragSpriteCenterX_ = 0.0f;
+    float anim2dDragSpriteCenterY_ = 0.0f;
+    aero_engine::anim2d::Anim2DEvaluatedPose anim2dStageSubPoseScratch_{};
     bool seqStageCamLocked_ = false;
     std::uint32_t motionIkDragTargetNodeIdx_ = MOTION_EDITOR_INVALID_INDEX;
     std::uint32_t motionDragNodeIdx_ = MOTION_EDITOR_INVALID_INDEX;

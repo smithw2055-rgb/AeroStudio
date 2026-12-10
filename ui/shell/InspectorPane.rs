@@ -740,9 +740,6 @@ public partial class StudioShell {
         this.HostClearBuiltInComponents();
         this.HostAddBuiltInComponent("MeshRenderer3D", hasMesh);
         this.HostAddBuiltInComponent("Sprite2D", hasSprite);
-        this.HostAddBuiltInComponent("AnimatedSprite2D", false);
-        this.HostAddBuiltInComponent("AnimationPlayer", false);
-        this.HostAddBuiltInComponent("AnimationTree", false);
         this.HostAddBuiltInComponent("Tilemap2D", hasTilemap);
         this.HostAddBuiltInComponent("CameraComponent", hasCam);
         this.HostAddBuiltInComponent("DirectionalLight3D", hasLight);

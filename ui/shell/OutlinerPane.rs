@@ -135,9 +135,6 @@ public partial class StudioShell {
         }
         if (this._capScene2D) {
             cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreateSprite", "Create 2D Sprite"), "", "create_sprite_2d"));
-            cm.AddItem(this.MakeMenuAction("Create AnimatedSprite2D", "", "create_animated_sprite_2d"));
-            cm.AddItem(this.MakeMenuAction("Create AnimationPlayer", "", "create_animation_player"));
-            cm.AddItem(this.MakeMenuAction("Create AnimationTree", "", "create_animation_tree"));
             cm.AddItem(this.MakeMenuAction("Create Collision2D", "", "create_collision_2d"));
             cm.AddItem(this.MakeMenuAction("Create Socket2D", "", "create_socket_2d"));
             cm.AddItem(this.MakeMenuAction(this.LocText("MenuCreateTilemap", "Create 2D Tilemap"), "", "create_tilemap"));
@@ -307,20 +304,11 @@ public partial class StudioShell {
             MenuItem child2dSub = this.MakeStudioSubmenuItem("sprite", "Add Child 2D Node", "Theme.Success");
             MenuItem chSpr = this.MakeMenuAction("Sprite2D", "", "");
             chSpr.Click += (object s, RoutedEventArgs e) => { selfMenu.DispatchCommand("create_sprite_2d", selfMenu.EncodePayloadPair("extra.asChild", "1")); };
-            MenuItem chAnimSp = this.MakeMenuAction("AnimatedSprite2D", "", "");
-            chAnimSp.Click += (object s, RoutedEventArgs e) => { selfMenu.DispatchCommand("create_animated_sprite_2d", selfMenu.EncodePayloadPair("extra.asChild", "1")); };
-            MenuItem chAnimPl = this.MakeMenuAction("AnimationPlayer", "", "");
-            chAnimPl.Click += (object s, RoutedEventArgs e) => { selfMenu.DispatchCommand("create_animation_player", selfMenu.EncodePayloadPair("extra.asChild", "1")); };
-            MenuItem chAnimTr = this.MakeMenuAction("AnimationTree", "", "");
-            chAnimTr.Click += (object s, RoutedEventArgs e) => { selfMenu.DispatchCommand("create_animation_tree", selfMenu.EncodePayloadPair("extra.asChild", "1")); };
             MenuItem chCol = this.MakeMenuAction("Collision2D", "", "");
             chCol.Click += (object s, RoutedEventArgs e) => { selfMenu.DispatchCommand("create_collision_2d", selfMenu.EncodePayloadPair("extra.asChild", "1")); };
             MenuItem chSock = this.MakeMenuAction("Socket2D", "", "");
             chSock.Click += (object s, RoutedEventArgs e) => { selfMenu.DispatchCommand("create_socket_2d", selfMenu.EncodePayloadPair("extra.asChild", "1")); };
             child2dSub.AddItem(chSpr);
-            child2dSub.AddItem(chAnimSp);
-            child2dSub.AddItem(chAnimPl);
-            child2dSub.AddItem(chAnimTr);
             child2dSub.AddItem(chCol);
             child2dSub.AddItem(chSock);
             this.OutlinerContextMenu.AddItem(child2dSub);

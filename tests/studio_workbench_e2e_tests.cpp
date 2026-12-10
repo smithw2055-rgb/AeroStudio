@@ -2,6 +2,7 @@
 #include "aero_studio/bridge/IAssetPreviewProvider.hpp"
 #include "aero_studio/bridge/IViewportSurfaceBridge.hpp"
 #include "aero/render/ImageAtlas.hpp"
+#include "aero_engine/anim2d/Anim2DRuntime.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -4956,19 +4957,48 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
             return extractStrValue(v);
         };
 
-        // .anim2d defaults to clip editing with 3-section Navigator + context breadcrumb (no 3-mode toggle)
+        // .anim2d defaults to clip editing with 3-section Animation Outliner + 2-mode Stage|SM toggle + FlipX preview
         CHECK_TRUE(readStrMember("_motionStageMode") == "animate");
         CHECK_TRUE(readVis("_motionViewportLayer") == aero::Visibility::Visible);
         CHECK_TRUE(readVis("_motionSmStageHost") == aero::Visibility::Collapsed);
         CHECK_TRUE(readVis("_anim2dNavHost") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_anim2dNavTree") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_a2BtnAddPart") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_a2BtnInstantiateChild") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_anim2dHierSearchBox") == aero::Visibility::Collapsed);
+        CHECK_TRUE(readVis("_a2BtnHeaderSettings") == aero::Visibility::Collapsed); // No settings controls in left panel; Root Node inspects global props in Right Inspector
         CHECK_TRUE(readVis("_anim2dBreadcrumbWrap") == aero::Visibility::Visible);
         CHECK_TRUE(readVis("_motionModeSegWrap") == aero::Visibility::Collapsed);
+        CHECK_TRUE(readVis("_anim2dModeSegWrap") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_btnAnim2dPreviewFlipX") == aero::Visibility::Visible);
+        CHECK_TRUE(readVis("_btnAnim2dCompass") == aero::Visibility::Collapsed);
+        CHECK_TRUE(readVis("_btnA2TabSpriteFrames") == aero::Visibility::Collapsed);
+        CHECK_TRUE(readVis("_btnA2TabAnimPlayer") == aero::Visibility::Collapsed);
+        CHECK_TRUE(readVis("_btnA2TabAnimTree") == aero::Visibility::Collapsed);
         CHECK_TRUE(readVis("_animTimelineFramePanel") == aero::Visibility::Visible);
         CHECK_TRUE(readVis("_anim2dTreeBottomStrip") == aero::Visibility::Collapsed);
         CHECK_TRUE(readVis("_animLeftHost") == aero::Visibility::Collapsed);
         CHECK_TRUE(readVis("_animRightHost") == aero::Visibility::Collapsed);
         CHECK_TRUE(readVis("_btnMotionIkPose") == aero::Visibility::Collapsed);
         CHECK_TRUE(readVis("_anim2dDirStepperBar") == aero::Visibility::Collapsed); // 32-dir stepper eliminated for .anim2d
+
+        // Verify FlipX preview toggle round-trip
+        CHECK_TRUE(session.ExecuteCommand("anim2d_toggle_preview_flipx"));
+        session.StepFrame(0.016f);
+        {
+            aero::UnifiedValue fv{};
+            CHECK_TRUE(a2Host.ReadScriptMember(a2Root, "_anim2dPreviewFlipX", fv));
+            const auto* fb = std::get_if<bool>(&fv);
+            CHECK_TRUE(fb != nullptr && *fb);
+        }
+        CHECK_TRUE(session.ExecuteCommand("anim2d_toggle_preview_flipx"));
+        session.StepFrame(0.016f);
+        {
+            aero::UnifiedValue fv{};
+            CHECK_TRUE(a2Host.ReadScriptMember(a2Root, "_anim2dPreviewFlipX", fv));
+            const auto* fb = std::get_if<bool>(&fv);
+            CHECK_TRUE(fb != nullptr && !(*fb));
+        }
 
         // 5 tools visible on MotionLeftToolRail for .anim2d (select, move, rotate, scale, hitbox) out of 11 total
         int visibleTools = 0;
@@ -5090,11 +5120,11 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
             return iv ? *iv : -1;
         };
 
-        // Clip mode focuses Inspector on Clip + Frame + EventScripts
+        // Clip mode focuses Inspector on Clip + VisualFrame + EventScripts
         CHECK_TRUE(hasInspPrefix("Anim2D/Clip/"));
-        CHECK_TRUE(hasInspPrefix("Anim2D/Frame/"));
+        CHECK_TRUE(hasInspPrefix("Anim2D/VisualFrame/"));
         CHECK_TRUE(!hasInspPrefix("Anim2D/Actor/"));
-        CHECK_TRUE(!hasInspPrefix("Anim2D/Material/"));
+        CHECK_TRUE(!hasInspPrefix("Anim2D/Slot/"));
         CHECK_TRUE(!hasInspPrefix("MotionInput/"));
         CHECK_TRUE(session.MotionEditor().GetClips().size() == 3u);
 
@@ -5126,16 +5156,86 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
         CHECK_TRUE(session.ExecuteCommand("undo"));
         CHECK_TRUE(session.MotionEditor().GetSpriteFrames().size() == baseFrames.size());
 
-        // Select Actor Setup -> Inspector shows Actor (+ ControllerScript) & Material
+        // Phase 2 verification: .rs method introspection + unified +Track menu + span resize + semantic Inspector
+        CHECK_TRUE(readVis("_btnA2AddTrack") == aero::Visibility::Visible);
+        CHECK_TRUE(readIntCall("Anim2dScriptMethodCount") >= 1); // Discovered methods from CyberKnight.rs
+
+        const std::size_t slashMountsBefore = session.MotionEditor().GetAnim2DAsset()->clips[2].mounts.size();
+        EditorCommandPayload addHitbox{};
+        addHitbox.SetExtraString("name", "SlashTip");
+        addHitbox.SetExtraInt("kind", 0);
+        addHitbox.SetExtraDouble("start", 0.04);
+        addHitbox.SetExtraDouble("end", 0.14);
+        CHECK_TRUE(session.ExecuteCommand("anim2d_add_clip_hitbox", addHitbox));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[2].mounts.size() == slashMountsBefore + 1u);
+        CHECK_TRUE(hasInspPrefix("Anim2D/Mount/"));
+
+        EditorCommandPayload resizeSpan{};
+        resizeSpan.SetExtraInt("colliderIndex", static_cast<std::int64_t>(slashMountsBefore));
+        resizeSpan.SetExtraDouble("start", 0.08);
+        resizeSpan.SetExtraDouble("end", 0.16);
+        CHECK_TRUE(session.ExecuteCommand("anim2d_set_collider_span", resizeSpan));
+        const auto& resizedMount = session.MotionEditor().GetAnim2DAsset()->clips[2].mounts[slashMountsBefore];
+        CHECK_TRUE(std::fabs(resizedMount.startTimeSec - 0.08f) < 1e-3f);
+        CHECK_TRUE(std::fabs(resizedMount.endTimeSec - 0.16f) < 1e-3f);
+        CHECK_TRUE(session.ExecuteCommand("undo")); // undo span resize
+        CHECK_TRUE(session.ExecuteCommand("undo")); // undo add mount
+        CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[2].mounts.size() == slashMountsBefore);
+
+        // Phase 3 verification: Drag-drop .anim2d -> Sub-Anim Visual Track / Event Spawn + .wav -> Audio Track
+        {
+            const std::size_t vtBefore = session.MotionEditor().GetAnim2DAsset()->clips[2].visualTracks.size();
+            const std::size_t evBefore = session.MotionEditor().GetAnim2DAsset()->clips[2].events.size();
+            const std::size_t auBefore = session.MotionEditor().GetAnim2DAsset()->clips[2].audios.size();
+
+            EditorCommandPayload dropSub{};
+            dropSub.assetPath = "anims/CyberKnight.anim2d";
+            dropSub.SetExtraString("zone", "timeline");
+            dropSub.SetExtraDouble("timeSec", 0.02);
+            CHECK_TRUE(session.ExecuteCommand("anim2d_drop_asset", dropSub));
+            session.StepFrame(0.016f);
+            CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[2].visualTracks.size() == vtBefore + 1u);
+            CHECK_TRUE(!session.MotionEditor().GetAnim2DAsset()->clips[2].visualTracks.back().frames.empty() &&
+                       session.MotionEditor().GetAnim2DAsset()->clips[2].visualTracks.back().frames.front().texturePath == "anims/CyberKnight.anim2d");
+            CHECK_TRUE(hasInspPrefix("Anim2D/VisualTrack/"));
+
+            EditorCommandPayload dropSpawn{};
+            dropSpawn.assetPath = "anims/CyberKnight.anim2d";
+            dropSpawn.SetExtraString("zone", "events");
+            dropSpawn.SetExtraDouble("timeSec", 0.04);
+            CHECK_TRUE(session.ExecuteCommand("anim2d_drop_asset", dropSpawn));
+            session.StepFrame(0.016f);
+            CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[2].events.size() == evBefore + 1u);
+            CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[2].events.back().spawnAsset == "anims/CyberKnight.anim2d");
+
+            EditorCommandPayload dropSfx{};
+            dropSfx.assetPath = "audio/Slash.wav";
+            dropSfx.SetExtraString("zone", "timeline");
+            dropSfx.SetExtraDouble("timeSec", 0.04);
+            CHECK_TRUE(session.ExecuteCommand("anim2d_drop_asset", dropSfx));
+            CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[2].audios.size() == auBefore + 1u);
+            CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[2].audios.back().audioPath == "audio/Slash.wav");
+
+            // Undo all 3 drops cleanly
+            CHECK_TRUE(session.ExecuteCommand("undo"));
+            CHECK_TRUE(session.ExecuteCommand("undo"));
+            CHECK_TRUE(session.ExecuteCommand("undo"));
+            CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[2].visualTracks.size() == vtBefore);
+            CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[2].events.size() == evBefore);
+            CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[2].audios.size() == auBefore);
+        }
+
+        // Select Actor2D Root Node -> Right Inspector shows global Actor2D, BodyBox & Slot properties
         EditorCommandPayload navActor{};
         navActor.SetExtraString("kind", "actor");
         CHECK_TRUE(session.ExecuteCommand("anim2d_select_nav_item", navActor));
         session.StepFrame(0.016f);
         CHECK_TRUE(hasInspPrefix("Anim2D/Actor/"));
         CHECK_TRUE(hasInspPrefix("Anim2D/Actor/ControllerScript"));
-        CHECK_TRUE(hasInspPrefix("Anim2D/Material/"));
+        CHECK_TRUE(hasInspPrefix("Anim2D/Slot/"));
         CHECK_TRUE(!hasInspPrefix("Anim2D/Clip/"));
-        CHECK_TRUE(!hasInspPrefix("Anim2D/Frame/"));
+        CHECK_TRUE(!hasInspPrefix("Anim2D/VisualFrame/"));
 
         CHECK_TRUE(session.ExecuteCommand("anim2d_select_nav_item", navClip));
         session.StepFrame(0.016f);
@@ -5166,6 +5266,29 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
                      aero::UnifiedValue{false}, aero::UnifiedValue{false}}));
                 CHECK_TRUE(std::fabs(readFloatMember("_animViewStart")) < 1e-4f);
             }
+            // Zoom controls + cursor-anchored wheel (ruler pan + track header vertical scroll)
+            CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "ResetAnimTimelineZoom"));
+            const float fullSpan = readFloatMember("_animViewEnd") - readFloatMember("_animViewStart");
+            CHECK_TRUE(fullSpan > 0.05f);
+            CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "ZoomAnimTimelineByFactor",
+                {aero::UnifiedValue{aero::FloatValue{0.5f}}}));
+            const float zoomedSpan = readFloatMember("_animViewEnd") - readFloatMember("_animViewStart");
+            CHECK_TRUE(zoomedSpan > 0.02f && zoomedSpan < fullSpan * 0.75f);
+            // Wheel on ruler area (lx=260, ly=10) horizontally pans _animViewStart when zoomed in
+            CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "ApplyAnimTimelineWheelDeltaAt",
+                {aero::UnifiedValue{aero::FloatValue{-1.0f}}, aero::UnifiedValue{aero::FloatValue{0.0f}},
+                 aero::UnifiedValue{false}, aero::UnifiedValue{false},
+                 aero::UnifiedValue{aero::FloatValue{260.0f}}, aero::UnifiedValue{aero::FloatValue{10.0f}}}));
+            CHECK_TRUE(readFloatMember("_animViewStart") > 0.0f);
+            // Wheel on track header area (lx=40, ly=60) scrolls tracks vertically (clamped safely to >= 0)
+            CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "ApplyAnimTimelineWheelDeltaAt",
+                {aero::UnifiedValue{aero::FloatValue{-1.0f}}, aero::UnifiedValue{aero::FloatValue{0.0f}},
+                 aero::UnifiedValue{false}, aero::UnifiedValue{false},
+                 aero::UnifiedValue{aero::FloatValue{40.0f}}, aero::UnifiedValue{aero::FloatValue{60.0f}}}));
+            CHECK_TRUE(readFloatMember("_a2TrackScrollY") >= 0.0f);
+            CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "ResetAnimTimelineZoom"));
+            const float resetSpan = readFloatMember("_animViewEnd") - readFloatMember("_animViewStart");
+            CHECK_TRUE(std::fabs(resetSpan - fullSpan) < 1e-3f && std::fabs(readFloatMember("_animViewStart")) < 1e-4f);
             // Also verify Sequencer timeline zoom keeps _seqViewStart == 0.0 when zooming out/in
             CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "HostSetSequencerState",
                 {aero::UnifiedValue{aero::FloatValue{1.0f}}, aero::UnifiedValue{aero::FloatValue{2.0f}},
@@ -5205,201 +5328,80 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
         CHECK_TRUE(btnTexNode != nullptr && !btnTexNode->children.empty());
     }
 
-    // 3. Real TerranSCV.anim2d check (if present on workstation)
-    const std::filesystem::path scvProj("C:/Projects/StarCraft-R/starcraft_project");
-    const std::filesystem::path scvAnim2d = scvProj / "anims/TerranSCV.anim2d";
-    if (std::filesystem::exists(scvAnim2d)) {
-        std::string scvErr;
-        CHECK_TRUE(session.OpenProject(scvProj, &scvErr));
-        EditorCommandPayload openScv{};
-        openScv.assetPath = scvAnim2d.string();
-        CHECK_TRUE(session.ExecuteCommand("motion_open", openScv));
-        CHECK_TRUE(session.MotionEditor().IsAnim2d());
-        // Select Work state (sm_l0_s4) -> switches timeline to Work (clip 4)
-        EditorCommandPayload selWork{};
-        selWork.graphNodeId = "sm_l0_s4";
-        CHECK_TRUE(session.ExecuteCommand("motion_sm_select_state", selWork));
-        CHECK_TRUE(session.MotionEditor().ActiveClipIndex() == 4u);
+    // 3. Self-contained v3 Multi-Direction (17-Way-FlipX) + 4-Group Track Operations + Window Track E2E
+    {
+        const std::uint32_t slashCi = 2u;
+        EditorCommandPayload navSlash{};
+        navSlash.SetExtraString("kind", "clip");
+        navSlash.SetExtraInt("clipIndex", static_cast<std::int64_t>(slashCi));
+        CHECK_TRUE(session.ExecuteCommand("anim2d_select_nav_item", navSlash));
         session.StepFrame(0.016f);
-        const auto scvFrame0 = session.LastMotionTearOffRgba();
 
-        CHECK_TRUE(session.ExecuteCommand("motion_play"));
-        for (int i = 0; i < 12; ++i) {
-            session.StepFrame(0.016f);
-        }
-        CHECK_TRUE(session.MotionEditor().CurrentTime() > 0.10f);
-        const auto scvFrame1 = session.LastMotionTearOffRgba();
-        std::size_t scvDiff = 0u;
-        for (std::size_t pi = 0u; pi + 3u < scvFrame0.size() && pi + 3u < scvFrame1.size(); pi += 4u) {
-            if (std::abs(int(scvFrame0[pi]) - int(scvFrame1[pi])) > 8 ||
-                std::abs(int(scvFrame0[pi + 1u]) - int(scvFrame1[pi + 1u])) > 8 ||
-                std::abs(int(scvFrame0[pi + 2u]) - int(scvFrame1[pi + 2u])) > 8) {
-                ++scvDiff;
-            }
-        }
-        CHECK_TRUE(scvDiff > 50u);
-        CHECK_TRUE(std::any_of(session.ConsoleEntries().begin(), session.ConsoleEntries().end(), [](const auto& entry) {
-            return entry.source == "Motion" && entry.message.find("Event 'WeldSpark'") == 0;
-        }));
+        // Switch direction mode to 17-Way-FlipX -> Dir stepper & compass become visible; mirror semicircle sets mirror banner
+        EditorCommandPayload setDirMode{};
+        setDirMode.propPath = "Anim2D/Clip/" + std::to_string(slashCi) + "/DirMode";
+        setDirMode.valueKind = "enum";
+        setDirMode.textPayload = "Way17FlipX";
+        CHECK_TRUE(session.ExecuteCommand("commit_prop", setDirMode));
+        EditorCommandPayload setDir24{};
+        setDir24.SetExtraInt("dir", 24);
+        CHECK_TRUE(session.ExecuteCommand("motion_set_dir32", setDir24));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(session.MotionEditor().Anim2DDirectionIndex() == 24);
 
-        // 4. Verify SCV action groups render grouped inside Motion clip dropdown
-        auto& scvHost = session.AppHost();
-        const aero::ObjectRef scvRoot = scvHost.RootScriptObject();
-        CHECK_TRUE(scvRoot.valid());
-        auto readMemberRef = [&](const aero::ObjectRef& obj, const char* member) -> aero::ObjectRef {
-            aero::UnifiedValue v{};
-            if (!scvHost.ReadScriptMember(obj, member, v)) return {};
-            const auto* p = std::get_if<aero::rs_rt::ObjectRef>(&v);
-            return p ? *p : aero::ObjectRef{};
-        };
-        auto resolveVisual = [&](const char* member) -> const aero::VisualNode* {
-            const aero::ObjectRef ref = readMemberRef(scvRoot, member);
-            if (!ref.valid()) return nullptr;
-            aero::UnifiedValue nhVal{};
-            aero::NativeHandle nh{};
-            if (!scvHost.ReadScriptMember(ref, "__nativeHandle", nhVal) || !nhVal.tryGetNativeHandle(nh)) {
-                return nullptr;
-            }
-            const auto nid = scvHost.World().ResolveHandle(nh);
-            if (!nid.IsValid() || !scvHost.World().IsAlive(nid)) return nullptr;
-            return scvHost.World().GetNode(nid);
-        };
-        CHECK_TRUE(scvHost.InvokeScriptMethod(scvRoot, "RebuildAnimClipPopupList"));
-        const auto* popupListNode = resolveVisual("_animClipPopupList");
-        CHECK_TRUE(popupListNode != nullptr);
-        // Flat Animation Assets in Motion clip dropdown: 5 clips + 1 Delete button = 6 children
-        CHECK_TRUE(popupListNode->children.size() == 6u);
+        // Add Visual Track, Copy/Paste Track, Duplicate/Rename/Move Mount, Add Audio & Combat Window, and Undo cleanly
+        const std::size_t vtOrig = session.MotionEditor().GetAnim2DAsset()->clips[slashCi].visualTracks.size();
+        CHECK_TRUE(session.ExecuteCommand("anim2d_add_visual_track", {}));
+        CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[slashCi].visualTracks.size() == vtOrig + 1u);
 
-        // 4b. Verify .anim2d Outliner (Body + Sockets), Timeline tracks (SpriteFrames + SocketKey),
-        //     keyframe scrub, frame duration & insert/delete frame with Undo back to clean state.
-        const auto scvNodes = session.MotionEditor().GetNodes();
-        CHECK_TRUE(scvNodes.size() == 3u); // 0=TerranSCV Body, 1=muzzle, 2=repair_spark
-        CHECK_TRUE(scvNodes[0].kind == 4u && scvNodes[0].name == "TerranSCV");
-        CHECK_TRUE(scvNodes[1].name == "muzzle" && scvNodes[1].parentIndex == 0u);
-        CHECK_TRUE(scvNodes[2].name == "repair_spark" && scvNodes[2].parentIndex == 0u);
-
-        const auto workTracks = session.MotionEditor().GetClipTracks(4u); // Work clip
-        CHECK_TRUE(workTracks.size() == 3u);
-        CHECK_TRUE(workTracks[0].propTargetName == "SpriteFrames" && workTracks[0].keyframeCount == 3u);
-        CHECK_TRUE(workTracks[2].targetNodeName == "repair_spark" && workTracks[2].keyframeCount == 3u);
-        const auto workFrames = session.MotionEditor().GetSpriteFrames();
-        CHECK_TRUE(workFrames.size() == 3u);
-        CHECK_TRUE(workFrames[0].sliceName == "terran_scv_s0_d16");
-        CHECK_TRUE(workFrames[1].sliceName == "terran_scv_s1_d16");
-        CHECK_TRUE(workFrames[2].sliceName == "terran_scv_s2_d16");
-
-        EditorCommandPayload selFrame1{};
-        selFrame1.SetExtraString("keys", "0:1");
-        CHECK_TRUE(session.ExecuteCommand("seq_select_keys", selFrame1));
-        CHECK_TRUE(std::fabs(session.MotionEditor().CurrentTime() - 0.09f) < 1e-4f);
-
-        EditorCommandPayload addFrame{};
-        CHECK_TRUE(session.ExecuteCommand("seq_add_key", addFrame));
-        CHECK_TRUE(session.MotionEditor().GetClipTracks(4u)[0].keyframeCount == 4u);
+        EditorCommandPayload cpTr{};
+        cpTr.SetExtraString("kind", "visual");
+        cpTr.SetExtraInt("index", static_cast<std::int64_t>(vtOrig));
+        CHECK_TRUE(session.ExecuteCommand("anim2d_copy_track", cpTr));
+        CHECK_TRUE(session.ExecuteCommand("anim2d_paste_track", {}));
+        CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[slashCi].visualTracks.size() == vtOrig + 2u);
         CHECK_TRUE(session.ExecuteCommand("undo"));
-        CHECK_TRUE(session.MotionEditor().GetClipTracks(4u)[0].keyframeCount == 3u);
+        CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[slashCi].visualTracks.size() == vtOrig + 1u);
 
-        // Phase 2: Verify real sliced atlas URI and .import slice loading on TerranSCV.anim2d
-        aero::UnifiedValue scvAtlasV{};
-        CHECK_TRUE(scvHost.ReadScriptMember(scvRoot, "_a2AtlasUri", scvAtlasV));
-        std::string scvAtlasStr;
-        if (const auto* sv = std::get_if<aero::StringValue>(&scvAtlasV)) {
-            scvAtlasStr = sv->str();
-        } else if (const auto* sp = std::get_if<std::string>(&scvAtlasV)) {
-            scvAtlasStr = *sp;
-        } else if (const auto* ref = std::get_if<aero::rs_rt::ObjectRef>(&scvAtlasV);
-                   ref && ref->valid() && ref->kind == aero::rs_rt::ObjectKind::String) {
-            if (const auto rsv = scvHost.Domains().stringViewAcrossDomains(*ref)) {
-                scvAtlasStr = std::string(*rsv);
-            }
-        }
-        CHECK_TRUE(scvAtlasStr.find("anim2d_atlas://") == 0u);
-        aero::UnifiedValue scvSliceCnt{};
-        CHECK_TRUE(scvHost.InvokeScriptMethod(scvRoot, "Anim2dAtlasSliceCount", {}, &scvSliceCnt));
-        const auto* scvSliceN = std::get_if<std::int64_t>(&scvSliceCnt);
-        CHECK_TRUE(scvSliceN != nullptr && *scvSliceN > 10);
+        // Mount rename & reorder
+        EditorCommandPayload addM2{};
+        addM2.SetExtraInt("kind", 3); // AnchorPoint
+        addM2.textPayload = "tip_anchor";
+        CHECK_TRUE(session.ExecuteCommand("anim2d_add_mount", addM2));
+        const std::size_t mtCnt = session.MotionEditor().GetAnim2DAsset()->clips[slashCi].mounts.size();
+        CHECK_TRUE(mtCnt >= 2u);
+        const std::string origM0 = session.MotionEditor().GetAnim2DAsset()->clips[slashCi].mounts[0].name;
+        const std::string origM1 = session.MotionEditor().GetAnim2DAsset()->clips[slashCi].mounts[1].name;
+        EditorCommandPayload mvMt{};
+        mvMt.SetExtraString("kind", "mount");
+        mvMt.SetExtraInt("index", 1);
+        mvMt.SetExtraInt("delta", -1);
+        CHECK_TRUE(session.ExecuteCommand("anim2d_move_track", mvMt));
+        CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[slashCi].mounts[0].name == origM1);
+        CHECK_TRUE(session.ExecuteCommand("undo"));
+        CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[slashCi].mounts[0].name == origM0);
 
-        // 5. Verify Inspector texture thumbnail centers cleanly without right-shift clipping
-        //    even on long asset paths like tileset / SCV spritesheet PNGs.
-        const char* pngCandidates[2] = {
-            "textures/terrain/Byways_Badlands_HD_Tileset.png",
-            "textures/units/terran_scv/T_terran_scv_BaseColor_A.png",
-        };
-        for (const char* relPng : pngCandidates) {
-            if (!std::filesystem::exists(scvProj / relPng)) continue;
-            EditorCommandPayload inspPng{};
-            inspPng.assetPath = relPng;
-            CHECK_TRUE(session.ExecuteCommand("inspect_asset", inspPng));
-            session.StepFrame(0.016f);
-            session.StepFrame(0.016f);
-            const auto* hostNode = resolveVisual("AssetInspectorHost");
-            const auto* bodyNode = resolveVisual("_assetInspBody");
-            const auto* texPanelNode = resolveVisual("_texInspPanel");
-            const auto* imgNode = resolveVisual("TexturePreviewImage");
-            CHECK_TRUE(hostNode != nullptr && bodyNode != nullptr && texPanelNode != nullptr && imgNode != nullptr);
-            const auto* gridNode = imgNode->parent.IsValid() ? scvHost.World().GetNode(imgNode->parent) : nullptr;
-            const auto* stageNode = (gridNode && gridNode->parent.IsValid()) ? scvHost.World().GetNode(gridNode->parent) : nullptr;
-            CHECK_TRUE(stageNode != nullptr);
-            const float hostW = hostNode->layout.layoutRect.width;
-            const float bodyW = bodyNode->layout.layoutRect.width;
-            const float stageW = stageNode->layout.layoutRect.width;
-            const float imgW = imgNode->layout.layoutRect.width;
-            const float hostLeft = hostNode->layout.layoutRect.x;
-            const float bodyLeft = bodyNode->layout.layoutRect.x;
-            const float stageLeft = stageNode->layout.layoutRect.x;
-            const float imgLeft = imgNode->layout.layoutRect.x;
-            CHECK_TRUE(hostW > 180.0f);
-            CHECK_TRUE(bodyW <= hostW + 1.5f);
-            const float bodyCenter = bodyLeft + bodyW * 0.5f;
-            const float stageCenter = stageLeft + stageW * 0.5f;
-            const float imgCenter = imgLeft + imgW * 0.5f;
-            CHECK_TRUE(std::fabs(stageCenter - bodyCenter) <= 2.5f);
-            CHECK_TRUE(std::fabs(imgCenter - bodyCenter) <= 2.5f);
-            CHECK_TRUE(imgLeft >= hostLeft - 0.5f);
-            CHECK_TRUE((imgLeft + imgW) <= (hostLeft + hostW + 0.5f));
-        }
-
-        // 6. Verify opening TerranSCV.aprefab switches cleanly into Scene isolation viewport
-        //    with composite SCV + Spark child structure and restores Byways.ascene cleanly on exit.
-        const std::filesystem::path scvPrefab = scvProj / "prefabs/TerranSCV.aprefab";
-        if (std::filesystem::exists(scvPrefab)) {
-            EditorCommandPayload openMainScene{};
-            openMainScene.assetPath = "scenes/Byways.ascene";
-            CHECK_TRUE(session.ExecuteCommand("open_asset", openMainScene));
-            session.StepFrame(0.016f);
-
-            EditorCommandPayload openScvPrefab{};
-            openScvPrefab.assetPath = "prefabs/TerranSCV.aprefab";
-            CHECK_TRUE(session.ExecuteCommand("open_asset", openScvPrefab));
-            session.StepFrame(0.016f);
-
-            CHECK_TRUE(session.Assets().IsInPrefabIsolation());
-            CHECK_TRUE(session.ActiveEditorContextMode() == EditorContextMode::Scene);
-            CHECK_TRUE(session.ActiveScenePath().filename() == "TerranSCV.aprefab");
-            CHECK_TRUE(session.SchemaDoc().NodeCount() == 2u);
-            const auto* vpNode = resolveVisual("PaneRootViewport");
-            const auto* motionStageNode = resolveVisual("PaneRootMotionStage");
-            CHECK_TRUE(vpNode != nullptr && vpNode->layout.visibility == aero::Visibility::Visible);
-            CHECK_TRUE(motionStageNode != nullptr && motionStageNode->layout.visibility == aero::Visibility::Collapsed);
-
-            // Drill down from Animator2D entity inside TerranSCV.aprefab -> TerranSCV.anim2d and back
-            CHECK_TRUE(session.ExecuteCommand("drill_down", {}));
-            session.StepFrame(0.016f);
-            CHECK_TRUE(session.ActiveEditorContextMode() == EditorContextMode::Motion);
-            CHECK_TRUE(session.MotionEditor().IsAnim2d());
-            CHECK_TRUE(motionStageNode->layout.visibility == aero::Visibility::Visible);
-            CHECK_TRUE(session.ExecuteCommand("breadcrumb_pop", {}));
-            session.StepFrame(0.016f);
-            CHECK_TRUE(session.ActiveEditorContextMode() == EditorContextMode::Scene);
-            CHECK_TRUE(vpNode->layout.visibility == aero::Visibility::Visible);
-
-            CHECK_TRUE(session.ExecuteCommand("exit_prefab_isolation", {}));
-            session.StepFrame(0.016f);
-            CHECK_TRUE(!session.Assets().IsInPrefabIsolation());
-            CHECK_TRUE(session.ActiveEditorContextMode() == EditorContextMode::Scene);
-            CHECK_TRUE(session.ActiveScenePath().filename() == "Byways.ascene");
-            CHECK_TRUE(vpNode->layout.visibility == aero::Visibility::Visible);
-        }
+        // Combat Window track add + span edit + remove
+        const std::size_t winBefore = session.MotionEditor().GetAnim2DAsset()->clips[slashCi].windows.size();
+        EditorCommandPayload addWin{};
+        addWin.SetExtraInt("kind", 0); // Cancel
+        addWin.textPayload = "Cancel";
+        addWin.SetExtraDouble("start", 0.10);
+        addWin.SetExtraDouble("end", 0.28);
+        CHECK_TRUE(session.ExecuteCommand("anim2d_add_window", addWin));
+        CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[slashCi].windows.size() == winBefore + 1u);
+        EditorCommandPayload spanWin{};
+        spanWin.SetExtraInt("kind", 1);
+        spanWin.SetExtraInt("actionIndex", static_cast<std::int64_t>(winBefore));
+        spanWin.SetExtraDouble("start", 0.12);
+        spanWin.SetExtraDouble("end", 0.34);
+        CHECK_TRUE(session.ExecuteCommand("anim2d_set_script_span", spanWin));
+        CHECK_TRUE(std::fabs(session.MotionEditor().GetAnim2DAsset()->clips[slashCi].windows[winBefore].endTimeSec - 0.34f) < 1e-3f);
+        EditorCommandPayload rmWin{};
+        rmWin.SetExtraString("kind", "window");
+        rmWin.SetExtraInt("index", static_cast<std::int64_t>(winBefore));
+        CHECK_TRUE(session.ExecuteCommand("anim2d_remove_track", rmWin));
+        CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[slashCi].windows.size() == winBefore);
     }
 
     // 7. Phase 4: Unified CyberKnightHero (Sprite2D + Animator2D on same entity),
@@ -5453,46 +5455,6 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
         CHECK_TRUE(session.ExecuteCommand("commit_prop", setInitSt));
         CHECK_TRUE(session.SchemaDoc().GetPropertyValue(heroId, "Animator2D", "InitialState") == "Slash");
 
-        // Verify Godot-style Outliner child node creation (AnimatedSprite2D + AnimationPlayer + AnimationTree)
-        const std::size_t countBeforeChildNodes = session.SchemaDoc().NodeCount();
-        EditorCommandPayload addAs2d{};
-        addAs2d.SetExtraBool("asChild", true);
-        addAs2d.parentEntityId = heroId;
-        CHECK_TRUE(session.ExecuteCommand("create_animated_sprite_2d", addAs2d));
-        CHECK_TRUE(session.SchemaDoc().NodeCount() == countBeforeChildNodes + 1u);
-        const std::uint64_t childAnimSpId = session.SelectedEntityId();
-        CHECK_TRUE(session.SchemaDoc().FindTreeNode(childAnimSpId)->parentId == heroId);
-        EditorCommandPayload pickSl{};
-        pickSl.textPayload = "KnightHero";
-        CHECK_TRUE(session.ExecuteCommand("scene_pick_sprite_slice", pickSl));
-        CHECK_TRUE(session.SchemaDoc().GetPropertyValue(childAnimSpId, "AnimatedSprite2D", "SpriteFramesSpec").find("KnightHero") != std::string::npos);
-        EditorCommandPayload sequence{};
-        sequence.textPayload = "Alternate";
-        CHECK_TRUE(session.ExecuteCommand("scene_anim_sprite_add_seq", sequence));
-        EditorCommandPayload pickBatch{};
-        CHECK_TRUE(EditorCommandPayload::DecodeKeyValue("extra.slices=EnergyCell\\nPatrolDrone\n", pickBatch));
-        CHECK_TRUE(pickBatch.GetExtraString("slices") == "EnergyCell\nPatrolDrone");
-        const auto beforeBatch = session.TransactionBus().UndoCount();
-        CHECK_TRUE(session.ExecuteCommand("scene_pick_sprite_slice", pickBatch));
-        CHECK_TRUE(session.TransactionBus().UndoCount() == beforeBatch + 1u);
-        sequence.textPayload = "default";
-        CHECK_TRUE(session.ExecuteCommand("scene_anim_sprite_select_seq", sequence));
-        pickSl.textPayload = "PatrolDrone";
-        pickSl.SetExtraBool("replace", true);
-        CHECK_TRUE(session.ExecuteCommand("scene_pick_sprite_slice", pickSl));
-        const std::string frames = session.SchemaDoc().GetPropertyValue(childAnimSpId, "AnimatedSprite2D", "SpriteFramesSpec");
-        const auto firstSequenceEnd = frames.find(";;");
-        CHECK_TRUE(firstSequenceEnd != std::string::npos);
-        CHECK_TRUE(frames.substr(0u, firstSequenceEnd).find("f:PatrolDrone|") != std::string::npos);
-        CHECK_TRUE(frames.substr(0u, firstSequenceEnd).find("KnightHero") == std::string::npos);
-        const auto alternate = frames.substr(firstSequenceEnd);
-        const auto energy = alternate.find("f:EnergyCell|");
-        const auto drone = alternate.find("f:PatrolDrone|");
-        CHECK_TRUE(energy != std::string::npos && drone != std::string::npos && energy < drone);
-        for (int action = 0; action < 4; ++action) CHECK_TRUE(session.ExecuteCommand("undo"));
-        CHECK_TRUE(session.ExecuteCommand("undo")); // undo slice pick
-        CHECK_TRUE(session.ExecuteCommand("undo")); // undo create_animated_sprite_2d
-
         session.SelectEntity(slashFxId);
         session.StepFrame(0.016f);
         aero::UnifiedValue kindSockV{};
@@ -5523,6 +5485,9 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
         CHECK_TRUE(session.SchemaDoc().NodeCount() == nodeCountBeforeDrop + 1u);
         const auto& droppedNode = session.SchemaDoc().Nodes().back();
         CHECK_TRUE(session.SchemaDoc().GetPropertyValue(droppedNode.meta.nodeId, "Animator2D", "ControllerPath") == "anims/CyberKnight.anim2d");
+        CHECK_TRUE(session.SchemaDoc().GetPropertyValue(droppedNode.meta.nodeId, "Sprite2D", "SliceName") == "KnightHero");
+        CHECK_TRUE(std::find(droppedNode.meta.attachedCardIds.begin(), droppedNode.meta.attachedCardIds.end(), "CharacterBody2D") != droppedNode.meta.attachedCardIds.end());
+        CHECK_TRUE(std::find(droppedNode.meta.attachedCardIds.begin(), droppedNode.meta.attachedCardIds.end(), "Collision2D") != droppedNode.meta.attachedCardIds.end());
         CHECK_TRUE(std::find(droppedNode.meta.attachedCardIds.begin(), droppedNode.meta.attachedCardIds.end(), "CyberKnight::CyberKnight") != droppedNode.meta.attachedCardIds.end());
         CHECK_TRUE(session.ExecuteCommand("undo"));
 
@@ -5533,19 +5498,379 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
         CHECK_TRUE(session.ActiveEditorContextMode() == EditorContextMode::Motion);
         CHECK_TRUE(session.MotionEditor().IsAnim2d());
 
-        // Verify creating a new .anim2d asset auto-creates same-dir <stem>.rs companion script
+        // Verify creating a new .anim2d asset auto-creates same-dir <stem>.rs companion script & clean v3 structure
         std::filesystem::path createdCompanionAnim;
         CHECK_TRUE(session.CreateNewAnim2dAsset("anims", "CompanionHero", 100.0f, 12.0f, true, &createdCompanionAnim));
         CHECK_TRUE(std::filesystem::exists(workspace.path / "anims" / "CompanionHero.rs"));
         const auto* compA2 = session.MotionEditor().GetAnim2DAsset();
         CHECK_TRUE(compA2 != nullptr && compA2->controllerScript == "anims/CompanionHero.rs");
-        CHECK_TRUE(compA2->parts.size() >= 4u);
-        EditorCommandPayload addFxPart{};
-        addFxPart.textPayload = "SwordFX";
-        addFxPart.SetExtraString("kind", "AnimatedSprite2D");
-        CHECK_TRUE(session.ExecuteCommand("anim2d_add_part", addFxPart));
-        CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->parts.size() >= 5u);
+        CHECK_TRUE(compA2->SerializeToText().find("@aero-anim2d version=5") != std::string::npos && !compA2->slots.empty() && !compA2->clips.empty());
     }
+    return 0;
+}
+
+int TestAnim2DPhase4ScenePreviewAndProgressiveDrop() {
+    using namespace aero_studio;
+    const std::filesystem::path srcProj = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/2d_cyber_knight";
+    ScopedTempDir workspace("aerostudio_anim2d_phase4_");
+    std::error_code copyEc;
+    std::filesystem::copy(srcProj, workspace.path, std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, copyEc);
+    CHECK_TRUE(!copyEc);
+
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+    cfg.uiBackend = aero::RequestedBackend::Software;
+    cfg.windowWidth = 1440u;
+    cfg.windowHeight = 900u;
+    StudioWorkbenchSession session(cfg);
+    CHECK_TRUE(session.InitializeUI(nullptr));
+    std::string err;
+    CHECK_TRUE(session.OpenProject(workspace.path, &err));
+    EditorCommandPayload openScene{};
+    openScene.assetPath = "scenes/NeonRuins.ascene";
+    CHECK_TRUE(session.ExecuteCommand("open_asset", openScene));
+    session.StepFrame(0.016f);
+
+    // 1. Verify CyberKnight.anim2d is clean v3 with slots, mounts, and windows
+    {
+        aero_engine::anim2d::Anim2DControllerAsset ckAsset{};
+        CHECK_TRUE(aero_engine::anim2d::Anim2DControllerAsset::LoadFromFile(workspace.path / "anims/CyberKnight.anim2d", ckAsset, &err));
+        CHECK_TRUE(ckAsset.SerializeToText().find("@aero-anim2d version=5") != std::string::npos);
+        CHECK_TRUE(!ckAsset.slots.empty());
+        CHECK_TRUE(ckAsset.clips.size() >= 3u);
+    }
+
+    // 2. Drop L3 Actor Blueprint (CyberKnight.anim2d) -> single clean entity with Sprite2D frame0 + CharacterBody2D + Collision2D + .rs
+    const std::size_t beforeCount = session.SchemaDoc().NodeCount();
+    EditorCommandPayload dndBeg{};
+    dndBeg.assetPath = "anims/CyberKnight.anim2d";
+    dndBeg.SetExtraString("kind", "Asset");
+    dndBeg.SetExtraString("assetKind", "Motion");
+    CHECK_TRUE(session.ExecuteCommand("dnd_begin", dndBeg));
+    EditorCommandPayload dndUpd{};
+    dndUpd.SetExtraBool("hasPointer", true);
+    dndUpd.pointerX = 0.5f;
+    dndUpd.pointerY = 0.5f;
+    dndUpd.SetExtraString("targetKind", "Viewport");
+    dndUpd.SetExtraString("targetPane", "document_stage");
+    CHECK_TRUE(session.ExecuteCommand("dnd_update", dndUpd));
+    EditorCommandPayload dndDrop = dndUpd;
+    CHECK_TRUE(session.ExecuteCommand("dnd_commit", dndDrop));
+    CHECK_TRUE(session.SchemaDoc().NodeCount() == beforeCount + 1u);
+
+    const auto droppedId = session.SchemaDoc().Nodes().back().meta.nodeId;
+    const auto droppedCards = session.SchemaDoc().Nodes().back().meta.attachedCardIds;
+    CHECK_TRUE(session.SchemaDoc().GetPropertyValue(droppedId, "Animator2D", "ControllerPath") == "anims/CyberKnight.anim2d");
+    CHECK_TRUE(session.SchemaDoc().GetPropertyValue(droppedId, "Sprite2D", "TexturePath") == "textures/CyberAtlas.png");
+    CHECK_TRUE(session.SchemaDoc().GetPropertyValue(droppedId, "Sprite2D", "SliceName") == "KnightHero");
+    CHECK_TRUE(std::find(droppedCards.begin(), droppedCards.end(), "CharacterBody2D") != droppedCards.end());
+    CHECK_TRUE(std::find(droppedCards.begin(), droppedCards.end(), "Collision2D") != droppedCards.end());
+    CHECK_TRUE(std::find(droppedCards.begin(), droppedCards.end(), "CyberKnight::CyberKnight") != droppedCards.end());
+
+    // 3. In-place Scene Viewport PreviewClip & PreviewTime -> updates Sprite2D slice directly in scene
+    session.SelectEntity(droppedId);
+    session.StepFrame(0.016f);
+    auto& host = session.AppHost();
+    const aero::ObjectRef root = host.RootScriptObject();
+    CHECK_TRUE(root.valid());
+    aero::UnifiedValue pvKindV{};
+    CHECK_TRUE(host.InvokeScriptMethod(root, "LookupCachedKindForPath",
+        {aero::UnifiedValue{aero::StringValue{std::string_view{"Animator2D/PreviewClip"}}}}, &pvKindV));
+    std::string pvKindStr;
+    if (const auto* sv = std::get_if<aero::StringValue>(&pvKindV)) {
+        pvKindStr = sv->str();
+    } else if (const auto* ref = std::get_if<aero::rs_rt::ObjectRef>(&pvKindV);
+               ref && ref->valid() && ref->kind == aero::rs_rt::ObjectKind::String) {
+        if (const auto rsv = host.Domains().stringViewAcrossDomains(*ref)) pvKindStr = std::string(*rsv);
+    }
+    CHECK_TRUE(pvKindStr == "enum");
+
+    EditorCommandPayload setClip{};
+    setClip.entityId = droppedId;
+    setClip.propPath = "Animator2D/PreviewClip";
+    setClip.valueKind = "enum";
+    setClip.textPayload = "Slash";
+    CHECK_TRUE(session.ExecuteCommand("commit_prop", setClip));
+
+    EditorCommandPayload setTime{};
+    setTime.entityId = droppedId;
+    setTime.propPath = "Animator2D/PreviewTime";
+    setTime.valueKind = "float";
+    setTime.floatVal = 0.10f;
+    CHECK_TRUE(session.ExecuteCommand("commit_prop", setTime));
+    CHECK_TRUE(session.SchemaDoc().GetPropertyValue(droppedId, "Sprite2D", "SliceName") == "KnightSlashFX");
+
+    std::cout << "[PASS] TestAnim2DPhase4ScenePreviewAndProgressiveDrop passed.\n";
+    return 0;
+}
+
+int TestAnim2DKeyframesMarkersAndTrackManagement() {
+    using namespace aero_studio;
+    const std::filesystem::path cyberSrc = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/2d_cyber_knight";
+    const std::filesystem::path tempRoot =
+        std::filesystem::temp_directory_path() / ("aerostudio_anim2d_kf_test_" + std::to_string(CurrentProcessIdForTests()));
+    std::error_code ec;
+    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::create_directories(tempRoot, ec);
+    struct TempDirCleanup {
+        std::filesystem::path p;
+        ~TempDirCleanup() {
+            std::error_code e;
+            std::filesystem::remove_all(p, e);
+        }
+    } cleanup{tempRoot};
+    std::filesystem::copy(cyberSrc, tempRoot,
+        std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
+    CHECK_TRUE(!ec);
+
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+    cfg.uiBackend = aero::RequestedBackend::Software;
+    cfg.windowWidth = 1440u;
+    cfg.windowHeight = 900u;
+    StudioWorkbenchSession session(cfg);
+    CHECK_TRUE(session.InitializeUI(nullptr));
+    std::string openErr;
+    CHECK_TRUE(session.OpenProject(tempRoot, &openErr));
+
+    // 1. Open blank anim2d document -> default Sprite ("Body") track created
+    const std::filesystem::path blankAnim = tempRoot / "anims/FreshTrackTest.anim2d";
+    CHECK_TRUE(session.MotionEditor().CreateBlankAnim2dDocument(blankAnim.string()));
+    CHECK_TRUE(session.MotionEditor().IsLoaded() && session.MotionEditor().IsAnim2d());
+    {
+        const auto* a2 = session.MotionEditor().GetAnim2DAsset();
+        CHECK_TRUE(a2 != nullptr && a2->clips.size() == 1u);
+        CHECK_TRUE(a2->clips[0].visualTracks.size() == 1u);
+        CHECK_TRUE(a2->clips[0].visualTracks[0].name == "Body");
+    }
+
+    // Add a new clip -> also gets default "Body" Sprite visual track, and renames/deletes cleanly
+    std::uint32_t newClipIdx = 0u;
+    CHECK_TRUE(session.MotionEditor().AddClip("AttackSwing", 1.0f, 1u, &newClipIdx));
+    CHECK_TRUE(newClipIdx == 1u);
+    CHECK_TRUE(session.MotionEditor().SelectClip(newClipIdx));
+    {
+        const auto* a2 = session.MotionEditor().GetAnim2DAsset();
+        CHECK_TRUE(a2 != nullptr && a2->clips.size() == 2u);
+        CHECK_TRUE(a2->clips[newClipIdx].visualTracks.size() == 1u);
+        CHECK_TRUE(a2->clips[newClipIdx].visualTracks[0].name == "Body");
+    }
+
+    // Load CyberKnight via command so full UI shell bindings sync
+    EditorCommandPayload openCyber{};
+    openCyber.assetPath = "anims/CyberKnight.anim2d";
+    CHECK_TRUE(session.ExecuteCommand("open_asset", openCyber));
+    session.StepFrame(0.016f);
+    CHECK_TRUE(session.MotionEditor().IsLoaded() && session.MotionEditor().IsAnim2d());
+
+    // Add a brand new clip through UI command and verify default visual track
+    EditorCommandPayload addClipCmd{};
+    addClipCmd.textPayload = "UIAddedClip";
+    CHECK_TRUE(session.ExecuteCommand("motion_add_clip", addClipCmd));
+    const std::uint32_t activeCi = session.MotionEditor().ActiveClipIndex();
+    {
+        const auto* a2 = session.MotionEditor().GetAnim2DAsset();
+        CHECK_TRUE(a2 && activeCi < a2->clips.size());
+        CHECK_TRUE(a2->clips[activeCi].visualTracks.size() == 1u);
+        CHECK_TRUE(a2->clips[activeCi].visualTracks[0].name == "Body");
+    }
+
+    // Rename default Sprite track "Body" -> "MainSprite" and toggle visible/locked
+    EditorCommandPayload renBody{};
+    renBody.SetExtraString("kind", "body");
+    renBody.textPayload = "MainSprite";
+    CHECK_TRUE(session.ExecuteCommand("anim2d_rename_track", renBody));
+    CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[activeCi].visualTracks[0].name == "MainSprite");
+
+    EditorCommandPayload hideBody{};
+    hideBody.SetExtraString("kind", "body");
+    hideBody.SetExtraBool("visible", false);
+    CHECK_TRUE(session.ExecuteCommand("anim2d_set_track_visible", hideBody));
+    CHECK_TRUE(!session.MotionEditor().GetAnim2DAsset()->clips[activeCi].visualTracks[0].visible);
+
+    // Delete the default Sprite track completely -> allowed (0 visualTracks), then Undo restores it!
+    EditorCommandPayload delBody{};
+    delBody.SetExtraString("kind", "body");
+    CHECK_TRUE(session.ExecuteCommand("anim2d_remove_track", delBody));
+    CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[activeCi].visualTracks.empty());
+    CHECK_TRUE(session.ExecuteCommand("undo", {}));
+    CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[activeCi].visualTracks.size() == 1u);
+
+    // Ensure MainSprite is visible again before pose eval
+    EditorCommandPayload showBody{};
+    showBody.SetExtraString("kind", "body");
+    showBody.SetExtraBool("visible", true);
+    CHECK_TRUE(session.ExecuteCommand("anim2d_set_track_visible", showBody));
+
+    // 2. Per-Track Keyframes on Body / Visual Track: Linear -> Step
+    EditorCommandPayload addKf0{};
+    addKf0.SetExtraString("kind", "body");
+    addKf0.SetExtraDouble("timeSec", 0.0);
+    addKf0.SetExtraDouble("x", 0.0);
+    addKf0.SetExtraDouble("y", 0.0);
+    addKf0.SetExtraDouble("rot", 0.0);
+    addKf0.SetExtraInt("interp", 0); // Linear
+    CHECK_TRUE(session.ExecuteCommand("anim2d_add_track_keyframe", addKf0));
+
+    EditorCommandPayload addKf1{};
+    addKf1.SetExtraString("kind", "body");
+    addKf1.SetExtraDouble("timeSec", 0.5);
+    addKf1.SetExtraDouble("x", 2.0);
+    addKf1.SetExtraDouble("y", 4.0);
+    addKf1.SetExtraDouble("rot", 90.0);
+    addKf1.SetExtraInt("interp", 0);
+    CHECK_TRUE(session.ExecuteCommand("anim2d_add_track_keyframe", addKf1));
+
+    {
+        const auto* a2 = session.MotionEditor().GetAnim2DAsset();
+        const auto& c = a2->clips[activeCi];
+        const auto evMid = aero_engine::anim2d::EvaluateTrackKeyframes(c.visualTracks[0].keyframes, 0.25f, aero_engine::anim2d::Anim2DTrackKeyframe{});
+        CHECK_TRUE(std::fabs(evMid.x - 1.0f) < 1e-3f);
+        CHECK_TRUE(std::fabs(evMid.y - 2.0f) < 1e-3f);
+        CHECK_TRUE(std::fabs(evMid.rotationDeg - 45.0f) < 1e-2f);
+    }
+
+    // Switch kf 0 to Step (mutation): midpoint holds kf 0 value!
+    EditorCommandPayload patchStep{};
+    patchStep.SetExtraString("kind", "body");
+    patchStep.SetExtraInt("index", 0);
+    patchStep.SetExtraInt("kfIndex", 0);
+    patchStep.SetExtraInt("interp", 1); // Step
+    CHECK_TRUE(session.ExecuteCommand("anim2d_patch_track_keyframe", patchStep));
+    {
+        const auto* a2 = session.MotionEditor().GetAnim2DAsset();
+        const auto& c = a2->clips[activeCi];
+        const auto evMid = aero_engine::anim2d::EvaluateTrackKeyframes(c.visualTracks[0].keyframes, 0.25f, aero_engine::anim2d::Anim2DTrackKeyframe{});
+        CHECK_TRUE(std::fabs(evMid.x) < 1e-4f);
+        CHECK_TRUE(std::fabs(evMid.rotationDeg) < 1e-4f);
+        const auto evEnd = aero_engine::anim2d::EvaluateTrackKeyframes(c.visualTracks[0].keyframes, 0.5f, aero_engine::anim2d::Anim2DTrackKeyframe{});
+        CHECK_TRUE(std::fabs(evEnd.x - 2.0f) < 1e-3f);
+        CHECK_TRUE(std::fabs(evEnd.rotationDeg - 90.0f) < 1e-2f);
+    }
+
+    // 3. Collision / Hitbox & Audio Strength/Volume Keyframes + Inspector commit_prop
+    EditorCommandPayload addHit{};
+    addHit.SetExtraInt("kind", 0); // Hitbox
+    addHit.SetExtraDouble("start", 0.0);
+    addHit.SetExtraDouble("end", 1.0);
+    CHECK_TRUE(session.ExecuteCommand("anim2d_add_mount", addHit));
+
+    EditorCommandPayload addHitKf0{};
+    addHitKf0.SetExtraString("kind", "mount");
+    addHitKf0.SetExtraInt("index", 0);
+    addHitKf0.SetExtraDouble("timeSec", 0.0);
+    addHitKf0.SetExtraDouble("x", 0.5);
+    addHitKf0.SetExtraDouble("y", 0.0);
+    addHitKf0.SetExtraDouble("rot", 0.0);
+    CHECK_TRUE(session.ExecuteCommand("anim2d_add_track_keyframe", addHitKf0));
+
+    EditorCommandPayload addHitKf1{};
+    addHitKf1.SetExtraString("kind", "mount");
+    addHitKf1.SetExtraInt("index", 0);
+    addHitKf1.SetExtraDouble("timeSec", 0.4);
+    addHitKf1.SetExtraDouble("x", 1.5);
+    addHitKf1.SetExtraDouble("y", 1.0);
+    addHitKf1.SetExtraDouble("rot", 45.0);
+    CHECK_TRUE(session.ExecuteCommand("anim2d_add_track_keyframe", addHitKf1));
+
+    // Edit Keyframe rotation via Inspector TrackKf/Rotation
+    EditorCommandPayload selMountKf{};
+    selMountKf.SetExtraString("kind", "mount");
+    selMountKf.SetExtraInt("index", 0);
+    selMountKf.SetExtraInt("kfIndex", 1);
+    CHECK_TRUE(session.ExecuteCommand("anim2d_select_track_keyframe", selMountKf));
+
+    EditorCommandPayload inspRot{};
+    inspRot.propPath = "Anim2D/TrackKf/" + std::to_string(activeCi) + "/mount/0/1/Rotation";
+    inspRot.valueKind = "float";
+    inspRot.floatVal = 60.0f;
+    CHECK_TRUE(session.ExecuteCommand("commit_prop", inspRot));
+    CHECK_TRUE(std::fabs(session.MotionEditor().GetAnim2DAsset()->clips[activeCi].mounts[0].keyframes[1].rotationDeg - 60.0f) < 1e-2f);
+
+    // Add Audio track & keyframes for Volume curve
+    EditorCommandPayload addAudio{};
+    addAudio.SetExtraInt("kind", 0); // PlaySound
+    addAudio.textPayload = "SwingSfx";
+    addAudio.SetExtraString("target", "audio/swing.wav");
+    addAudio.SetExtraDouble("timeSec", 0.0);
+    addAudio.SetExtraDouble("argY", 0.8);
+    CHECK_TRUE(session.ExecuteCommand("anim2d_add_script_action", addAudio));
+
+    EditorCommandPayload addAudKf0{};
+    addAudKf0.SetExtraString("kind", "audio");
+    addAudKf0.SetExtraInt("index", 0);
+    addAudKf0.SetExtraDouble("timeSec", 0.0);
+    addAudKf0.SetExtraDouble("volume", 0.25);
+    CHECK_TRUE(session.ExecuteCommand("anim2d_add_track_keyframe", addAudKf0));
+
+    EditorCommandPayload addAudKf1{};
+    addAudKf1.SetExtraString("kind", "audio");
+    addAudKf1.SetExtraInt("index", 0);
+    addAudKf1.SetExtraDouble("timeSec", 0.8);
+    addAudKf1.SetExtraDouble("volume", 1.25);
+    CHECK_TRUE(session.ExecuteCommand("anim2d_add_track_keyframe", addAudKf1));
+
+    {
+        const auto* a2 = session.MotionEditor().GetAnim2DAsset();
+        aero_engine::anim2d::Anim2DEvaluatedPose pose{};
+        CHECK_TRUE(aero_engine::anim2d::Anim2DRuntime::EvaluateClipPose(*a2, activeCi, 0.4f, 0, "", pose));
+        CHECK_TRUE(pose.activeAudios.size() == 1u);
+        CHECK_TRUE(std::fabs(pose.activeAudios[0].volume - 0.75f) < 0.05f);
+    }
+
+    // 4. Combat Window track (Cancel) evaluation at mid-window vs outside window
+    EditorCommandPayload addWin{};
+    addWin.SetExtraInt("kind", 0); // Cancel
+    addWin.textPayload = "CancelWin";
+    addWin.SetExtraDouble("start", 0.2);
+    addWin.SetExtraDouble("end", 0.6);
+    CHECK_TRUE(session.ExecuteCommand("anim2d_add_window", addWin));
+    CHECK_TRUE(session.MotionEditor().GetAnim2DAsset()->clips[activeCi].windows.size() == 1u);
+    {
+        const auto* a2 = session.MotionEditor().GetAnim2DAsset();
+        aero_engine::anim2d::Anim2DEvaluatedPose poseIn{}, poseOut{};
+        CHECK_TRUE(aero_engine::anim2d::Anim2DRuntime::EvaluateClipPose(*a2, activeCi, 0.4f, 0, "", poseIn));
+        CHECK_TRUE(poseIn.activeWindows.size() == 1u && poseIn.activeWindows[0].name == "CancelWin");
+        CHECK_TRUE(aero_engine::anim2d::Anim2DRuntime::EvaluateClipPose(*a2, activeCi, 0.7f, 0, "", poseOut));
+        CHECK_TRUE(poseOut.activeWindows.empty());
+    }
+
+    // 5. UI host verification: click Sec pill -> toggles _animShowFrames to false cleanly
+    session.StepFrame(0.016f);
+    auto& host = session.AppHost();
+    const aero::ObjectRef root = host.RootScriptObject();
+    CHECK_TRUE(root.valid());
+    aero::UnifiedValue showFramesV{};
+    CHECK_TRUE(host.ReadScriptMember(root, "_animShowFrames", showFramesV));
+    bool showFramesB = false;
+    CHECK_TRUE(showFramesV.tryGetBool(showFramesB) && showFramesB);
+    {
+        aero::UnifiedValue btnSecV{};
+        CHECK_TRUE(host.ReadScriptMember(root, "_btnAnimUnitSec", btnSecV));
+        const auto* btnSecRef = std::get_if<aero::rs_rt::ObjectRef>(&btnSecV);
+        CHECK_TRUE(btnSecRef && btnSecRef->valid());
+        aero::UnifiedValue nhV{};
+        aero::NativeHandle nh{};
+        CHECK_TRUE(host.ReadScriptMember(*btnSecRef, "__nativeHandle", nhV) && nhV.tryGetNativeHandle(nh));
+        const auto nid = host.World().ResolveHandle(nh);
+        CHECK_TRUE(nid.IsValid());
+        const float bx = host.World().GetLayoutRectScalar(nid, aero::VisualLayoutRectQuery::ViewportX)
+                       + host.World().GetLayoutRectScalar(nid, aero::VisualLayoutRectQuery::ViewportWidth) * 0.5f;
+        const float by = host.World().GetLayoutRectScalar(nid, aero::VisualLayoutRectQuery::ViewportY)
+                       + host.World().GetLayoutRectScalar(nid, aero::VisualLayoutRectQuery::ViewportHeight) * 0.5f;
+        host.InjectClick(bx, by, aero::PointerButton::Left);
+        session.StepFrame(0.016f);
+    }
+    CHECK_TRUE(host.ReadScriptMember(root, "_animShowFrames", showFramesV));
+    CHECK_TRUE(showFramesV.tryGetBool(showFramesB) && !showFramesB);
+
+    std::cout << "[PASS] TestAnim2DKeyframesMarkersAndTrackManagement passed.\n";
     return 0;
 }
 
@@ -5585,6 +5910,8 @@ int main(int argc, char** argv) {
     if (filter.empty() || filter == "M4") { if (int rc = TestM4CapabilityPruningAndPlayDebug(); rc != 0) return rc; }
     if (filter.empty() || filter == "M5") { if (int rc = TestM5WorkbenchErgonomicsAndGizmoRayParity(); rc != 0) return rc; }
     if (filter.empty() || filter == "MotionPlayback") { if (int rc = TestMotionPreviewPlaybackEvents(); rc != 0) return rc; }
+    if (filter.empty() || filter == "Anim2DPhase4") { if (int rc = TestAnim2DPhase4ScenePreviewAndProgressiveDrop(); rc != 0) return rc; }
+    if (filter.empty() || filter == "Anim2DKeyframes") { if (int rc = TestAnim2DKeyframesMarkersAndTrackManagement(); rc != 0) return rc; }
     if (filter.empty() || filter == "MotionDesigner") { if (int rc = TestMotionDesignerStateTimelineAndSpriteFrames(); rc != 0) return rc; }
     if (filter.empty() || filter == "TM") { if (int rc = TestTilemapGridAndLayersArchitecture(); rc != 0) return rc; }
     if (filter.empty() || filter == "TilemapPolygonDrag") { if (int rc = TestTilemapPolygonDrag(); rc != 0) return rc; }

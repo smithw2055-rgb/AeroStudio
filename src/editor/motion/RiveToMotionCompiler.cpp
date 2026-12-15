@@ -78,7 +78,10 @@ const std::unordered_map<std::uint32_t, std::uint8_t>& CoreRivPropTypes() {
         {160,0},{161,2},{162,2},{163,2},{164,0},{165,0},{166,2},{167,0},{168,0},{172,2},{173,0},{174,0},{175,0},
         {177,2},{178,0},{179,0},{180,0},{181,0},{188,0},{189,0},{190,2},{192,0},{193,2},{196,0},{197,0},{198,0},
         {199,2},{200,2},{201,0},{202,2},{206,0},{215,2},{216,2},{223,1},{224,0},{225,0},{227,0},{228,0},{229,2},
-        {236,0},{237,0},{238,2},{239,0},{240,0},{363,2},{364,0},{365,0},{372,2},{373,2},{380,2},{381,2},{389,0}
+        {236,0},{237,0},{238,2},{239,0},{240,0},{363,2},{364,0},{365,0},{372,2},{373,2},{380,2},{381,2},{389,0},
+        {268,1},{272,0},{274,2},{279,0},{281,0},{284,0},{285,2},{286,2},{287,0},
+        {315,0},{366,2},{367,2},{370,2},{371,2},{377,0},{390,2},{446,0},
+        {683,0},{685,0},{703,0},{932,0},{1026,0},{1126,1},{1128,1}
     };
     return kMap;
 }
@@ -89,12 +92,13 @@ const std::unordered_map<std::uint32_t, std::uint8_t>& CoreRivPropTypes() {
     case 16u: case 17u: case 18u: case 19u: case 20u: case 22u: case 23u: case 24u:
     case 25u: case 26u: case 28u: case 30u: case 31u: case 34u: case 35u: case 37u:
     case 40u: case 41u: case 42u: case 43u: case 44u: case 45u: case 46u: case 47u:
-    case 48u: case 49u: case 50u: case 52u: case 53u: case 56u: case 57u: case 58u:
+    case 48u: case 49u: case 50u: case 51u: case 52u: case 53u: case 56u: case 57u: case 58u:
     case 59u: case 61u: case 62u: case 63u: case 64u: case 65u: case 67u: case 68u:
     case 69u: case 70u: case 71u: case 73u: case 74u: case 75u: case 77u: case 78u:
     case 81u: case 82u: case 83u: case 84u: case 87u: case 88u: case 89u: case 92u:
     case 95u: case 96u: case 98u: case 100u: case 108u: case 109u: case 114u: case 115u:
     case 117u: case 118u: case 123u: case 124u: case 126u: case 128u: case 165u:
+    case 134u: case 135u: case 573u: case 1100u:
     case 8064u:
         return true;
     default:
@@ -400,6 +404,7 @@ bool CompileIntoBuilder(
 
         const std::uint32_t nodeBase = static_cast<std::uint32_t>(b.nodes.size());
         b.nodes.resize(nodeBase + compEnd);
+        std::vector<bool> nativeText(compEnd,false);
 
         for (std::size_t i = 0u; i < compEnd; ++i) {
             const RivObject& o = objs[i];
@@ -453,7 +458,7 @@ bool CompileIntoBuilder(
             nd.clipsRange = {clipStart, static_cast<std::uint32_t>(b.clipRefs.size()) - clipStart};
 
             // Paths on Shape or Path node
-            if (tk == 16u || tk == 7u || tk == 4u || tk == 8u) {
+            if (tk == 16u || tk == 7u || tk == 4u || tk == 8u || tk == 51u || tk == 52u) {
                 const std::uint32_t pStart = static_cast<std::uint32_t>(b.paths.size());
                 MotionPathDef pd{};
                 pd.sourceObjectId = static_cast<std::uint32_t>(i);
@@ -544,6 +549,46 @@ bool CompileIntoBuilder(
                         b.pathVertices.push_back(pv);
                     }
                     pd.verticesRange = {vStart, static_cast<std::uint32_t>(b.pathVertices.size()) - vStart};
+                } else if (tk == 8u || tk == 51u || tk == 52u) {
+                    // Rive Triangle/Polygon/Star are editable point contours in AMOB.
+                    // Procedural controls are intentionally not invented from the baked points.
+                    pd.kind = MotionPathKind::Points;
+                    pd.closed = 1u;
+                    const float width = o.GetF(20u), height = o.GetF(21u);
+                    const float x0 = -width * o.GetF(123u,0.5f);
+                    const float y0 = -height * o.GetF(124u,0.5f);
+                    const auto first = static_cast<std::uint32_t>(b.pathVertices.size());
+                    auto add = [&](float x,float y) {
+                        MotionPathVertexDef v{};v.x=x;v.y=y;b.pathVertices.push_back(v);
+                    };
+                    if (std::isfinite(width)&&std::isfinite(height)&&std::isfinite(x0)&&std::isfinite(y0)) {
+                        if (tk == 8u) {
+                            add(x0+width/2.0f,y0);
+                            add(x0+width,y0+height);
+                            add(x0,y0+height);
+                        } else {
+                            const auto points=o.GetU(125u,5u);
+                            const float inner=o.GetF(127u,0.5f);
+                            if(points>=3u&&points<=1024u&&(tk!=52u||std::isfinite(inner))) {
+                                const auto count=tk==52u?2u*points:points;
+                                constexpr float pi=3.14159265358979323846f;
+                                for(std::uint32_t j=0;j<count;++j){
+                                    const float angle=-pi/2.0f+2.0f*pi*static_cast<float>(j)/static_cast<float>(count);
+                                    const float radius=(tk==52u&&(j&1u))?inner:1.0f;
+                                    add(x0+width/2.0f*(1+std::cos(angle)*radius),
+                                        y0+height/2.0f*(1+std::sin(angle)*radius));
+                                }
+                            }
+                        }
+                    }
+                    pd.verticesRange={first,static_cast<std::uint32_t>(b.pathVertices.size())-first};
+                    if (pd.verticesRange.count==0u) {
+                        if (res.diagnostics.size()<512u) res.diagnostics.push_back({MotionDiagSeverity::Warning,
+                            static_cast<std::uint32_t>(s0+i),tk,"Invalid or oversized procedural path; geometry omitted."});
+                    } else if (tk!=8u&&o.GetF(126u)>0.0f) {
+                        if (res.diagnostics.size()<512u) res.diagnostics.push_back({MotionDiagSeverity::Warning,
+                            static_cast<std::uint32_t>(s0+i),tk,"Procedural corner radius is omitted; editable straight points imported."});
+                    }
                 } else {
                     pd.kind = (tk == 7u) ? MotionPathKind::Rectangle : MotionPathKind::Ellipse;
                     pd.width = o.GetF(20u, 0.0f);
@@ -560,6 +605,77 @@ bool CompileIntoBuilder(
                 }
                 b.paths.push_back(pd);
                 nd.pathsRange = {pStart, 1u};
+            }
+
+            if (tk == 134u) {
+                // Core Text/TextValueRun/TextStyle keys are the persisted Rive v7 schema.
+                // Retain editable UTF-8 rather than converting glyphs to paths.
+                std::string content;
+                std::uint32_t styleId=kMotionInvalidIndex;
+                bool mixed=false, tooLarge=false;
+                for(const auto child:childrenOf[i]){
+                    const auto& run=objs[child];
+                    if(run.typeKey!=135u||run.GetS(268u).empty())continue;
+                    const auto value=run.GetS(268u);
+                    if(value.size()>65536u-content.size()){tooLarge=true;break;}
+                    content+=value;
+                    const auto id=run.GetU(272u,kMotionInvalidIndex);
+                    if(styleId==kMotionInvalidIndex)styleId=id;
+                    else if(id!=styleId)mixed=true;
+                }
+                const auto warnText=[&](const char* message){
+                    if(res.diagnostics.size()<512u)res.diagnostics.push_back({MotionDiagSeverity::Warning,
+                        static_cast<std::uint32_t>(s0+i),tk,message});
+                };
+                if(tooLarge)warnText("Rive text exceeds 64 KiB; text node omitted.");
+                else if(!content.empty()){
+                    MotionTextDef text{};
+                    text.ownerNodeIdx=nodeBase+static_cast<std::uint32_t>(i);
+                    text.text=b.InternString(content);
+                    text.fontSize=12.0f;
+                    text.origin=o.GetU(377u,0u)==1u?0u:1u;
+                    const auto originX=o.GetF(366u,0.0f);
+                    if(originX==0.5f)text.anchor=1u;
+                    else if(originX==1.0f)text.anchor=2u;
+                    if(mixed)warnText("Rive mixed-run styling flattened to one editable text style.");
+                    if(o.GetU(284u,0u)!=0u||o.GetU(287u,0u)!=0u||o.GetU(685u,0u)!=0u||
+                        o.GetU(932u,kMotionInvalidIndex)!=kMotionInvalidIndex||o.GetU(1026u)!=0u||
+                        o.GetF(367u,0.0f)!=0.0f||o.GetF(371u,0.0f)!=0.0f||
+                        (originX!=0.0f&&originX!=0.5f&&originX!=1.0f)||
+                        (o.GetU(281u,0u)!=0u&&content.find('\n')!=std::string::npos))
+                        warnText("Rive text-box flow, typography controls, or binding are not preserved in editable text.");
+                    if(styleId<compEnd&&objs[styleId].typeKey==573u){
+                        const auto& style=objs[styleId];
+                        const auto size=style.GetF(274u,12.0f);
+                        if(std::isfinite(size)&&size>=0.1f&&size<=4096.0f)text.fontSize=size;
+                        else warnText("Rive text font size is invalid; 12 px used.");
+                        if(style.Has(279u))warnText("Embedded or referenced Rive font was not embedded in AMOB; system fallback used.");
+                        if(style.GetF(370u,-1.0f)!=-1.0f||style.GetF(390u,0.0f)!=0.0f)
+                            warnText("Rive text line-height or letter spacing is not preserved.");
+                        unsigned fills=0;
+                        for(const auto paint:childrenOf[styleId]){
+                            const auto k=objs[paint].typeKey;
+                            if(k==24u){warnText("Rive text stroke not preserved.");continue;}
+                            if(k!=20u||objs[paint].GetU(41u,1u)==0u)continue;
+                            ++fills;
+                            bool solid=false;
+                            for(const auto solidIdx:childrenOf[paint]){
+                                if(objs[solidIdx].typeKey!=18u)continue;
+                                if(fills==1u)text.argb=objs[solidIdx].GetU(37u,0xff000000u);
+                                solid=true;break;
+                            }
+                            if(!solid||fills>1u)warnText("Rive gradient or layered text paint was reduced to one solid fill.");
+                        }
+                    }else if(styleId!=kMotionInvalidIndex){
+                        warnText("Rive text style reference not resolved; default style used.");
+                    }
+                    nd.kind=MotionNodeKind::Shape;
+                    if(o.GetS(4u).empty())nd.name=b.InternString("Text");
+                    b.texts.push_back(text);
+                    nativeText[i]=true;
+                }else if(!childrenOf[i].empty()){
+                    warnText("Rive dynamic or empty text runs could not be imported as editable text.");
+                }
             }
 
             // Shape paints
@@ -765,7 +881,7 @@ bool CompileIntoBuilder(
         const std::uint32_t roStart = static_cast<std::uint32_t>(b.u32Indices.size());
         for (std::size_t i = compEnd; i-- > 1u;) {
             const std::uint32_t tk = objs[i].typeKey;
-            if (tk == 3u || tk == 92u || tk == 100u) {
+            if (tk == 3u || tk == 92u || tk == 100u || nativeText[i]) {
                 b.u32Indices.push_back(nodeBase + static_cast<std::uint32_t>(i));
             }
         }

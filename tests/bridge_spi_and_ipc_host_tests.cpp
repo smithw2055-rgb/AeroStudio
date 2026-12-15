@@ -66,8 +66,9 @@ int TestStageBackdropAndAssetPreviewRegistry() {
     // AssetPreviewRegistry built-in providers (PNG, Material, WAV, glTF)
     AssetPreviewRegistry previewReg;
     const std::filesystem::path inspRoot =
-        std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/e2e_requirements/fixtures/authoring_safety/inspector_project";
-    if (std::filesystem::exists(inspRoot)) {
+        std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/asset_preview";
+    CHECK_TRUE(std::filesystem::is_directory(inspRoot));
+    {
         AssetPreviewOutput texOut{}, wavOut{}, gltfOut{};
         CHECK_TRUE(previewReg.InspectAsset(inspRoot / "textures/Albedo4x4.png", "textures/Albedo4x4.png", texOut));
         CHECK_TRUE(texOut.pixelWidth == 4u && texOut.pixelHeight == 4u && !texOut.previewRgba.empty());
@@ -89,7 +90,7 @@ int TestStandaloneUiPreviewRunnerLiveInteraction() {
     using namespace aero_studio::bridge;
 
     const std::filesystem::path studioRoot(AEROSTUDIO_ROOT_DIR);
-    const std::filesystem::path projRoot = studioRoot / "examples/hud_ui_workbench";
+    const std::filesystem::path projRoot = studioRoot / "tests/fixtures/xaml_binding";
     const std::filesystem::path stdlibDll(AEROGUI_STDLIB_DLL_PATH);
 
     StandaloneUiPreviewRunner runner(studioRoot, stdlibDll);
@@ -180,7 +181,7 @@ int TestStandaloneUiPreviewRunnerLiveMvvmBindingAndHiDpi() {
     using namespace aero_studio::bridge;
 
     const std::filesystem::path projRoot =
-        std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/hud_ui_workbench";
+        std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/xaml_binding";
 
     StandaloneUiPreviewRunner runner(AEROSTUDIO_ROOT_DIR, AERO_STDLIB_DLL_PATH);
     runner.SetPreviewResolutionEx(800u, 450u, 1.5f); // 150% HiDPI -> physical 1200x675
@@ -271,7 +272,7 @@ int TestExternalAeroEngineProcessIpcBridge() {
     }
 
     const std::filesystem::path projRoot =
-        std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/3d_physics_playground";
+        std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/inspector_session";
 
     ComponentSchemaRegistry schemaReg;
     ExternalProcessRuntimeBridge extBridge;
@@ -427,7 +428,7 @@ int TestHardwareVectorGizmosMultiPivotAndPieWorkbench() {
     std::error_code ec;
     std::filesystem::remove_all(tmpDir, ec);
     std::filesystem::copy(
-        std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/3d_physics_playground",
+        std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/inspector_session",
         tmpDir,
         std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
         ec);
@@ -481,10 +482,10 @@ int TestHardwareVectorGizmosMultiPivotAndPieWorkbench() {
         session.StepFrame(0.016f);
         CHECK_TRUE(session.LastHardwareGizmoLineCount() >= 4u);
 
-        // Start PIE -> verify Remote PIE Outliner mode, F8 Eject Camera, Live Property Edit, and Keep-Play-Changes + Undo!
+        // Play keeps the local hierarchy by default; remote inspection remains opt-in.
         CHECK_TRUE(session.ExecuteCommand("play"));
         session.StepFrame(0.016f);
-        CHECK_TRUE(session.IsOutlinerRemotePieMode());
+        CHECK_TRUE(!session.IsOutlinerRemotePieMode());
 
         EditorCommandPayload modePayload{};
         modePayload.textPayload = "local";

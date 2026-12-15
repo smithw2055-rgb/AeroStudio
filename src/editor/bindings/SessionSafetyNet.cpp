@@ -113,6 +113,13 @@ void StudioWorkbenchSession::SyncUndoHistoryToUi() {
     const aero::ObjectRef rootObj = appHost_.RootScriptObject();
     if (!rootObj.valid()) return;
 
+    // History is a modal; title/dirty state is updated separately. Do not
+    // regenerate or marshal the entire history during every ordinary edit.
+    aero::UnifiedValue openValue{};
+    bool open = false;
+    if (!appHost_.InvokeScriptMethod(rootObj, "HostIsUndoHistoryOpen", {}, &openValue) ||
+        !openValue.tryGetBool(open) || !open) return;
+
     const int curCount = static_cast<int>(transactionBus_.CurrentHistoryCount());
     const int totCount = static_cast<int>(transactionBus_.TotalHistoryCount());
     const bool isDirty = IsActiveSceneDirty();

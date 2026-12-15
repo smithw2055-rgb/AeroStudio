@@ -154,7 +154,10 @@ bool EditorDragDropService::ValidateTarget(
         return false;
 
     case DragPayloadKind::Entity:
-        if (targetKind == DragDropTargetKind::OutlinerRoot) {
+        if (targetKind == DragDropTargetKind::SequencerTimeline) {
+            allowed = payload.entityIds.size() == 1u && payload.entityIds.front() != 0u;
+            if (!allowed) outRejectReason = "Drag one scene entity to bind a Sequencer track";
+        } else if (targetKind == DragDropTargetKind::OutlinerRoot) {
             allowed = true;
         } else if (targetKind == DragDropTargetKind::OutlinerEntity) {
             if (targetEntityId == 0u) {
@@ -179,7 +182,7 @@ bool EditorDragDropService::ValidateTarget(
             }
             allowed = true;
         } else {
-            outRejectReason = "Entity can only drop onto Outliner, Inspector, or Content Drawer";
+            outRejectReason = "Entity can only drop onto Outliner, Inspector, Content Drawer, or Sequencer";
             return false;
         }
         break;
@@ -208,6 +211,13 @@ bool EditorDragDropService::ValidateTarget(
             if (kind == "SpriteSlice") {
                 allowed = IsSpriteSliceInspectorSlotCompatible(targetPath);
                 if (!allowed) outRejectReason = "SpriteSlice requires a TexturePath or SliceName slot";
+            } else if (kind == "TileSet") {
+                const std::string slot = ToLowerAsciiStr(targetPath);
+                allowed = slot == "tilemap:tileset" ||
+                          slot == "tilemapgrid/tilesetpath" ||
+                          slot == "tilemaplayer/tilesetpath" ||
+                          slot == "tilemap2d/tilesetpath";
+                if (!allowed) outRejectReason = "TileSet requires a Tilemap TileSet slot";
             } else {
                 allowed = kind.empty() ||
                           kind == "Material" ||

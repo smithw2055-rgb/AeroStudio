@@ -9,6 +9,7 @@ public partial class StudioShell {
     public Popup BuildPublishPopup;
     public TextBox BuildOutputDirBox;
     public TextBox BuildExeNameBox;
+    public TextBox BuildBc1TerrainBox;
 
     internal Border _buildPublishModalCard;
     internal bool _buildPublishModalOpen = false;
@@ -56,6 +57,7 @@ public partial class StudioShell {
 
     private TextBlock _bpOutDirLabelText;
     private TextBlock _bpExeNameLabelText;
+    private TextBlock _bpBc1LabelText;
 
     private Border _bpResultBanner;
     private TextBlock _bpResultText;
@@ -369,7 +371,7 @@ public partial class StudioShell {
         // 4. Editable Output Directory & Executable Name Form
         var formGrid = new Grid();
         formGrid.SetColumnDefinitions("140,*");
-        formGrid.SetRowDefinitions("28,28");
+        formGrid.SetRowDefinitions("28,28,28");
         formGrid.ColumnSpacing = 10.0f;
         formGrid.RowSpacing = 6.0f;
 
@@ -405,10 +407,28 @@ public partial class StudioShell {
         UIElement.SetGridRow(this.BuildExeNameBox, 1);
         UIElement.SetGridColumn(this.BuildExeNameBox, 1);
 
+        this._bpBc1LabelText = new TextBlock("");
+        this._bpBc1LabelText.FontSize = 11.0f;
+        this._bpBc1LabelText.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(this._bpBc1LabelText, "Theme.TextSecondary");
+        UIElement.SetGridRow(this._bpBc1LabelText, 2);
+        UIElement.SetGridColumn(this._bpBc1LabelText, 0);
+
+        this.BuildBc1TerrainBox = new TextBox();
+        this.StyleStudioTextBox(this.BuildBc1TerrainBox);
+        this.BuildBc1TerrainBox.Text = "";
+        this.BuildBc1TerrainBox.Height = 25.0f;
+        this.BuildBc1TerrainBox.FontSize = 11.0f;
+        this.BuildBc1TerrainBox.FontFamily = "JetBrains Mono, Cascadia Code, Consolas, Microsoft YaHei UI, Segoe UI";
+        UIElement.SetGridRow(this.BuildBc1TerrainBox, 2);
+        UIElement.SetGridColumn(this.BuildBc1TerrainBox, 1);
+
         formGrid.AddChild(this._bpOutDirLabelText);
         formGrid.AddChild(this.BuildOutputDirBox);
         formGrid.AddChild(this._bpExeNameLabelText);
         formGrid.AddChild(this.BuildExeNameBox);
+        formGrid.AddChild(this._bpBc1LabelText);
+        formGrid.AddChild(this.BuildBc1TerrainBox);
         layout.AddChild(formGrid);
 
         // 5. Build Result Banner (Shown after Build completes)
@@ -496,7 +516,10 @@ public partial class StudioShell {
         string exeName = (this.BuildExeNameBox != null && this.BuildExeNameBox.Text != null)
             ? this.BuildExeNameBox.Text.Trim()
             : "AeroGame.exe";
+        string bc1 = (this.BuildBc1TerrainBox != null && this.BuildBc1TerrainBox.Text != null)
+            ? this.BuildBc1TerrainBox.Text.Trim() : "";
         string payload =
+            this.EncodePayloadPair("extra.d3d11Bc1Terrain", bc1) +
             this.EncodePayloadPair("extra.mode", this._bpMode) +
             this.EncodePayloadPair("extra.preset", this._bpPreset) +
             this.EncodePayloadPair("extra.outDir", outDir) +
@@ -514,6 +537,9 @@ public partial class StudioShell {
     public void HostOpenBuildPublishModal() {
         if (this._buildPublishModalCard == null) {
             this.BuildBuildAndPublishModal();
+        }
+        if (!this._buildPublishModalOpen && this.BuildBc1TerrainBox != null) {
+            this.BuildBc1TerrainBox.Text = "";
         }
         this._buildPublishModalOpen = true;
         this.SyncBuildPublishVisuals();
@@ -715,6 +741,9 @@ public partial class StudioShell {
         // Form labels
         if (this._bpOutDirLabelText != null) {
             this._bpOutDirLabelText.Text = this.BpLoc("BuildOutputDir", "Output Directory:", "输出目录:");
+        }
+        if (this._bpBc1LabelText != null) {
+            this._bpBc1LabelText.Text = this.BpLoc("BuildBc1Terrain", "BC1 Terrain PNG (opt.):", "BC1 地形 PNG (可选):");
         }
         if (this._bpExeNameLabelText != null) {
             this._bpExeNameLabelText.Text = this.BpLoc("BuildExeName", "Executable Name:", "可执行文件名:");

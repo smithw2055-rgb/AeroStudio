@@ -7,7 +7,7 @@ from typing import Any
 
 VALID_TIERS = {1, 2, 3, 4}
 VALID_MILESTONES = {"M1", "M2", "M3", "M4", "M5"}
-FEATURE_RE = re.compile(r"^(F(0[1-9]|1[0-8])|PAIR|SCEN|INFRA|S2D|S3D|UXP)$")
+FEATURE_RE = re.compile(r"^(F(0[1-9]|1[0-8])|PAIR|SCEN|INFRA|UXP)$")
 VALID_STEP_TYPES = {"exec", "driver_session", "python_check", "file_assert"}
 VALID_BMP_CHECK_KINDS = {
     "bmp_min_size",
@@ -304,7 +304,7 @@ def validate_manifest(
 
     feature = data.get("feature")
     if not _is_non_empty_str(feature) or not FEATURE_RE.match(feature):
-        errors.append(f"{rel_display}: 'feature' must match F01..F18, PAIR, SCEN, INFRA, S2D, S3D, or UXP (got '{feature}')")
+        errors.append(f"{rel_display}: 'feature' must match F01..F18, PAIR, SCEN, INFRA, or UXP (got '{feature}')")
 
     # Directory alignment check under specs/
     specs_root = e2e_root / "specs"
@@ -331,16 +331,6 @@ def validate_manifest(
             elif top == "tier4":
                 if tier != 4 or feature != "SCEN":
                     errors.append(f"{rel_display}: specs/tier4 manifest must have tier=4 and feature='SCEN'")
-            elif top == "studio_2d_showcase":
-                if tier != 4 or feature not in {"SCEN", "S2D"}:
-                    errors.append(
-                        f"{rel_display}: specs/studio_2d_showcase manifest must have tier=4 and feature in ('SCEN', 'S2D')"
-                    )
-            elif top == "studio_3d_showcase":
-                if tier != 4 or feature not in {"SCEN", "S3D"}:
-                    errors.append(
-                        f"{rel_display}: specs/studio_3d_showcase manifest must have tier=4 and feature in ('SCEN', 'S3D')"
-                    )
             elif top == "ui_ux_polish":
                 if tier != 4 or feature not in {"SCEN", "UXP"}:
                     errors.append(

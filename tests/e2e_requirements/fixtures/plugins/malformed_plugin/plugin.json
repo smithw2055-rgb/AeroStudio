@@ -1,4 +1,0 @@
-{
-  "name": "Broken Malformed Plugin",
-  "version": "not-json-missing-id-and-brace",
-  "permissions": "should_be_array"

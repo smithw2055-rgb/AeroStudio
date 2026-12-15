@@ -32,6 +32,10 @@ public partial class StudioShell {
     private Button _btnTmSelCellClear;
 
     private StackPanel _tmSemanticPanel;
+    private WrapPanel _tmLayerTestTools;
+    private Button _btnTmSubgrid;
+    private Button _btnTmTestPath;
+    private Button _btnTmTestFootprint;
     private StackPanel _tmShapeSection;
     private StackPanel _tmNavPolyBox;
     private StackPanel _tmVisualPanel;
@@ -56,6 +60,17 @@ public partial class StudioShell {
     private Button _btnTmTabDoodads;
     private Button _btnTmSourceCycle;
     internal TextBox _tmSearchBox;
+    private TextBlock _tmTileIdFeedback;
+    private Border _tmBrushesCard;
+    private bool _tmRestorePaletteScroll = false;
+    private float _tmSavedPaletteScrollX = 0.0f;
+    private float _tmSavedPaletteScrollY = 0.0f;
+    private int _tmPendingRevealTileId = 0;
+    internal string _tmPaletteQuery = "";
+    private int _tmDrawCol0 = -1;
+    private int _tmDrawCol1 = -1;
+    private int _tmDrawRow0 = -1;
+    private int _tmDrawRow1 = -1;
     private ScrollViewer _tmSecondaryScroll;
     private WrapPanel _tmSecondaryWrap;
     private Button _btnTmZoomOut;
@@ -112,6 +127,8 @@ public partial class StudioShell {
     private float[] _tmSliceU1;
     private float[] _tmSliceV1;
     private int[] _tmMetaTileIds;
+    private Dictionary<int, int> _tmMetaIndex;
+    private string _tmAtlasMetadataRevision = "";
     private int[] _tmMetaColKinds;
     private int[] _tmMetaFlagsMasks;
     private float[] _tmMetaBoxX;
@@ -230,6 +247,8 @@ public partial class StudioShell {
         this._tmSliceV0 = new float[0];
         this._tmSliceU1 = new float[0];
         this._tmSliceV1 = new float[0];
+        this._tmAtlasMetadataRevision = "";
+        this._tmMetaIndex = new Dictionary<int, int>();
         this._tmMetaTileIds = new int[0];
         this._tmMetaColKinds = new int[0];
         this._tmMetaFlagsMasks = new int[0];
@@ -354,7 +373,7 @@ public partial class StudioShell {
         } else {
             string enc = this.EncodePayloadPair("extra.activeTileId", EditorMath.IntToStr(val));
             this.DispatchCommand("tilemap_set_tile", enc);
-            if (!this._tmEnabled || this._tmMode == 1 || this._tmMode == 4 || this._tmMode == 11) {
+            if (!this._tmEnabled || this._tmMode == 1 || this._tmMode == 4 || this._tmMode >= 11) {
                 this.DispatchCommand("tilemap_mode_brush", "");
             }
         }
@@ -384,6 +403,18 @@ public partial class StudioShell {
 
     public void HostSetTilemapBrushesCard(string customHostId) {
         if (this.EntityInspector == null || customHostId == null || customHostId.Length == 0) { return; }
+        Border host = this.EntityInspector.GetCustomHostContainer(customHostId) as Border;
+        // Inspector snapshots are refreshed while painting. Do not replace a live palette
+        // with an identical one, which would reset its scroll offsets and steal keyboard focus.
+        if (this._tmInspectorCardMounted && (host == null || this.IsSameElement(host.Child as UIElement, this._tmBrushesCard as UIElement))) {
+            this.SyncTilemapBrushesPreviewLock();
+            return;
+        }
+        if (this._tmPaletteScroll != null && !this._tmRestorePaletteScroll) {
+            this._tmSavedPaletteScrollX = this._tmPaletteScroll.HorizontalOffset;
+            this._tmSavedPaletteScrollY = this._tmPaletteScroll.VerticalOffset;
+            this._tmRestorePaletteScroll = this._tmSavedPaletteScrollX > 0.0f || this._tmSavedPaletteScrollY > 0.0f;
+        }
         if (this._tmNavPolyDragIdx >= 0) { this.EndNavPolyCanvasDrag(); }
         this._tmPaletteIconMode = -2;
         var self = this;
@@ -554,6 +585,34 @@ public partial class StudioShell {
         valWrap.AddChild(this._btnTmNavBlock);
         valWrap.AddChild(this._btnTmNavClearOv);
         this._tmSemanticPanel.AddChild(valWrap);
+
+        this._tmLayerTestTools = new WrapPanel();
+        this._tmLayerTestTools.Orientation = Orientation.Horizontal;
+        this._tmLayerTestTools.Spacing = 4.0f;
+        this._btnTmSubgrid = this.MakeTinyButton(this.BpLoc("TmSubgridTool", "Subgrid 4x4", "4×4 子格"),
+            this.BpLoc("TmSubgridToolTip", "Click a subcell to toggle it. Shift+click clears the cell override.",
+                "点击子格切换通行状态；按住 Shift 点击可清除该格覆盖。"),
+            "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnTmTestPath = this.MakeTinyButton(this.BpLoc("TmPathTool", "Test Path", "测试路径"),
+            this.BpLoc("TmPathToolTip", "Click the start subcell, then the destination subcell.", "依次点击起点子格和终点子格。"),
+            "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnTmTestFootprint = this.MakeTinyButton(this.BpLoc("TmFootprintTool", "Test 2x2", "测试 2×2"),
+            this.BpLoc("TmFootprintToolTip", "Click the bottom-left cell of the footprint. Green: allowed; red: blocked.",
+                "点击 2×2 范围的左下角。绿色可建，红色拒绝。"),
+            "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnTmSubgrid.Height = 22.0f;
+        this._btnTmTestPath.Height = 22.0f;
+        this._btnTmTestFootprint.Height = 22.0f;
+        this.MarkButtonLocalChrome(this._btnTmSubgrid);
+        this.MarkButtonLocalChrome(this._btnTmTestPath);
+        this.MarkButtonLocalChrome(this._btnTmTestFootprint);
+        this._btnTmSubgrid.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("tilemap_mode_subgrid", ""); };
+        this._btnTmTestPath.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("tilemap_mode_path", ""); };
+        this._btnTmTestFootprint.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("tilemap_mode_footprint", ""); };
+        this._tmLayerTestTools.AddChild(this._btnTmSubgrid);
+        this._tmLayerTestTools.AddChild(this._btnTmTestPath);
+        this._tmLayerTestTools.AddChild(this._btnTmTestFootprint);
+        this._tmSemanticPanel.AddChild(this._tmLayerTestTools);
 
         // Cell Shape + Transform + Invert Hole
         this._tmShapeSection = new StackPanel();
@@ -828,12 +887,21 @@ public partial class StudioShell {
         this._tmSearchBox = new TextBox();
         this._tmSearchBox.Height = 20.0f;
         this._tmSearchBox.FontSize = 10.5f;
-        this._tmSearchBox.PlaceholderText = this.LocText("HintTmSearch", "Filter tiles...");
+        this._tmSearchBox.Text = this._tmPaletteQuery;
+        this._tmSearchBox.PlaceholderText = this.BpLoc("HintTmTileIdJump", "#ID + Enter", "#编号 + 回车");
+        this._tmSearchBox.SetToolTip(this.BpLoc("TipTmTileIdJump",
+            "Enter an atlas tile ID (for example #1332), then press Enter to select it.",
+            "输入图集瓦片编号（如 #1332），回车即可定位并选中。"));
+        this._tmSearchBox.KeyDown += (object s, KeyEventArgs e) => {
+            if (e != null && !e.Handled && e.Key == KeyCode.Enter && self._tmSearchBox != null) {
+                e.Handled = true;
+                self.SubmitTilemapPaletteQuery();
+            }
+        };
         this._tmSearchBox.TextChanged += (object s, TextChangedEventArgs e) => {
             if (self._suppressTilemapEvents || self._tmSearchBox == null) { return; }
-            self._tmSearchFilter = self._tmSearchBox.Text == null ? "" : self._tmSearchBox.Text;
-            string enc = self.EncodePayloadPair("textPayload", self._tmSearchFilter);
-            self.DispatchCommand("tilemap_set_search", enc);
+            self.SetTilemapPaletteIdFeedback("");
+            self._tmPaletteQuery = self._tmSearchBox.Text == null ? "" : self._tmSearchBox.Text;
         };
         UIElement.SetGridColumn(this._tmSearchBox, 0);
 
@@ -867,6 +935,11 @@ public partial class StudioShell {
         filterZoomGrid.AddChild(this._btnTmZoomFit);
         filterZoomGrid.AddChild(this._tmZoomValueText);
         this._tmVisualPanel.AddChild(filterZoomGrid);
+        this._tmTileIdFeedback = new TextBlock();
+        this._tmTileIdFeedback.FontSize = 10.5f;
+        this._tmTileIdFeedback.Visibility = Visibility.Collapsed;
+        this.BindThemeForeground(this._tmTileIdFeedback, "Theme.Warning");
+        this._tmVisualPanel.AddChild(this._tmTileIdFeedback);
 
         // Tileset Atlas ScrollViewer inside Inspector
         var paletteHostBorder = new Border();
@@ -880,6 +953,13 @@ public partial class StudioShell {
         this._tmPaletteScroll = new ScrollViewer();
         this._tmPaletteScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
         this._tmPaletteScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        this._tmPaletteScroll.SizeChanged += (object s, SizeChangedEventArgs e) => {
+            self.ApplyPendingTilemapPaletteScroll();
+            self.InvalidateTilemapPaletteVisibleRange();
+        };
+        this._tmPaletteScroll.ScrollChanged += (object s, ScrollEventArgs e) => {
+            self.InvalidateTilemapPaletteVisibleRange();
+        };
 
         this.TilemapPaletteCanvas = new CustomDrawElement((DrawingContext dc) => {
             self.RenderTilemapPaletteCanvas(dc);
@@ -890,6 +970,9 @@ public partial class StudioShell {
         this.TilemapPaletteCanvas.Height = 200.0f;
         this.TilemapPaletteCanvas.MinWidth = 188.0f;
         this.TilemapPaletteCanvas.MinHeight = 140.0f;
+        this.TilemapPaletteCanvas.SizeChanged += (object s, SizeChangedEventArgs e) => {
+            self.ApplyPendingTilemapPaletteScroll();
+        };
         this.TilemapPaletteCanvas.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => { self.OnTilemapPaletteMouseDown(e); };
         this.TilemapPaletteCanvas.MouseMiddleButtonDown += (object s, MouseButtonEventArgs e) => { self.OnTilemapPalettePanStart(e); };
         this.TilemapPaletteCanvas.MouseMove += (object s, MouseEventArgs e) => { self.OnTilemapPaletteMouseMove(e); };
@@ -979,7 +1062,7 @@ public partial class StudioShell {
         this._btnTmBrushSz3.Height = 19.0f;
         this._btnTmBrushSz3.Click += (object s, RoutedEventArgs e) => { self.ApplyTilemapBrushStampSize(3); };
 
-        this._btnTmDbgOverlay = this.MakeTinyButton("Dbg:Off", "Cycle Viewport Heatmap (Walkable / Buildable / Elevation / Chunks)", "Theme.BgInput", "Theme.TextSecondary", "tilemap_cycle_debug_overlay");
+        this._btnTmDbgOverlay = this.MakeTinyButton("View:Terrain", "Cycle editor preview (Terrain / Walkable / Buildable / Elevation / Chunks / Collision / Navigation / Build Grid / Fog)", "Theme.BgInput", "Theme.TextSecondary", "tilemap_cycle_debug_overlay");
         this._btnTmDbgOverlay.Height = 19.0f;
         this.MarkButtonLocalChrome(this._btnTmDbgOverlay);
 
@@ -992,10 +1075,19 @@ public partial class StudioShell {
 
         card.Child = rootCol;
         this._tmInspectorCardMounted = true;
+        this._tmBrushesCard = card;
         this.ReplaceInspectorCustomHostChild(customHostId, card);
+        this.SyncTilemapBrushesPreviewLock();
         this.EntityInspector.SetCardExpanded("Tilemap Brushes", true);
         card.RefreshDynamicResourcesRecursive();
         this.SyncTilemapBrushesInspectorUi();
+    }
+
+    internal void SyncTilemapBrushesPreviewLock() {
+        if (this.EntityInspector == null || !this._tmInspectorCardMounted) { return; }
+        UIElement host = this.EntityInspector.GetCustomHostContainer("tilemap_brushes_card");
+        // Keep the card and selection visible, but give the runtime exclusive editing during preview.
+        if (host != null) { host.IsEnabled = !this._tilemapPreviewLocked; }
     }
 
     internal void SyncTilemapPaletteMainAreaVisibility() {
@@ -1042,6 +1134,12 @@ public partial class StudioShell {
         }
     }
 
+    private void SyncTilemapLayerTestButton(Button button, int mode) {
+        bool active = this._tmEnabled && this._tmMode == mode;
+        this.BindThemeBackground(button, active ? "Theme.Accent" : "Theme.BgInput");
+        this.BindThemeForeground(button, active ? "Theme.TextOnAccent" : "Theme.TextSecondary");
+    }
+
     internal void SyncTilemapBrushesInspectorUi() {
         if (this._tmPaletteUpdateInProgress || !this._tmInspectorCardMounted) { return; }
         this.SyncTilemapPaletteMainAreaVisibility();
@@ -1058,6 +1156,19 @@ public partial class StudioShell {
         }
         if (this._btnTmUnlockEntity != null) {
             this._btnTmUnlockEntity.Visibility = (this._tmHasTilemap && this._tmEntityLocked) ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        if (this._tmLayerTestTools != null) {
+            bool probeSupported = this._tmHasTilemap && this._tmGridShape == 0 && this._tmNavLayerMode != 1;
+            bool navigation = probeSupported && this._tmNavLayerKind == 3;
+            bool buildGrid = probeSupported && this._tmNavLayerKind == 5;
+            this._tmLayerTestTools.Visibility = navigation || buildGrid ? Visibility.Visible : Visibility.Collapsed;
+            this._btnTmSubgrid.Visibility = navigation ? Visibility.Visible : Visibility.Collapsed;
+            this._btnTmTestPath.Visibility = navigation ? Visibility.Visible : Visibility.Collapsed;
+            this._btnTmTestFootprint.Visibility = buildGrid ? Visibility.Visible : Visibility.Collapsed;
+            this.SyncTilemapLayerTestButton(this._btnTmSubgrid, 12);
+            this.SyncTilemapLayerTestButton(this._btnTmTestPath, 13);
+            this.SyncTilemapLayerTestButton(this._btnTmTestFootprint, 14);
         }
 
         // Adapt semantic action button labels to active LayerKind
@@ -1140,6 +1251,7 @@ public partial class StudioShell {
 
         this.SyncTilemapPaletteToolbarBrushes();
         this.SyncTilemapPaletteCanvasSize();
+        this.ApplyPendingTilemapPaletteScroll();
         if (this.TilemapPaletteCanvas != null) { this.TilemapPaletteCanvas.InvalidateDraw(); }
         if (this._tmNavPolyCanvas != null) { this._tmNavPolyCanvas.InvalidateDraw(); }
     }
@@ -1255,15 +1367,85 @@ public partial class StudioShell {
         this._tmGridShape = gridShape;
         this._tmSearchFilter = searchFilter == null ? "" : searchFilter;
         this._tmTagFilter = tagFilter == null ? "" : tagFilter;
-        if (this._tmInspectorCardMounted && this._tmSearchBox != null && this._tmSearchBox.Text != this._tmSearchFilter) {
-            this._suppressTilemapEvents = true;
-            this._tmSearchBox.Text = this._tmSearchFilter;
-            this._suppressTilemapEvents = false;
-        }
         if (this._tmInspectorCardMounted && secondaryChanged) {
             this.RebuildTilemapSecondaryTabContent();
         }
         this.SyncTilemapBrushesInspectorUi();
+    }
+
+    internal void SetTilemapPaletteIdFeedback(string message) {
+        if (this._tmTileIdFeedback == null) { return; }
+        this._tmTileIdFeedback.Text = message;
+        this._tmTileIdFeedback.Visibility = message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    internal void SubmitTilemapPaletteQuery() {
+        string query = this._tmPaletteQuery.Trim();
+        if (query.Length > 0) {
+            string lead = query.Substring(0, 1);
+            if (lead == "#" || lead == "-" || lead == "+" || ParseUtil.DigitValue(lead) >= 0) {
+                this.TryLocateTilemapPaletteTile(query);
+                return;
+            }
+        }
+        // Text/tag filtering remains a separate committed action. Atlas ID edits
+        // never republish the metadata or change the existing filter.
+        if (query != this._tmSearchFilter) {
+            this.DispatchCommand("tilemap_set_search", this.EncodePayloadPair("textPayload", query));
+        }
+    }
+
+    public bool TryLocateTilemapPaletteTile(string input) {
+        if (!this._tmHasTilemap || this._tilemapPreviewLocked || this._tmCols <= 0 || this._tmRows <= 0) { return false; }
+        string query = input == null ? "" : input.Trim();
+        if (query.StartsWith("#")) { query = query.Substring(1).Trim(); }
+        int limit = this._tmCols * this._tmRows;
+        int tileId = 0;
+        for (int i = 0; i < query.Length; i += 1) {
+            int digit = ParseUtil.DigitValue(query.Substring(i, 1));
+            if (digit < 0 || tileId > limit / 10 || (tileId == limit / 10 && digit > limit % 10)) {
+                tileId = 0;
+                break;
+            }
+            tileId = tileId * 10 + digit;
+        }
+        if (tileId == 0) {
+            string maxId = EditorMath.IntToStr(limit);
+            this.SetTilemapPaletteIdFeedback(this.BpLoc("TmTileIdInvalid",
+                "Enter a tile ID from #1 to #", "请输入 #1 到 #") + maxId);
+            return false;
+        }
+        this.SetTilemapPaletteIdFeedback("");
+        this._tmRestorePaletteScroll = false;
+        this._tmPendingRevealTileId = tileId;
+        this.ApplyTilemapPaletteStamp(1, 1, tileId, EditorMath.IntToStr(tileId));
+        this.ApplyPendingTilemapPaletteScroll();
+        return true;
+    }
+
+    internal void ApplyPendingTilemapPaletteScroll() {
+        if (this._tmPaletteScroll == null || this.TilemapPaletteCanvas == null ||
+            this._tmPaletteScroll.Visibility != Visibility.Visible ||
+            (this._tmPendingRevealTileId == 0 && !this._tmRestorePaletteScroll)) { return; }
+        float viewW = this._tmPaletteScroll.ViewportWidth;
+        float viewH = this._tmPaletteScroll.ViewportHeight;
+        // Layout may not know the scroll extent until the replacement canvas is arranged.
+        if (viewW <= 1.0f || viewH <= 1.0f ||
+            this._tmPaletteScroll.ExtentWidth + 2.0f < this.TilemapPaletteCanvas.Width ||
+            this._tmPaletteScroll.ExtentHeight + 2.0f < this.TilemapPaletteCanvas.Height) { return; }
+
+        float x = this._tmSavedPaletteScrollX;
+        float y = this._tmSavedPaletteScrollY;
+        if (this._tmPendingRevealTileId > 0) {
+            int index = this._tmPendingRevealTileId - 1;
+            // DrawingContext and ScrollViewer both use logical units, independent of monitor DPI.
+            x = this.TilemapPaletteGridOriginX() + ((float)(index % this._tmCols) + 0.5f) * this.TilemapPaletteCellW() - 0.5f * viewW;
+            y = this.TilemapPaletteGridOriginY() + ((float)(index / this._tmCols) + 0.5f) * this.TilemapPaletteCellH() - 0.5f * viewH;
+        }
+        this._tmPendingRevealTileId = 0;
+        this._tmRestorePaletteScroll = false;
+        this._tmPaletteScroll.ScrollToHorizontalOffset(Math.Maxf(0.0f, x));
+        this._tmPaletteScroll.ScrollToVerticalOffset(Math.Maxf(0.0f, y));
     }
 
     private float TilemapPaletteGridOriginX() { return 8.0f; }
@@ -1480,6 +1662,11 @@ public partial class StudioShell {
                 csv = csv + EditorMath.IntToStr(tid);
             }
         }
+        this.ApplyTilemapPaletteStamp(sCols, sRows, firstId, csv);
+        if (e != null) { e.Handled = true; }
+    }
+
+    private void ApplyTilemapPaletteStamp(int sCols, int sRows, int firstId, string csv) {
         this._tmActiveTileId = firstId;
         this._tmStampCols = sCols;
         this._tmStampRows = sRows;
@@ -1500,7 +1687,14 @@ public partial class StudioShell {
         if (this.TilemapPaletteCanvas != null) {
             this.TilemapPaletteCanvas.InvalidateDraw();
         }
-        if (e != null) { e.Handled = true; }
+    }
+
+    public string HostGetTilemapPaletteMetadataRevision() {
+        return this._tmAtlasMetadataRevision;
+    }
+
+    public void HostSetTilemapPaletteMetadataRevision(string revision) {
+        this._tmAtlasMetadataRevision = revision == null ? "" : revision;
     }
 
     public void HostClearTilemapPaletteSlices() {
@@ -1520,6 +1714,7 @@ public partial class StudioShell {
     }
 
     public void HostClearTilemapPaletteMeta() {
+        this._tmMetaIndex = new Dictionary<int, int>();
         this._tmMetaTileIds = new int[0];
         this._tmMetaColKinds = new int[0];
         this._tmMetaFlagsMasks = new int[0];
@@ -1530,6 +1725,8 @@ public partial class StudioShell {
     }
 
     public void HostAddTilemapPaletteTileMeta(int tileId, int colKind, int flagsMask, float bx, float by, float bw, float bh) {
+        if (this._tmMetaIndex == null) { this._tmMetaIndex = new Dictionary<int, int>(); }
+        this._tmMetaIndex[tileId] = this._tmMetaTileIds.Length;
         this._tmMetaTileIds.Push(tileId);
         this._tmMetaColKinds.Push(colKind);
         this._tmMetaFlagsMasks.Push(flagsMask);
@@ -1540,11 +1737,8 @@ public partial class StudioShell {
     }
 
     private int FindTileMetaSlot(int tileId) {
-        if (this._tmMetaTileIds == null) { return -1; }
-        for (int i = 0; i < this._tmMetaTileIds.Length; i += 1) {
-            if (this._tmMetaTileIds[i] == tileId) { return i; }
-        }
-        return -1;
+        return this._tmMetaIndex != null && this._tmMetaIndex.ContainsKey(tileId)
+            ? this._tmMetaIndex[tileId] : -1;
     }
 
     internal void CommitTilemapTilesetPath(string rawPath) {
@@ -2110,8 +2304,9 @@ public partial class StudioShell {
             this.BindThemeForeground(this._btnTmDimLayers, this._tmDimLayers ? "Theme.TextOnAccent" : "Theme.TextSecondary");
         }
         if (this._btnTmDbgOverlay != null) {
-            string[] dbgLbls = new string[] { "Dbg:Off", "Dbg:Walk", "Dbg:Build", "Dbg:Elev", "Dbg:Chunks" };
-            int dm = EditorMath.Clampi(this._tmDebugOverlayMode, 0, 4);
+            string[] dbgLbls = new string[] { "View:Terrain", "View:Walk", "View:Buildable", "View:Elev", "View:Chunks",
+                "View:Collision", "View:Navigation", "View:Build Grid", "View:Fog" };
+            int dm = EditorMath.Clampi(this._tmDebugOverlayMode, 0, 8);
             this._btnTmDbgOverlay.SetContent(dbgLbls[dm]);
             this.BindThemeBackground(this._btnTmDbgOverlay, dm > 0 ? "Theme.Info" : "Theme.BgInput");
             this.BindThemeForeground(this._btnTmDbgOverlay, dm > 0 ? "Theme.TextOnAccent" : "Theme.TextSecondary");
@@ -2188,6 +2383,38 @@ public partial class StudioShell {
         this.SyncTilemapBrushesInspectorUi();
     }
 
+    private int TilemapPaletteVisibleIndex(bool horizontal, bool last) {
+        int count = horizontal ? this._tmCols : this._tmRows;
+        float cell = horizontal ? this.TilemapPaletteCellW() : this.TilemapPaletteCellH();
+        float origin = horizontal ? this.TilemapPaletteGridOriginX() : this.TilemapPaletteGridOriginY();
+        float offset = 0.0f;
+        float extent = 260.0f;
+        if (this._tmPaletteScroll != null) {
+            offset = horizontal ? this._tmPaletteScroll.HorizontalOffset : this._tmPaletteScroll.VerticalOffset;
+            float measured = horizontal ? this._tmPaletteScroll.ViewportWidth : this._tmPaletteScroll.ViewportHeight;
+            if (measured > 1.0f) { extent = measured; }
+        }
+        float edge = last ? offset + extent : offset;
+        int cellIndex = (int)EditorMath.Floorf((edge - origin) / cell) + (last ? 1 : -1);
+        return EditorMath.Clampi(cellIndex, 0, EditorMath.Maxi(0, count - 1));
+    }
+
+    internal void InvalidateTilemapPaletteVisibleRange() {
+        if (!this._tmHasTilemap || this.TilemapPaletteCanvas == null) { return; }
+        int c0 = this.TilemapPaletteVisibleIndex(true, false);
+        int c1 = this.TilemapPaletteVisibleIndex(true, true);
+        int r0 = this.TilemapPaletteVisibleIndex(false, false);
+        int r1 = this.TilemapPaletteVisibleIndex(false, true);
+        if (this._tmDrawCol0 != c0 || this._tmDrawCol1 != c1 ||
+            this._tmDrawRow0 != r0 || this._tmDrawRow1 != r1) {
+            this._tmDrawCol0 = c0;
+            this._tmDrawCol1 = c1;
+            this._tmDrawRow0 = r0;
+            this._tmDrawRow1 = r1;
+            this.TilemapPaletteCanvas.InvalidateDraw();
+        }
+    }
+
     public void RenderTilemapPaletteCanvas(DrawingContext dc) {
         if (dc == null) { return; }
         this.TilemapPaletteDrawCount += 1;
@@ -2215,12 +2442,20 @@ public partial class StudioShell {
         float ch = this.TilemapPaletteCellH();
         float gridW = cw * (float)cols;
         float gridH = ch * (float)rows;
+        int c0 = this.TilemapPaletteVisibleIndex(true, false);
+        int c1 = this.TilemapPaletteVisibleIndex(true, true);
+        int r0 = this.TilemapPaletteVisibleIndex(false, false);
+        int r1 = this.TilemapPaletteVisibleIndex(false, true);
+        this._tmDrawCol0 = c0;
+        this._tmDrawCol1 = c1;
+        this._tmDrawRow0 = r0;
+        this._tmDrawRow1 = r1;
 
         if (this._tmTilesetUri.Length > 0) {
             dc.DrawImage(this._tmTilesetUri, ox, oy, gridW, gridH, 4294967295u);
         } else {
-            for (int r = 0; r < rows; r += 1) {
-                for (int c = 0; c < cols; c += 1) {
+            for (int r = r0; r <= r1; r += 1) {
+                for (int c = c0; c <= c1; c += 1) {
                     int tid = 1 + r * cols + c;
                     string tok = "Theme.BgSurface";
                     int m = tid % 5;
@@ -2237,11 +2472,11 @@ public partial class StudioShell {
         }
 
         uint lineRgba = this._tmTilesetUri.Length > 0 ? this.ThemeRgba("Theme.Border", 110u) : gridRgba;
-        for (int c = 0; c <= cols; c += 1) {
+        for (int c = c0; c <= c1 + 1; c += 1) {
             float lx = ox + (float)c * cw;
             dc.DrawLine(lx, oy, lx, oy + gridH, lineRgba, 1.0f);
         }
-        for (int r = 0; r <= rows; r += 1) {
+        for (int r = r0; r <= r1 + 1; r += 1) {
             float ly = oy + (float)r * ch;
             dc.DrawLine(ox, ly, ox + gridW, ly, lineRgba, 1.0f);
         }
@@ -2251,8 +2486,8 @@ public partial class StudioShell {
             uint colEdge = this.ThemeRgba("Theme.Info", 220u);
             uint oneWayEdge = this.ThemeRgba("Theme.Warning", 230u);
             uint noneEdge = this.ThemeRgba("Theme.TextMuted", 140u);
-            for (int r = 0; r < rows; r += 1) {
-                for (int c = 0; c < cols; c += 1) {
+            for (int r = r0; r <= r1; r += 1) {
+                for (int c = c0; c <= c1; c += 1) {
                     int tid = 1 + r * cols + c;
                     int slot = this.FindTileMetaSlot(tid);
                     if (slot < 0) { continue; }
@@ -2295,8 +2530,8 @@ public partial class StudioShell {
 
         if (this._tmShowTileIds && cw >= 22.0f && ch >= 20.0f) {
             uint pillRgba = this.ThemeRgba("Theme.BgCanvas", 185u);
-            for (int r = 0; r < rows; r += 1) {
-                for (int c = 0; c < cols; c += 1) {
+            for (int r = r0; r <= r1; r += 1) {
+                for (int c = c0; c <= c1; c += 1) {
                     int tid = 1 + r * cols + c;
                     float cx = ox + (float)c * cw;
                     float cy = oy + (float)r * ch;
@@ -2314,6 +2549,8 @@ public partial class StudioShell {
             float sy0 = oy + this._tmSliceV0[si] * gridH;
             float sw = Math.Maxf(4.0f, (this._tmSliceU1[si] - this._tmSliceU0[si]) * gridW);
             float sh = Math.Maxf(4.0f, (this._tmSliceV1[si] - this._tmSliceV0[si]) * gridH);
+            if (sx0 + sw < ox + (float)c0 * cw || sx0 > ox + (float)(c1 + 1) * cw ||
+                sy0 + sh < oy + (float)r0 * ch || sy0 > oy + (float)(r1 + 1) * ch) { continue; }
             dc.StrokeRect(sx0, sy0, sw, sh, sliceRgba, 1.2f);
         }
 

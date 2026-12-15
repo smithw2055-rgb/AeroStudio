@@ -13,7 +13,7 @@ from typing import Any
 from schema import resolve_fixture_or_repo_path
 
 DEFAULT_WATCHED_REPO_PATHS = [
-    "examples/3d_physics_playground",
+    "tests/fixtures/inspector_session",
     "src",
     "include",
     "ui",

@@ -15,7 +15,7 @@ set(REALSCRIPT_GAMEPACK_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../RealScript-Gam
 set(AEROGUI2_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../AeroGUI2/build"
     CACHE PATH "Path to prebuilt AeroGUI2 build directory")
 set(AEROENGINE_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../AeroEngine/build"
-    CACHE PATH "Optional path to standalone AeroEngine build directory for IPC integration tests")
+    CACHE PATH "Path to prebuilt AeroEngine build directory (provides AeroEngine::Anim2D and IPC runtime host)")
 
 find_package(RealScript CONFIG REQUIRED HINTS "${REALSCRIPT_BUILD_DIR}")
 find_package(RealScriptGamePack CONFIG REQUIRED HINTS "${REALSCRIPT_GAMEPACK_BUILD_DIR}")
@@ -143,6 +143,7 @@ add_library(aero_studio_authoring STATIC
     src/editor/editors/TimelineClip.cpp
     src/editor/editors/SequencerEditorController.cpp
     src/editor/motion/RiveToMotionCompiler.cpp
+    src/editor/motion/MotionVectorExport.cpp
     src/editor/motion/MotionEditorCApi.cpp
     src/editor/motion/Anim2DAuthoringBridge.cpp
     src/editor/motion/Anim2DAuthoringController.cpp
@@ -152,9 +153,15 @@ add_library(aero_studio_authoring STATIC
     src/editor/editors/VisualGraphEditorController.cpp
     src/editor/profiler/FrameProfilerAndRewind.cpp
     src/editor/plugins/EditorPluginRegistry.cpp
+    src/editor/publish/MotionBundlePublisher.cpp
     src/editor/publish/ProjectAotPackager.cpp
 )
 add_library(AeroStudio::Authoring ALIAS aero_studio_authoring)
+set_property(SOURCE src/editor/publish/ProjectAotPackager.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    AEROSTUDIO_RS_PACKAGE_DIR="${RealScript_DIR}"
+    AEROSTUDIO_GP_PACKAGE_DIR="${RealScriptGamePack_DIR}"
+    AEROSTUDIO_GUI_PACKAGE_DIR="${AeroGUI2_DIR}")
+target_compile_definitions(aero_studio_authoring PRIVATE AEROSTUDIO_ENGINE_PACKAGE_DIR="${AeroEngine_DIR}")
 target_link_libraries(aero_studio_authoring
     PUBLIC
         aero_studio_foundation
@@ -164,17 +171,24 @@ target_link_libraries(aero_studio_authoring
         RealScript::Extensibility
         RealScript::AotSupport
 )
+if(WIN32)
+    target_link_libraries(aero_studio_authoring PRIVATE windowscodecs ole32)
+endif()
 aerostudio_apply_common_warnings(aero_studio_authoring)
 aerostudio_apply_rtti(aero_studio_authoring)
 
 # ============================================================================
 # Layer 4: aero_studio_core
-# Self-Hosted Workbench Session & UI Shell Bindings (Zero Game Engine Links!)
+# Self-Hosted Workbench Session & UI Shell Bindings (Out-of-process Game Runtime)
 # ============================================================================
 add_library(aero_studio_core STATIC
     src/editor/bindings/SessionAssets.cpp
     src/editor/bindings/SessionAuthors.cpp
     src/editor/bindings/SessionCommands.cpp
+    src/editor/bindings/SessionCommandsMotion.cpp
+    src/editor/bindings/SessionCommandsGraphTilemap.cpp
+    src/editor/bindings/SessionCommandsXaml.cpp
+    src/editor/bindings/SessionCommandsInspectors.cpp
     src/editor/bindings/SessionLifecycle.cpp
     src/editor/bindings/SessionOutlinerInspector.cpp
     src/editor/bindings/SessionPlayAndDebug.cpp
@@ -250,7 +264,21 @@ if(AEROSTUDIO_BUILD_TESTS)
                     "$<TARGET_FILE:AeroGUI::aerogui_stdlib>"
                     "$<TARGET_FILE_DIR:${suite_name}>"
             )
-            add_test(NAME ${suite_name} COMMAND ${suite_name})
+            if(ARGN)
+                foreach(filter IN LISTS ARGN)
+                    set(test_name "${suite_name}.${filter}")
+                    add_test(NAME "${test_name}" COMMAND ${suite_name} "${filter}")
+                    # Each case opens its own editor fixture. Avoid simultaneous workbench
+                    # runs competing for memory or sharing desktop/runtime test state.
+                    set_tests_properties("${test_name}" PROPERTIES
+                        LABELS "studio_workbench_e2e"
+                        RUN_SERIAL TRUE
+                        TIMEOUT 300
+                    )
+                endforeach()
+            else()
+                add_test(NAME ${suite_name} COMMAND ${suite_name})
+            endif()
         endif()
     endfunction()
 
@@ -259,7 +287,25 @@ if(AEROSTUDIO_BUILD_TESTS)
     aerostudio_add_test_suite(bridge_spi_and_ipc_host_tests   tests/bridge_spi_and_ipc_host_tests.cpp)
     aerostudio_add_test_suite(authoring_controllers_tests     tests/authoring_controllers_tests.cpp)
     aerostudio_add_test_suite(debugger_aot_and_plugins_tests  tests/debugger_aot_and_plugins_tests.cpp)
-    aerostudio_add_test_suite(studio_workbench_e2e_tests      tests/studio_workbench_e2e_tests.cpp)
+    # Keep the no-argument executable as a manual aggregate; CTest reports
+    # all correctness cases independently. Native latency benchmarks are opt-in.
+    aerostudio_add_test_suite(studio_workbench_e2e_tests tests/studio_workbench_e2e_tests.cpp
+        Anim2DAssetMove OutlinerSelection VisibleThumbnails AssetBrowser
+        DesignerDragBinding DesignerDocuments DesignerSequencer ScriptInspectorVisibility M0 M1 M2 M3 M4 M5
+        MotionPlayback Anim2DPhase4 Anim2DKeyframes MotionDesigner TM TilemapPolygonDrag CLI
+        SceneOpenCamera MotionVectorTransforms MotionVectorSkinning ProjectSwitchOverlay
+        MotionVectorPointEdit MotionVectorAppearance
+        MotionVectorMask MotionVectorEvaluatedPicking MotionVectorPenEdit
+        MotionShapeListeners StudioShapeListenerPreview MotionVectorPickingParity
+        MotionArtboardAndPaintStack MotionSvgImportAndTimeline
+        MotionNestedMasksRemap
+        MotionStudioDeliveryFixture
+        MotionPublishedBundle
+        MotionSolidMask
+        MotionSvgPaintedMasks MotionEditableTextPersistence
+        MotionMultiTrackCurveKeys
+        MotionAdvancedImport
+    )
 
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/motion_editor_c99_test.c")
         add_executable(motion_editor_c99_test tests/motion_editor_c99_test.c)
@@ -274,6 +320,18 @@ if(AEROSTUDIO_BUILD_TESTS)
         endif()
         add_test(NAME motion_editor_c99_test COMMAND motion_editor_c99_test)
     endif()
+
+    add_executable(motion_bundle_publisher_tests tests/motion_bundle_publisher_tests.cpp)
+    target_link_libraries(motion_bundle_publisher_tests PRIVATE aero_studio_authoring)
+    aerostudio_apply_common_warnings(motion_bundle_publisher_tests)
+    aerostudio_apply_rtti(motion_bundle_publisher_tests)
+    add_test(NAME motion_bundle_publisher_tests COMMAND motion_bundle_publisher_tests)
+
+    add_executable(motion_vector_export_tests tests/motion_vector_export_tests.cpp)
+    target_link_libraries(motion_vector_export_tests PRIVATE aero_studio_authoring)
+    aerostudio_apply_common_warnings(motion_vector_export_tests)
+    aerostudio_apply_rtti(motion_vector_export_tests)
+    add_test(NAME motion_vector_export_tests COMMAND motion_vector_export_tests)
 
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/motion_editor_live_patch_tests.cpp")
         add_executable(motion_editor_live_patch_tests tests/motion_editor_live_patch_tests.cpp)

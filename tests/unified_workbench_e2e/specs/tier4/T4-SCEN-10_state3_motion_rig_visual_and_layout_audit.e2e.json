@@ -29,7 +29,9 @@
         { "action": "execute_command", "command": "drill_down", "asset_path": "animations/BoostOrb.amob" },
         { "action": "execute_command", "command": "motion_set_stage_mode", "text": "Animate" },
         { "action": "execute_command", "command": "motion_set_zoom", "float_val": 150.0 },
+        { "action": "read_member", "member": "_motionIkPoseEnabled", "save_as": "ik_mode_before" },
         { "action": "execute_command", "command": "motion_toggle_ik_mode" },
+        { "action": "read_member", "member": "_motionIkPoseEnabled", "save_as": "ik_mode_after" },
         { "action": "execute_command", "command": "toggle_live_backdrop", "bool_val": true, "payload": { "extras": { "enabled": true } } },
         { "action": "execute_command", "command": "motion_select_node", "payload": { "extras": { "nodeIndex": 1 } } },
         { "action": "execute_command", "command": "motion_select_clip", "payload": { "extras": { "clipIndex": 1 } } },
@@ -65,6 +67,9 @@
         { "type": "state_equals", "json_path": "variables.ms.loaded", "expected": true },
         { "type": "state_equals", "json_path": "variables.ms.nodes[1].name", "expected": "Bone_OuterRing" },
         { "type": "state_equals", "json_path": "variables.ms.clips[1].name", "expected": "Charging" },
+        { "type": "state_equals", "json_path": "variables.ik_mode_before", "expected": false },
+        { "type": "state_equals", "json_path": "variables.ik_mode_after", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ms.ik_target_indices", "expected": [5] },
         { "type": "state_equals", "json_path": "variables.ms.layer_states[0].current_state_name", "expected": "Charging" },
         { "type": "state_equals", "json_path": "variables.lay.legacy_panes_absent_in_dock", "expected": true },
         { "type": "state_equals", "json_path": "variables.lay.legacy_panes.viewport.visible", "expected": false },
@@ -104,7 +109,7 @@
             { "kind": "bmp_non_blank", "region": { "nx": 0.24, "ny": 0.16, "nw": 0.52, "nh": 0.50 }, "min_non_black_ratio": 0.15, "min_stddev": 0.035 },
             { "kind": "bmp_region_color_presence", "region": { "nx": 0.24, "ny": 0.16, "nw": 0.52, "nh": 0.50 }, "target_rgb": [56, 189, 248], "tolerance": 65, "min_ratio": 0.002 },
             { "kind": "bmp_region_color_presence", "region": { "nx": 0.24, "ny": 0.16, "nw": 0.52, "nh": 0.50 }, "target_rgb": [255, 56, 208], "tolerance": 75, "min_ratio": 0.0005 },
-            { "kind": "bmp_region_color_presence", "region": { "nx": 0.24, "ny": 0.16, "nw": 0.52, "nh": 0.50 }, "target_rgb": [63, 185, 80], "tolerance": 65, "min_ratio": 0.0003 },
+            { "kind": "bmp_region_color_presence", "label": "Unselected IK target magenta diamond; MotionAuthoringController overlay", "region": { "x": 647, "y": 169, "width": 45, "height": 43 }, "target_rgb": [242, 77, 217], "tolerance": 38, "min_ratio": 0.025 },
             { "kind": "bmp_region_color_presence", "region": { "nx": 0.80, "ny": 0.08, "nw": 0.20, "nh": 0.88 }, "target_rgb": [55, 148, 255], "tolerance": 65, "min_ratio": 0.0005 },
             { "kind": "bmp_non_blank", "region": { "nx": 0.0, "ny": 0.52, "nw": 0.20, "nh": 0.45 }, "min_non_black_ratio": 0.20, "min_stddev": 0.03 },
             { "kind": "bmp_non_blank", "region": { "nx": 0.0, "ny": 0.97, "nw": 1.0, "nh": 0.03 }, "min_non_black_ratio": 0.30, "min_stddev": 0.03 },
@@ -123,6 +128,6 @@
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/fixtures/inspector_session", "src", "include", "ui"] }
   ]
 }

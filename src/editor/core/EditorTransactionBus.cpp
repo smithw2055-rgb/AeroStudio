@@ -126,11 +126,19 @@ bool BatchCompositeCommand::Execute() {
     return true;
 }
 
-void BatchCompositeCommand::Undo() {
+void BatchCompositeCommand::Undo() { (void)TryUndo(); }
+
+bool BatchCompositeCommand::TryUndo() {
     alreadyExecutedOnce_ = false;
-    for (auto it = commands_.rbegin(); it != commands_.rend(); ++it) {
-        if (*it) (*it)->Undo();
+    for (std::size_t i = commands_.size(); i > 0; --i) {
+        if (commands_[i - 1] && !commands_[i - 1]->TryUndo()) {
+            for (std::size_t j = i; j < commands_.size(); ++j) {
+                if (commands_[j] && !commands_[j]->Execute()) return false;
+            }
+            return false;
+        }
     }
+    return true;
 }
 
 LambdaTextPatchCommand::LambdaTextPatchCommand(
@@ -205,8 +213,10 @@ bool EditorTransactionBus::Undo() {
     if (undoStack_.empty()) return false;
     HistoryEntry entry = std::move(undoStack_.back());
     undoStack_.pop_back();
-    if (entry.command) {
-        entry.command->Undo();
+    if (!entry.command || !entry.command->TryUndo()) {
+        undoStack_.push_back(std::move(entry));
+        allowMergeNext_ = false;
+        return false;
     }
     redoStack_.push_back(std::move(entry));
     allowMergeNext_ = false;
@@ -316,13 +326,12 @@ MoveAssetCommand::MoveAssetCommand(
 bool MoveAssetCommand::PerformMove(const std::string& fromRel, const std::string& toRel) {
     const bool wasWatching = assetDb_.IsWatcherRunning();
     if (wasWatching) assetDb_.StopBackgroundWatcher();
-    const bool moved = assetDb_.MoveAsset(fromRel, toRel, nullptr);
-    if (moved) {
-        (void)assetDb_.UpdateAssetPathReferences(fromRel, toRel, nullptr);
-        if (onMovedCallback_) {
-            onMovedCallback_(fromRel, toRel);
-        }
+    bool moved = assetDb_.MoveAsset(fromRel, toRel, nullptr);
+    if (moved && !assetDb_.UpdateAssetPathReferences(fromRel, toRel, nullptr)) {
+        (void)assetDb_.MoveAsset(toRel, fromRel, nullptr);
+        moved = false;
     }
+    if (moved && onMovedCallback_) onMovedCallback_(fromRel, toRel);
     if (wasWatching) assetDb_.StartBackgroundWatcher();
     return moved;
 }
@@ -332,7 +341,11 @@ bool MoveAssetCommand::Execute() {
 }
 
 void MoveAssetCommand::Undo() {
-    (void)PerformMove(newRelPath_, oldRelPath_);
+    (void)TryUndo();
+}
+
+bool MoveAssetCommand::TryUndo() {
+    return PerformMove(newRelPath_, oldRelPath_);
 }
 
 } // namespace aero_studio

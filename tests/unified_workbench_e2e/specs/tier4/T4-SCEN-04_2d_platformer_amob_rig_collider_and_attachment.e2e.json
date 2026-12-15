@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "id": "T4-SCEN-04",
-  "title": "2D character motion + collider loop on cloned 2d_platformer: Hero2D.amob, IK, TriggerZone, MotionScene attach & validate",
+  "title": "2D character motion + collider loop on cloned tilemap_session: Hero2D.amob, IK, TriggerZone, MotionScene attach & validate",
   "tier": 4,
   "milestone": "M4",
   "feature": "SCEN",
   "timeout_sec": 90,
   "workspace": {
-    "clone_from": "examples/2d_platformer",
+    "clone_from": "tests/fixtures/tilemap_session",
     "overlay_dir": null,
     "extra_files": {}
   },
@@ -70,6 +70,6 @@
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/2d_platformer", "examples/3d_physics_playground", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/fixtures/tilemap_session", "tests/fixtures/inspector_session", "src", "include", "ui"] }
   ]
 }

@@ -90,6 +90,7 @@ internal class PropertyGridRowEntry {
     public string CachedEnumSig = "";
     public string CachedLayerSig = "";
     public bool Syncing = false;
+    public bool PendingFocusedSync = false;
 
     public PropertyGridRowEntry() {
         LayerButtons = new Button[0];
@@ -160,6 +161,10 @@ public class PropertyGrid : Control {
     private Dictionary<string, UIElement> _customHostContentById;
     private string[] _orderedRowKeys;
     private int _visibleRowCount = 0;
+    private int _structureReconcileCount = 0;
+    private int _stableSnapshotCount = 0;
+    private int _rowUpdateCount = 0;
+    private bool _inspectorValuesInvalidated = false;
     internal float _labelColRatio = 0.37f;
     internal float _labelColWidth = 114.0f;
     internal ContextMenu _activeRowContextMenu = null;
@@ -258,13 +263,12 @@ public class PropertyGrid : Control {
         clearBtn.SetResourceReference("Background", "Theme.Transparent");
         clearBtn.MarkLocalProperty("Background");
         clearBtn.Visibility = Visibility.Collapsed;
-        var clearGlyph = new Path("M6,6 L18,18 M18,6 L6,18");
+        var clearGlyph = new Path("M5,7 L7,5 L12,10 L17,5 L19,7 L14,12 L19,17 L17,19 L12,14 L7,19 L5,17 L10,12 Z");
         clearGlyph.Width = 9.0f;
         clearGlyph.Height = 9.0f;
         clearGlyph.Stretch = Stretch.Uniform;
-        clearGlyph.StrokeThickness = 1.8f;
-        clearGlyph.Stroke = new SolidColorBrush("#FF767C89");
-        clearGlyph.SetResourceReference("Stroke", "Theme.TextMuted");
+        clearGlyph.Fill = new SolidColorBrush("#FF767C89");
+        clearGlyph.SetResourceReference("Fill", "Theme.TextMuted");
         clearGlyph.IsHitTestVisible = false;
         clearBtn.SetContent(clearGlyph);
         UIElement.SetGridColumn(clearBtn, 2);
@@ -363,7 +367,70 @@ public class PropertyGrid : Control {
 
     public void SetProperties(InspectorPropertyItem[] items) {
         _items = items == null ? new InspectorPropertyItem[0] : items;
+        _inspectorValuesInvalidated = false;
         ReconcileRows();
+    }
+
+    public int GetStructureReconcileCount() { return _structureReconcileCount; }
+    public int GetStableSnapshotCount() { return _stableSnapshotCount; }
+    public int GetRowUpdateCount() { return _rowUpdateCount; }
+
+    public void InvalidateInspectorValues() { _inspectorValuesInvalidated = true; }
+
+    // Workbench sends fresh, ordered snapshots. Keep general SetProperties behavior
+    // for other clients, and keep the full filtered/structural reconciliation path.
+    public void SetInspectorSnapshot(InspectorPropertyItem[] items) {
+        if (!TryApplyStableSnapshot(items)) { SetProperties(items); }
+    }
+
+    private static bool SameInspectorRowShape(InspectorPropertyItem a, InspectorPropertyItem b) {
+        return a != null && b != null &&
+            a.Category == b.Category && a.PropertyPath == b.PropertyPath &&
+            a.DisplayName == b.DisplayName && a.TypeKind == b.TypeKind &&
+            a.CustomHostId == b.CustomHostId && a.GroupKey == b.GroupKey &&
+            a.HeaderText == b.HeaderText && a.CanRemoveCard == b.CanRemoveCard;
+    }
+
+    private static bool SameInspectorOptions(string[] a, string[] b) {
+        if (a == null) { return b == null; }
+        if (b == null || a.Length != b.Length) { return false; }
+        for (int i = 0; i < a.Length; i += 1) {
+            if (a[i] != b[i]) { return false; }
+        }
+        return true;
+    }
+
+    private static bool SameInspectorRowValues(InspectorPropertyItem a, InspectorPropertyItem b) {
+        return a.FloatX == b.FloatX && a.FloatY == b.FloatY && a.FloatZ == b.FloatZ && a.FloatW == b.FloatW &&
+            a.BoolValue == b.BoolValue && a.StringValue == b.StringValue &&
+            a.MinValue == b.MinValue && a.MaxValue == b.MaxValue && a.Step == b.Step &&
+            a.IsOverridden == b.IsOverridden && a.IsMixedValue == b.IsMixedValue && a.IsReadOnly == b.IsReadOnly &&
+            a.ColorR == b.ColorR && a.ColorG == b.ColorG && a.ColorB == b.ColorB && a.ColorA == b.ColorA &&
+            a.ColorHdr == b.ColorHdr && a.IntValue == b.IntValue && a.AssetFilter == b.AssetFilter &&
+            a.IsCardEnabled == b.IsCardEnabled && SameInspectorOptions(a.EnumOptions, b.EnumOptions);
+    }
+
+    private bool TryApplyStableSnapshot(InspectorPropertyItem[] items) {
+        if (items == null || _filterText.Length != 0 || items.Length != _items.Length ||
+            items.Length != _orderedRowKeys.Length) { return false; }
+        for (int i = 0; i < items.Length; i += 1) {
+            if (!SameInspectorRowShape(_items[i], items[i])) { return false; }
+        }
+        bool force = _inspectorValuesInvalidated;
+        _inspectorValuesInvalidated = false;
+        _items = items;
+        _stableSnapshotCount += 1;
+        for (int i = 0; i < items.Length; i += 1) {
+            PropertyGridRowEntry entry = _rowsByKey[_orderedRowKeys[i]];
+            InspectorPropertyItem item = items[i];
+            if (force || !SameInspectorRowValues(entry.Item, item) ||
+                (entry.PendingFocusedSync && !entry.HasActiveFocus())) {
+                UpdateRowFromItem(entry, item);
+            } else {
+                entry.Item = item;
+            }
+        }
+        return true;
     }
 
     public UIElement GetRowEditor(string propertyPath) {
@@ -786,8 +853,8 @@ public class PropertyGrid : Control {
         card.IsExpanded = expanded;
         if (card.ChevronPath != null) {
             card.ChevronPath.Data = expanded
-                ? "M 3.5 6 L 8 10.5 L 12.5 6"
-                : "M 6 3.5 L 10.5 8 L 6 12.5";
+                ? "M3,5 L8,10 L13,5 L14.5,6.5 L8,13 L1.5,6.5 Z"
+                : "M5,3 L10,8 L5,13 L6.5,14.5 L13,8 L6.5,1.5 Z";
         }
         if (card.BodyPanel != null) {
             card.BodyPanel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
@@ -957,14 +1024,13 @@ public class PropertyGrid : Control {
 
         card.ToggleBtn = new Button();
         card.ChevronPath = new Path(card.IsExpanded
-            ? "M 3.5 6 L 8 10.5 L 12.5 6"
-            : "M 6 3.5 L 10.5 8 L 6 12.5");
+            ? "M3,5 L8,10 L13,5 L14.5,6.5 L8,13 L1.5,6.5 Z"
+            : "M5,3 L10,8 L5,13 L6.5,14.5 L13,8 L6.5,1.5 Z");
         card.ChevronPath.Width = 8.5f;
         card.ChevronPath.Height = 8.5f;
         card.ChevronPath.Stretch = Stretch.Uniform;
-        card.ChevronPath.StrokeThickness = 1.4f;
-        card.ChevronPath.Stroke = new SolidColorBrush("#FF85858A");
-        card.ChevronPath.SetResourceReference("Stroke", "Theme.TextMuted");
+        card.ChevronPath.Fill = new SolidColorBrush("#FF85858A");
+        card.ChevronPath.SetResourceReference("Fill", "Theme.TextMuted");
         card.ChevronPath.HorizontalAlignment = HorizontalAlignment.Center;
         card.ChevronPath.VerticalAlignment = VerticalAlignment.Center;
         card.ChevronPath.IsHitTestVisible = false;
@@ -1046,7 +1112,7 @@ public class PropertyGrid : Control {
         UIElement.SetGridColumn(actions, 2);
         headerGrid.AddChild(actions);
 
-        // Modern single 24px '⋮' overflow menu button
+        // Compact component actions dropdown.
         card.MoreMenuBtn = new Button();
         card.MoreMenuBtn.Width = 22.0f;
         card.MoreMenuBtn.Height = 20.0f;
@@ -1065,10 +1131,11 @@ public class PropertyGrid : Control {
         card.MoreMenuBtn.HorizontalContentAlignment = HorizontalAlignment.Center;
         card.MoreMenuBtn.VerticalContentAlignment = VerticalAlignment.Center;
         card.MoreMenuBtn.SetToolTip("Component Options");
-        var moreDots = new Path("M0,0 H0.01 V0.01 Z M24,24 H23.99 V23.99 Z M10.6,4.2 H13.4 V7 H10.6 Z M10.6,10.6 H13.4 V13.4 H10.6 Z M10.6,17 H13.4 V19.8 H10.6 Z");
+        var moreDots = new Path("M10.4,4 H13.6 V7.2 H10.4 Z M10.4,10.4 H13.6 V13.6 H10.4 Z M10.4,16.8 H13.6 V20 H10.4 Z");
         moreDots.Width = 12.0f;
         moreDots.Height = 12.0f;
         moreDots.Stretch = Stretch.Uniform;
+        moreDots.Margin = new Thickness(3.0f, 0.0f, 3.0f, 0.0f);
         moreDots.Fill = new SolidColorBrush("#FFC5C5C8");
         moreDots.SetResourceReference("Fill", "Theme.TextSecondary");
         moreDots.HorizontalAlignment = HorizontalAlignment.Center;
@@ -1638,6 +1705,9 @@ public class PropertyGrid : Control {
             pingBtn.Height = 20.0f;
             pingBtn.VerticalAlignment = VerticalAlignment.Center;
             pingBtn.Padding = new Thickness(0.0f);
+            pingBtn.MarkLocalProperty("Padding");
+            pingBtn.HorizontalContentAlignment = HorizontalAlignment.Center;
+            pingBtn.VerticalContentAlignment = VerticalAlignment.Center;
             pingBtn.CornerRadius = new CornerRadius(3.0f);
             pingBtn.SetToolTip("Click to Locate in Content Drawer · Double-Click to Open");
             pingBtn.Background = new SolidColorBrush("#FF2A2A2D");
@@ -1701,8 +1771,12 @@ public class PropertyGrid : Control {
             pickBtn.Height = 20.0f;
             pickBtn.VerticalAlignment = VerticalAlignment.Center;
             pickBtn.Padding = new Thickness(0.0f);
+            pickBtn.MarkLocalProperty("Padding");
+            pickBtn.HorizontalContentAlignment = HorizontalAlignment.Center;
+            pickBtn.VerticalContentAlignment = VerticalAlignment.Center;
             pickBtn.CornerRadius = new CornerRadius(3.0f);
             pickBtn.SetToolTip("Pick Asset");
+            pickBtn.SetResourceReference("ToolTip", "TipInspectorPickAsset");
             pickBtn.Background = new SolidColorBrush("#FF2A2A2D");
             pickBtn.SetResourceReference("Background", "Theme.BgSurface");
             pickBtn.BorderBrush = new SolidColorBrush("#FF333337");
@@ -1711,13 +1785,12 @@ public class PropertyGrid : Control {
             assetGrid.AddChild(pickBtn);
 
             var clrBtn = new Button();
-            var clrIc = new Path("M6,6 L18,18 M18,6 L6,18");
-            clrIc.Width = 9.5f;
-            clrIc.Height = 9.5f;
+            var clrIc = new Path("M5,7 L7,5 L12,10 L17,5 L19,7 L14,12 L19,17 L17,19 L12,14 L7,19 L5,17 L10,12 Z");
+            clrIc.Width = 12.0f;
+            clrIc.Height = 12.0f;
             clrIc.Stretch = Stretch.Uniform;
-            clrIc.StrokeThickness = 1.8f;
-            clrIc.Stroke = new SolidColorBrush("#FF85858A");
-            clrIc.SetResourceReference("Stroke", "Theme.TextMuted");
+            clrIc.Fill = new SolidColorBrush("#FF85858A");
+            clrIc.SetResourceReference("Fill", "Theme.TextSecondary");
             clrIc.HorizontalAlignment = HorizontalAlignment.Center;
             clrIc.VerticalAlignment = VerticalAlignment.Center;
             clrIc.IsHitTestVisible = false;
@@ -1726,8 +1799,12 @@ public class PropertyGrid : Control {
             clrBtn.Height = 20.0f;
             clrBtn.VerticalAlignment = VerticalAlignment.Center;
             clrBtn.Padding = new Thickness(0.0f);
+            clrBtn.MarkLocalProperty("Padding");
+            clrBtn.HorizontalContentAlignment = HorizontalAlignment.Center;
+            clrBtn.VerticalContentAlignment = VerticalAlignment.Center;
             clrBtn.CornerRadius = new CornerRadius(3.0f);
             clrBtn.SetToolTip("Clear Asset");
+            clrBtn.SetResourceReference("ToolTip", "TipInspectorClearAsset");
             clrBtn.Background = new SolidColorBrush("#FF2A2A2D");
             clrBtn.SetResourceReference("Background", "Theme.BgSurface");
             clrBtn.BorderBrush = new SolidColorBrush("#FF333337");
@@ -1882,8 +1959,12 @@ public class PropertyGrid : Control {
             pickEntBtn.Height = 20.0f;
             pickEntBtn.VerticalAlignment = VerticalAlignment.Center;
             pickEntBtn.Padding = new Thickness(0.0f);
+            pickEntBtn.MarkLocalProperty("Padding");
+            pickEntBtn.HorizontalContentAlignment = HorizontalAlignment.Center;
+            pickEntBtn.VerticalContentAlignment = VerticalAlignment.Center;
             pickEntBtn.CornerRadius = new CornerRadius(3.0f);
             pickEntBtn.SetToolTip("Select Entity from Scene List");
+            pickEntBtn.SetResourceReference("ToolTip", "TipInspectorPickEntity");
             pickEntBtn.Background = new SolidColorBrush("#FF2A2A2D");
             pickEntBtn.SetResourceReference("Background", "Theme.BgSurface");
             pickEntBtn.BorderBrush = new SolidColorBrush("#FF333337");
@@ -1911,8 +1992,12 @@ public class PropertyGrid : Control {
             eyeEntBtn.Height = 20.0f;
             eyeEntBtn.VerticalAlignment = VerticalAlignment.Center;
             eyeEntBtn.Padding = new Thickness(0.0f);
+            eyeEntBtn.MarkLocalProperty("Padding");
+            eyeEntBtn.HorizontalContentAlignment = HorizontalAlignment.Center;
+            eyeEntBtn.VerticalContentAlignment = VerticalAlignment.Center;
             eyeEntBtn.CornerRadius = new CornerRadius(3.0f);
             eyeEntBtn.SetToolTip("Pick Entity in Viewport or Outliner (Eyedropper)");
+            eyeEntBtn.SetResourceReference("ToolTip", "TipInspectorEyedropper");
             eyeEntBtn.Background = new SolidColorBrush("#FF2A2A2D");
             eyeEntBtn.SetResourceReference("Background", "Theme.BgSurface");
             eyeEntBtn.BorderBrush = new SolidColorBrush("#FF333337");
@@ -1926,13 +2011,12 @@ public class PropertyGrid : Control {
             entGrid.AddChild(eyeEntBtn);
 
             var clrEntBtn = new Button();
-            var clrEntIc = new Path("M6,6 L18,18 M18,6 L6,18");
+            var clrEntIc = new Path("M5,7 L7,5 L12,10 L17,5 L19,7 L14,12 L19,17 L17,19 L12,14 L7,19 L5,17 L10,12 Z");
             clrEntIc.Width = 9.5f;
             clrEntIc.Height = 9.5f;
             clrEntIc.Stretch = Stretch.Uniform;
-            clrEntIc.StrokeThickness = 1.8f;
-            clrEntIc.Stroke = new SolidColorBrush("#FF85858A");
-            clrEntIc.SetResourceReference("Stroke", "Theme.TextMuted");
+            clrEntIc.Fill = new SolidColorBrush("#FF85858A");
+            clrEntIc.SetResourceReference("Fill", "Theme.TextMuted");
             clrEntIc.HorizontalAlignment = HorizontalAlignment.Center;
             clrEntIc.VerticalAlignment = VerticalAlignment.Center;
             clrEntIc.IsHitTestVisible = false;
@@ -1941,8 +2025,12 @@ public class PropertyGrid : Control {
             clrEntBtn.Height = 20.0f;
             clrEntBtn.VerticalAlignment = VerticalAlignment.Center;
             clrEntBtn.Padding = new Thickness(0.0f);
+            clrEntBtn.MarkLocalProperty("Padding");
+            clrEntBtn.HorizontalContentAlignment = HorizontalAlignment.Center;
+            clrEntBtn.VerticalContentAlignment = VerticalAlignment.Center;
             clrEntBtn.CornerRadius = new CornerRadius(3.0f);
             clrEntBtn.SetToolTip("Clear Entity Reference");
+            clrEntBtn.SetResourceReference("ToolTip", "TipInspectorClearEntity");
             clrEntBtn.Background = new SolidColorBrush("#FF2A2A2D");
             clrEntBtn.SetResourceReference("Background", "Theme.BgSurface");
             clrEntBtn.BorderBrush = new SolidColorBrush("#FF333337");
@@ -2058,8 +2146,12 @@ public class PropertyGrid : Control {
         entry.RevertButton.Height = 22.0f;
         entry.RevertButton.VerticalAlignment = VerticalAlignment.Center;
         entry.RevertButton.Padding = new Thickness(0.0f);
+        entry.RevertButton.MarkLocalProperty("Padding");
+        entry.RevertButton.HorizontalContentAlignment = HorizontalAlignment.Center;
+        entry.RevertButton.VerticalContentAlignment = VerticalAlignment.Center;
         entry.RevertButton.CornerRadius = new CornerRadius(3.0f);
         entry.RevertButton.SetToolTip("Revert Prefab Override");
+        entry.RevertButton.SetResourceReference("ToolTip", "TipInspectorRevertOverride");
         entry.RevertButton.Background = new SolidColorBrush("#FF2A2A2D");
         entry.RevertButton.SetResourceReference("Background", "Theme.BgSurface");
         entry.RevertButton.BorderBrush = new SolidColorBrush("#FF333337");
@@ -2139,6 +2231,7 @@ public class PropertyGrid : Control {
 
     internal void UpdateRowFromItem(PropertyGridRowEntry entry, InspectorPropertyItem next) {
         if (entry == null || next == null) { return; }
+        _rowUpdateCount += 1;
         entry.Item = next;
 
         if (entry.HeaderBorder != null && entry.HeaderLabel != null) {
@@ -2174,10 +2267,10 @@ public class PropertyGrid : Control {
             entry.RevertButton.Visibility = (!entry.IsFullSpanCustomHost && next.IsOverridden) ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        // Focus protection: never overwrite text/value/selection of an actively focused editor!
-        if (entry.HasActiveFocus()) {
-            return;
-        }
+        // Remember skipped editor values so a later unchanged snapshot can apply
+        // them once focus leaves, without overwriting an active inline edit.
+        entry.PendingFocusedSync = entry.HasActiveFocus();
+        if (entry.PendingFocusedSync) { return; }
 
         entry.Syncing = true;
         string tk = entry.TypeKind;
@@ -2423,6 +2516,7 @@ public class PropertyGrid : Control {
 
     private void ReconcileRows() {
         if (_rowsPanel == null) { return; }
+        _structureReconcileCount += 1;
 
         var nextCardOrder = new string[0];
         var cardCategoryByKey = new Dictionary<string, string>();

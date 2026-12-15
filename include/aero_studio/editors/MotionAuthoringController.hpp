@@ -18,6 +18,8 @@
 #include <utility>
 #include <vector>
 
+namespace aero::motion { struct MotionEvaluatedNodePose; }
+
 namespace aero_studio {
 
 enum class MotionDocumentFormat : std::uint8_t {
@@ -94,6 +96,7 @@ struct MotionTrackView {
     std::uint32_t targetNodeIndex = MOTION_EDITOR_INVALID_INDEX;
     std::string targetNodeName;
     std::uint16_t propTarget = 0u;
+    bool vertexAnimation = false;
     std::string propTargetName;
     std::uint8_t valueKind = 0u;
     std::uint32_t keyframeOffset = 0u;
@@ -127,6 +130,18 @@ struct MotionEventKeyView {
     float floatArg = 0.0f;
     std::string name;
     std::string stringArg;
+};
+
+struct MotionArtboardView { std::uint32_t index=0u; std::string name; };
+struct MotionStateMachineView { std::uint32_t index=MOTION_EDITOR_INVALID_INDEX; std::string name; };
+
+struct MotionShapeListenerView {
+    std::uint32_t index = MOTION_EDITOR_INVALID_INDEX;
+    std::uint32_t stateMachineIndex = 0u;
+    std::uint32_t inputIndex = MOTION_EDITOR_INVALID_INDEX;
+    std::uint8_t eventType = 0u;
+    std::uint8_t actionType = 0u;
+    float value = 0.0f;
 };
 
 struct MotionInputView {
@@ -412,6 +427,38 @@ public:
     bool RemoveEventKey(std::uint32_t clipIdx, std::uint32_t eventLocalIdx);
     bool AddCollider(const motion_editor_collider_t& col, std::uint32_t* outColliderIdx = nullptr);
     bool RemoveCollider(std::uint32_t colliderIdx);
+    [[nodiscard]] std::vector<motion_editor_vector_point_t> GetVectorPoints(std::uint32_t nodeLocalIdx) const;
+    bool PatchVectorPointLive(std::uint32_t nodeLocalIdx, const motion_editor_vector_point_t& point);
+    [[nodiscard]] bool IsVectorPointPathClosed(std::uint32_t nodeLocalIdx, std::uint32_t pathIndex) const;
+    // startVertexIndex + 1 is the new point, including the last-to-first seam.
+    bool SplitVectorSegment(std::uint32_t nodeLocalIdx, std::uint32_t pathIndex,
+                            std::uint32_t startVertexIndex, float t, std::string* outError = nullptr);
+    bool RemoveVectorPoint(std::uint32_t nodeLocalIdx, std::uint32_t pathIndex,
+                           std::uint32_t vertexIndex, std::string* outError = nullptr);
+    bool AddVectorPath(
+        const std::vector<motion_editor_path_anchor_t>& anchors,
+        bool closed,
+        std::uint32_t* outNodeLocalIdx = nullptr,
+        std::string* outError = nullptr);
+
+    struct TextView {
+        std::string text;
+        std::string fontFamily;
+        float fontSize=24.0f;
+        std::uint32_t argb=0xff202020u;
+        std::uint16_t fontWeight=400u;
+        std::uint8_t anchor=0u;
+        bool italic=false;
+        bool pathAttached=false;
+        bool pathOffsetIsPercent=false;
+        bool pathReversed=false;
+        float pathStartOffset=0.0f;
+    };
+    bool GetText(std::uint32_t nodeLocalIdx,TextView& out) const;
+    bool AddText(std::uint32_t parentNodeIndex,std::string_view name,const TextView& text,
+        float x,float y,std::uint32_t* outNodeIndex=nullptr);
+    bool SetText(std::uint32_t nodeLocalIdx,const TextView& text);
+
     bool AddNode(
         std::uint32_t parentLocalIdx,
         std::uint8_t kind,
@@ -421,8 +468,85 @@ public:
         float boneLength = 36.0f,
         std::uint32_t* outNodeLocalIdx = nullptr);
     bool RemoveNode(std::uint32_t nodeLocalIdx);
+    // Point-based .amob vector skinning. Auto-bind creates up to two influences per point.
+    bool SetVectorBoneBinding(std::uint32_t nodeLocalIdx, bool bind, std::string* outError = nullptr);
     bool RenameNode(std::uint32_t nodeLocalIdx, std::string_view newName);
     bool ReparentNode(std::uint32_t nodeLocalIdx, std::uint32_t newParentLocalIdx);
+    bool CanUseAsVectorMask(std::uint32_t sourceLocalIdx) const;
+    bool HasVectorMasks() const;
+    // Invalid source clears the target's clip; geometry and visibility stay editable.
+    bool SetVectorMask(std::uint32_t targetLocalIdx, std::uint32_t sourceLocalIdx);
+
+    struct MotionVertexWeight { std::uint32_t paletteIndex=0u; std::uint32_t boneNodeIndex=MOTION_EDITOR_INVALID_INDEX; float weight=0.0f; };
+    std::vector<MotionVertexWeight> GetVectorVertexWeights(std::uint32_t node,std::uint32_t path,std::uint32_t vertex) const;
+    bool SetVectorVertexWeight(std::uint32_t node,std::uint32_t path,std::uint32_t vertex,std::uint32_t paletteIndex,float normalizedWeight);
+    struct MotionMeshPoint { float x=0.0f, y=0.0f, u=0.0f, v=0.0f; };
+    bool AddImageMesh(std::uint32_t parentNodeIndex, std::string_view name, std::string_view texturePath,
+        float x, float y, float width, float height, std::uint32_t* outNodeLocalIdx=nullptr);
+    std::vector<MotionMeshPoint> GetImageMeshPoints(std::uint32_t nodeIndex, std::uint32_t meshIndex=0) const;
+    std::vector<std::uint16_t> GetImageMeshTriangles(std::uint32_t nodeIndex, std::uint32_t meshIndex=0) const;
+    bool SubdivideImageMeshTriangle(std::uint32_t nodeIndex, std::uint32_t meshIndex, std::uint32_t triangleIndex);
+    bool SetImageMeshPoint(std::uint32_t nodeIndex, std::uint32_t meshIndex, std::uint32_t vertexIndex, float x, float y);
+    std::vector<MotionVertexWeight> GetImageMeshVertexWeights(std::uint32_t nodeIndex,
+        std::uint32_t meshIndex, std::uint32_t vertexIndex) const;
+    bool SetImageMeshVertexWeight(std::uint32_t nodeIndex, std::uint32_t meshIndex, std::uint32_t vertexIndex,
+        std::uint32_t paletteIndex, float weight);
+    bool BrushImageMeshWeights(std::uint32_t nodeIndex, std::uint32_t meshIndex, std::uint32_t paletteIndex,
+        float x, float y, float radius, float delta);
+    bool BrushImageMeshWeightStroke(std::uint32_t nodeIndex,std::uint32_t meshIndex,std::uint32_t paletteIndex,
+        const std::vector<MotionMeshPoint>& samples,float radius,float delta);
+    bool RemoveImageMeshInteriorPoint(std::uint32_t nodeIndex,std::uint32_t meshIndex,std::uint32_t vertexIndex);
+    bool SplitImageMeshEdge(std::uint32_t node,std::uint32_t meshIndex,std::uint32_t a,std::uint32_t b,float t,
+        std::uint32_t* outVertex=nullptr);
+    bool RemoveImageMeshBoundaryPoint(std::uint32_t node,std::uint32_t meshIndex,std::uint32_t vertex);
+    bool RemoveAndRetriangulateImageMeshVertex(std::uint32_t node,std::uint32_t meshIndex,std::uint32_t vertex);
+    bool UnwrapImageMeshPlanar(std::uint32_t node,std::uint32_t meshIndex);
+    bool UnwrapImageMeshWithSeams(std::uint32_t node,std::uint32_t meshIndex,
+        const std::vector<std::pair<std::uint32_t,std::uint32_t>>& seams);
+    bool SetImageMeshPointUv(std::uint32_t node,std::uint32_t meshIndex,std::uint32_t vertex,float u,float v);
+    bool OptimizeImageMeshTriangulation(std::uint32_t node,std::uint32_t meshIndex,std::uint32_t* outFlipCount=nullptr);
+    bool InsertImageMeshFacePoint(std::uint32_t nodeIndex,std::uint32_t meshIndex,std::uint32_t triangleIndex,
+        float barycentricB,float barycentricC);
+    struct MotionVectorPaintInfo {
+        std::uint32_t index=MOTION_EDITOR_INVALID_INDEX;
+        bool stroke=false, enabled=true;
+        std::uint8_t style=0u;
+        std::uint32_t argb=0xFFFFFFFFu;
+        float opacity=1.0f, width=1.0f, x0=0.0f, y0=0.0f, x1=1.0f, y1=0.0f;
+        std::vector<std::pair<float,std::uint32_t>> stops;
+    };
+    std::vector<MotionVectorPaintInfo> GetMotionVectorPaints(std::uint32_t node) const;
+    bool UpsertMotionVectorPaint(std::uint32_t node,const MotionVectorPaintInfo& paint);
+    bool RemoveMotionVectorPaint(std::uint32_t node,std::uint32_t paintIndex);
+    bool MoveMotionVectorPaint(std::uint32_t node,std::uint32_t paintIndex,int direction);
+    [[nodiscard]] std::vector<MotionArtboardView> GetArtboards() const;
+    [[nodiscard]] std::vector<MotionStateMachineView> GetStateMachines() const;
+    [[nodiscard]] std::uint32_t ActiveArtboardIndex() const;
+    [[nodiscard]] std::uint32_t ActiveStateMachineIndex() const;
+    bool SelectArtboard(std::uint32_t artboardIndex);
+    bool SelectStateMachine(std::uint32_t machineGlobalIndex);
+    struct MotionNestedArtboardView {
+        std::uint32_t artboardIndex=MOTION_EDITOR_INVALID_INDEX;
+        std::uint32_t driverIndex=MOTION_EDITOR_INVALID_INDEX; // source-board-local
+        std::uint8_t driverKind=0u; // 0 default, 1 machine, 2 clip, 3 imported time remap (read-only)
+        float speed=1.0f;
+        bool playing=true;
+    };
+    bool GetNestedArtboard(std::uint32_t node,MotionNestedArtboardView& out) const;
+    bool AddNestedArtboard(std::uint32_t artboardIndex,std::string_view name,
+        std::uint32_t parentNodeIndex,std::uint32_t* outNodeIndex=nullptr);
+    bool SetNestedArtboard(std::uint32_t node,const MotionNestedArtboardView& value);
+    struct HostBindingView { std::string name; std::string input; std::uint32_t inputIndex; std::uint8_t kind; };
+    std::vector<HostBindingView> GetHostBindings() const;
+    bool SetHostBinding(std::string_view name,std::uint32_t inputIndex);
+    bool RemoveHostBinding(std::string_view name);
+
+    // Scene shape indices are artboard-local; machine indices are document-global.
+    [[nodiscard]] std::vector<MotionShapeListenerView> GetShapeListeners(std::uint32_t shapeNodeIndex) const;
+    bool UpsertShapeListener(std::uint32_t shapeNodeIndex, std::uint32_t stateMachineIndex,
+        std::uint8_t eventType, std::uint8_t actionType, std::uint32_t inputIndex, float value,
+        std::uint32_t replaceIndex = MOTION_EDITOR_INVALID_INDEX);
+    bool RemoveShapeListener(std::uint32_t shapeNodeIndex, std::uint32_t listenerIndex);
     bool AddIkConstraint(
         std::uint32_t upperNodeLocalIdx,
         std::uint32_t lowerNodeLocalIdx,
@@ -442,7 +566,8 @@ public:
         std::string_view name = "NewClip",
         float durationSec = 1.0f,
         std::uint8_t loopMode = 1u,
-        std::uint32_t* outClipIdx = nullptr);
+        std::uint32_t* outClipIdx = nullptr,
+        bool startEmptyVisualTrack = false);
     bool RemoveClip(std::uint32_t clipIdx);
     bool SetClipGroupAndFps(
         std::uint32_t clipIdx,
@@ -585,7 +710,8 @@ public:
         bool packedSpriteMaps,
         bool lit2D,
         bool useMaskTint,
-        std::uint8_t blendMode);
+        std::uint8_t blendMode,
+        bool baseIsSlicedAtlas = false);
     bool RemoveSlotAnim2D(std::uint32_t slotIdx);
     bool AddOrPatchSkinAnim2D(
         std::string_view skinName,
@@ -821,9 +947,39 @@ public:
         std::uint32_t stateIdx,
         std::uint8_t presetKind); // 0=4-Dir, 1=8-Dir, 2=2-Dir FlipX
 
+    struct VectorAppearance {
+        bool hasFill = false;
+        bool hasStroke = false;
+        std::uint32_t fillArgb = 0u;
+        std::uint32_t strokeArgb = 0u;
+        float strokeWidth = 0.0f;
+    };
+    [[nodiscard]] VectorAppearance GetVectorAppearance(std::uint32_t node, bool atPlayhead) const;
+    bool EditVectorAppearance(std::uint32_t node, aero::motion::MotionPropTarget property,
+                              float scalar, std::uint32_t argb, bool keyframe);
+
+    bool CanAnimateVectorPoint(std::uint32_t node, std::uint32_t path, std::uint32_t point) const;
+    bool MoveValueCurveKeys(std::uint32_t clipLocal,
+        const std::vector<std::pair<std::uint32_t,std::uint32_t>>& selected,float delta,
+        std::vector<std::pair<std::uint32_t,std::uint32_t>>& remapped);
+    [[nodiscard]] std::vector<motion_editor_vector_point_t> SampleVectorPoints(
+        std::uint32_t node, std::vector<aero::motion::MotionMat2D>* mats = nullptr) const;
+    bool KeyVectorPoint(std::uint32_t node, const motion_editor_vector_point_t& point);
+
     // 2D Viewport geometry, node picking, and Gizmo hit-test/overlay builder (artboard space)
     bool GetArtboardSize(float& outWidth, float& outHeight) const;
     bool ComputeNodeWorldMatrices(std::vector<aero::motion::MotionMat2D>& outWorldMats) const;
+    struct MotionVectorCanvasBounds {
+        float left=0.0f, top=0.0f, right=0.0f, bottom=0.0f;
+        aero::motion::MotionMat2D transform{};
+        bool skinned=false;
+    };
+    [[nodiscard]] std::uint32_t PickVectorNodeAtArtboardPoint(float x,float y,float toleranceArt=2.0f) const;
+    [[nodiscard]] static std::uint32_t PickEvaluatedVectorNodeAtArtboardPoint(float x,float y,float tolerance,
+        const aero::motion::MotionDocumentView& doc,std::uint32_t artboardIndex,
+        aero::motion::ConstSpan<aero::motion::MotionEvaluatedNodePose> poses,
+        const std::vector<aero::motion::MotionMat2D>& world, std::uint32_t activeMachineIdx = MOTION_EDITOR_INVALID_INDEX);
+    [[nodiscard]] bool GetVectorCanvasBounds(std::uint32_t idx,MotionVectorCanvasBounds& out) const;
     [[nodiscard]] std::uint32_t PickNodeAtArtboardPoint(
         float artboardX,
         float artboardY,
@@ -854,6 +1010,8 @@ private:
     void AutoSelectInitialNode();
     void ClampSelectionAndIndices();
     bool CaptureAmobSnapshot(std::vector<std::uint8_t>& outBytes) const;
+    bool EditVectorPointTopology(std::uint32_t nodeLocalIdx, std::uint32_t pathIndex,
+                                 std::uint32_t vertexIndex, const float* splitT, std::string* outError);
     bool RestoreAmobSnapshot(const std::vector<std::uint8_t>& bytes);
     bool CommitAmobSnapshotChange(
         std::string description,
@@ -905,6 +1063,8 @@ private:
     [[nodiscard]] std::vector<MotionTransitionView> Anim2dGetLayerTransitions(std::uint32_t layerIdx) const;
     [[nodiscard]] std::vector<MotionConditionView> Anim2dGetTransitionConditions(std::uint32_t transitionGlobalIdx) const;
     [[nodiscard]] MotionGraphProjection Anim2dBuildStateMachineGraphView(std::uint32_t layerIdx) const;
+    bool CommitShapeListenerEdit(const aero::motion::MotionDocumentBuilder& builder, std::string description);
+    bool CommitVectorPaintStackEdit(const aero::motion::MotionDocumentBuilder& builder, std::string description);
     bool Anim2dGetArtboardSize(float& outWidth, float& outHeight) const;
     bool Anim2dComputeNodeWorldMatrices(std::vector<aero::motion::MotionMat2D>& outWorldMats) const;
     bool Anim2dAddNode(std::string_view name, float x, float y, std::uint32_t* outNodeLocalIdx);
@@ -912,7 +1072,8 @@ private:
     bool Anim2dRenameNode(std::uint32_t nodeLocalIdx, std::string_view newName);
     bool Anim2dReparentNode(std::uint32_t nodeLocalIdx, std::uint32_t newParentLocalIdx);
     bool Anim2dPatchNodeRestTransform(std::uint32_t nodeLocalIdx, float x, float y, float rotationRad, float scaleX, float scaleY, bool hidden, std::string mergeKey);
-    bool Anim2dAddClip(std::string_view name, float durationSec, std::uint8_t loopMode, std::uint32_t* outClipIdx);
+    bool Anim2dAddClip(std::string_view name, float durationSec, std::uint8_t loopMode, std::uint32_t* outClipIdx,
+                      bool startEmptyVisualTrack);
     bool Anim2dRemoveClip(std::uint32_t clipIdx);
     bool Anim2dPatchClip(std::uint32_t clipIdx, std::string_view name, float durationSec, float fps, std::uint8_t loopMode, std::string_view groupName, std::string mergeKey);
     bool Anim2dAddEventKey(std::uint32_t clipIdx, const motion_editor_event_key_t& ev);

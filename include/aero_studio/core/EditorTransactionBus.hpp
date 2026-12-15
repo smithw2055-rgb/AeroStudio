@@ -49,6 +49,8 @@ public:
     virtual ~IEditorCommand() = default;
     virtual bool Execute() = 0;
     virtual void Undo() = 0;
+    // Filesystem commands can fail (for example if an old path was reclaimed).
+    virtual bool TryUndo() { Undo(); return true; }
     [[nodiscard]] virtual std::string Description() const = 0;
     [[nodiscard]] virtual std::string MergeKey() const { return {}; }
     virtual bool TryMergeWith(const IEditorCommand& newerCmd) {
@@ -65,6 +67,7 @@ public:
         bool alreadyExecutedOnce = false);
 
     bool Execute() override;
+    bool TryUndo() override;
     void Undo() override;
     [[nodiscard]] std::string Description() const override { return description_; }
     [[nodiscard]] std::size_t CommandCount() const noexcept { return commands_.size(); }
@@ -109,6 +112,7 @@ public:
         PathRewriteCallback onMovedCallback = {});
 
     bool Execute() override;
+    bool TryUndo() override;
     void Undo() override;
     [[nodiscard]] std::string Description() const override { return "Move Asset " + oldRelPath_ + " -> " + newRelPath_; }
 

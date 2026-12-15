@@ -1,9 +1,0 @@
-@aero-graph guid=44444444-1111-4000-8000-000000000011 domain="shader" material="Pulse"
-
-shader_node id="base_col" op=2 val=0.2000,0.7200,0.9600,1.0000
-shader_node id="rough_const" op=3 val=0.2500,0.0000,0.0000,0.0000
-shader_node id="master" op=8 val=1.0000,1.0000,1.0000,1.0000 inA="base_col" inB="rough_const"
-
-# @node-pos id="base_col" pos=60.0,120.0
-# @node-pos id="rough_const" pos=60.0,260.0
-# @node-pos id="master" pos=320.0,180.0

@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "id": "T4-SCEN-05",
-  "title": "3D Game morphology (examples/3d_physics_playground): headless smoke, 3D capabilities, multi-format tabs & 5-slot stability",
+  "title": "3D Game morphology (tests/fixtures/inspector_session): headless smoke, 3D capabilities, multi-format tabs & 5-slot stability",
   "tier": 4,
   "milestone": "M4",
   "feature": "SCEN",
   "timeout_sec": 90,
   "workspace": {
-    "clone_from": "examples/3d_physics_playground",
+    "clone_from": "tests/fixtures/inspector_session",
     "overlay_dir": null,
     "extra_files": {}
   },
@@ -69,6 +69,6 @@
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/fixtures/inspector_session", "src", "include", "ui"] }
   ]
 }

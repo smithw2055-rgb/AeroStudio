@@ -1,4 +1,5 @@
 #include "aero_studio/assets/AssetDatabase.hpp"
+#include "realscript/tooling/Json.h"
 
 #include <algorithm>
 #include <cctype>
@@ -18,16 +19,37 @@ namespace aero_studio {
 
 namespace {
 
+// A local publish can use any output folder name. Its cooked files retain the
+// source GUIDs; indexing them on the next open replaces the authored records.
+bool IsPublisherOutput(const std::filesystem::path& dir) {
+    std::error_code ec;
+    const auto file = [&](const std::filesystem::path& p) { return std::filesystem::is_regular_file(p, ec); };
+    if (file(dir / ".aerostudio-cooked")) return true;
+    if (file(dir / "main_ship.cpp") && file(dir / "CMakeLists.ship.txt")) return true;
+    // Legacy relocated cooked payload, before the marker was introduced.
+    return dir.filename() == "cooked_assets" && file(dir / "game.aeropak") && file(dir / "cook_manifest.txt");
+}
+
+
 constexpr std::uint32_t kThumbMagic = 0x4D485441u; // "ATHM"
 constexpr std::uint32_t kThumbDim = 64u;
 constexpr std::size_t kThumbHeaderBytes = 16u;
 
-[[nodiscard]] std::string ReadTextFile(const std::filesystem::path& p) {
+[[nodiscard]] bool TryReadTextFile(const std::filesystem::path& p, std::string& out) {
+    out.clear();
     std::ifstream in(p, std::ios::binary);
-    if (!in.is_open()) return {};
+    if (!in.is_open()) return false;
     std::ostringstream ss;
     ss << in.rdbuf();
-    return ss.str();
+    if (in.bad()) return false;
+    out = ss.str();
+    return true;
+}
+
+[[nodiscard]] std::string ReadTextFile(const std::filesystem::path& p) {
+    std::string out;
+    (void)TryReadTextFile(p, out);
+    return out;
 }
 
 bool WriteTextFile(const std::filesystem::path& p, std::string_view content) {
@@ -39,6 +61,87 @@ bool WriteTextFile(const std::filesystem::path& p, std::string_view content) {
     if (!out.is_open()) return false;
     out.write(content.data(), static_cast<std::streamsize>(content.size()));
     return out.good();
+}
+
+// Project roots live outside the regular asset index. Only rewrite path fields,
+// preserving extension metadata instead of reserializing through ProjectSettings.
+template<class Visitor>
+bool VisitBuildPaths(const std::string& source, Visitor visit, std::string* output = nullptr) {
+    using realscript::tooling::Json;
+    const bool bom = source.compare(0, 3, "\xef\xbb\xbf") == 0;
+    std::string error;
+    auto manifest = Json::parse(bom ? source.substr(3) : source, error);
+    if (!manifest || !manifest->isObject()) return false;
+    auto& fields = manifest->objectValue();
+    bool changed = false;
+    auto handle = [&](Json& item) {
+        if (!item.isString()) return false;
+        auto path = item.stringValue();
+        if (!path.empty() && visit(path)) {
+            item = Json(std::move(path));
+            changed = true;
+        }
+        return true;
+    };
+    for (const auto* name : {"startupScenePath", "startupXamlPath"}) {
+        auto it = fields.find(name);
+        if (it != fields.end() && !handle(it->second)) return false;
+    }
+    auto roots = fields.find("buildRoots");
+    if (roots != fields.end()) {
+        if (!roots->second.isArray()) return false;
+        for (auto& item : roots->second.arrayValue()) if (!handle(item)) return false;
+    }
+    if (changed && output) *output = (bom ? "\xef\xbb\xbf" : "") + manifest->dump() + "\n";
+    return true;
+}
+
+// Stage all writes alongside their originals before replacing any dependency.
+// A failed swap rolls back previous swaps, leaving the undo stack untouched.
+struct PathRewrite {
+    std::filesystem::path file, staged, backup;
+    std::string contents;
+    bool replaced = false;
+};
+bool CommitRewrites(std::vector<PathRewrite>& writes) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    for (auto& w : writes) {
+        const auto attrs = fs::symlink_status(w.file, ec);
+        if (ec || !fs::is_regular_file(attrs) ||
+            (attrs.permissions() & fs::perms::owner_write) == fs::perms::none) return false;
+        w.staged = w.file; w.staged += ".aero-rewrite-tmp";
+        w.backup = w.file; w.backup += ".aero-rewrite-bak";
+        if (fs::exists(w.staged, ec) || ec || fs::exists(w.backup, ec) || ec) return false;
+    }
+    auto rollback = [&]() {
+        for (auto it = writes.rbegin(); it != writes.rend(); ++it) {
+            if (it->replaced) {
+                fs::rename(it->file, it->staged, ec);
+                if (!ec) fs::rename(it->backup, it->file, ec);
+            }
+            fs::remove(it->staged, ec);
+        }
+        return false;
+    };
+    for (const auto& w : writes) {
+        std::ofstream out(w.staged, std::ios::binary);
+        out.write(w.contents.data(), static_cast<std::streamsize>(w.contents.size()));
+        out.close();
+        if (!out) return rollback();
+    }
+    for (auto& w : writes) {
+        fs::rename(w.file, w.backup, ec);
+        if (ec) return rollback();
+        fs::rename(w.staged, w.file, ec);
+        if (ec) {
+            fs::rename(w.backup, w.file, ec);
+            return rollback();
+        }
+        w.replaced = true;
+    }
+    for (const auto& w : writes) fs::remove(w.backup, ec);
+    return true;
 }
 
 [[nodiscard]] std::string ToLowerStr(std::string s) {
@@ -93,6 +196,57 @@ bool WriteTextFile(const std::filesystem::path& p, std::string_view content) {
         }
     }
     return std::nullopt;
+}
+
+// Match the Anim2D text grammar, not arbitrary substrings: e.g. state.clip is a
+// logical clip name and mount.mask is an integer, whereas audio.clip and slot.mask are paths.
+bool IsAnimPathField(std::string_view cmd, std::string_view key) {
+    if (cmd == "actor") return key == "script" || key == "controller";
+    if (cmd == "skin") return key != "name"; // inline per-slot textures
+    if (cmd == "slot" || cmd == "material" || cmd == "override" || cmd == "skin_slot")
+        return key == "tex" || key == "base" || key == "normal" || key == "emissive" ||
+               ((cmd == "slot" || cmd == "material") && key == "mask");
+    if (cmd == "equip") return key == "asset" || key == "tex";
+    if (cmd == "vframe" || cmd == "frame") return key == "tex";
+    if (cmd == "audio") return key == "clip" || key == "path";
+    return cmd == "event" && key == "spawn";
+}
+
+// Retain exact source spans so edits preserve comments, unrelated fields, and CRLF.
+template<class Visitor>
+void VisitAnimPathFields(std::string_view line, Visitor visit) {
+    const auto ws = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
+    std::size_t i = 0;
+    while (i < line.size() && ws(line[i])) ++i;
+    const auto cmdStart = i;
+    while (i < line.size() && !ws(line[i]) && line[i] != '#') ++i;
+    const auto cmd = line.substr(cmdStart, i - cmdStart);
+    while (i < line.size()) {
+        while (i < line.size() && ws(line[i])) ++i;
+        if (i == line.size() || line[i] == '#') break;
+        const auto keyStart = i;
+        while (i < line.size() && line[i] != '=' && !ws(line[i]) && line[i] != '#') ++i;
+        const auto key = line.substr(keyStart, i - keyStart);
+        if (i == line.size() || line[i] != '=') continue;
+        ++i;
+        const auto start = i;
+        std::string value;
+        const bool quoted = i < line.size() && line[i] == '"';
+        if (quoted) {
+            ++i;
+            while (i < line.size() && line[i] != '"') {
+                if (line[i] == '\\' && i + 1u < line.size()) ++i;
+                value += line[i++];
+            }
+            if (i == line.size()) return;
+            ++i;
+        } else {
+            if (i < line.size() && line[i] == '#') ++i; // color literal, not a comment
+            while (i < line.size() && !ws(line[i]) && line[i] != '#') ++i;
+            value = line.substr(start, i - start);
+        }
+        if (!value.empty() && IsAnimPathField(cmd, key)) visit(start, i, quoted, value);
+    }
 }
 
 [[nodiscard]] std::string SanitizeIdentifier(std::string_view raw, std::string_view fallback) {
@@ -294,6 +448,20 @@ bool AssetDatabase::OpenProjectRoot(const std::filesystem::path& projectRoot, st
     return true;
 }
 
+void AssetDatabase::AdoptPreparedWorkspace(AssetDatabase& prepared) {
+    StopBackgroundWatcher();
+    projectRoot_ = std::move(prepared.projectRoot_);
+    byGuid_ = std::move(prepared.byGuid_);
+    pathToGuid_ = std::move(prepared.pathToGuid_);
+    reverseRefs_ = std::move(prepared.reverseRefs_);
+    isolationActive_ = false;
+    isolatedPrefabGuid_ = {};
+    savedMainSceneText_.clear();
+    std::lock_guard<std::mutex> lock(watcherMutex_);
+    watcherPendingRescan_ = false;
+    pendingWatcherChanges_.clear();
+}
+
 bool AssetDatabase::CreateNewAsset(
     AssetKind kind,
     std::string_view relPath,
@@ -313,7 +481,21 @@ bool AssetDatabase::CreateNewAsset(
     while (!normRel.empty() && normRel.front() == '/') {
         normRel.erase(normRel.begin());
     }
-    if (normRel.empty() || normRel.find("..") != std::string::npos) {
+    const std::filesystem::path checkRelPath = U8Path(normRel);
+    bool hasParentOrInvalid = normRel.empty() ||
+        normRel.find('\0') != std::string::npos ||
+        normRel.find(':') != std::string::npos ||
+        checkRelPath.is_absolute() ||
+        checkRelPath.has_root_path();
+    if (!hasParentOrInvalid) {
+        for (const auto& seg : checkRelPath) {
+            if (seg == "..") {
+                hasParentOrInvalid = true;
+                break;
+            }
+        }
+    }
+    if (hasParentOrInvalid) {
         if (outErr) *outErr = "Invalid relative asset path: " + std::string(relPath);
         return false;
     }
@@ -362,10 +544,7 @@ bool AssetDatabase::CreateNewAsset(
         const std::string sname = stem.empty() ? "NewScene" : stem;
         content =
             "@aero-scene guid=" + guid.toString() + " name=\"" + sname + "\" version=1\n"
-            "[entity id=1 parent=0 name=\"Root\" active=true locked=false]\n"
-            "transform.pos=0.0000,0.0000,0.0000\n"
-            "transform.rot=0.0000,0.0000,0.0000\n"
-            "transform.scale=1.0000,1.0000,1.0000\n";
+            "\n";
         break;
     }
     case AssetKind::RealScript: {
@@ -376,6 +555,17 @@ bool AssetDatabase::CreateNewAsset(
                 "public class " + classId + " {\n"
                 "    [MenuItem(path = \"Tools/" + classId + "\")]\n"
                 "    public static void RunAction() {\n"
+                "    }\n"
+                "}\n";
+        } else if (tplLower == "behavior") {
+            content +=
+                "module App;\n"
+                "import Aero.Engine;\n"
+                "import Aero.Behavior;\n\n"
+                "public class " + classId + " : Behavior {\n"
+                "    public void OnStart() {\n"
+                "        // This instance belongs to the selected scene object.\n"
+                "        long owner = this.GetEntityId();\n"
                 "    }\n"
                 "}\n";
         } else {
@@ -480,7 +670,11 @@ realscript::text::AssetGuid AssetDatabase::EnsureTextAssetGuid(
     const std::filesystem::path& absPath,
     std::string_view normRelPath,
     AssetKind kind) {
-    const std::string content = ReadTextFile(absPath);
+    std::string content;
+    if (!TryReadTextFile(absPath, content)) {
+        // Never overwrite a locked/unreadable file with an empty stub!
+        return realscript::text::AssetGuid::fromAssetPath(normRelPath);
+    }
     const std::size_t nl = content.find('\n');
     const std::string_view firstLine = nl == std::string::npos
         ? std::string_view(content)
@@ -594,6 +788,7 @@ void AssetDatabase::ResolvePathDependencies(
         "particle2d.tex=",
         "ui.XamlPath=",
         "prop.UiDocumentMount.XamlPath=",
+        "prop.UI.XamlPath=",
         "mesh3d.path=",
         "mesh3d.material=",
         "prop.MeshRenderer3D.MeshPath=",
@@ -616,6 +811,9 @@ void AssetDatabase::ResolvePathDependencies(
         "prop.TilemapGrid.TileSetPath=",
         "prop.TilemapLayer.TileSetPath=",
         "path=",
+        "water_mask=",
+        "water_large_normals=",
+        "water_detail_normals=",
         "prefab=",
         "prefab.path=",
         "prop.PrefabInstance.PrefabPath=",
@@ -696,19 +894,9 @@ void AssetDatabase::ResolvePathDependencies(
             std::string_view line(text.data() + pos, lineEnd - pos);
             if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
             if (extLow == ".anim2d") {
-                for (std::string_view attrKey : {"base=\"", "normal=\"", "emissive=\"", "mask=\"", "tex=\"", "script=\"", "asset=\"", "clip=\"", "spawn=\""}) {
-                    std::size_t aPos = 0u;
-                    while (true) {
-                        const std::size_t found = line.find(attrKey, aPos);
-                        if (found == std::string_view::npos) break;
-                        const std::size_t vStart = found + attrKey.size();
-                        const std::size_t vEnd = line.find('"', vStart);
-                        if (vEnd != std::string_view::npos && vEnd > vStart) {
-                            addResolved(line.substr(vStart, vEnd - vStart));
-                        }
-                        aPos = (vEnd == std::string_view::npos) ? line.size() : vEnd + 1u;
-                    }
-                }
+                VisitAnimPathFields(line, [&](std::size_t, std::size_t, bool, const std::string& path) {
+                    addResolved(path);
+                });
                 pos = (nl == std::string::npos) ? text.size() : nl + 1u;
                 continue;
             }
@@ -751,7 +939,7 @@ std::size_t AssetDatabase::ScanWorkspace(std::vector<realscript::text::AssetGuid
             if (entryEc) continue;
             const std::string dirName = ToUtf8GenericStr(entry.path().filename());
             if (dirName == ".aerocache" || dirName == ".git" || dirName == "build" ||
-                dirName == "build_aot" || dirName == "entities") {
+                dirName == "build_aot" || dirName == "entities" || IsPublisherOutput(entry.path())) {
                 it.disable_recursion_pending();
             }
             continue;
@@ -957,6 +1145,9 @@ bool AssetDatabase::UpdateAssetPathReferences(
         "prop.TilemapGrid.TileSetPath=",
         "prop.TilemapLayer.TileSetPath=",
         "path=",
+        "water_mask=",
+        "water_large_normals=",
+        "water_detail_normals=",
         "prefab=",
         "prefab.path=",
         "prop.PrefabInstance.PrefabPath=",
@@ -971,6 +1162,7 @@ bool AssetDatabase::UpdateAssetPathReferences(
         "custom_shader_graph=",
         "ui.XamlPath=",
         "prop.UiDocumentMount.XamlPath=",
+        "prop.UI.XamlPath=",
         "motion.Source=",
         "motion.AssetPath=",
         "prop.MotionScene.Source=",
@@ -1049,26 +1241,90 @@ bool AssetDatabase::UpdateAssetPathReferences(
     };
 
     std::error_code ec;
-    bool anyUpdated = false;
+    std::vector<PathRewrite> writes;
     for (std::filesystem::recursive_directory_iterator it(projectRoot_, ec), end; it != end; it.increment(ec)) {
-        if (ec) break;
+        if (ec) return false;
         const auto& entry = *it;
         if (entry.is_directory(ec)) {
             const std::string dirName = ToUtf8GenericStr(entry.path().filename());
-            if (dirName == ".aerocache" || dirName == ".git" || dirName == "build" || dirName == "build_aot") {
+            if (dirName == ".aerocache" || dirName == ".git" || dirName == "build" || dirName == "build_aot" || IsPublisherOutput(entry.path())) {
                 it.disable_recursion_pending();
             }
             continue;
         }
         if (!entry.is_regular_file(ec)) continue;
         const std::string ext = ToLowerStr(ToUtf8GenericStr(entry.path().extension()));
-        if (ext != ".ascene" && ext != ".amat" && ext != ".aseq" && ext != ".agraph" && ext != ".aent" && ext != ".xaml") {
+        if (ext == ".aeroproj" && it.depth() == 0) {
+            std::string updated;
+            if (!VisitBuildPaths(ReadTextFile(entry.path()), [&](std::string& value) {
+                if (realscript::text::AssetGuid::normalizeAssetPath(value) != normOld) return false;
+                value = normNew;
+                return true;
+            }, &updated)) return false;
+            if (!updated.empty()) writes.push_back({entry.path(), {}, {}, std::move(updated)});
+            continue;
+        }
+        if (ext != ".ascene" && ext != ".aprefab" && ext != ".amat" && ext != ".aseq" && ext != ".agraph" && ext != ".aent" && ext != ".xaml" && ext != ".axaml" && ext != ".anim2d" && ext != ".atileset") {
             continue;
         }
         const std::string orig = ReadTextFile(entry.path());
+        if (orig.empty() && (std::filesystem::file_size(entry.path(), ec) != 0u || ec)) return false;
         const auto relFile = std::filesystem::relative(entry.path(), projectRoot_, ec);
         const std::string relFileStr = ec ? std::string{} : ToUtf8GenericStr(relFile);
-        if (ext == ".xaml") {
+        if (ext == ".anim2d") {
+            // MoveAsset already rescanned. Resolve using the pre-move namespace
+            // (root wins over owner-relative), including when this controller itself moved.
+            const auto oldOwner = relFileStr == normNew ? normOld : relFileStr;
+            const auto oldDir = U8Path(oldOwner).parent_path();
+            const auto newDir = U8Path(relFileStr).parent_path();
+            auto existed = [&](const std::string& path) {
+                return path == normOld || (path != normNew && pathToGuid_.count(path) != 0u);
+            };
+            std::string updated;
+            std::size_t copied = 0;
+            for (std::size_t pos = 0; pos < orig.size();) {
+                const auto nl = orig.find('\n', pos);
+                std::string_view line(orig.data() + pos, (nl == std::string::npos ? orig.size() : nl) - pos);
+                VisitAnimPathFields(line, [&](std::size_t begin, std::size_t end, bool quoted, const std::string& raw) {
+                    if (raw.front() == '{' || raw.find("://") != std::string::npos ||
+                        realscript::text::AssetGuid::parse(raw)) return;
+                    const auto direct = realscript::text::AssetGuid::normalizeAssetPath(raw);
+                    std::string replacement;
+                    if (existed(direct)) {
+                        if (direct != normOld) return;
+                        replacement = normNew;
+                    } else {
+                        const auto target = ToUtf8GenericStr((oldDir / U8Path(direct)).lexically_normal());
+                        if (!existed(target) || (target != normOld && oldDir == newDir)) return;
+                        const auto& dest = target == normOld ? normNew : target;
+                        replacement = ToUtf8GenericStr(U8Path(dest).lexically_relative(newDir));
+                        // A root asset of the same name would shadow this relative token.
+                        if (replacement.empty() || (replacement != dest && pathToGuid_.count(replacement)))
+                            replacement = dest;
+                        else if (raw.rfind("./", 0) == 0 && replacement.rfind("..", 0) != 0)
+                            replacement = "./" + replacement;
+                    }
+                    if (replacement == raw) return;
+                    updated.append(orig, copied, pos + begin - copied);
+                    if (quoted || replacement.find_first_of(" \t#\"") != std::string::npos) {
+                        updated.push_back('"');
+                        for (char ch : replacement) {
+                            if (ch == '"' || ch == '\\') updated.push_back('\\');
+                            updated.push_back(ch);
+                        }
+                        updated.push_back('"');
+                    } else updated += replacement;
+                    copied = pos + end;
+                });
+                pos = nl == std::string::npos ? orig.size() : nl + 1u;
+            }
+            if (copied != 0) {
+                updated.append(orig, copied, std::string::npos);
+                writes.push_back({entry.path(), {}, {}, std::move(updated)});
+            }
+            continue;
+        }
+        if (ext == ".xaml" || ext == ".axaml") {
             // Rewrite <MotionView ... Source="..."> matching normOld (direct or relative to XAML dir)
             std::string updated = orig;
             bool changed = false;
@@ -1119,12 +1375,7 @@ bool AssetDatabase::UpdateAssetPathReferences(
                     pos = (gt == std::string::npos) ? updated.size() : gt + 1u;
                 }
             }
-            if (changed && WriteTextFile(entry.path(), updated)) {
-                anyUpdated = true;
-                if (outUpdatedFiles) {
-                    outUpdatedFiles->push_back(ec ? ToUtf8GenericStr(entry.path()) : relFileStr);
-                }
-            }
+            if (changed) writes.push_back({entry.path(), {}, {}, std::move(updated)});
             continue;
         }
         if (orig.find(normOld) == std::string::npos) {
@@ -1135,16 +1386,14 @@ bool AssetDatabase::UpdateAssetPathReferences(
         }
         bool changed = false;
         const std::string updated = rewriteContent(orig, changed);
-        if (changed && WriteTextFile(entry.path(), updated)) {
-            anyUpdated = true;
-            if (outUpdatedFiles) {
-                outUpdatedFiles->push_back(ec ? ToUtf8GenericStr(entry.path()) : relFileStr);
-            }
-        }
+        if (changed) writes.push_back({entry.path(), {}, {}, updated});
     }
-    if (anyUpdated) {
-        ScanWorkspace(nullptr);
+    if (ec || !CommitRewrites(writes)) return false;
+    if (outUpdatedFiles) {
+        for (const auto& w : writes)
+            outUpdatedFiles->push_back(ToUtf8GenericStr(w.file.lexically_relative(projectRoot_)));
     }
+    if (!writes.empty()) ScanWorkspace(nullptr);
     return true;
 }
 
@@ -1327,7 +1576,7 @@ std::vector<std::string> AssetDatabase::AllFolders() const {
         if (!entry.is_directory(ec)) continue;
         const std::string dirName = ToUtf8GenericStr(entry.path().filename());
         if (dirName == ".aerocache" || dirName == ".git" || dirName == "build" ||
-            dirName == "build_aot" || dirName == "entities") {
+            dirName == "build_aot" || dirName == "entities" || IsPublisherOutput(entry.path())) {
             it.disable_recursion_pending();
             continue;
         }
@@ -1385,6 +1634,27 @@ AssetReferenceReport AssetDatabase::GetAssetReferenceReport(realscript::text::As
         report.incomingReferencers.push_back(std::move(node));
     }
 
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(projectRoot_, ec), end; it != end; it.increment(ec)) {
+        if (ec) break;
+        if (ToLowerStr(ToUtf8GenericStr(it->path().extension())) != ".aeroproj") continue;
+        bool referenced = false;
+        const bool valid = VisitBuildPaths(ReadTextFile(it->path()), [&](std::string& value) {
+            if (realscript::text::AssetGuid::normalizeAssetPath(value) == report.targetPath)
+                referenced = true;
+            return false;
+        });
+        if (referenced || !valid) {
+            AssetReferenceNode node{};
+            node.relativePath = ToUtf8GenericStr(it->path().filename());
+            report.incomingReferencers.push_back(std::move(node));
+        }
+    }
+    if (ec) {
+        AssetReferenceNode unavailable{};
+        unavailable.relativePath = "Cannot verify project manifest";
+        report.incomingReferencers.push_back(std::move(unavailable));
+    }
     std::sort(report.outgoingDeps.begin(), report.outgoingDeps.end(), nodeLess);
     std::sort(report.incomingReferencers.begin(), report.incomingReferencers.end(), nodeLess);
     return report;
@@ -1396,10 +1666,8 @@ DeleteImpactReport AssetDatabase::AnalyzeDeleteImpact(realscript::text::AssetGui
     if (const auto* targetRec = FindByGuid(targetGuid)) {
         report.targetPath = targetRec->relativePath;
     }
-    for (const auto& refGuid : GetReferencers(targetGuid)) {
-        if (const auto* refRec = FindByGuid(refGuid)) {
-            report.referencingAssetPaths.push_back(refRec->relativePath);
-        }
+    for (const auto& node : GetAssetReferenceReport(targetGuid).incomingReferencers) {
+        report.referencingAssetPaths.push_back(node.relativePath);
     }
     std::sort(report.referencingAssetPaths.begin(), report.referencingAssetPaths.end());
     return report;
@@ -1410,21 +1678,32 @@ AssetDatabase::~AssetDatabase() {
 }
 
 void AssetDatabase::StartBackgroundWatcher() {
+    std::lock_guard<std::mutex> lifeLk(watcherLifecycleMutex_);
     if (projectRoot_.empty()) {
         return;
     }
-    if (watcherRunning_.exchange(true)) {
+    if (watcherRunning_.load() || watcherThread_.joinable()) {
         return;
     }
+    watcherRunning_.store(true);
     {
         std::lock_guard<std::mutex> lk(watcherMutex_);
         watcherPendingRescan_ = false;
         pendingWatcherChanges_.clear();
     }
-    watcherThread_ = std::thread([this]() {
+    const std::filesystem::path watchRoot = projectRoot_;
+#ifdef _WIN32
+    HANDLE stopEvt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    watcherStopEvent_ = stopEvt;
+#endif
+    watcherThread_ = std::thread([this, watchRoot
+#ifdef _WIN32
+        , stopEvt
+#endif
+    ]() {
 #ifdef _WIN32
         HANDLE dirHandle = CreateFileW(
-            projectRoot_.wstring().c_str(),
+            watchRoot.wstring().c_str(),
             FILE_LIST_DIRECTORY,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             nullptr,
@@ -1450,20 +1729,37 @@ void AssetDatabase::StartBackgroundWatcher() {
                         notifyBuf,
                         sizeof(notifyBuf),
                         TRUE,
-                        FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE,
+                        FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
+                        FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE,
                         &bytesRet,
                         &ov,
                         nullptr);
                     if (queued) {
                         ioPending = true;
                     } else {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(120));
+                        if (stopEvt) {
+                            WaitForSingleObject(stopEvt, 120);
+                        } else {
+                            std::this_thread::sleep_for(std::chrono::milliseconds(120));
+                        }
                         continue;
                     }
                 }
 
-                const DWORD waitRes = WaitForSingleObject(ov.hEvent, 120);
-                if (waitRes == WAIT_OBJECT_0) {
+                DWORD waitRes = WAIT_TIMEOUT;
+                if (stopEvt != nullptr) {
+                    HANDLE handles[2] = {stopEvt, ov.hEvent};
+                    waitRes = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+                    if (waitRes == WAIT_OBJECT_0) {
+                        break;
+                    }
+                } else {
+                    waitRes = WaitForSingleObject(ov.hEvent, 120);
+                }
+                const bool ioSignaled = (stopEvt != nullptr)
+                    ? (waitRes == WAIT_OBJECT_0 + 1)
+                    : (waitRes == WAIT_OBJECT_0);
+                if (ioSignaled) {
                     DWORD bytesRet = 0;
                     const BOOL ok = GetOverlappedResult(dirHandle, &ov, &bytesRet, FALSE);
                     ioPending = false;
@@ -1477,9 +1773,21 @@ void AssetDatabase::StartBackgroundWatcher() {
                                 const std::size_t safeBytes = (std::min)(static_cast<std::size_t>(fni->FileNameLength), maxBytes);
                                 const std::size_t nameChars = safeBytes / sizeof(WCHAR);
                                 const std::wstring_view wname(fni->FileName, nameChars);
+                                auto equalsAsciiInsensitive = [](std::wstring_view a, std::wstring_view b) -> bool {
+                                    if (a.size() != b.size()) return false;
+                                    for (std::size_t idx = 0; idx < a.size(); ++idx) {
+                                        wchar_t ca = a[idx];
+                                        wchar_t cb = b[idx];
+                                        if (ca >= L'A' && ca <= L'Z') ca = static_cast<wchar_t>(ca - L'A' + L'a');
+                                        if (cb >= L'A' && cb <= L'Z') cb = static_cast<wchar_t>(cb - L'A' + L'a');
+                                        if (ca != cb) return false;
+                                    }
+                                    return true;
+                                };
                                 auto startsWithDir = [&](std::wstring_view dir) {
-                                    if (wname == dir) return true;
-                                    if (wname.size() > dir.size() && wname.substr(0, dir.size()) == dir) {
+                                    if (equalsAsciiInsensitive(wname, dir)) return true;
+                                    if (wname.size() > dir.size() &&
+                                        equalsAsciiInsensitive(wname.substr(0, dir.size()), dir)) {
                                         const wchar_t sep = wname[dir.size()];
                                         return sep == L'\\' || sep == L'/';
                                     }
@@ -1513,10 +1821,18 @@ void AssetDatabase::StartBackgroundWatcher() {
                         GetOverlappedResult(dirHandle, &ov, &cancelBytes, TRUE);
                         ioPending = false;
                     }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+                    if (stopEvt) {
+                        WaitForSingleObject(stopEvt, 120);
+                    } else {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(120));
+                    }
                 }
             } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(120));
+                if (stopEvt) {
+                    WaitForSingleObject(stopEvt, 120);
+                } else {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+                }
             }
         }
         if (ioPending && dirHandle != INVALID_HANDLE_VALUE) {
@@ -1544,10 +1860,22 @@ void AssetDatabase::StartBackgroundWatcher() {
 }
 
 void AssetDatabase::StopBackgroundWatcher() noexcept {
-    if (!watcherRunning_.exchange(false)) return;
+    std::lock_guard<std::mutex> lifeLk(watcherLifecycleMutex_);
+    watcherRunning_.store(false);
+#ifdef _WIN32
+    if (watcherStopEvent_ != nullptr) {
+        SetEvent(static_cast<HANDLE>(watcherStopEvent_));
+    }
+#endif
     if (watcherThread_.joinable()) {
         watcherThread_.join();
     }
+#ifdef _WIN32
+    if (watcherStopEvent_ != nullptr) {
+        CloseHandle(static_cast<HANDLE>(watcherStopEvent_));
+        watcherStopEvent_ = nullptr;
+    }
+#endif
 }
 
 std::vector<realscript::text::AssetGuid> AssetDatabase::ConsumeBackgroundChangedAssets() {
@@ -1589,13 +1917,30 @@ bool AssetDatabase::BakeAssetThumbnailToCache(
         return true;
     }
 
-    // Deterministic 64x64 RGBA preview: 16-byte header ("ATHM", w, h, channels=4) + 64*64*4 RGBA bytes
-    std::vector<std::uint8_t> headerAndPixels(kThumbHeaderBytes + kThumbDim * kThumbDim * 4u, 0u);
-    const std::uint32_t channels = 4u;
-    std::memcpy(headerAndPixels.data() + 0u, &kThumbMagic, 4u);
-    std::memcpy(headerAndPixels.data() + 4u, &kThumbDim, 4u);
-    std::memcpy(headerAndPixels.data() + 8u, &kThumbDim, 4u);
-    std::memcpy(headerAndPixels.data() + 12u, &channels, 4u);
+    std::uint32_t width = 0u, height = 0u;
+    std::vector<std::uint8_t> rgba;
+    if (!GenerateAssetThumbnailRgba(guid, width, height, rgba)) return false;
+
+    // Keep the existing explicit on-disk file format.
+    const std::uint32_t header[] = {kThumbMagic, width, height, 4u};
+    std::ofstream out(thumbFile, std::ios::binary);
+    if (!out.is_open()) return false;
+    out.write(reinterpret_cast<const char*>(header), sizeof(header));
+    out.write(reinterpret_cast<const char*>(rgba.data()), static_cast<std::streamsize>(rgba.size()));
+    if (outCacheFile) *outCacheFile = thumbFile;
+    return out.good();
+}
+
+bool AssetDatabase::GenerateAssetThumbnailRgba(
+    realscript::text::AssetGuid guid,
+    std::uint32_t& outW,
+    std::uint32_t& outH,
+    std::vector<std::uint8_t>& outRgba) const {
+    outW = outH = 0u;
+    outRgba.clear();
+    const AssetRecord* rec = FindByGuid(guid);
+    if (!rec) return false;
+    outRgba.resize(static_cast<std::size_t>(kThumbDim) * kThumbDim * 4u);
 
     std::uint8_t baseR = 80, baseG = 90, baseB = 110;
     BaseColorForKind(rec->kind, baseR, baseG, baseB);
@@ -1608,21 +1953,21 @@ bool AssetDatabase::BakeAssetThumbnailToCache(
     for (std::uint32_t y = 0; y < kThumbDim; ++y) {
         const int grad = static_cast<int>(y) / 3 - 10;
         for (std::uint32_t x = 0; x < kThumbDim; ++x) {
-            const std::size_t off = kThumbHeaderBytes + (static_cast<std::size_t>(y) * kThumbDim + x) * 4u;
+            const std::size_t off = (static_cast<std::size_t>(y) * kThumbDim + x) * 4u;
             const bool outerBorder = (x == 0 || x == kThumbDim - 1u || y == 0 || y == kThumbDim - 1u);
             const bool innerBorder = (x == 1 || x == kThumbDim - 2u || y == 1 || y == kThumbDim - 2u);
             const bool glyph = IsGlyphPixel(rec->kind, x, y);
 
             if (outerBorder) {
-                headerAndPixels[off + 0u] = 28u;
-                headerAndPixels[off + 1u] = 32u;
-                headerAndPixels[off + 2u] = 40u;
-                headerAndPixels[off + 3u] = 255u;
+                outRgba[off + 0u] = 28u;
+                outRgba[off + 1u] = 32u;
+                outRgba[off + 2u] = 40u;
+                outRgba[off + 3u] = 255u;
             } else if (innerBorder) {
-                headerAndPixels[off + 0u] = clampU8(static_cast<int>(baseR) + 45);
-                headerAndPixels[off + 1u] = clampU8(static_cast<int>(baseG) + 45);
-                headerAndPixels[off + 2u] = clampU8(static_cast<int>(baseB) + 45);
-                headerAndPixels[off + 3u] = 255u;
+                outRgba[off + 0u] = clampU8(static_cast<int>(baseR) + 45);
+                outRgba[off + 1u] = clampU8(static_cast<int>(baseG) + 45);
+                outRgba[off + 2u] = clampU8(static_cast<int>(baseB) + 45);
+                outRgba[off + 3u] = 255u;
             } else if (glyph) {
                 // Soft directional shading for Material sphere, crisp bright emblem for other asset kinds
                 int light = 0;
@@ -1635,24 +1980,21 @@ bool AssetDatabase::BakeAssetThumbnailToCache(
                 } else {
                     light = 75;
                 }
-                headerAndPixels[off + 0u] = clampU8(static_cast<int>(baseR) + light + 20);
-                headerAndPixels[off + 1u] = clampU8(static_cast<int>(baseG) + light + 20);
-                headerAndPixels[off + 2u] = clampU8(static_cast<int>(baseB) + light + 20);
-                headerAndPixels[off + 3u] = 255u;
+                outRgba[off + 0u] = clampU8(static_cast<int>(baseR) + light + 20);
+                outRgba[off + 1u] = clampU8(static_cast<int>(baseG) + light + 20);
+                outRgba[off + 2u] = clampU8(static_cast<int>(baseB) + light + 20);
+                outRgba[off + 3u] = 255u;
             } else {
-                headerAndPixels[off + 0u] = clampU8(static_cast<int>(baseR) / 2 + guidTint - grad);
-                headerAndPixels[off + 1u] = clampU8(static_cast<int>(baseG) / 2 + guidTint - grad);
-                headerAndPixels[off + 2u] = clampU8(static_cast<int>(baseB) / 2 + guidTint - grad);
-                headerAndPixels[off + 3u] = 255u;
+                outRgba[off + 0u] = clampU8(static_cast<int>(baseR) / 2 + guidTint - grad);
+                outRgba[off + 1u] = clampU8(static_cast<int>(baseG) / 2 + guidTint - grad);
+                outRgba[off + 2u] = clampU8(static_cast<int>(baseB) / 2 + guidTint - grad);
+                outRgba[off + 3u] = 255u;
             }
         }
     }
 
-    std::ofstream out(thumbFile, std::ios::binary);
-    if (!out.is_open()) return false;
-    out.write(reinterpret_cast<const char*>(headerAndPixels.data()), static_cast<std::streamsize>(headerAndPixels.size()));
-    if (outCacheFile) *outCacheFile = thumbFile;
-    return out.good();
+    outW = outH = kThumbDim;
+    return true;
 }
 
 bool AssetDatabase::LoadThumbnailRgba(

@@ -14,6 +14,7 @@
   "steps": [
     {
       "name": "switch_design_data_while_in_live_play",
+      "stop_on_fail": false,
       "type": "driver_session",
       "lang": "en",
       "theme": "DarkSlate",
@@ -25,28 +26,51 @@
         { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
         { "action": "execute_command", "command": "play" },
         { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "execute_command", "command": "pause" },
+        { "action": "query_play_state", "save_as": "ps_before" },
+        { "action": "query_ui_layout", "save_as": "play_layout" },
+        { "action": "read_member", "member": "_activeDesignDataPresetUi", "save_as": "preset_before" },
         { "action": "capture_bmp", "out_path": "play_before_dd.bmp" },
         { "action": "execute_command", "command": "set_design_data_preset", "payload": { "textPayload": "Legendary", "extras": { "preset": "Legendary" } } },
         { "action": "step_frames", "count": 2, "dt": 0.016 },
         { "action": "query_play_state", "save_as": "ps_after" },
+        { "action": "read_member", "member": "_activeDesignDataPresetUi", "save_as": "preset_after" },
         { "action": "capture_bmp", "out_path": "play_after_dd.bmp" },
-        { "action": "execute_command", "command": "stop" }
+        { "action": "execute_command", "command": "stop" },
+        { "action": "query_play_state", "save_as": "ps_stopped" }
       ],
       "expected_exit_code": 0,
       "assert_stdout_contains": ["[unified_e2e_driver] OK"],
       "assertions": [
         { "type": "state_equals", "json_path": "ok", "expected": true },
+        { "type": "state_equals", "json_path": "variables.preset_before", "expected": "Default" },
+        { "type": "state_equals", "json_path": "variables.preset_after", "expected": "Legendary" },
+        { "type": "state_equals", "json_path": "variables.ps_before.is_running", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ps_before.is_paused", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ps_after.is_paused", "expected": true },
+        { "type": "state_equals", "json_path": "variables.ps_stopped.is_running", "expected": false },
+        { "type": "state_equals", "json_path": "variables.ps_after.run_mode", "expected": "StandaloneUiRunner" },
+        { "type": "layout_bounds", "target": "variables.play_layout.slots.document_stage", "found": true, "visible": true, "min_x": 280, "max_x": 288, "min_width": 840, "max_width": 852, "min_y": 35, "max_y": 37, "min_height": 554, "max_height": 557, "within_window": true },
+        { "type": "bmp_visual_check", "path": "play_before_dd.bmp", "checks": [{ "kind": "bmp_non_blank", "region": { "x": 285, "y": 37, "width": 846, "height": 554 }, "min_non_black_ratio": 0.05, "min_unique_colors": 16 }] },
+        { "type": "bmp_visual_check", "path": "play_after_dd.bmp", "checks": [{ "kind": "bmp_non_blank", "region": { "x": 285, "y": 37, "width": 846, "height": 554 }, "min_non_black_ratio": 0.05, "min_unique_colors": 16 }] },
         { "type": "state_equals", "json_path": "variables.ps_after.is_running", "expected": true },
         {
           "type": "bmp_diff",
           "path_a": "play_before_dd.bmp",
           "path_b": "play_after_dd.bmp",
+          "region": { "x": 285, "y": 37, "width": 846, "height": 554 },
           "max_changed_ratio": 0.005
         }
       ]
+    },
+    {
+      "name": "assert_paused_runtime_state_is_unchanged",
+      "type": "python_check",
+      "code": "import json,pathlib\ns=json.loads((pathlib.Path(r'''${TEMP_DIR}''')/'step_0_state.json').read_text(encoding='utf-8'))['variables']\nassert s['ps_before']==s['ps_after'], (s['ps_before'],s['ps_after'])\nassert s['preset_before']!=s['preset_after']\n",
+      "expected_exit_code": 0
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/fixtures/inspector_session", "src", "include", "ui"] }
   ]
 }

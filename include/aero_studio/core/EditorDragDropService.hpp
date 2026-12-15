@@ -28,6 +28,7 @@ enum class DragDropTargetKind : std::uint8_t {
     DockZone = 6,
     GraphCanvas = 7,
     XamlCanvas = 8,
+    SequencerTimeline = 9,
 };
 
 struct DragPayload {

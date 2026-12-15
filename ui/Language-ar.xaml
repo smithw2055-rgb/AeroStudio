@@ -144,6 +144,7 @@
   <sys:String x:Key="TipSnap">تبديل الالتقاط بالشبكة والزاوية (G)</sys:String>
   <sys:String x:Key="TipUndo">تراجع عن الإجراء الأخير (Ctrl+Z)</sys:String>
   <sys:String x:Key="TipRedo">إعادة الإجراء (Ctrl+Y)</sys:String>
+    <sys:String x:Key="TipSaveDocument">حفظ المستند النشط (Ctrl+S)</sys:String>
   <sys:String x:Key="TipSave">حفظ النص وإعادة التحميل الفوري (Ctrl+S)</sys:String>
   <sys:String x:Key="TipPlay">بدء وضع التشغيل في ذاكرة معزولة (F5)</sys:String>
   <sys:String x:Key="TipPause">إيقاف مؤقت / استئناف التشغيل</sys:String>
@@ -441,6 +442,16 @@
   <sys:String x:Key="LblTexturePpu">بكسل/وحدة</sys:String>
   <sys:String x:Key="BtnSliceGrid">تقطيع الشبكة</sys:String>
   <sys:String x:Key="TipSliceGrid">تقطيع ورقة النقوش حسب الشبكة</sys:String>
+  <sys:String x:Key="BtnAutoSlice">تقطيع تلقائي</sys:String>
+  <sys:String x:Key="TipAutoSlice">اكتشاف مناطق الصور المتحركة المنفصلة تلقائيًا باستخدام قناة ألفا</sys:String>
+  <sys:String x:Key="BtnSliceBySize">حسب الحجم</sys:String>
+  <sys:String x:Key="TipSliceBySize">تقطيع ورقة الصور المتحركة إلى خلايا بأحجام ثابتة بالبكسل (تخطي الخلايا الفارغة)</sys:String>
+  <sys:String x:Key="BtnClearSlices">مسح</sys:String>
+  <sys:String x:Key="TipClearSlices">مسح كل الشرائح</sys:String>
+  <sys:String x:Key="TipAddSlice">إضافة شريحة جديدة للصورة المتحركة</sys:String>
+  <sys:String x:Key="BtnDelSlice">حذف</sys:String>
+  <sys:String x:Key="TipDelSlice">حذف الشريحة المحددة</sys:String>
+  <sys:String x:Key="BtnZoomFit">ملاءمة العرض</sys:String>
   <sys:String x:Key="BtnSliceNinePatch">9-أجزاء</sys:String>
   <sys:String x:Key="TipSliceNinePatch">تقطيع حدود 9-أجزاء</sys:String>
   <sys:String x:Key="BtnSaveImport">كتابة .import</sys:String>
@@ -476,6 +487,9 @@
   <sys:String x:Key="CtxScriptOutlineTitle">الرموز والمخطط</sys:String>
   <sys:String x:Key="CtxScriptDiagsTitle">التشخيصات</sys:String>
   <sys:String x:Key="CtxScriptRefsTitle">الكيانات المرتبطة</sys:String>
+  <sys:String x:Key="CtxOutlineProperties">الحقول والخصائص</sys:String>
+  <sys:String x:Key="CtxOutlineMethods">الأساليب</sys:String>
+  <sys:String x:Key="CtxOutlineEvents">الأحداث</sys:String>
   <sys:String x:Key="CtxGraphNodesTitle">عقد الرسم البياني</sys:String>
   <sys:String x:Key="CtxSeqTracksTitle">مسارات التحريك</sys:String>
   <sys:String x:Key="CtxNoDiagnostics">لا توجد أخطاء أو تحذيرات</sys:String>
@@ -496,8 +510,8 @@
   <sys:String x:Key="TipMotionStageStateMachine">تحرير آلة الحالة والمعاملات والانتقالات</sys:String>
   <sys:String x:Key="HdrClips">الرسوم المتحركة</sys:String>
   <sys:String x:Key="HdrAtlasSlices">شرائح الأطلس</sys:String>
-  <sys:String x:Key="BtnSliceAppend">+إلحاق</sys:String>
-  <sys:String x:Key="BtnSliceReplace">استبدال</sys:String>
+  <sys:String x:Key="BtnSliceAppend">النقر: إلحاق</sys:String>
+  <sys:String x:Key="BtnSliceReplace">النقر: استبدال</sys:String>
   <sys:String x:Key="TipClickSliceAppend">انقر لإلحاق إطار من الشريحة (أو بدّل للاستبدال)</sys:String>
   <sys:String x:Key="PlaceholderFilterSlices">تصفية الشرائح...</sys:String>
   <sys:String x:Key="HdrAnim2dFrames">الإطارات</sys:String>
@@ -613,6 +627,7 @@
   <sys:String x:Key="BtnScanShort">فحص</sys:String>
   <sys:String x:Key="BuildOutputDir">مجلد الإخراج:</sys:String>
   <sys:String x:Key="BuildExeName">اسم الملف التنفيذي:</sys:String>
+  <sys:String x:Key="BuildBc1Terrain">BC1 PNG تضاريس (اختياري):</sys:String>
   <sys:String x:Key="BtnBuildNow">بناء الآن</sys:String>
   <sys:String x:Key="BuildNow">بناء الآن</sys:String>
   <sys:String x:Key="BuildRunNow">تشغيل البناء</sys:String>
@@ -620,6 +635,9 @@
 
   <sys:String x:Key="EditXamlAsset">تحرير .xaml</sys:String>
   <sys:String x:Key="EditMotionAsset">تحرير .amob</sys:String>
+  <sys:String x:Key="EditAnim2dAsset">تحرير ملف .anim2d</sys:String>
+  <sys:String x:Key="BtnMotionAddSocket">إضافة نقطة إرفاق</sys:String>
+  <sys:String x:Key="BtnAnimAddEvent">+حدث</sys:String>
   <sys:String x:Key="TipDrillDownAsset">الانتقال لتحرير الأصل مع خلفية المشهد الحية</sys:String>
   <sys:String x:Key="BackToTarget">العودة إلى</sys:String>
   <sys:String x:Key="AddComponentSearch">ابحث عن مكونات أو نصوص .rs...</sys:String>
@@ -831,7 +849,23 @@
   <sys:String x:Key="HubOpenExistingHdr">فتح مشروع حالي</sys:String>
   <sys:String x:Key="HubOpenPathHint">أدخل مسار مجلد المشروع أو project.aeroproj...</sys:String>
   <sys:String x:Key="HubBtnBrowse">استعراض...</sys:String>
-  <sys:String x:Key="HubShowcaseHdr">المشاريع النموذجية والعروض</sys:String>
+  <sys:String x:Key="HubIntro">أنشئ مشروعًا أو افتح مشروعًا موجودًا للمتابعة.</sys:String>
+  <sys:String x:Key="HubNewAction">إنشاء</sys:String>
+  <sys:String x:Key="HubOpenAction">فتح</sys:String>
+  <sys:String x:Key="HubBlank2D">مشروع ثنائي الأبعاد فارغ</sys:String>
+  <sys:String x:Key="HubBlank3D">مشروع ثلاثي الأبعاد فارغ</sys:String>
+  <sys:String x:Key="HubFromTemplate">الإنشاء من قالب</sys:String>
+  <sys:String x:Key="HubBlank2DHelp">مشهد ثنائي الأبعاد فارغ</sys:String>
+  <sys:String x:Key="HubBlank3DHelp">مشهد ثلاثي الأبعاد فارغ</sys:String>
+  <sys:String x:Key="HubTemplateHelp">قوالب ثنائية وثلاثية الأبعاد وواجهة المستخدم</sys:String>
+  <sys:String x:Key="HubFieldName">اسم المشروع</sys:String>
+  <sys:String x:Key="HubFieldFolder">مجلد المشروع</sys:String>
+  <sys:String x:Key="HubFolderHelp">اختر مجلدًا فارغًا أو أدخل مسار مجلد جديد.</sys:String>
+  <sys:String x:Key="HubPathCompact">مجلد المشروع أو ملف .aeroproj</sys:String>
+  <sys:String x:Key="HubBack">رجوع</sys:String>
+  <sys:String x:Key="HubOpenDirectory">فتح من مجلد</sys:String>
+  <sys:String x:Key="HubMissingFields">أدخل اسم المشروع ومجلده.</sys:String>
+  <sys:String x:Key="HubEmptyRecent">لا توجد مشاريع حديثة. افتح مجلد مشروع للبدء.</sys:String>
   <sys:String x:Key="HubRecentsHdr">المشاريع الأخيرة</sys:String>
   <sys:String x:Key="HubCreateHdr">إنشاء مشروع جديد من قالب</sys:String>
   <sys:String x:Key="HubNameHint">اسم المشروع (مثل MyAeroGame)</sys:String>
@@ -987,4 +1021,13 @@
   <sys:String x:Key="BtnSmEditClip">تحرير المقطع ↗</sys:String>
   <sys:String x:Key="LblSmNoParams">لا توجد معاملات بعد.</sys:String>
   <sys:String x:Key="LblSmSelectHint">انقر على عقدة حالة أو اسحب من Out إلى In للربط.</sys:String>
+  <sys:String x:Key="TipInspectorPickAsset">اختيار أصل من المشروع</sys:String>
+  <sys:String x:Key="TipInspectorClearMaterialSlot">مسح خانة المادة</sys:String>
+  <sys:String x:Key="TipInspectorClearAsset">مسح مرجع الأصل</sys:String>
+  <sys:String x:Key="TipInspectorPickEntity">اختيار كيان من قائمة المشهد</sys:String>
+  <sys:String x:Key="TipInspectorEyedropper">اختيار كيان من منفذ العرض أو المخطط</sys:String>
+  <sys:String x:Key="TipInspectorClearEntity">مسح مرجع الكيان</sys:String>
+  <sys:String x:Key="TipInspectorRevertOverride">التراجع عن تجاوز القالب</sys:String>
+  <sys:String x:Key="TipInspectorResetPolygon">إعادة ضبط المضلع إلى شكل رباعي</sys:String>
+  <sys:String x:Key="TipInspectorResetTile">إعادة ضبط الإعداد المسبق للبلاطة</sys:String>
 </ResourceDictionary>

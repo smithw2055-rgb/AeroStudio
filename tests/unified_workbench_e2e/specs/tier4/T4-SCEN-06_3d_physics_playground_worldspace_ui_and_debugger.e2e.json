@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "id": "T4-SCEN-06",
-  "title": "3D WorldSpace UI + Breakpoint debug on cloned 3d_physics_playground: UiDocumentMount, CrateMover.rs BP line 19, Debugger auto-expand",
+  "title": "3D WorldSpace UI + Breakpoint debug on cloned inspector_session: UiDocumentMount, CrateMover.rs BP line 19, Debugger auto-expand",
   "tier": 4,
   "milestone": "M1",
   "feature": "SCEN",
   "timeout_sec": 90,
   "workspace": {
-    "clone_from": "examples/3d_physics_playground",
+    "clone_from": "tests/fixtures/inspector_session",
     "overlay_dir": null,
     "extra_files": {}
   },
@@ -74,6 +74,6 @@
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/fixtures/inspector_session", "src", "include", "ui"] }
   ]
 }

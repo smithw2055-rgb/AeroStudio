@@ -1,0 +1,37 @@
+{
+  "capabilities": [
+    "ui",
+    "motion",
+    "script"
+  ],
+  "startupXamlPath": "ui/HudWorkbench.xaml",
+  "startupScenePath": "",
+  "defaultRenderMode": "UI",
+  "targetWidth": 1280,
+  "targetHeight": 720,
+  "inputActions": [
+    {
+      "actionName": "Confirm",
+      "keys": [
+        "Enter",
+        "Space"
+      ],
+      "mouseButtons": [
+        "Left"
+      ],
+      "axisName": "",
+      "axisScale": 1.0
+    },
+    {
+      "actionName": "Cancel",
+      "keys": [
+        "Escape"
+      ],
+      "mouseButtons": [],
+      "axisName": "",
+      "axisScale": 1.0
+    }
+  ],
+  "format": "aeroproj-v2",
+  "projectName": "Regression_xaml_binding"
+}

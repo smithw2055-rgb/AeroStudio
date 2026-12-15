@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "id": "T4-SCEN-01",
-  "title": "UI/Motion morphology (examples/hud_ui_workbench): headless smoke, UI-only pruning, in-place Play clicks, and AOT export",
+  "title": "UI/Motion morphology (tests/fixtures/xaml_binding): headless smoke, UI-only pruning, in-place Play clicks, and AOT export",
   "tier": 4,
   "milestone": "M4",
   "feature": "SCEN",
   "timeout_sec": 120,
   "workspace": {
-    "clone_from": "examples/hud_ui_workbench",
+    "clone_from": "tests/fixtures/xaml_binding",
     "overlay_dir": null,
     "extra_files": {}
   },
@@ -72,6 +72,6 @@
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/hud_ui_workbench", "examples/3d_physics_playground", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/fixtures/xaml_binding", "tests/fixtures/inspector_session", "src", "include", "ui"] }
   ]
 }

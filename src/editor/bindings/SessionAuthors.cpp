@@ -1,6 +1,13 @@
 #include "SessionInternal.hpp"
+#include "MotionValueCurve.hpp"
 #include "SessionXamlTrace.hpp"
 #include "aero_studio/motion/RiveToMotionCompiler.hpp"
+#include "aero/compiler/XmlPullLexer.hpp"
+#include "aero/motion/MotionBinaryCodec.hpp"
+#include "aero/render/FontAtlas.hpp"
+#include "aero/render/UIResourceStore.hpp"
+#include <cctype>
+#include "realscript/syntax/Syntax.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -13,20 +20,60 @@ namespace aero_studio {
 
 using namespace detail;
 
-void StudioWorkbenchSession::ApplyTimelineSampleToSchema(
+void StudioWorkbenchSession::ApplyTimelinePreviewSample(
     std::uint64_t entityId,
     std::string_view propPath,
     float value) {
-    if (entityId == 0u || propPath.empty() || !schemaDoc_.NodeExists(entityId)) return;
+    if (ActiveRuntimeBridge().IsRunning() ||
+        (externalRuntimeBridge_ && externalRuntimeBridge_->IsStartingPlay())) return;
+    ClearTimelinePreviewOnContextChange();
+    const auto* node = schemaDoc_.FindTreeNode(entityId);
     const std::size_t slash = propPath.find('/');
-    if (slash == std::string_view::npos) return;
+    if (!node || slash == std::string_view::npos) return;
+    const auto card = propPath.substr(0, slash);
+    if (std::find(node->attachedCardIds.begin(), node->attachedCardIds.end(), card) ==
+        node->attachedCardIds.end()) return;
+    timelinePreviewScenePath_ = activeScenePath_;
+    timelinePreviewClipPath_ = activeSequencerPath_;
+    timelinePreviewMode_ = static_cast<int>(activeEditorMode_);
     char buf[48]{};
     std::snprintf(buf, sizeof(buf), "%.4f", value);
-    (void)schemaDoc_.SetPropertyDirectWithoutUndo(
-        entityId,
-        propPath.substr(0, slash),
-        propPath.substr(slash + 1u),
-        buf);
+    auto& property = timelinePreviewProperties_[entityId][std::string(propPath)];
+    if (property == buf) return;
+    property = buf;
+    ++timelinePreviewRevision_;
+    schemaDoc_.SendPreviewProperty(entityId, propPath, property);
+}
+
+void StudioWorkbenchSession::ClearTimelinePreview() {
+    if (timelinePreviewProperties_.empty()) return;
+    // The daemon uses a separate scene. Restore authored values there; the editor
+    // document itself has never been mutated by these samples.
+    if (timelinePreviewScenePath_ == activeScenePath_) {
+        for (const auto& [entityId, properties] : timelinePreviewProperties_) {
+            if (!schemaDoc_.NodeExists(entityId)) continue;
+            for (const auto& [path, value] : properties) {
+                (void)value;
+                const auto slash = path.find('/');
+                const auto field = std::string_view(path).substr(slash + 1u);
+                auto authored = schemaDoc_.GetPropertyValue(entityId, std::string_view(path).substr(0u, slash), field);
+                if (authored.empty()) authored = field.rfind("Scale.", 0u) == 0u ? "1" : "0";
+                schemaDoc_.SendPreviewProperty(entityId, path, authored);
+            }
+        }
+    }
+    timelinePreviewProperties_.clear();
+    ++timelinePreviewRevision_;
+}
+
+void StudioWorkbenchSession::ClearTimelinePreviewOnContextChange() {
+    if (timelinePreviewProperties_.empty()) return;
+    if (timelinePreviewMode_ != static_cast<int>(activeEditorMode_) ||
+        timelinePreviewScenePath_ != activeScenePath_ ||
+        timelinePreviewClipPath_ != activeSequencerPath_) {
+        sequencerEditor_.Pause();
+        ClearTimelinePreview();
+    }
 }
 
 bool StudioWorkbenchSession::TryAutoKeyPropertyCommit(
@@ -1895,7 +1942,8 @@ void StudioWorkbenchSession::SyncScriptContextInspectorToUi() {
         if (c == '\n') ++lineCount;
     }
 
-    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearScriptOutline");
+    (void)appHost_.InvokeScriptMethod(rootObj, "HostBeginScriptOutline",
+        {aero::UnifiedValue{aero::StringValue{std::string_view{key}}}});
     std::string stemName = ToUtf8GenericStr(activeScriptPath_.stem());
     std::string detectedClassName;
 
@@ -1953,163 +2001,268 @@ void StudioWorkbenchSession::SyncScriptContextInspectorToUi() {
              aero::UnifiedValue{static_cast<std::int64_t>(ln)}});
     };
 
-    while (pos <= code.size()) {
-        const std::size_t nl = code.find('\n', pos);
-        const std::string_view rawLine = (nl == std::string_view::npos)
-            ? std::string_view(code).substr(pos)
-            : std::string_view(code).substr(pos, nl - pos);
-        pos = (nl == std::string_view::npos) ? code.size() + 1u : nl + 1u;
-
-        const std::string_view line = trimSv(rawLine);
-        const int lineStartDepth = braceDepth;
-        const bool inClassBody = (classBraceDepth >= 0 && lineStartDepth == classBraceDepth);
-
-        if (!line.empty() && line.rfind("//", 0) != 0 && line.rfind("/*", 0) != 0 && line.rfind("*", 0) != 0) {
-            const std::string_view vis = detectVisibility(line);
-            const std::string_view stripped = stripModifiers(line);
-            bool addedSym = false;
-
-            if (line.rfind("module ", 0) == 0 || line.rfind("namespace ", 0) == 0) {
-                const std::size_t sp = line.find(' ');
-                const std::string sym = sp != std::string_view::npos ? extractIdentAfter(line, sp + 1u) : std::string{};
-                if (!sym.empty()) {
-                    emitSym("mod", sym, "", "", 0, lineNo);
-                    addedSym = true;
+    if (!isCSharp) {
+        // Use the tolerant syntax tree, not the semantic build: classes/members
+        // remain available while typing, including multiline and attributed declarations.
+        using namespace realscript::syntax;
+        realscript::text::SourceText source(code, key);
+        realscript::diagnostics::DiagnosticBag parseDiagnostics;
+        Parser parser(source, parseDiagnostics);
+        const auto unit = parser.parseCompilationUnit();
+        auto visibility = [](const std::vector<SyntaxToken>& mods, std::string_view implicit) -> std::string_view {
+            for (const auto& mod : mods) {
+                switch (mod.kind) {
+                case SyntaxKind::PublicKeyword: return "public";
+                case SyntaxKind::PrivateKeyword: return "private";
+                case SyntaxKind::ProtectedKeyword: return "protected";
+                case SyntaxKind::InternalKeyword: return "internal";
+                default: break;
                 }
             }
-
-            if (!addedSym) {
-                struct TypeKw { const char* kw; const char* kind; };
-                constexpr TypeKw kTypeKws[] = {
-                    {"class ", "class"}, {"struct ", "struct"}, {"interface ", "iface"}, {"enum ", "enum"}
-                };
-                for (const auto& tk : kTypeKws) {
-                    const std::size_t kwLen = std::char_traits<char>::length(tk.kw);
-                    if (stripped.rfind(tk.kw, 0) == 0) {
-                        const std::string sym = extractIdentAfter(stripped, kwLen);
-                        if (!sym.empty()) {
-                            if (detectedClassName.empty() && std::string_view(tk.kind) == "class") {
-                                detectedClassName = sym;
-                            }
-                            std::string baseDetail;
-                            const std::size_t colon = stripped.find(':', kwLen + sym.size());
-                            if (colon != std::string_view::npos) {
-                                std::string_view rest = stripped.substr(colon + 1u);
-                                const std::size_t brace = rest.find('{');
-                                if (brace != std::string_view::npos) rest = rest.substr(0, brace);
-                                rest = trimSv(rest);
-                                if (!rest.empty()) baseDetail = ": " + std::string(rest);
-                            }
-                            emitSym(tk.kind, sym, baseDetail, vis, 0, lineNo);
-                            classBraceDepth = lineStartDepth + 1;
-                            addedSym = true;
-                            break;
-                        }
-                    }
-                }
+            return implicit;
+        };
+        auto emit = [&](std::string_view kind, const SyntaxToken& name, const std::string& detail,
+                        std::string_view access, int depth) {
+            if (!name.missing && !name.text.empty()) {
+                emitSym(kind, name.text, detail, access, depth,
+                    static_cast<int>(source.linePosition(name.span.start).line + 1));
             }
+        };
+        auto signature = [&](const auto& declaration) {
+            std::string sig = "(";
+            for (const auto& p : declaration.parameters) {
+                if (sig.size() > 1) sig += ", ";
+                sig += std::string(source.view(p.type.span()));
+            }
+            sig += ")";
+            return sig;
+        };
+        auto emitMethod = [&](const auto& m, std::string_view implicit, int depth) {
+            auto detail = signature(m);
+            const auto type = source.view(m.returnType.span());
+            if (!type.empty() && type != "void") detail += " -> " + std::string(type);
+            emit("fn", m.identifierToken, detail, visibility(m.modifiers, implicit), depth);
+        };
+        auto emitType = [&](std::string_view kind, const auto& type) {
+            if (type.identifierToken.missing || type.identifierToken.text.empty()) return;
+            emit(kind, type.identifierToken, "", visibility(type.modifiers, ""), 0);
+            for (const auto& f : type.fields)
+                emit("field", f.identifierToken, std::string(source.view(f.type.span())), visibility(f.modifiers, "private"), 1);
+            for (const auto& p : type.properties)
+                emit("prop", p.identifierToken, std::string(source.view(p.type.span())), visibility(p.modifiers, "private"), 1);
+            for (const auto& m : type.methods) emitMethod(m, "private", 1);
+            for (const auto& c : type.constructors)
+                emit("ctor", c.identifierToken, signature(c), visibility(c.modifiers, "private"), 1);
+            for (const auto& seq : type.sequences)
+                emit("fn", seq.identifierToken, signature(seq), visibility(seq.modifiers, "private"), 1);
+            for (const auto& e : type.events)
+                emit("event", e.identifierToken, std::string(source.view(e.delegateType.span())), visibility(e.modifiers, "private"), 1);
+        };
+        if (unit.moduleDeclaration) {
+            const auto& mod = *unit.moduleDeclaration;
+            emitSym("mod", mod.fullName(), "", "", 0,
+                static_cast<int>(source.linePosition(mod.moduleKeyword.span.start).line + 1));
+        }
+        // The parser stores types in separate arrays; walk their source order.
+        struct TypeRow { const SyntaxNode* node; std::size_t offset; };
+        std::vector<TypeRow> types;
+        auto collect = [&](const auto& list) {
+            for (const auto& t : list) {
+                if (!t.identifierToken.missing && !t.identifierToken.text.empty())
+                    types.push_back({&t, t.identifierToken.span.start});
+            }
+        };
+        collect(unit.classes); collect(unit.structs); collect(unit.interfaces); collect(unit.enums);
+        std::sort(types.begin(), types.end(), [](const auto& lhs, const auto& rhs) { return lhs.offset < rhs.offset; });
+        for (const auto& row : types) {
+            switch (row.node->kind()) {
+            case SyntaxKind::ClassDeclaration: {
+                const auto& t = static_cast<const ClassDeclarationSyntax&>(*row.node);
+                if (detectedClassName.empty()) detectedClassName = t.identifierToken.text;
+                emitType("class", t);
+                break;
+            }
+            case SyntaxKind::StructDeclaration:
+                emitType("struct", static_cast<const StructDeclarationSyntax&>(*row.node));
+                break;
+            case SyntaxKind::InterfaceDeclaration: {
+                const auto& t = static_cast<const InterfaceDeclarationSyntax&>(*row.node);
+                emit("iface", t.identifierToken, "", visibility(t.modifiers, ""), 0);
+                for (const auto& m : t.methods) emitMethod(m, "public", 1);
+                break;
+            }
+            case SyntaxKind::EnumDeclaration: {
+                const auto& t = static_cast<const EnumDeclarationSyntax&>(*row.node);
+                emit("enum", t.identifierToken, "", visibility(t.modifiers, ""), 0);
+                for (const auto& item : t.members) emit("field", item.identifierToken, "", "public", 1);
+                break;
+            }
+            default: break;
+            }
+        }
+        for (const auto& fn : unit.functions) emitMethod(fn, "internal", 0);
+        for (const auto& d : unit.delegates)
+            emit("fn", d.identifierToken, signature(d), visibility(d.modifiers, "internal"), 0);
+    } else {
+        // Keep the lightweight fallback for external C# documents.
+        while (pos <= code.size()) {
+            const std::size_t nl = code.find('\n', pos);
+            const std::string_view rawLine = (nl == std::string_view::npos)
+                ? std::string_view(code).substr(pos)
+                : std::string_view(code).substr(pos, nl - pos);
+            pos = (nl == std::string_view::npos) ? code.size() + 1u : nl + 1u;
 
-            if (!addedSym && (inClassBody || classBraceDepth < 0)) {
-                const int memDepth = inClassBody ? 1 : 0;
-                if (stripped.rfind("event ", 0) == 0) {
-                    std::string_view rest = trimSv(stripped.substr(6u));
-                    const std::size_t sp = rest.find(' ');
-                    if (sp != std::string_view::npos) {
-                        const std::string evType(trimSv(rest.substr(0, sp)));
-                        const std::string evName = extractIdentAfter(rest, sp + 1u);
-                        if (!evName.empty()) {
-                            emitSym("event", evName, evType, vis, memDepth, lineNo);
-                            addedSym = true;
-                        }
-                    }
-                } else if (stripped.find('(') != std::string_view::npos &&
-                           stripped.find('{') != std::string_view::npos &&
-                           stripped.rfind("if", 0) != 0 && stripped.rfind("for", 0) != 0 &&
-                           stripped.rfind("while", 0) != 0 && stripped.rfind("switch", 0) != 0 &&
-                           stripped.rfind("catch", 0) != 0 && stripped.rfind("else", 0) != 0 &&
-                           stripped.find("=>") == std::string_view::npos) {
-                    const std::size_t paren = stripped.find('(');
-                    const std::size_t closeParen = stripped.find(')', paren);
-                    std::size_t endId = paren;
-                    while (endId > 0u && std::isspace(static_cast<unsigned char>(stripped[endId - 1u]))) --endId;
-                    std::size_t startId = endId;
-                    while (startId > 0u && (std::isalnum(static_cast<unsigned char>(stripped[startId - 1u])) || stripped[startId - 1u] == '_')) --startId;
-                    if (endId > startId) {
-                        const std::string fnName(stripped.substr(startId, endId - startId));
-                        const std::string retType(trimSv(stripped.substr(0, startId)));
-                        std::string params = "()";
-                        if (closeParen != std::string_view::npos && closeParen > paren) {
-                            std::string_view rawParams = trimSv(stripped.substr(paren + 1u, closeParen - paren - 1u));
-                            if (rawParams.size() > 28u) {
-                                params = "(" + std::string(rawParams.substr(0, 25u)) + "...)";
-                            } else {
-                                params = "(" + std::string(rawParams) + ")";
-                            }
-                        }
-                        const bool isCtor = retType.empty() || (!detectedClassName.empty() && fnName == detectedClassName);
-                        std::string detail = params;
-                        if (!isCtor && !retType.empty() && retType != "void") {
-                            detail += " -> " + retType;
-                        }
-                        emitSym(isCtor ? "ctor" : "fn", fnName, detail, vis, memDepth, lineNo);
+            const std::string_view line = trimSv(rawLine);
+            const int lineStartDepth = braceDepth;
+            const bool inClassBody = (classBraceDepth >= 0 && lineStartDepth == classBraceDepth);
+
+            if (!line.empty() && line.rfind("//", 0) != 0 && line.rfind("/*", 0) != 0 && line.rfind("*", 0) != 0) {
+                const std::string_view vis = detectVisibility(line);
+                const std::string_view stripped = stripModifiers(line);
+                bool addedSym = false;
+
+                if (line.rfind("module ", 0) == 0 || line.rfind("namespace ", 0) == 0) {
+                    const std::size_t sp = line.find(' ');
+                    const std::string sym = sp != std::string_view::npos ? extractIdentAfter(line, sp + 1u) : std::string{};
+                    if (!sym.empty()) {
+                        emitSym("mod", sym, "", "", 0, lineNo);
                         addedSym = true;
                     }
-                } else if (inClassBody && stripped.find('(') == std::string_view::npos &&
-                           stripped.find('{') != std::string_view::npos &&
-                           stripped.find("get") != std::string_view::npos) {
-                    const std::size_t br = stripped.find('{');
-                    std::string_view head = trimSv(stripped.substr(0, br));
-                    const std::size_t lastSp = head.find_last_of(" \t");
-                    if (lastSp != std::string_view::npos) {
-                        const std::string pType(trimSv(head.substr(0, lastSp)));
-                        const std::string pName = extractIdentAfter(head, lastSp + 1u);
-                        if (!pName.empty()) {
-                            emitSym("prop", pName, pType, vis, memDepth, lineNo);
-                            addedSym = true;
-                        }
-                    }
-                } else if (inClassBody && stripped.find('(') == std::string_view::npos &&
-                           stripped.find(';') != std::string_view::npos &&
-                           stripped.rfind("return", 0) != 0 && stripped.rfind("import ", 0) != 0) {
-                    std::string_view decl = stripped;
-                    const std::size_t eq = decl.find('=');
-                    if (eq != std::string_view::npos) decl = decl.substr(0, eq);
-                    const std::size_t semi = decl.find(';');
-                    if (semi != std::string_view::npos) decl = decl.substr(0, semi);
-                    decl = trimSv(decl);
-                    const std::size_t lastSp = decl.find_last_of(" \t");
-                    if (lastSp != std::string_view::npos) {
-                        const std::string fType(trimSv(decl.substr(0, lastSp)));
-                        const std::string fName = extractIdentAfter(decl, lastSp + 1u);
-                        if (!fName.empty() && !fType.empty()) {
-                            emitSym("field", fName, fType, vis, memDepth, lineNo);
-                            addedSym = true;
-                        }
-                    }
                 }
-            }
-        }
 
-        // Track brace depth ignoring string literals and line comments
-        bool inStr = false;
-        for (std::size_t ci = 0u; ci < rawLine.size(); ++ci) {
-            const char ch = rawLine[ci];
-            if (!inStr && ch == '/' && ci + 1u < rawLine.size() && rawLine[ci + 1u] == '/') break;
-            if (ch == '"' && (ci == 0u || rawLine[ci - 1u] != '\\')) {
-                inStr = !inStr;
-                continue;
-            }
-            if (!inStr) {
-                if (ch == '{') ++braceDepth;
-                else if (ch == '}' && braceDepth > 0) {
-                    --braceDepth;
-                    if (classBraceDepth >= 0 && braceDepth < classBraceDepth) {
-                        classBraceDepth = -1;
+                if (!addedSym) {
+                    struct TypeKw { const char* kw; const char* kind; };
+                    constexpr TypeKw kTypeKws[] = {
+                        {"class ", "class"}, {"struct ", "struct"}, {"interface ", "iface"}, {"enum ", "enum"}
+                    };
+                    for (const auto& tk : kTypeKws) {
+                        const std::size_t kwLen = std::char_traits<char>::length(tk.kw);
+                        if (stripped.rfind(tk.kw, 0) == 0) {
+                            const std::string sym = extractIdentAfter(stripped, kwLen);
+                            if (!sym.empty()) {
+                                if (detectedClassName.empty() && std::string_view(tk.kind) == "class") {
+                                    detectedClassName = sym;
+                                }
+                                std::string baseDetail;
+                                const std::size_t colon = stripped.find(':', kwLen + sym.size());
+                                if (colon != std::string_view::npos) {
+                                    std::string_view rest = stripped.substr(colon + 1u);
+                                    const std::size_t brace = rest.find('{');
+                                    if (brace != std::string_view::npos) rest = rest.substr(0, brace);
+                                    rest = trimSv(rest);
+                                    if (!rest.empty()) baseDetail = ": " + std::string(rest);
+                                }
+                                emitSym(tk.kind, sym, baseDetail, vis, 0, lineNo);
+                                classBraceDepth = lineStartDepth + 1;
+                                addedSym = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (!addedSym && (inClassBody || classBraceDepth < 0)) {
+                    const int memDepth = inClassBody ? 1 : 0;
+                    if (stripped.rfind("event ", 0) == 0) {
+                        std::string_view rest = trimSv(stripped.substr(6u));
+                        const std::size_t sp = rest.find(' ');
+                        if (sp != std::string_view::npos) {
+                            const std::string evType(trimSv(rest.substr(0, sp)));
+                            const std::string evName = extractIdentAfter(rest, sp + 1u);
+                            if (!evName.empty()) {
+                                emitSym("event", evName, evType, vis, memDepth, lineNo);
+                                addedSym = true;
+                            }
+                        }
+                    } else if (stripped.find('(') != std::string_view::npos &&
+                               stripped.find('{') != std::string_view::npos &&
+                               stripped.rfind("if", 0) != 0 && stripped.rfind("for", 0) != 0 &&
+                               stripped.rfind("while", 0) != 0 && stripped.rfind("switch", 0) != 0 &&
+                               stripped.rfind("catch", 0) != 0 && stripped.rfind("else", 0) != 0 &&
+                               stripped.find("=>") == std::string_view::npos) {
+                        const std::size_t paren = stripped.find('(');
+                        const std::size_t closeParen = stripped.find(')', paren);
+                        std::size_t endId = paren;
+                        while (endId > 0u && std::isspace(static_cast<unsigned char>(stripped[endId - 1u]))) --endId;
+                        std::size_t startId = endId;
+                        while (startId > 0u && (std::isalnum(static_cast<unsigned char>(stripped[startId - 1u])) || stripped[startId - 1u] == '_')) --startId;
+                        if (endId > startId) {
+                            const std::string fnName(stripped.substr(startId, endId - startId));
+                            const std::string retType(trimSv(stripped.substr(0, startId)));
+                            std::string params = "()";
+                            if (closeParen != std::string_view::npos && closeParen > paren) {
+                                std::string_view rawParams = trimSv(stripped.substr(paren + 1u, closeParen - paren - 1u));
+                                if (rawParams.size() > 28u) {
+                                    params = "(" + std::string(rawParams.substr(0, 25u)) + "...)";
+                                } else {
+                                    params = "(" + std::string(rawParams) + ")";
+                                }
+                            }
+                            const bool isCtor = retType.empty() || (!detectedClassName.empty() && fnName == detectedClassName);
+                            std::string detail = params;
+                            if (!isCtor && !retType.empty() && retType != "void") {
+                                detail += " -> " + retType;
+                            }
+                            emitSym(isCtor ? "ctor" : "fn", fnName, detail, vis, memDepth, lineNo);
+                            addedSym = true;
+                        }
+                    } else if (inClassBody && stripped.find('(') == std::string_view::npos &&
+                               stripped.find('{') != std::string_view::npos &&
+                               stripped.find("get") != std::string_view::npos) {
+                        const std::size_t br = stripped.find('{');
+                        std::string_view head = trimSv(stripped.substr(0, br));
+                        const std::size_t lastSp = head.find_last_of(" \t");
+                        if (lastSp != std::string_view::npos) {
+                            const std::string pType(trimSv(head.substr(0, lastSp)));
+                            const std::string pName = extractIdentAfter(head, lastSp + 1u);
+                            if (!pName.empty()) {
+                                emitSym("prop", pName, pType, vis, memDepth, lineNo);
+                                addedSym = true;
+                            }
+                        }
+                    } else if (inClassBody && stripped.find('(') == std::string_view::npos &&
+                               stripped.find(';') != std::string_view::npos &&
+                               stripped.rfind("return", 0) != 0 && stripped.rfind("import ", 0) != 0) {
+                        std::string_view decl = stripped;
+                        const std::size_t eq = decl.find('=');
+                        if (eq != std::string_view::npos) decl = decl.substr(0, eq);
+                        const std::size_t semi = decl.find(';');
+                        if (semi != std::string_view::npos) decl = decl.substr(0, semi);
+                        decl = trimSv(decl);
+                        const std::size_t lastSp = decl.find_last_of(" \t");
+                        if (lastSp != std::string_view::npos) {
+                            const std::string fType(trimSv(decl.substr(0, lastSp)));
+                            const std::string fName = extractIdentAfter(decl, lastSp + 1u);
+                            if (!fName.empty() && !fType.empty()) {
+                                emitSym("field", fName, fType, vis, memDepth, lineNo);
+                                addedSym = true;
+                            }
+                        }
                     }
                 }
             }
+
+            // Track brace depth ignoring string literals and line comments
+            bool inStr = false;
+            for (std::size_t ci = 0u; ci < rawLine.size(); ++ci) {
+                const char ch = rawLine[ci];
+                if (!inStr && ch == '/' && ci + 1u < rawLine.size() && rawLine[ci + 1u] == '/') break;
+                if (ch == '"' && (ci == 0u || rawLine[ci - 1u] != '\\')) {
+                    inStr = !inStr;
+                    continue;
+                }
+                if (!inStr) {
+                    if (ch == '{') ++braceDepth;
+                    else if (ch == '}' && braceDepth > 0) {
+                        --braceDepth;
+                        if (classBraceDepth >= 0 && braceDepth < classBraceDepth) {
+                            classBraceDepth = -1;
+                        }
+                    }
+                }
+            }
+            ++lineNo;
         }
-        ++lineNo;
     }
     (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitScriptOutline");
 
@@ -2607,7 +2760,8 @@ bool StudioWorkbenchSession::CreateNewMotionAsset(
     }
 
     std::string stem(assetName);
-    if (stem.empty()) {
+    const bool autoName = stem.empty();
+    if (autoName) {
         stem = "NewMotion" + std::to_string(newAssetCounter_++);
     }
     if (stem.size() > 7u) {
@@ -2628,8 +2782,24 @@ bool StudioWorkbenchSession::CreateNewMotionAsset(
         destDir /= folder;
     }
     std::error_code ec;
+    if (stem.empty() || stem == "." || stem == ".." || stem.find_first_of("/\\:*?\"<>|") != std::string::npos) {
+        AppendConsoleLog(ConsoleSeverity::Error, "Motion", "Choose a valid animation canvas file name.");
+        return false;
+    }
     std::filesystem::create_directories(destDir, ec);
-    const std::filesystem::path destAmob = destDir / (stem + ".amob");
+    if (ec) {
+        AppendConsoleLog(ConsoleSeverity::Error, "Motion", "Cannot create the animation canvas folder: " + ec.message());
+        return false;
+    }
+    auto destAmob = destDir / U8Path(stem + ".amob");
+    while (autoName && std::filesystem::exists(destAmob, ec) && !ec) {
+        stem = "NewMotion" + std::to_string(newAssetCounter_++);
+        destAmob = destDir / U8Path(stem + ".amob");
+    }
+    if (ec || std::filesystem::exists(destAmob, ec) || ec) {
+        AppendConsoleLog(ConsoleSeverity::Error, "Motion", "Canvas already exists or cannot be checked: " + ToUtf8GenericStr(destAmob.filename()));
+        return false;
+    }
 
     // Create blank starter AMOB via temporary session or active motionEditor_
     EditorTransactionBus tmpBus;
@@ -2696,40 +2866,6 @@ bool StudioWorkbenchSession::CreateNewAnim2dAsset(
     std::error_code ec;
     std::filesystem::create_directories(destDir, ec);
     const std::filesystem::path destAnim2d = destDir / (stem + ".anim2d");
-    const std::filesystem::path destRs = destDir / (stem + ".rs");
-
-    auto sanitizeIdent = [](std::string_view raw) -> std::string {
-        std::string s;
-        for (char c : raw) {
-            if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') s.push_back(c);
-        }
-        if (s.empty() || std::isdigit(static_cast<unsigned char>(s.front()))) s = "Actor_" + s;
-        return s;
-    };
-    const std::string className = sanitizeIdent(stem);
-    if (!std::filesystem::exists(destRs, ec)) {
-        std::ofstream rsOut(destRs, std::ios::binary | std::ios::trunc);
-        if (rsOut.is_open()) {
-            rsOut << "module " << className << ";\n\n"
-                  << "import Aero.Engine;\n"
-                  << "import Aero.Behavior;\n\n"
-                  << "public class " << className << " : Behavior {\n"
-                  << "    public double MoveSpeed = 5.5;\n\n"
-                  << "    public void OnStart() {\n"
-                  << "        long selfId = this.GetEntityId();\n"
-                  << "        AnimSetFloat(selfId, \"MoveX\", 0.0);\n"
-                  << "        AnimSetFloat(selfId, \"MoveY\", -1.0);\n"
-                  << "    }\n\n"
-                  << "    public void OnUpdate(double dt) {\n"
-                  << "        long selfId = this.GetEntityId();\n"
-                  << "        double mx = GetAxis2DX(\"Move\");\n"
-                  << "        double my = GetAxis2DY(\"Move\");\n"
-                  << "        AnimSetFloat(selfId, \"MoveX\", mx);\n"
-                  << "        AnimSetFloat(selfId, \"MoveY\", my);\n"
-                  << "    }\n"
-                  << "}\n";
-        }
-    }
 
     EditorTransactionBus tmpBus;
     MotionAuthoringController creator(tmpBus);
@@ -2737,10 +2873,6 @@ bool StudioWorkbenchSession::CreateNewAnim2dAsset(
     if (!creator.CreateBlankAnim2dDocument(stem, pixelsPerUnit, defaultFps, &err)) {
         AppendConsoleLog(ConsoleSeverity::Error, "Motion", err.empty() ? "Failed to create blank .anim2d document" : err);
         return false;
-    }
-    const std::string relRs = RelativeProjectPath(destRs);
-    if (!relRs.empty()) {
-        (void)creator.SetControllerScriptAnim2D(relRs);
     }
     if (!creator.SaveAnim2dFile(destAnim2d, &err)) {
         AppendConsoleLog(ConsoleSeverity::Error, "Motion", err.empty() ? "Failed to save new .anim2d asset" : err);
@@ -2765,6 +2897,8 @@ bool StudioWorkbenchSession::CreateNewAnim2dAsset(
     return true;
 }
 
+#include "MotionSvgImport.inl"
+
 bool StudioWorkbenchSession::ImportExternalMotionFile(
     const std::filesystem::path& sourcePath,
     std::string_view targetFolderRel,
@@ -2787,7 +2921,7 @@ bool StudioWorkbenchSession::ImportExternalMotionFile(
 
     std::string ext = ToUtf8GenericStr(absSource.extension());
     for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    if (ext != ".riv" && ext != ".amob") {
+    if (ext != ".svg" && ext != ".riv" && ext != ".amob") {
         AppendConsoleLog(ConsoleSeverity::Error, "MotionImport", "Unsupported motion file extension: " + ext);
         return false;
     }
@@ -2807,7 +2941,30 @@ bool StudioWorkbenchSession::ImportExternalMotionFile(
     std::filesystem::create_directories(destDir, ec);
 
     std::filesystem::path destAmob = destDir / U8Path(ToUtf8GenericStr(absSource.stem()) + ".amob");
-    if (ext == ".riv") {
+    if (ext == ".svg") {
+        const auto len=std::filesystem::file_size(absSource,ec);
+        if(ec||len==0||len>16u*1024u*1024u){
+            AppendConsoleLog(ConsoleSeverity::Error,"MotionImport","SVG cannot be read or exceeds the 16 MiB import limit.");
+            return false;
+        }
+        std::ifstream in(absSource,std::ios::binary);
+        std::string xml(static_cast<std::size_t>(len),'\0');
+        if(!in.read(xml.data(),static_cast<std::streamsize>(len)))return false;
+        std::vector<std::uint8_t> bytes;
+        auto* resourceStore=appHost_.World().ResourceStore();
+        const auto report=CompileStudioSvg(xml,ToUtf8GenericStr(absSource.stem()),bytes,
+            resourceStore?&resourceStore->Fonts():nullptr);
+        for(const auto& msg:report.diagnostics)AppendConsoleLog(report.ok?ConsoleSeverity::Warn:ConsoleSeverity::Error,"MotionImport",msg);
+        if(!report.ok||bytes.empty())return false;
+        std::ofstream out(destAmob,std::ios::binary|std::ios::trunc);
+        if(!out.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()))){
+            AppendConsoleLog(ConsoleSeverity::Error,"MotionImport","Could not write imported SVG .amob.");
+            return false;
+        }
+        AppendConsoleLog(report.skipped||!report.diagnostics.empty()?ConsoleSeverity::Warn:ConsoleSeverity::Info,
+            "MotionImport","SVG import: "+std::to_string(report.shapes)+" editable shapes, "+std::to_string(report.skipped)+
+            " skipped elements; "+std::to_string(report.diagnostics.size())+" reported warnings.");
+    } else if (ext == ".riv") {
         std::ifstream inRiv(absSource, std::ios::binary | std::ios::ate);
         if (!inRiv.is_open()) {
             AppendConsoleLog(ConsoleSeverity::Error, "MotionImport", "Failed to read Rive file: " + ToUtf8GenericStr(absSource));
@@ -2846,7 +3003,7 @@ bool StudioWorkbenchSession::ImportExternalMotionFile(
             ConsoleSeverity::Info,
             "MotionImport",
             "Compiled Rive '" + ToUtf8GenericStr(absSource.filename()) + "' -> '" + ToUtf8GenericStr(destAmob.filename()) +
-                "' (" + std::to_string(amobBytes.size()) + " bytes)");
+                "' (" + std::to_string(amobBytes.size()) + " bytes; " + std::to_string(compileRes.artboardCount) + " artboards, " + std::to_string(compileRes.clipCount) + " clips, " + std::to_string(compileRes.stateMachineCount) + " state machines; " + std::to_string(compileRes.unknownTypeKeyCount) + " unsupported objects)");
     } else {
         const auto canonSrc = std::filesystem::weakly_canonical(absSource, ec);
         const auto canonDst = std::filesystem::weakly_canonical(destAmob, ec);
@@ -2977,7 +3134,8 @@ void StudioWorkbenchSession::SyncMotionStageToUi() {
          aero::UnifiedValue{aero::FloatValue{abH}}});
     (void)appHost_.InvokeScriptMethod(
         rootObj, "HostSetMotionActiveTool",
-        {aero::UnifiedValue{aero::StringValue{std::string_view{motionToolId_}}}});
+        {aero::UnifiedValue{aero::StringValue{std::string_view{motionToolId_}}},
+         aero::UnifiedValue{motionPenEditing_}});
     (void)InvokeShellMethod(
         appHost_, "HostSetMotionOnionSkin",
         {aero::UnifiedValue{motionOnionSkinEnabled_}});
@@ -3348,6 +3506,10 @@ void StudioWorkbenchSession::SyncMotionTimelineToUi() {
          aero::UnifiedValue{motionEditor_.IsAutoKeyEnabled()},
          aero::UnifiedValue{aero::StringValue{std::string_view{buf}}}});
     (void)appHost_.InvokeScriptMethod(rootObj, "HostClearAnimTimelineTracks");
+    if (!motionEditor_.IsAnim2d()) {
+        (void)InvokeShellMethod(appHost_, "HostSetMotionValueCurveClip",
+            {aero::UnifiedValue{clipIdx < clips.size() ? static_cast<std::int64_t>(clipIdx) : std::int64_t{-1}}});
+    }
     (void)InvokeShellMethod(
         appHost_, "HostSetAnimTimelineFps",
         {aero::UnifiedValue{aero::FloatValue{clipFps}}});
@@ -3380,6 +3542,10 @@ void StudioWorkbenchSession::SyncMotionTimelineToUi() {
         const bool isFrameSetTrack =
             (tr.propTarget == static_cast<std::uint16_t>(aero::motion::MotionPropTarget::CustomScalar0)) &&
             (tr.targetNodeName.find("FrameSet") != std::string::npos || motionCompanionSprite_.valid);
+        if (!motionEditor_.IsAnim2d() && IsMotionValueCurve(tr)) {
+            (void)InvokeShellMethod(appHost_, "HostEnableMotionValueCurveTrack",
+                {aero::UnifiedValue{static_cast<std::int64_t>(ti)}});
+        }
         if (isSpriteSlotTrack || isFrameSetTrack) {
             (void)InvokeShellMethod(
                 appHost_, "HostSetAnimTimelineTrackKind",
@@ -4564,8 +4730,41 @@ void StudioWorkbenchSession::SyncTilemapPaletteToUi() {
     if (!rootObj.valid()) return;
 
     (void)appHost_.InvokeScriptMethod(rootObj, "HostBeginTilemapPaletteUpdate");
-    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearTilemapPaletteSlices");
-    (void)InvokeShellMethod(appHost_, "HostClearTilemapPaletteMeta");
+    std::string previousMetadataRevision;
+    aero::UnifiedValue revisionValue{};
+    if (appHost_.InvokeScriptMethod(rootObj, "HostGetTilemapPaletteMetadataRevision", {}, &revisionValue)) {
+        (void)ReadUnifiedValueString(appHost_, revisionValue, previousMetadataRevision);
+    }
+    std::string metadataRevision;
+    bool metadataReset = false;
+    bool metadataPublished = true;
+    const auto clearMetadata = [&]() {
+        metadataReset = true;
+        metadataPublished = appHost_.InvokeScriptMethod(rootObj, "HostClearTilemapPaletteSlices");
+        metadataPublished &= InvokeShellMethod(appHost_, "HostClearTilemapPaletteMeta");
+    };
+    const auto beginAtlasMetadata = [&](const std::filesystem::path& metadataPath, std::string_view kind) {
+        std::error_code timeError, sizeError;
+        const auto modified = std::filesystem::last_write_time(metadataPath, timeError);
+        const auto size = std::filesystem::file_size(metadataPath, sizeError);
+        if (!timeError && !sizeError) {
+            metadataRevision = kind;
+            const auto appendField = [&](std::string_view field) {
+                metadataRevision += ":" + std::to_string(field.size()) + ":";
+                metadataRevision.append(field);
+            };
+            appendField(ToUtf8GenericStr(metadataPath));
+            appendField(std::to_string(modified.time_since_epoch().count()));
+            appendField(std::to_string(size));
+            appendField(std::to_string(tilemapActiveSourceId_));
+            appendField(tilemapSearchFilter_);
+            appendField(tilemapTagFilter_);
+            if (metadataRevision == previousMetadataRevision) return false;
+        }
+        // Unknown disk revision should not leave a stale cache hit on the next refresh.
+        clearMetadata();
+        return true;
+    };
 
     bool hasTilemap = false;
     bool autoTile = false;
@@ -4706,19 +4905,23 @@ void StudioWorkbenchSession::SyncTilemapPaletteToUi() {
                         doodadsCsv += std::to_string(d.id) + ":" + cleanCsvTok(d.name) + ":" +
                                       std::to_string(d.iconTileId) + ":" + std::to_string(d.footprintW) + "x" + std::to_string(d.footprintH);
                     }
+                    const bool publishMetadata = beginAtlasMetadata(tsAbsPath, "tileset");
+                    std::string searchLower;
+                    if (publishMetadata) {
+                        for (unsigned char c : tilemapSearchFilter_) searchLower.push_back(static_cast<char>(std::tolower(c)));
+                    }
                     for (const auto& td : tsDoc.tiles) {
                         if (!td.terrainTag.empty()) uniqueTags.insert(cleanCsvTok(td.terrainTag));
-                        if (td.sourceId != tilemapActiveSourceId_) continue;
+                        if (!publishMetadata || td.sourceId != tilemapActiveSourceId_) continue;
                         if (!tilemapTagFilter_.empty() && td.terrainTag != tilemapTagFilter_) continue;
                         if (!tilemapSearchFilter_.empty()) {
                             std::string hay = td.name + " " + td.terrainTag + " #" + std::to_string(td.id);
-                            std::string hLow, nLow;
+                            std::string hLow;
                             for (unsigned char c : hay) hLow.push_back(static_cast<char>(std::tolower(c)));
-                            for (unsigned char c : tilemapSearchFilter_) nLow.push_back(static_cast<char>(std::tolower(c)));
-                            if (hLow.find(nLow) == std::string::npos) continue;
+                            if (hLow.find(searchLower) == std::string::npos) continue;
                         }
                         if (td.id > 0) {
-                            (void)InvokeShellMethod(
+                            metadataPublished &= InvokeShellMethod(
                                 appHost_,
                                 "HostAddTilemapPaletteTileMeta",
                                 {aero::UnifiedValue{static_cast<std::int64_t>(td.id)},
@@ -4748,8 +4951,9 @@ void StudioWorkbenchSession::SyncTilemapPaletteToUi() {
                         if (SpriteSheetSlicer::LoadTextureImportSidecar(importPath, imp, nullptr)) {
                             if (texW <= 0 && imp.texW > 0) texW = imp.texW;
                             if (texH <= 0 && imp.texH > 0) texH = imp.texH;
-                            for (const auto& sl : imp.slices) {
-                                (void)appHost_.InvokeScriptMethod(
+                            const bool publishMetadata = beginAtlasMetadata(importPath, "texture-import");
+                            if (publishMetadata) for (const auto& sl : imp.slices) {
+                                metadataPublished &= appHost_.InvokeScriptMethod(
                                     rootObj,
                                     "HostAddTilemapPaletteSlice",
                                     {aero::UnifiedValue{aero::StringValue{std::string_view{sl.name}}},
@@ -4760,9 +4964,10 @@ void StudioWorkbenchSession::SyncTilemapPaletteToUi() {
                             }
                             for (const auto& tm : imp.tiles) {
                                 if (!tm.terrainTag.empty()) uniqueTags.insert(cleanCsvTok(tm.terrainTag));
+                                if (!publishMetadata) continue;
                                 if (!tilemapTagFilter_.empty() && tm.terrainTag != tilemapTagFilter_) continue;
                                 if (tm.tileId <= 0 || tm.IsDefault()) continue;
-                                (void)InvokeShellMethod(
+                                metadataPublished &= InvokeShellMethod(
                                     appHost_,
                                     "HostAddTilemapPaletteTileMeta",
                                     {aero::UnifiedValue{static_cast<std::int64_t>(tm.tileId)},
@@ -4825,22 +5030,64 @@ void StudioWorkbenchSession::SyncTilemapPaletteToUi() {
                      aero::UnifiedValue{aero::StringValue{std::string_view{tilemapSearchFilter_}}},
                      aero::UnifiedValue{aero::StringValue{std::string_view{tilemapTagFilter_}}}});
 
+                // Schematic minimap from authored visual cells; works without the runtime host.
+                constexpr int miniW = 24;
+                constexpr int miniH = 16;
+                const auto miniInfo = activeGridId != 0u
+                    ? ReadTilemapDocInfo(schemaDoc_, activeGridId) : tmInfo;
+                std::string miniCells(miniW * miniH, '0');
+                const auto rasterLayer = [&](std::uint64_t lid, int idx, const TilemapDocInfo& li) {
+                    if (li.width <= 0 || li.height <= 0 || li.width * li.height > 262144 ||
+                        !IsNodeHierarchyActive(schemaDoc_, lid)) return;
+                    const auto cells = ReadTilemapLayerCellsOrChunks(schemaDoc_, lid, idx, li.width, li.height);
+                    for (int y = 0; y < li.height; ++y) {
+                        for (int x = 0; x < li.width; ++x) {
+                            const auto cell = static_cast<std::size_t>(y * li.width + x);
+                            if (cell >= cells.size() || cells[cell] <= 0) continue;
+                            const int x0 = x * miniW / miniInfo.width;
+                            const int y0 = y * miniH / miniInfo.height;
+                            const int x1 = std::min(miniW, ((x + 1) * miniW + miniInfo.width - 1) / miniInfo.width);
+                            const int y1 = std::min(miniH, ((y + 1) * miniH + miniInfo.height - 1) / miniInfo.height);
+                            for (int my = y0; my < y1; ++my) {
+                                for (int mx = x0; mx < x1; ++mx) {
+                                    miniCells[static_cast<std::size_t>((miniH - 1 - my) * miniW + mx)] =
+                                        static_cast<char>('1' + cells[cell] % 3);
+                                }
+                            }
+                        }
+                    }
+                };
+                if (activeGridId != 0u) {
+                    auto layerIds = CollectGridTilemapLayerIds(schemaDoc_, activeGridId);
+                    std::stable_sort(layerIds.begin(), layerIds.end(), [&](std::uint64_t a, std::uint64_t b) {
+                        return ReadTilemapDocInfo(schemaDoc_, a).sortingOrder <
+                               ReadTilemapDocInfo(schemaDoc_, b).sortingOrder;
+                    });
+                    for (const auto lid : layerIds) {
+                        const auto li = ReadTilemapDocInfo(schemaDoc_, lid);
+                        if (li.layerKind == 0) rasterLayer(lid, 0, li);
+                    }
+                } else if (tmInfo.layerKind == 0) {
+                    rasterLayer(effectiveId, tmInfo.isLegacyTilemap2D ? tilemapActiveLayer_ : 0, tmInfo);
+                }
+                (void)InvokeShellMethod(appHost_, "HostSetViewportTilemapMinimapCells",
+                    {aero::UnifiedValue{aero::StringValue{std::string_view{miniCells}}}});
                 float tmOx = 0.0f, tmOy = 0.0f, tmOz = 0.0f;
-                (void)ComputeNodeWorldPos(schemaDoc_, effectiveId, tmOx, tmOy, tmOz);
+                (void)ComputeNodeWorldPos(schemaDoc_, activeGridId != 0u ? activeGridId : effectiveId, tmOx, tmOy, tmOz);
                 (void)InvokeShellMethod(
                     appHost_, "HostSetViewportTilemapMinimap",
                     {aero::UnifiedValue{true},
                      aero::UnifiedValue{static_cast<std::int64_t>(0)},
                      aero::UnifiedValue{static_cast<std::int64_t>(0)},
-                     aero::UnifiedValue{static_cast<std::int64_t>(tmInfo.width)},
-                     aero::UnifiedValue{static_cast<std::int64_t>(tmInfo.height)},
+                     aero::UnifiedValue{static_cast<std::int64_t>(miniInfo.width)},
+                     aero::UnifiedValue{static_cast<std::int64_t>(miniInfo.height)},
                      aero::UnifiedValue{aero::FloatValue{cameraTarget_.x}},
                      aero::UnifiedValue{aero::FloatValue{cameraTarget_.y}},
                      aero::UnifiedValue{aero::FloatValue{cameraOrthoHalfHeight_}},
                      aero::UnifiedValue{aero::FloatValue{tmOx}},
                      aero::UnifiedValue{aero::FloatValue{tmOy}},
-                     aero::UnifiedValue{aero::FloatValue{tmInfo.EffectiveCellW()}},
-                     aero::UnifiedValue{aero::FloatValue{tmInfo.EffectiveCellH()}}});
+                     aero::UnifiedValue{aero::FloatValue{miniInfo.EffectiveCellW()}},
+                     aero::UnifiedValue{aero::FloatValue{miniInfo.EffectiveCellH()}}});
             }
         }
     }
@@ -4917,6 +5164,15 @@ void StudioWorkbenchSession::SyncTilemapPaletteToUi() {
         appHost_, "HostSetTilemapPaletteTexSize",
         {aero::UnifiedValue{static_cast<std::int64_t>(texW)},
          aero::UnifiedValue{static_cast<std::int64_t>(texH)}});
+    if (metadataRevision.empty() && !metadataReset) {
+        metadataRevision = "none";
+        if (metadataRevision != previousMetadataRevision) clearMetadata();
+    }
+    if (metadataReset) {
+        const std::string_view publishedRevision = metadataPublished ? std::string_view{metadataRevision} : std::string_view{};
+        (void)InvokeShellMethod(appHost_, "HostSetTilemapPaletteMetadataRevision",
+            {aero::UnifiedValue{aero::StringValue{publishedRevision}}});
+    }
     (void)appHost_.InvokeScriptMethod(
         rootObj, "HostSetTilemapPaletteState",
         {aero::UnifiedValue{hasTilemap},

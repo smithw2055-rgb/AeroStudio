@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -149,6 +150,12 @@ void UnpackDocumentViewToBuilder(const MotionDocumentView& v, MotionDocumentBuil
     for (auto& f : out.vmFields) f.name = reIntern(f.name);
 
     out.bindings.assign(v.bindings.begin(), v.bindings.end());
+    out.texts.assign(v.texts.begin(), v.texts.end());
+    out.textPaths.assign(v.textPaths.begin(), v.textPaths.end());
+    for (auto& text : out.texts) {
+        text.text = reIntern(text.text);
+        text.fontFamily = reIntern(text.fontFamily);
+    }
 
     out.spriteFrames.assign(v.spriteFrames.begin(), v.spriteFrames.end());
     for (auto& sf : out.spriteFrames) {
@@ -267,6 +274,16 @@ struct motion_editor_session_s {
     // Editable document mirror + CoW 64B-aligned live AMOB buffer
     MotionDocumentBuilder builder;
     std::vector<std::uint8_t> liveAmobBytes;
+    uint32_t ClipGlobal(uint32_t local) const noexcept {
+        if (artboardIdx>=builder.artboards.size()) return kMotionInvalidIndex;
+        const auto range=builder.artboards[artboardIdx].clipsRange;
+        return local<range.count ? range.offset+local : kMotionInvalidIndex;
+    }
+    uint32_t LayerGlobal(uint32_t local) const noexcept {
+        if (stateMachineIdx>=builder.stateMachines.size()) return kMotionInvalidIndex;
+        const auto range=builder.stateMachines[stateMachineIdx].layersRange;
+        return local<range.count ? range.offset+local : kMotionInvalidIndex;
+    }
     bool loaded = false;
     std::uint32_t artboardIdx = 0u;
     std::uint32_t stateMachineIdx = kMotionInvalidIndex;
@@ -291,6 +308,15 @@ struct motion_editor_session_s {
         auto owner = std::make_shared<MotionDocumentOwner>();
         if (!DecodeAmobOwned(bytes.data(), bytes.size(), *owner, outErr) || !owner->Valid()) {
             return false;
+        }
+        const auto& selectedView=owner->View();
+        if (artboardIdx>=selectedView.artboards.size()) artboardIdx=0u;
+        if (artboardIdx<selectedView.artboards.size()) {
+            const auto& ab=selectedView.artboards[artboardIdx];
+            const auto r=ab.stateMachinesRange;
+            const auto valid=[&](uint32_t i) {return i>=r.offset && i-r.offset<r.count && i<selectedView.stateMachines.size();};
+            if (!valid(stateMachineIdx)) stateMachineIdx=valid(ab.defaultStateMachineIdx) ? ab.defaultStateMachineIdx :
+                (r.count>0u ? r.offset : kMotionInvalidIndex);
         }
         UnifiedMotionRuntime* rt = ActiveRuntime();
         MotionInstanceHandle h = ActiveHandle();
@@ -362,7 +388,10 @@ bool AttachMotionEditorToRuntime(
     session->externalHandle = handle;
     session->externalWorld = nullptr;
     session->externalNodeId = {};
-    session->artboardIdx = runtime->GetArtboardIndex(handle);
+    const auto ab=runtime->GetArtboardIndex(handle);
+    const auto sm=runtime->GetStateMachineIndex(handle);
+    if (ab!=session->artboardIdx || sm!=kMotionInvalidIndex) session->stateMachineIdx=sm;
+    session->artboardIdx=ab;
 
     if (const MotionDocumentView* v = runtime->GetDocumentView(handle)) {
         UnpackDocumentViewToBuilder(*v, session->builder);
@@ -779,6 +808,57 @@ motion_editor_result_t MotionEditor_SwapAmobBytes(
     return MOTION_EDITOR_OK;
 }
 
+
+motion_editor_result_t MotionEditor_GetActiveScope(motion_editor_session_t session,
+    uint32_t* out_artboard_idx, uint32_t* out_state_machine_idx) {
+    if (!session) return SetErr(MOTION_EDITOR_ERR_NULL_HANDLE, "session is null");
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (!session->loaded) return SetErr(MOTION_EDITOR_ERR_NOT_LOADED, "no document loaded");
+    if (out_artboard_idx) *out_artboard_idx=session->artboardIdx;
+    if (out_state_machine_idx) *out_state_machine_idx=session->stateMachineIdx;
+    ClearErr();
+    return MOTION_EDITOR_OK;
+}
+
+motion_editor_result_t MotionEditor_SelectScope(motion_editor_session_t session,
+    uint32_t artboard_idx,uint32_t state_machine_idx) {
+    if (!session) return SetErr(MOTION_EDITOR_ERR_NULL_HANDLE,"session is null");
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (!session->loaded) return SetErr(MOTION_EDITOR_ERR_NOT_LOADED,"no document loaded");
+    if (session->inLiveDrag) return SetErr(MOTION_EDITOR_ERR_INVALID_ARG,"finish the live edit first");
+    auto owner=std::make_shared<MotionDocumentOwner>();
+    std::string error;
+    if (!DecodeAmobOwned(session->liveAmobBytes.data(),session->liveAmobBytes.size(),*owner,&error))
+        return SetErr(MOTION_EDITOR_ERR_COMPILE_FAILED,error);
+    const auto& doc=owner->View();
+    if (artboard_idx>=doc.artboards.size()) return SetErr(MOTION_EDITOR_ERR_OUT_OF_RANGE,"artboard index out of range");
+    const auto& ab=doc.artboards[artboard_idx];
+    const auto range=ab.stateMachinesRange;
+    const auto within=[&](uint32_t i) { return i>=range.offset && i-range.offset<range.count && i<doc.stateMachines.size(); };
+    if (state_machine_idx==kMotionInvalidIndex) {
+        state_machine_idx=within(ab.defaultStateMachineIdx) ? ab.defaultStateMachineIdx :
+            (range.count!=0u ? range.offset : kMotionInvalidIndex);
+    } else if (!within(state_machine_idx)) {
+        return SetErr(MOTION_EDITOR_ERR_OUT_OF_RANGE,"state machine is not on the selected artboard");
+    }
+    auto replacement=session->ownedRuntime.CreateInstance(owner,artboard_idx,state_machine_idx);
+    if (!replacement.IsValid()) return SetErr(MOTION_EDITOR_ERR_COMPILE_FAILED,"could not initialize selected artboard");
+    if (session->ownedHandle.IsValid()) {
+        session->ownedRuntime.DestroyInstanceDeferred(session->ownedHandle);
+        session->ownedRuntime.FlushDeferredDestroys();
+    }
+    session->ownedHandle=replacement;
+    session->externalRuntime=nullptr;
+    session->externalHandle={};
+    session->externalWorld=nullptr;
+    session->externalNodeId={};
+    session->artboardIdx=artboard_idx;
+    session->stateMachineIdx=state_machine_idx;
+    ++session->patchRevision;
+    ClearErr();
+    return MOTION_EDITOR_OK;
+}
+
 motion_editor_result_t MotionEditor_ExportAmobBytes(
     motion_editor_session_t session,
     void* out_buf,
@@ -935,6 +1015,9 @@ motion_editor_result_t MotionEditor_PatchTrackSpring(
     ClearErr();
     return MOTION_EDITOR_OK;
 }
+
+#include "MotionVectorPointPatch.inl"
+#include "MotionVectorTopology.inl"
 
 motion_editor_result_t MotionEditor_PatchNodeRestTransform(
     motion_editor_session_t session,
@@ -1194,6 +1277,7 @@ motion_editor_result_t MotionEditor_AddEventKey(
     if (!ev) return SetErr(MOTION_EDITOR_ERR_INVALID_ARG, "ev is null");
     std::lock_guard<std::mutex> lock(session->mutex);
     if (!session->loaded) return SetErr(MOTION_EDITOR_ERR_NOT_LOADED, "no document loaded");
+    clip_idx=session->ClipGlobal(clip_idx);
     if (clip_idx >= session->builder.clips.size()) {
         return SetErr(MOTION_EDITOR_ERR_OUT_OF_RANGE, "clip index out of range");
     }
@@ -1249,6 +1333,7 @@ motion_editor_result_t MotionEditor_RemoveEventKey(
     if (!session) return SetErr(MOTION_EDITOR_ERR_NULL_HANDLE, "session is null");
     std::lock_guard<std::mutex> lock(session->mutex);
     if (!session->loaded) return SetErr(MOTION_EDITOR_ERR_NOT_LOADED, "no document loaded");
+    clip_idx=session->ClipGlobal(clip_idx);
     if (clip_idx >= session->builder.clips.size()) {
         return SetErr(MOTION_EDITOR_ERR_OUT_OF_RANGE, "clip index out of range");
     }
@@ -1344,6 +1429,7 @@ motion_editor_result_t MotionEditor_AddTransition(
     if (!session) return SetErr(MOTION_EDITOR_ERR_NULL_HANDLE, "session is null");
     std::lock_guard<std::mutex> lock(session->mutex);
     if (!session->loaded) return SetErr(MOTION_EDITOR_ERR_NOT_LOADED, "no document loaded");
+    layer_idx=session->LayerGlobal(layer_idx);
     if (layer_idx >= session->builder.smLayers.size()) {
         return SetErr(MOTION_EDITOR_ERR_OUT_OF_RANGE, "layer index out of range");
     }
@@ -1449,14 +1535,14 @@ motion_editor_result_t MotionEditor_AddInput(
     if (!name || name[0] == '\0') return SetErr(MOTION_EDITOR_ERR_INVALID_ARG, "input name is empty");
     std::lock_guard<std::mutex> lock(session->mutex);
     if (!session->loaded) return SetErr(MOTION_EDITOR_ERR_NOT_LOADED, "no document loaded");
-    if (session->builder.stateMachines.empty()) {
+    if (session->stateMachineIdx>=session->builder.stateMachines.size()) {
         return SetErr(MOTION_EDITOR_ERR_OUT_OF_RANGE, "document has no state machine");
     }
     if (!std::isfinite(default_value)) {
         return SetErr(MOTION_EDITOR_ERR_INVALID_ARG, "non-finite input default value");
     }
 
-    auto& sm = session->builder.stateMachines[0];
+    auto& sm = session->builder.stateMachines[session->stateMachineIdx];
     const std::uint32_t insertPos = (sm.inputsRange.count > 0u)
         ? (sm.inputsRange.offset + sm.inputsRange.count)
         : static_cast<std::uint32_t>(session->builder.smInputs.size());
@@ -1476,7 +1562,8 @@ motion_editor_result_t MotionEditor_AddInput(
         def);
     sm.inputsRange.count += 1u;
 
-    for (std::size_t si = 1u; si < session->builder.stateMachines.size(); ++si) {
+    for (std::size_t si=0u;si<session->builder.stateMachines.size();++si) {
+        if (si==session->stateMachineIdx) continue;
         if (session->builder.stateMachines[si].inputsRange.count > 0u &&
             session->builder.stateMachines[si].inputsRange.offset >= insertPos) {
             session->builder.stateMachines[si].inputsRange.offset += 1u;
@@ -1500,11 +1587,11 @@ motion_editor_result_t MotionEditor_RemoveInput(
     if (!session) return SetErr(MOTION_EDITOR_ERR_NULL_HANDLE, "session is null");
     std::lock_guard<std::mutex> lock(session->mutex);
     if (!session->loaded) return SetErr(MOTION_EDITOR_ERR_NOT_LOADED, "no document loaded");
-    if (session->builder.stateMachines.empty()) {
+    if (session->stateMachineIdx>=session->builder.stateMachines.size()) {
         return SetErr(MOTION_EDITOR_ERR_OUT_OF_RANGE, "document has no state machine");
     }
 
-    auto& sm = session->builder.stateMachines[0];
+    auto& sm = session->builder.stateMachines[session->stateMachineIdx];
     if (input_idx >= sm.inputsRange.count) {
         return SetErr(MOTION_EDITOR_ERR_OUT_OF_RANGE, "input index out of range");
     }
@@ -1513,18 +1600,43 @@ motion_editor_result_t MotionEditor_RemoveInput(
         session->builder.smInputs.begin() + static_cast<std::ptrdiff_t>(removePos));
     sm.inputsRange.count -= 1u;
 
-    for (std::size_t si = 1u; si < session->builder.stateMachines.size(); ++si) {
+    for (std::size_t si=0u;si<session->builder.stateMachines.size();++si) {
+        if (si==session->stateMachineIdx) continue;
         if (session->builder.stateMachines[si].inputsRange.count > 0u &&
             session->builder.stateMachines[si].inputsRange.offset > removePos) {
             session->builder.stateMachines[si].inputsRange.offset -= 1u;
         }
     }
-    // Reindex condition inputIdx references cleanly
-    for (auto& cond : session->builder.smConditions) {
-        if (cond.inputIdx > input_idx) {
-            cond.inputIdx -= 1u;
-        } else if (cond.inputIdx == input_idx && sm.inputsRange.count > 0u) {
-            cond.inputIdx = 0u;
+    // Listener inputs are state-machine-local. AlignTarget stores a node index instead.
+    auto& listeners=session->builder.listeners;
+    listeners.erase(std::remove_if(listeners.begin(),listeners.end(),[&](MotionListenerDef& listener) {
+        if (listener.stateMachineIdx!=session->stateMachineIdx || listener.actionType>2u || listener.inputIdx==kMotionInvalidIndex) return false;
+        if (listener.inputIdx==input_idx) return true;
+        if (listener.inputIdx>input_idx) --listener.inputIdx;
+        return false;
+    }),listeners.end());
+    // Binding inputs are also local to the target state machine.
+    auto& bindings = session->builder.bindings;
+    bindings.erase(std::remove_if(bindings.begin(), bindings.end(), [&](MotionBindingDef& binding) {
+        if (binding.targetDomain != 1u || binding.targetNodeOrSmIdx != session->stateMachineIdx) return false;
+        if (binding.targetPropOrInput == input_idx) return true;
+        if (binding.targetPropOrInput > input_idx) --binding.targetPropOrInput;
+        return false;
+    }), bindings.end());
+    // Only conditions owned by this state machine reference its local input table.
+    auto& b=session->builder;
+    for (uint32_t l=0u;l<sm.layersRange.count;++l) {
+        const auto states=b.smLayers[sm.layersRange.offset+l].statesRange;
+        for (uint32_t i=0u;i<states.count;++i) {
+            const auto transitions=b.smStates[states.offset+i].transitionsRange;
+            for (uint32_t j=0u;j<transitions.count;++j) {
+                const auto conditions=b.smTransitions[transitions.offset+j].conditionsRange;
+                for (uint32_t k=0u;k<conditions.count;++k) {
+                    auto& cond=b.smConditions[conditions.offset+k];
+                    if (cond.inputIdx==input_idx) cond.inputIdx=kMotionInvalidIndex;
+                    else if (cond.inputIdx!=kMotionInvalidIndex && cond.inputIdx>input_idx) --cond.inputIdx;
+                }
+            }
         }
     }
 
@@ -1685,14 +1797,37 @@ void ShiftAllNodeIndicesFrom(MotionDocumentBuilder& b, std::uint32_t fromGlobal,
         shiftIdx(cn.auxNodeIdx);
     }
     for (auto& ph : b.physics) shiftIdx(ph.targetNodeIdx);
-    for (auto& ls : b.listeners) shiftIdx(ls.targetNodeIdx);
+    for (auto& ls : b.listeners) {
+        shiftIdx(ls.targetNodeIdx);
+        if (ls.actionType==3u) shiftIdx(ls.inputIdx); // AlignTarget references a node.
+    }
     for (auto& sl : b.slots) shiftIdx(sl.anchorNodeIdx);
     for (auto& ms : b.meshes) shiftIdx(ms.ownerNodeIdx);
+    for (auto& tx : b.texts) shiftIdx(tx.ownerNodeIdx);
+    for(auto& tp:b.textPaths){shiftIdx(tp.ownerNodeIdx);shiftIdx(tp.pathNodeIdx);}
     for (auto& sb : b.skinBones) shiftIdx(sb.boneNodeIdx);
     for (auto& cr : b.clipRefs) shiftIdx(cr.sourceNodeIdx);
     for (auto& bd : b.bindings) {
         if (bd.targetDomain == 0u) shiftIdx(bd.targetNodeOrSmIdx);
     }
+}
+
+// Insert at the active artboard's end, preserving existing local indices and
+// relocating the global references of following artboards.
+std::uint32_t InsertArtboardNode(MotionDocumentBuilder& builder, std::uint32_t artboardIdx, MotionNodeDef node) {
+    auto& artboard = builder.artboards[artboardIdx];
+    const std::uint32_t at = artboard.nodesRange.offset + artboard.nodesRange.count;
+    if (at < builder.nodes.size()) {
+        ShiftAllNodeIndicesFrom(builder, at, 1);
+        for (std::size_t ai = 0; ai < builder.artboards.size(); ++ai) {
+            if (ai != artboardIdx && builder.artboards[ai].nodesRange.offset >= at) {
+                ++builder.artboards[ai].nodesRange.offset;
+            }
+        }
+    }
+    builder.nodes.insert(builder.nodes.begin() + static_cast<std::ptrdiff_t>(at), node);
+    ++artboard.nodesRange.count;
+    return at;
 }
 
 void AppendU32IndexToRange(MotionDocumentBuilder& b, Range32& targetRange, std::uint32_t val) {
@@ -1720,6 +1855,10 @@ void AppendU32IndexToRange(MotionDocumentBuilder& b, Range32& targetRange, std::
 
 } // namespace
 
+#include "MotionPenCAPI.inl"
+#include "MotionTextCAPI.inl"
+#include "MotionNestedArtboardCAPI.inl"
+
 motion_editor_result_t MotionEditor_AddNode(
     motion_editor_session_t session,
     uint32_t parent_local_idx,
@@ -1739,19 +1878,9 @@ motion_editor_result_t MotionEditor_AddNode(
     const auto& abRead = b.artboards[session->artboardIdx];
     const std::uint32_t abOff = abRead.nodesRange.offset;
     const std::uint32_t abCount = abRead.nodesRange.count;
-    const std::uint32_t insertGlobal = abOff + abCount;
     const std::uint32_t parentGlobal = (parent_local_idx < abCount)
         ? (abOff + parent_local_idx)
         : (abCount > 0u ? abOff : kMotionInvalidIndex);
-
-    if (insertGlobal < b.nodes.size()) {
-        ShiftAllNodeIndicesFrom(b, insertGlobal, 1);
-        for (std::size_t ai = 0u; ai < b.artboards.size(); ++ai) {
-            if (ai != session->artboardIdx && b.artboards[ai].nodesRange.offset >= insertGlobal) {
-                b.artboards[ai].nodesRange.offset += 1u;
-            }
-        }
-    }
 
     const std::uint8_t clampedKind = std::min<std::uint8_t>(kind, 8u);
     std::string_view fallbackName = "Group";
@@ -1777,8 +1906,7 @@ motion_editor_result_t MotionEditor_AddNode(
         ? std::max(1.0f, std::isfinite(bone_length) ? bone_length : 36.0f)
         : 0.0f;
 
-    b.nodes.insert(b.nodes.begin() + static_cast<std::ptrdiff_t>(insertGlobal), nd);
-    b.artboards[session->artboardIdx].nodesRange.count += 1u;
+    const std::uint32_t insertGlobal = InsertArtboardNode(b, session->artboardIdx, nd);
 
     if (parentGlobal != kMotionInvalidIndex && parentGlobal < b.nodes.size()) {
         AppendU32IndexToRange(b, b.nodes[parentGlobal].childrenRange, insertGlobal);
@@ -1884,6 +2012,29 @@ motion_editor_result_t MotionEditor_RemoveNode(
         }
     }
 
+    // Packed vertex indices refer to slots within these palettes, not node IDs.
+    // Do not delete a bone still used by a surviving shape/mesh; its binding
+    // must be removed first so the operation never silently distorts artwork.
+    const auto skinWouldLoseBone = [&](Range32 palette) {
+        for (std::uint32_t i = 0; i < palette.count && palette.offset + i < b.skinBones.size(); ++i) {
+            const auto index = b.skinBones[palette.offset + i].boneNodeIdx;
+            if (index < totalNodes && removeMask[index] != 0u) return true;
+        }
+        return false;
+    };
+    for (std::uint32_t i = 0; i < totalNodes; ++i) {
+        if (removeMask[i] != 0u) continue;
+        const auto range = b.nodes[i].pathsRange;
+        for (std::uint32_t j = 0u; j < range.count && range.offset + j < b.paths.size(); ++j) {
+            if (skinWouldLoseBone(b.paths[range.offset + j].skinBonesRange))
+                return SetErr(MOTION_EDITOR_ERR_INVALID_ARG, "Unbind the vector from its bones before deleting a bone it uses.");
+        }
+    }
+    for (const auto& mesh : b.meshes) {
+        if (mesh.ownerNodeIdx < totalNodes && removeMask[mesh.ownerNodeIdx] == 0u && skinWouldLoseBone(mesh.skinBonesRange))
+            return SetErr(MOTION_EDITOR_ERR_INVALID_ARG, "A surviving image mesh still uses this bone.");
+    }
+
     std::vector<std::uint32_t> oldToNew(totalNodes, kMotionInvalidIndex);
     std::vector<MotionNodeDef> newNodes;
     newNodes.reserve(totalNodes);
@@ -1960,7 +2111,10 @@ motion_editor_result_t MotionEditor_RemoveNode(
         b.physics.end());
     b.listeners.erase(
         std::remove_if(b.listeners.begin(), b.listeners.end(),
-            [&](MotionListenerDef& l) { return !remapSurvivingRequired(l.targetNodeIdx); }),
+            [&](MotionListenerDef& l) {
+                if (l.targetNodeIdx!=kMotionInvalidIndex && !remapSurvivingRequired(l.targetNodeIdx)) return true;
+                return l.actionType==3u && l.inputIdx!=kMotionInvalidIndex && !remapSurvivingRequired(l.inputIdx);
+            }),
         b.listeners.end());
     b.slots.erase(
         std::remove_if(b.slots.begin(), b.slots.end(),
@@ -1970,14 +2124,34 @@ motion_editor_result_t MotionEditor_RemoveNode(
         std::remove_if(b.meshes.begin(), b.meshes.end(),
             [&](MotionMeshDef& m) { return !remapSurvivingRequired(m.ownerNodeIdx); }),
         b.meshes.end());
-    b.skinBones.erase(
-        std::remove_if(b.skinBones.begin(), b.skinBones.end(),
-            [&](MotionSkinBoneDef& sb) { return !remapSurvivingRequired(sb.boneNodeIdx); }),
-        b.skinBones.end());
-    b.clipRefs.erase(
-        std::remove_if(b.clipRefs.begin(), b.clipRefs.end(),
-            [&](MotionClipRefDef& cr) { return !remapSurvivingRequired(cr.sourceNodeIdx); }),
-        b.clipRefs.end());
+    b.textPaths.erase(std::remove_if(b.textPaths.begin(),b.textPaths.end(),[&](MotionTextPathDef& tp){
+        return !remapSurvivingRequired(tp.ownerNodeIdx)||!remapSurvivingRequired(tp.pathNodeIdx);
+    }),b.textPaths.end());
+    b.texts.erase(std::remove_if(b.texts.begin(),b.texts.end(),[&](MotionTextDef& text){
+        return !remapSurvivingRequired(text.ownerNodeIdx);
+    }),b.texts.end());
+    for (auto& sb : b.skinBones) {
+        // Preserve range offsets, the slot-zero sentinel and packed weights,
+        // even when a now-orphaned palette belonged to the deleted subtree.
+        if (!remapSurvivingOptional(sb.boneNodeIdx)) sb.boneNodeIdx = kMotionInvalidIndex;
+    }
+    // Clip references are stored in per-node ranges. Repack after deletion
+    // instead of compacting the global array behind those ranges.
+    std::vector<MotionClipRefDef> survivingClips;
+    survivingClips.reserve(b.clipRefs.size());
+    for (auto& node : b.nodes) {
+        const auto old = node.clipsRange;
+        node.clipsRange = {static_cast<std::uint32_t>(survivingClips.size()), 0u};
+        for (std::uint32_t i = 0; i < old.count; ++i) {
+            const std::size_t idx = static_cast<std::size_t>(old.offset) + i;
+            if (idx >= b.clipRefs.size()) break;
+            auto clip = b.clipRefs[idx];
+            if (!remapSurvivingRequired(clip.sourceNodeIdx)) continue;
+            survivingClips.push_back(clip);
+            ++node.clipsRange.count;
+        }
+    }
+    b.clipRefs = std::move(survivingClips);
     b.bindings.erase(
         std::remove_if(b.bindings.begin(), b.bindings.end(),
             [&](MotionBindingDef& bd) {
@@ -2036,6 +2210,7 @@ motion_editor_result_t MotionEditor_AddTrack(
         return SetErr(MOTION_EDITOR_ERR_NOT_LOADED, "no document loaded");
     }
     auto& b = session->builder;
+    clip_idx=session->ClipGlobal(clip_idx);
     if (clip_idx >= b.clips.size()) {
         return SetErr(MOTION_EDITOR_ERR_OUT_OF_RANGE, "clip index out of range");
     }
@@ -2055,7 +2230,8 @@ motion_editor_result_t MotionEditor_AddTrack(
     MotionTrackDef tr{};
     tr.targetNodeIdx = ab.nodesRange.offset + target_node_local_idx;
     tr.propTarget = static_cast<MotionPropTarget>(prop_target);
-    tr.valueKind = MotionTrackValueKind::Float;
+    tr.valueKind = (tr.propTarget == MotionPropTarget::FillColor || tr.propTarget == MotionPropTarget::StrokeColor)
+        ? MotionTrackValueKind::ColorRgba : MotionTrackValueKind::Float;
     tr.keyFramesRange = {0u, 0u};
 
     b.tracks.insert(b.tracks.begin() + static_cast<std::ptrdiff_t>(insertPos), tr);
@@ -2133,7 +2309,7 @@ motion_editor_result_t MotionEditor_PlayClip(
     if (!session) return SetErr(MOTION_EDITOR_ERR_NULL_HANDLE, "session is null");
     std::lock_guard<std::mutex> lock(session->mutex);
     if (!session->loaded) return SetErr(MOTION_EDITOR_ERR_NOT_LOADED, "no document loaded");
-    if (!session->ActiveRuntime()->PlayClip(session->ActiveHandle(), clip_idx, start_time_sec)) {
+    if (!session->ActiveRuntime()->PlayClip(session->ActiveHandle(), session->ClipGlobal(clip_idx), start_time_sec)) {
         return SetErr(MOTION_EDITOR_ERR_OUT_OF_RANGE, "PlayClip failed");
     }
     ClearErr();
@@ -2272,7 +2448,7 @@ motion_editor_result_t MotionEditor_ScrubClip(
     }
 
     ScrubPoseSink sink(poses);
-    if (!rt->EvaluateClipAt(h, clip_idx, time_sec, sink, /*suppressEvents=*/true)) {
+    if (!rt->EvaluateClipAt(h, session->ClipGlobal(clip_idx), time_sec, sink, /*suppressEvents=*/true)) {
         return SetErr(MOTION_EDITOR_ERR_OUT_OF_RANGE, "EvaluateClipAt failed");
     }
 
@@ -2325,15 +2501,15 @@ motion_editor_result_t MotionEditor_GetSummary(
     if (!doc) return SetErr(MOTION_EDITOR_ERR_NOT_LOADED, "document view unavailable");
 
     out_summary->artboard_count = static_cast<uint32_t>(doc->artboards.size());
-    out_summary->node_count = static_cast<uint32_t>(doc->nodes.size());
-    out_summary->clip_count = static_cast<uint32_t>(doc->clips.size());
+    out_summary->node_count = doc->artboards[session->artboardIdx].nodesRange.count;
+    out_summary->clip_count = doc->artboards[session->artboardIdx].clipsRange.count;
     out_summary->track_count = static_cast<uint32_t>(doc->tracks.size());
     out_summary->keyframe_count = static_cast<uint32_t>(doc->keyFrames.size());
     out_summary->event_count = static_cast<uint32_t>(doc->eventKeys.size());
     out_summary->collider_count = static_cast<uint32_t>(doc->colliders.size());
-    out_summary->state_machine_count = static_cast<uint32_t>(doc->stateMachines.size());
-    out_summary->input_count = static_cast<uint32_t>(doc->smInputs.size());
-    out_summary->layer_count = static_cast<uint32_t>(doc->smLayers.size());
+    out_summary->state_machine_count = doc->artboards[session->artboardIdx].stateMachinesRange.count;
+    out_summary->input_count = session->stateMachineIdx<doc->stateMachines.size() ? doc->stateMachines[session->stateMachineIdx].inputsRange.count : 0u;
+    out_summary->layer_count = session->stateMachineIdx<doc->stateMachines.size() ? doc->stateMachines[session->stateMachineIdx].layersRange.count : 0u;
     out_summary->schema_hash64 = doc->schemaHash64;
     out_summary->patch_revision = session->patchRevision;
     out_summary->idle_state = static_cast<uint8_t>(rt->GetInstanceIdleState(h));
@@ -2360,7 +2536,9 @@ motion_editor_result_t MotionEditor_GetNodeInfo(
     const MotionNodeDef& n = abNodes[node_local_idx];
     std::memset(out_info, 0, sizeof(*out_info));
     out_info->index = node_local_idx;
-    out_info->parent_index = n.parentNodeIdx;
+    const auto nodeRange=doc->artboards[abIdx].nodesRange;
+    out_info->parent_index=n.parentNodeIdx>=nodeRange.offset && n.parentNodeIdx-nodeRange.offset<nodeRange.count
+        ? n.parentNodeIdx-nodeRange.offset : kMotionInvalidIndex;
     out_info->kind = static_cast<uint8_t>(n.kind);
     out_info->hidden = n.hidden;
     out_info->x = n.x;
@@ -2383,9 +2561,10 @@ motion_editor_result_t MotionEditor_GetClipInfo(
     std::lock_guard<std::mutex> lock(session->mutex);
     if (!session->loaded) return SetErr(MOTION_EDITOR_ERR_NOT_LOADED, "no document loaded");
     const MotionDocumentView* doc = session->ActiveRuntime()->GetDocumentView(session->ActiveHandle());
-    if (!doc || clip_idx >= doc->clips.size()) return SetErr(MOTION_EDITOR_ERR_OUT_OF_RANGE, "clip index out of range");
+    const auto globalClip=session->ClipGlobal(clip_idx);
+    if (!doc || globalClip>=doc->clips.size()) return SetErr(MOTION_EDITOR_ERR_OUT_OF_RANGE, "clip index out of range");
 
-    const MotionClipDef& c = doc->clips[clip_idx];
+    const MotionClipDef& c = doc->clips[globalClip];
     std::memset(out_info, 0, sizeof(*out_info));
     out_info->index = clip_idx;
     out_info->duration_sec = c.durationSec;
@@ -2415,7 +2594,9 @@ motion_editor_result_t MotionEditor_GetTrackInfo(
     const MotionTrackDef& t = doc->tracks[track_global_idx];
     std::memset(out_info, 0, sizeof(*out_info));
     out_info->index = track_global_idx;
-    out_info->target_node_index = t.targetNodeIdx;
+    const auto nodeRange=doc->artboards[session->artboardIdx].nodesRange;
+    out_info->target_node_index=t.targetNodeIdx>=nodeRange.offset && t.targetNodeIdx-nodeRange.offset<nodeRange.count
+        ? t.targetNodeIdx-nodeRange.offset : kMotionInvalidIndex;
     out_info->prop_target = static_cast<uint16_t>(t.propTarget);
     out_info->value_kind = static_cast<uint8_t>(t.valueKind);
     out_info->keyframe_offset = t.keyFramesRange.offset;
@@ -2467,11 +2648,13 @@ motion_editor_result_t MotionEditor_GetInputInfo(
     const UnifiedMotionRuntime* rt = session->ActiveRuntime();
     const MotionInstanceHandle h = session->ActiveHandle();
     const MotionDocumentView* doc = rt->GetDocumentView(h);
-    if (!doc || input_idx >= doc->smInputs.size()) {
+    const auto range=doc && session->stateMachineIdx<doc->stateMachines.size()
+        ? doc->stateMachines[session->stateMachineIdx].inputsRange : Range32{};
+    if (!doc || input_idx>=range.count || range.offset+input_idx>=doc->smInputs.size()) {
         return SetErr(MOTION_EDITOR_ERR_OUT_OF_RANGE, "input index out of range");
     }
 
-    const MotionSmInputDef& in = doc->smInputs[input_idx];
+    const MotionSmInputDef& in = doc->smInputs[range.offset+input_idx];
     std::memset(out_info, 0, sizeof(*out_info));
     out_info->index = input_idx;
     out_info->kind = static_cast<uint8_t>(in.kind);

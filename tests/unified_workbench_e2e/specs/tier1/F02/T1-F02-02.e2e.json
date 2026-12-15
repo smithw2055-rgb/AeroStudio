@@ -25,7 +25,11 @@
         { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
         { "action": "query_ui_layout", "save_as": "scene_layout" },
         { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
-        { "action": "query_ui_layout", "save_as": "xaml_layout" }
+        { "action": "query_ui_layout", "save_as": "xaml_layout" },
+        { "action": "query_document_tabs", "save_as": "xaml_tabs" },
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "query_ui_layout", "save_as": "return_layout" },
+        { "action": "query_document_tabs", "save_as": "return_tabs" }
       ],
       "expected_exit_code": 0,
       "assert_stdout_contains": ["[unified_e2e_driver] OK"],
@@ -34,24 +38,38 @@
         { "type": "state_equals", "json_path": "variables.scene_layout.xaml_workflow_dock_active", "expected": false },
         { "type": "state_equals", "json_path": "variables.xaml_layout.xaml_workflow_dock_active", "expected": false },
         { "type": "state_equals", "json_path": "variables.xaml_layout.active_center_pane_id", "expected": "document_stage" },
-        { "type": "state_equals", "json_path": "variables.scene_layout.dock_layout_spec", "expected": "aero-dock-v2:S(H,200,S(V,540,G(L,hierarchy,hierarchy),G(LB,project,project)),S(H,760,S(V,700,G(C,document_stage,document_stage),G(B,diagnostics,animation,diagnostics)),G(R,inspector,inspector)))" },
-        { "type": "state_equals", "json_path": "variables.xaml_layout.dock_layout_spec", "expected": "aero-dock-v2:S(H,200,S(V,540,G(L,hierarchy,hierarchy),G(LB,project,project)),S(H,760,S(V,700,G(C,document_stage,document_stage),G(B,diagnostics,animation,diagnostics)),G(R,inspector,inspector)))" },
-        { "type": "layout_bounds", "target": "variables.scene_layout.slots.hierarchy", "found": true, "visible": true, "min_width": 286, "max_width": 288 },
-        { "type": "layout_bounds", "target": "variables.xaml_layout.slots.hierarchy", "found": true, "visible": true, "min_width": 286, "max_width": 288 },
-        { "type": "layout_bounds", "target": "variables.scene_layout.slots.project", "found": true, "visible": true, "min_width": 286, "max_width": 288 },
-        { "type": "layout_bounds", "target": "variables.xaml_layout.slots.project", "found": true, "visible": true, "min_width": 286, "max_width": 288 },
-        { "type": "layout_bounds", "target": "variables.scene_layout.slots.document_stage", "found": true, "visible": true, "min_width": 869, "max_width": 871 },
-        { "type": "layout_bounds", "target": "variables.xaml_layout.slots.document_stage", "found": true, "visible": true, "min_width": 869, "max_width": 871 },
-        { "type": "layout_bounds", "target": "variables.scene_layout.slots.inspector", "found": true, "visible": true, "min_width": 274, "max_width": 276 },
-        { "type": "layout_bounds", "target": "variables.xaml_layout.slots.inspector", "found": true, "visible": true, "min_width": 274, "max_width": 276 },
-        { "type": "layout_bounds", "target": "variables.scene_layout.slots.diagnostics", "found": true, "visible": true, "min_width": 869, "max_width": 871 },
-        { "type": "layout_bounds", "target": "variables.xaml_layout.slots.diagnostics", "found": true, "visible": true, "min_width": 869, "max_width": 871 },
+        { "type": "state_equals", "json_path": "variables.scene_layout.dock_layout_spec", "expected": "aero-dock-v2:S(H,195,S(V,540,G(L,hierarchy,hierarchy),G(LB,project,project)),S(H,736,S(V,700,G(C,document_stage,document_stage),G(B,diagnostics,animation,diagnostics)),G(R,inspector,inspector)))" },
+        { "type": "state_equals", "json_path": "variables.xaml_layout.dock_layout_spec", "expected": "aero-dock-v2:S(H,195,S(V,540,G(L,hierarchy,hierarchy),G(LB,project,project)),S(H,736,S(V,700,G(C,document_stage,document_stage),G(B,animation,animation,diagnostics)),G(R,inspector,inspector)))" },
+        { "type": "state_equals", "json_path": "variables.return_layout.dock_layout_spec", "expected": "aero-dock-v2:S(H,195,S(V,540,G(L,hierarchy,hierarchy),G(LB,project,project)),S(H,736,S(V,700,G(C,document_stage,document_stage),G(B,diagnostics,animation,diagnostics)),G(R,inspector,inspector)))" },
+        { "type": "state_equals", "json_path": "variables.return_layout.xaml_workflow_dock_active", "expected": false },
+        { "type": "state_equals", "json_path": "variables.return_layout.active_center_pane_id", "expected": "document_stage" },
+        { "type": "state_equals", "json_path": "variables.xaml_tabs.active_editor_mode", "expected": "Xaml" },
+        { "type": "state_equals", "json_path": "variables.return_tabs.active_editor_mode", "expected": "Scene" },
+        { "type": "state_equals", "json_path": "variables.scene_layout.slots.animation.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.xaml_layout.slots.diagnostics.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.return_layout.slots.animation.visible", "expected": false },
+        { "type": "layout_bounds", "target": "variables.scene_layout.slots.hierarchy", "found": true, "visible": true, "min_width": 279, "max_width": 281 },
+        { "type": "layout_bounds", "target": "variables.xaml_layout.slots.hierarchy", "found": true, "visible": true, "min_width": 279, "max_width": 281 },
+        { "type": "layout_bounds", "target": "variables.scene_layout.slots.project", "found": true, "visible": true, "min_width": 279, "max_width": 281 },
+        { "type": "layout_bounds", "target": "variables.xaml_layout.slots.project", "found": true, "visible": true, "min_width": 279, "max_width": 281 },
+        { "type": "layout_bounds", "target": "variables.scene_layout.slots.document_stage", "found": true, "visible": true, "min_width": 847, "max_width": 849 },
+        { "type": "layout_bounds", "target": "variables.xaml_layout.slots.document_stage", "found": true, "visible": true, "min_width": 847, "max_width": 849 },
+        { "type": "layout_bounds", "target": "variables.scene_layout.slots.inspector", "found": true, "visible": true, "min_width": 303, "max_width": 305 },
+        { "type": "layout_bounds", "target": "variables.xaml_layout.slots.inspector", "found": true, "visible": true, "min_width": 303, "max_width": 305 },
+        { "type": "layout_bounds", "target": "variables.scene_layout.slots.diagnostics", "found": true, "visible": true, "min_width": 847, "max_width": 849 },
+        { "type": "layout_bounds", "target": "variables.xaml_layout.slots.animation", "found": true, "visible": true, "min_width": 847, "max_width": 849 },
         { "type": "layout_bounds", "target": "hierarchy", "found": true, "visible": true, "min_width": 120, "no_overlap_with": ["document_stage", "inspector"] },
         { "type": "layout_bounds", "target": "inspector", "found": true, "visible": true, "min_width": 120, "no_overlap_with": ["document_stage", "hierarchy"] }
       ]
+    },
+    {
+      "name": "assert_all_five_slot_rectangles_roundtrip",
+      "type": "python_check",
+      "code": "import json, pathlib\nvars = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))['variables']\nstates = [(vars['scene_layout'], 'diagnostics'), (vars['xaml_layout'], 'animation'), (vars['return_layout'], 'diagnostics')]\ndef slots(stage, bottom):\n    return [stage['slots'][name] for name in ('hierarchy','project','document_stage','inspector',bottom)]\nbase = slots(*states[0])\nfor state, active_bottom in states[1:]:\n    for before, after in zip(base, slots(state, active_bottom)):\n        assert before['found'] and before['visible'] and after['found'] and after['visible'], (before, after)\n        for field in ('x','y','width','height'):\n            assert abs(before[field] - after[field]) <= 1.0, (active_bottom, field, before, after)\n",
+      "expected_exit_code": 0
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/fixtures/inspector_session", "src", "include", "ui"] }
   ]
 }

@@ -271,6 +271,15 @@ motion_editor_result_t MotionEditor_SwapAmobBytes(
 
 /* Serialize current live-patched document into 64B-aligned .amob bytes.
  * Pass out_buf == NULL to query the exact byte size in *out_written_size. */
+motion_editor_result_t MotionEditor_GetActiveScope(motion_editor_session_t session,
+    uint32_t* out_artboard_idx,uint32_t* out_state_machine_idx);
+motion_editor_result_t MotionEditor_AddNestedArtboard(motion_editor_session_t session,uint32_t artboard_idx,
+    const char* name,uint32_t parent_local_idx,uint32_t* out_node_local_idx);
+motion_editor_result_t MotionEditor_SetNestedArtboard(motion_editor_session_t session,uint32_t node_local_idx,
+    uint32_t artboard_idx,uint8_t driver_kind,uint32_t driver_index,float speed,bool playing);
+motion_editor_result_t MotionEditor_SelectScope(motion_editor_session_t session,
+    uint32_t artboard_idx,uint32_t state_machine_idx);
+
 motion_editor_result_t MotionEditor_ExportAmobBytes(
     motion_editor_session_t session,
     void* out_buf,
@@ -392,6 +401,49 @@ motion_editor_result_t MotionEditor_PatchTransitionCondition(
     uint32_t input_idx,
     uint8_t op,
     float threshold);
+
+typedef struct motion_editor_path_anchor_t {
+    float x;
+    float y;
+    float handle_x;
+    float handle_y;
+} motion_editor_path_anchor_t;
+
+// Adds one artboard-space vector contour with mirrored Bezier tangents.
+// The shape is top-level and committed as a single document mutation.
+/* Native editable Bézier offsets. Indices are relative to one shape and its path. */
+typedef struct motion_editor_vector_point_t {
+    uint32_t path_index;
+    uint32_t vertex_index;
+    float x, y, in_x, in_y, out_x, out_y;
+    uint32_t flags;
+} motion_editor_vector_point_t;
+
+motion_editor_result_t MotionEditor_GetVectorPoints(
+    motion_editor_session_t session, uint32_t node_local_idx, motion_editor_vector_point_t* points,
+    uint32_t capacity, uint32_t* out_count);
+motion_editor_result_t MotionEditor_PatchVectorPoint(
+    motion_editor_session_t session, uint32_t node_local_idx, const motion_editor_vector_point_t* point);
+motion_editor_result_t MotionEditor_IsVectorPointPathClosed(
+    motion_editor_session_t session, uint32_t node_local_idx, uint32_t path_index, uint8_t* out_closed);
+/* For a closed path, splitting its last-to-first segment appends a point at the end. */
+motion_editor_result_t MotionEditor_SplitVectorSegment(
+    motion_editor_session_t session, uint32_t node_local_idx, uint32_t path_index, uint32_t start_vertex, float t);
+motion_editor_result_t MotionEditor_RemoveVectorPoint(
+    motion_editor_session_t session, uint32_t node_local_idx, uint32_t path_index, uint32_t vertex_index);
+
+motion_editor_result_t MotionEditor_AddVectorPath(
+    motion_editor_session_t session,
+    const motion_editor_path_anchor_t* anchors,
+    uint32_t count,
+    uint8_t closed,
+    uint32_t* out_node_local_idx);
+
+motion_editor_result_t MotionEditor_AddText(
+    motion_editor_session_t session, uint32_t parent_local_idx, const char* name,
+    const char* text, const char* font_family, float font_size, uint32_t argb,
+    uint16_t font_weight, uint8_t anchor, uint8_t italic,
+    float x, float y, uint32_t* out_node_local_idx);
 
 motion_editor_result_t MotionEditor_AddNode(
     motion_editor_session_t session,

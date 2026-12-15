@@ -20,6 +20,23 @@ struct FrameProfileSample {
     std::size_t pagedRenderTreePages = 0;
     std::uint32_t rhiDrawCalls = 0;
     std::uint32_t rhiTriangles = 0;
+
+    // Studio main-thread elapsed time; includes waits, not GPU time or presents.
+    double frameRemainderMs = 0.0;
+    double remoteHierarchyMs = 0.0;
+    double remoteHierarchyRpcMs = 0.0;
+    double remoteHierarchyParseMs = 0.0;
+    double remoteHierarchyApplyMs = 0.0;
+    double remoteInspectorMs = 0.0;
+    std::size_t remoteHierarchyResponseBytes = 0u;
+    bool remoteHierarchyPolled = false;
+    bool remoteHierarchyFull = false;
+    bool remoteHierarchyUnchanged = false;
+    bool remoteInspectorPolled = false;
+
+    [[nodiscard]] double TotalCpuMs() const noexcept {
+        return cpuSimMs + cpuWorldRenderMs + cpuUiRenderMs + frameRemainderMs;
+    }
 };
 
 struct ProfilerStatsSummary {
@@ -41,6 +58,17 @@ struct ProfilerStatsSummary {
     std::uint32_t maxDrawCalls = 0;
     double avgTriangles = 0.0;
     std::uint32_t maxTriangles = 0;
+    double maxFrameRemainderMs = 0.0;
+    std::size_t remoteHierarchyPollCount = 0u;
+    std::size_t remoteHierarchyFullCount = 0u;
+    std::size_t remoteHierarchyUnchangedCount = 0u;
+    std::size_t remoteHierarchyResponseBytes = 0u;
+    double maxRemoteHierarchyMs = 0.0;
+    double maxRemoteHierarchyRpcMs = 0.0;
+    double maxRemoteHierarchyParseMs = 0.0;
+    double maxRemoteHierarchyApplyMs = 0.0;
+    std::size_t remoteInspectorPollCount = 0u;
+    double maxRemoteInspectorMs = 0.0;
 };
 
 struct FieldDiff {

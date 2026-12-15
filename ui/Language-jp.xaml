@@ -144,6 +144,7 @@
   <sys:String x:Key="TipSnap">グリッド・角度スナップ切替 (G)</sys:String>
   <sys:String x:Key="TipUndo">直前の操作を元に戻す (Ctrl+Z)</sys:String>
   <sys:String x:Key="TipRedo">操作をやり直す (Ctrl+Y)</sys:String>
+    <sys:String x:Key="TipSaveDocument">アクティブな文書を保存 (Ctrl+S)</sys:String>
   <sys:String x:Key="TipSave">スクリプト保存＆ホットリロード (Ctrl+S)</sys:String>
   <sys:String x:Key="TipPlay">分離ヒープでプレイモード開始 (F5)</sys:String>
   <sys:String x:Key="TipPause">プレイの一時停止 / 再開</sys:String>
@@ -441,6 +442,16 @@
   <sys:String x:Key="LblTexturePpu">PPU</sys:String>
   <sys:String x:Key="BtnSliceGrid">グリッド分割</sys:String>
   <sys:String x:Key="TipSliceGrid">均一グリッドでスプライトシートを分割</sys:String>
+  <sys:String x:Key="BtnAutoSlice">自動スライス</sys:String>
+  <sys:String x:Key="TipAutoSlice">アルファチャンネルから独立したスプライト領域を自動検出</sys:String>
+  <sys:String x:Key="BtnSliceBySize">サイズ指定</sys:String>
+  <sys:String x:Key="TipSliceBySize">スプライトシートを固定ピクセルサイズで分割（空セルはスキップ）</sys:String>
+  <sys:String x:Key="BtnClearSlices">クリア</sys:String>
+  <sys:String x:Key="TipClearSlices">すべてのスライスをクリア</sys:String>
+  <sys:String x:Key="TipAddSlice">スプライトスライスを追加</sys:String>
+  <sys:String x:Key="BtnDelSlice">削除</sys:String>
+  <sys:String x:Key="TipDelSlice">選択したスライスを削除</sys:String>
+  <sys:String x:Key="BtnZoomFit">全体表示</sys:String>
   <sys:String x:Key="BtnSliceNinePatch">9スライス</sys:String>
   <sys:String x:Key="TipSliceNinePatch">9スライス境界を分割 (L/R/T/B)</sys:String>
   <sys:String x:Key="BtnSaveImport">.import 保存</sys:String>
@@ -476,6 +487,9 @@
   <sys:String x:Key="CtxScriptOutlineTitle">シンボルとアウトライン</sys:String>
   <sys:String x:Key="CtxScriptDiagsTitle">診断</sys:String>
   <sys:String x:Key="CtxScriptRefsTitle">アタッチ先エンティティ</sys:String>
+  <sys:String x:Key="CtxOutlineProperties">フィールドとプロパティ</sys:String>
+  <sys:String x:Key="CtxOutlineMethods">メソッド</sys:String>
+  <sys:String x:Key="CtxOutlineEvents">イベント</sys:String>
   <sys:String x:Key="CtxGraphNodesTitle">グラフノード</sys:String>
   <sys:String x:Key="CtxSeqTracksTitle">アニメーショントラック</sys:String>
   <sys:String x:Key="CtxNoDiagnostics">エラーや警告はありません</sys:String>
@@ -496,8 +510,8 @@
   <sys:String x:Key="TipMotionStageStateMachine">ステートマシン・パラメータ・遷移編集</sys:String>
   <sys:String x:Key="HdrClips">アニメーション</sys:String>
   <sys:String x:Key="HdrAtlasSlices">アトラス切り出し</sys:String>
-  <sys:String x:Key="BtnSliceAppend">+追加</sys:String>
-  <sys:String x:Key="BtnSliceReplace">置換</sys:String>
+  <sys:String x:Key="BtnSliceAppend">クリック：追加</sys:String>
+  <sys:String x:Key="BtnSliceReplace">クリック：置換</sys:String>
   <sys:String x:Key="TipClickSliceAppend">クリックでフレーム追加（現在フレーム置換に切替可）</sys:String>
   <sys:String x:Key="PlaceholderFilterSlices">スライスを検索...</sys:String>
   <sys:String x:Key="HdrAnim2dFrames">フレーム</sys:String>
@@ -613,6 +627,7 @@
   <sys:String x:Key="BtnScanShort">スキャン</sys:String>
   <sys:String x:Key="BuildOutputDir">出力フォルダ:</sys:String>
   <sys:String x:Key="BuildExeName">実行ファイル名:</sys:String>
+  <sys:String x:Key="BuildBc1Terrain">BC1 地形 PNG (任意):</sys:String>
   <sys:String x:Key="BtnBuildNow">今すぐビルド</sys:String>
   <sys:String x:Key="BuildNow">今すぐビルド</sys:String>
   <sys:String x:Key="BuildRunNow">ビルドを起動</sys:String>
@@ -620,6 +635,9 @@
 
   <sys:String x:Key="EditXamlAsset">.xaml を編集</sys:String>
   <sys:String x:Key="EditMotionAsset">.amob を編集</sys:String>
+  <sys:String x:Key="EditAnim2dAsset">.anim2d を編集</sys:String>
+  <sys:String x:Key="BtnMotionAddSocket">ソケットを追加</sys:String>
+  <sys:String x:Key="BtnAnimAddEvent">+イベント</sys:String>
   <sys:String x:Key="TipDrillDownAsset">ライブ背景付きでアセットステージへ移動</sys:String>
   <sys:String x:Key="BackToTarget">戻る:</sys:String>
   <sys:String x:Key="AddComponentSearch">コンポーネント・.rs スクリプトを検索...</sys:String>
@@ -831,7 +849,23 @@
   <sys:String x:Key="HubOpenExistingHdr">既存のプロジェクトを開く</sys:String>
   <sys:String x:Key="HubOpenPathHint">プロジェクトフォルダまたは project.aeroproj のパスを入力...</sys:String>
   <sys:String x:Key="HubBtnBrowse">参照...</sys:String>
-  <sys:String x:Key="HubShowcaseHdr">ショーケース＆サンプルプロジェクト</sys:String>
+  <sys:String x:Key="HubIntro">プロジェクトを新規作成するか、既存のプロジェクトを開きます。</sys:String>
+  <sys:String x:Key="HubNewAction">新規作成</sys:String>
+  <sys:String x:Key="HubOpenAction">開く</sys:String>
+  <sys:String x:Key="HubBlank2D">空の 2D</sys:String>
+  <sys:String x:Key="HubBlank3D">空の 3D</sys:String>
+  <sys:String x:Key="HubFromTemplate">テンプレートから作成</sys:String>
+  <sys:String x:Key="HubBlank2DHelp">空の 2D シーン</sys:String>
+  <sys:String x:Key="HubBlank3DHelp">空の 3D シーン</sys:String>
+  <sys:String x:Key="HubTemplateHelp">2D、3D、UI のテンプレート</sys:String>
+  <sys:String x:Key="HubFieldName">プロジェクト名</sys:String>
+  <sys:String x:Key="HubFieldFolder">プロジェクトフォルダ</sys:String>
+  <sys:String x:Key="HubFolderHelp">空のフォルダを選択するか、新しいフォルダのパスを入力してください。</sys:String>
+  <sys:String x:Key="HubPathCompact">フォルダまたは .aeroproj</sys:String>
+  <sys:String x:Key="HubBack">戻る</sys:String>
+  <sys:String x:Key="HubOpenDirectory">フォルダから開く</sys:String>
+  <sys:String x:Key="HubMissingFields">プロジェクト名とフォルダを入力してください。</sys:String>
+  <sys:String x:Key="HubEmptyRecent">最近のプロジェクトはありません。フォルダから開いてください。</sys:String>
   <sys:String x:Key="HubRecentsHdr">最近開いたプロジェクト</sys:String>
   <sys:String x:Key="HubCreateHdr">テンプレートから新規作成</sys:String>
   <sys:String x:Key="HubNameHint">プロジェクト名 (例: MyAeroGame)</sys:String>
@@ -987,4 +1021,13 @@
   <sys:String x:Key="BtnSmEditClip">アニメートで編集 ↗</sys:String>
   <sys:String x:Key="LblSmNoParams">パラメータはまだ定義されていません。</sys:String>
   <sys:String x:Key="LblSmSelectHint">ステートを選択して詳細を確認するか、Out から In へドラッグして接続します。</sys:String>
+  <sys:String x:Key="TipInspectorPickAsset">プロジェクトからアセットを選択</sys:String>
+  <sys:String x:Key="TipInspectorClearMaterialSlot">マテリアルスロットをクリア</sys:String>
+  <sys:String x:Key="TipInspectorClearAsset">アセット参照をクリア</sys:String>
+  <sys:String x:Key="TipInspectorPickEntity">シーン一覧からエンティティを選択</sys:String>
+  <sys:String x:Key="TipInspectorEyedropper">ビューポートまたはアウトライナーからエンティティを選択</sys:String>
+  <sys:String x:Key="TipInspectorClearEntity">エンティティ参照をクリア</sys:String>
+  <sys:String x:Key="TipInspectorRevertOverride">プレハブの上書きを元に戻す</sys:String>
+  <sys:String x:Key="TipInspectorResetPolygon">ポリゴンを四角形にリセット</sys:String>
+  <sys:String x:Key="TipInspectorResetTile">タイルプリセットをリセット</sys:String>
 </ResourceDictionary>

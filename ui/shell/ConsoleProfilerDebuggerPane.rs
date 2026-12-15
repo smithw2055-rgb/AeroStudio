@@ -263,7 +263,7 @@ public partial class StudioShell {
     private Grid BuildProfilerPane() {
         var self = this;
         var profHost = new Grid();
-        profHost.SetRowDefinitions("34,22,24,*,24");
+        profHost.SetRowDefinitions("34,Auto,24,*,24");
 
         var profHeader = this.MakeStandardToolBar();
         UIElement.SetGridRow(profHeader, 0);
@@ -287,7 +287,8 @@ public partial class StudioShell {
         profHeader.AddItem(this._btnProfSetBaseline);
         profHeader.AddItem(this._btnProfDiff);
 
-        this.ProfilerStatsText = new TextBlock("Sim: 0.00 ms | World: 0.00 ms | UI: 0.00 ms | RSBS Snapshots: 0");
+        this.ProfilerStatsText = new TextBlock("No completed frame samples yet");
+        this.ProfilerStatsText.TextWrapping = TextWrapping.Wrap;
         this.ProfilerStatsText.FontSize = 11.0f;
         this.BindThemeForeground(this.ProfilerStatsText, "Theme.TextSecondary");
         this.ProfilerStatsText.Margin = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
@@ -692,16 +693,18 @@ public partial class StudioShell {
         this._profSampleCount = 0;
     }
 
-    public void HostAddProfilerSample(float simMs, float worldMs, float uiMs) {
+    public void HostAddProfilerSample(float simMs, float worldMs, float uiMs, float tailMs) {
         int i = this._profSampleCount;
         if (i == this._profSimMs.Length) {
             this._profSimMs.Push(simMs);
             this._profWorldMs.Push(worldMs);
             this._profUiMs.Push(uiMs);
+            this._profTailMs.Push(tailMs);
         } else {
             this._profSimMs[i] = simMs;
             this._profWorldMs[i] = worldMs;
             this._profUiMs[i] = uiMs;
+            this._profTailMs[i] = tailMs;
         }
         this._profSampleCount = i + 1;
     }
@@ -722,13 +725,14 @@ public partial class StudioShell {
         uint simRgba = this.ThemeRgba("Theme.AccentHover", 255u);
         uint worldRgba = this.ThemeRgba("Theme.Success", 255u);
         uint uiRgba = this.ThemeRgba("Theme.Warning", 255u);
+        uint tailRgba = this.ThemeRgba("Theme.Purple", 255u);
         dc.FillRect(0.0f, 0.0f, w, h, bgRgba, -1);
 
         int n = this._profSampleCount;
         if (n <= 0) { return; }
         float maxTotal = 16.67f;
         for (int i = 0; i < n; i += 1) {
-            float tot = this._profSimMs[i] + this._profWorldMs[i] + this._profUiMs[i];
+            float tot = this._profSimMs[i] + this._profWorldMs[i] + this._profUiMs[i] + this._profTailMs[i];
             if (tot > maxTotal) { maxTotal = tot; }
         }
         float barW = Math.Maxf(2.0f, w / (float)EditorMath.Maxi(n, 60));
@@ -737,10 +741,12 @@ public partial class StudioShell {
             float sH = (this._profSimMs[i] / maxTotal) * (h - 6.0f);
             float wH = (this._profWorldMs[i] / maxTotal) * (h - 6.0f);
             float uH = (this._profUiMs[i] / maxTotal) * (h - 6.0f);
+            float tH = (this._profTailMs[i] / maxTotal) * (h - 6.0f);
             float curY = h - 2.0f;
             if (sH > 0.5f) { curY -= sH; dc.FillRect(bx, curY, Math.Maxf(1.0f, barW - 1.0f), sH, simRgba, -1); }
             if (wH > 0.5f) { curY -= wH; dc.FillRect(bx, curY, Math.Maxf(1.0f, barW - 1.0f), wH, worldRgba, -1); }
             if (uH > 0.5f) { curY -= uH; dc.FillRect(bx, curY, Math.Maxf(1.0f, barW - 1.0f), uH, uiRgba, -1); }
+            if (tH > 0.5f) { curY -= tH; dc.FillRect(bx, curY, Math.Maxf(1.0f, barW - 1.0f), tH, tailRgba, -1); }
         }
     }
 

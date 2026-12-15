@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "T2-F06-01",
-  "title": "Rapidly alternating selection between Tilemap and non-Tilemap entities opens and closes TilemapBrushesDrawer idempotently",
+  "title": "Rapidly alternating selection between a Tilemap and a sprite remounts Inspector Tilemap Brushes idempotently",
   "tier": 2,
   "milestone": "M1",
   "feature": "F06",
@@ -41,15 +41,22 @@
       "assert_stdout_contains": ["[unified_e2e_driver] OK"],
       "assertions": [
         { "type": "state_equals", "json_path": "ok", "expected": true },
-        { "type": "state_equals", "json_path": "variables.end_non_tm.slots.tilemap_palette.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.end_non_tm.chrome.TilemapPaletteCanvas.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.end_non_tm.chrome.TilemapPaletteCanvas.enabled", "expected": false },
+        { "type": "state_equals", "json_path": "variables.end_non_tm.chrome._btnTmPalBrush.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.end_non_tm.chrome._btnTmPalBrush.enabled", "expected": false },
         { "type": "state_equals", "json_path": "variables.end_non_tm.slots.tilemap_palette.in_dock_spec", "expected": false },
-        { "type": "state_equals", "json_path": "variables.end_tm.slots.tilemap_palette.visible", "expected": true },
-        { "type": "state_equals", "json_path": "variables.end_tm.slots.tilemap_palette.in_dock_spec", "expected": true },
+        { "type": "state_equals", "json_path": "variables.end_non_tm.chrome.TilemapPaletteCanvas.found", "expected": false },
+        { "type": "state_equals", "json_path": "variables.end_tm.chrome.TilemapPaletteCanvas.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.end_tm.chrome.TilemapPaletteCanvas.enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.end_tm.chrome._btnTmPalBrush.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.end_tm.chrome._btnTmPalBrush.enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.end_tm.slots.tilemap_palette.in_dock_spec", "expected": false },
         { "type": "state_equals", "json_path": "variables.end_tm.chrome.TilemapBrushesDrawer.visible", "expected": false }
       ]
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/fixtures/inspector_session", "src", "include", "ui"] }
   ]
 }

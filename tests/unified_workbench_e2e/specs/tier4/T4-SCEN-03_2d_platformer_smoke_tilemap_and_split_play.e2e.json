@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "id": "T4-SCEN-03",
-  "title": "2D Game morphology (examples/2d_platformer): headless smoke, 2D capabilities, Tilemap drawer, paint/undo, and Split Game View",
+  "title": "2D Game morphology (tests/fixtures/tilemap_session): headless smoke, 2D capabilities, Inspector Tilemap Brushes, paint/undo, and Split Game View",
   "tier": 4,
   "milestone": "M4",
   "feature": "SCEN",
   "timeout_sec": 90,
   "workspace": {
-    "clone_from": "examples/2d_platformer",
+    "clone_from": "tests/fixtures/tilemap_session",
     "overlay_dir": null,
     "extra_files": {}
   },
@@ -22,7 +22,7 @@
       "assert_stderr_not_contains": ["FATAL", "Assertion failed"]
     },
     {
-      "name": "verify_2d_capabilities_tilemap_drawer_and_split_play",
+      "name": "verify_2d_capabilities_inspector_tilemap_brushes_and_split_play",
       "type": "driver_session",
       "lang": "en",
       "theme": "DarkSlate",
@@ -42,8 +42,11 @@
         { "action": "execute_command", "command": "toggle_split_game_view" },
         { "action": "step_frames", "count": 2, "dt": 0.016 },
         { "action": "query_play_state", "save_as": "ps_split" },
+        { "action": "query_ui_layout", "save_as": "l_split" },
         { "action": "capture_bmp", "out_path": "2d_split.bmp", "width": 1440, "height": 860 },
-        { "action": "execute_command", "command": "stop" }
+        { "action": "execute_command", "command": "stop" },
+        { "action": "query_play_state", "save_as": "ps_stop" },
+        { "action": "query_ui_layout", "save_as": "l_stopped" }
       ],
       "expected_exit_code": 0,
       "assert_stdout_contains": ["[unified_e2e_driver] OK"],
@@ -51,7 +54,25 @@
         { "type": "state_equals", "json_path": "ok", "expected": true },
         { "type": "state_equals", "json_path": "variables.caps.default_render_mode", "expected": "2D" },
         { "type": "state_equals", "json_path": "variables.caps.effective_capabilities", "expected": ["scene2d", "ui", "motion", "script"] },
-        { "type": "state_equals", "json_path": "variables.l_tm.slots.tilemap_palette.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.l_tm.chrome.TilemapPaletteCanvas.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.l_tm.chrome.TilemapPaletteCanvas.enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.l_tm.chrome._btnTmPalBrush.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.l_tm.chrome._btnTmPalBrush.enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.l_tm.slots.tilemap_palette.in_dock_spec", "expected": false },
+        { "type": "state_equals", "json_path": "variables.l_tm.chrome.TilemapBrushesDrawer.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.l_split.chrome.TilemapPaletteCanvas.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.l_split.chrome.TilemapPaletteCanvas.enabled", "expected": false },
+        { "type": "state_equals", "json_path": "variables.l_split.chrome._btnTmPalBrush.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.l_split.chrome._btnTmPalBrush.enabled", "expected": false },
+        { "type": "state_equals", "json_path": "variables.l_split.slots.tilemap_palette.in_dock_spec", "expected": false },
+        { "type": "state_equals", "json_path": "variables.l_split.chrome.TilemapBrushesDrawer.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.l_stopped.chrome.TilemapPaletteCanvas.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.l_stopped.chrome.TilemapPaletteCanvas.enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.l_stopped.chrome._btnTmPalBrush.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.l_stopped.chrome._btnTmPalBrush.enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.l_stopped.slots.tilemap_palette.in_dock_spec", "expected": false },
+        { "type": "state_equals", "json_path": "variables.l_stopped.chrome.TilemapBrushesDrawer.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.ps_stop.is_running", "expected": false },
         { "type": "state_equals", "json_path": "variables.ps_split.is_running", "expected": true },
         {
           "type": "bmp_visual_check",
@@ -65,6 +86,6 @@
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/2d_platformer", "examples/3d_physics_playground", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/fixtures/tilemap_session", "tests/fixtures/inspector_session", "src", "include", "ui"] }
   ]
 }

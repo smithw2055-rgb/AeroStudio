@@ -189,13 +189,22 @@ public:
     SchemaDocumentModel(EditorTransactionBus& txBus, ComponentSchemaRegistry& registry);
 
     void SetLivePatchHook(LivePatchHook hook) { livePatchHook_ = std::move(hook); }
+    using PreviewProperties = std::map<std::uint64_t, std::map<std::string, std::string, std::less<>>>;
+    const PreviewProperties* SetRenderPreviewProperties(const PreviewProperties* properties) noexcept {
+        const auto* previous = renderPreviewProperties_;
+        renderPreviewProperties_ = properties;
+        return previous;
+    }
+    void SendPreviewProperty(std::uint64_t nodeId, std::string_view fullPath, std::string_view value) const {
+        if (livePatchHook_) livePatchHook_(nodeId, fullPath, value);
+    }
     void SetCardActionHook(CardActionHook hook) { cardActionHook_ = std::move(hook); }
     [[nodiscard]] ComponentSchemaRegistry& Registry() noexcept { return registry_; }
     [[nodiscard]] const ComponentSchemaRegistry& Registry() const noexcept { return registry_; }
 
     void SetDocumentKind(std::string kind) { docKind_ = std::move(kind); }
-    void SetDocumentName(std::string name) { docName_ = std::move(name); }
-    void SetDocumentGuid(realscript::text::AssetGuid guid) noexcept { guid_ = guid; }
+    void SetDocumentName(std::string name) { docName_ = std::move(name); ++contentRevision_; }
+    void SetDocumentGuid(realscript::text::AssetGuid guid) noexcept { guid_ = guid; ++contentRevision_; }
     [[nodiscard]] realscript::text::AssetGuid Guid() const noexcept { return guid_; }
 
     [[nodiscard]] std::string_view GetDocumentKind() const noexcept override { return docKind_; }
@@ -226,6 +235,10 @@ public:
         std::string_view actionId) override;
 
     std::uint64_t CreateNode(std::string_view name, std::uint64_t parentId = 0) override;
+    static constexpr std::string_view SceneRootUniqueName = "__aero_scene_root";
+    [[nodiscard]] std::uint64_t SceneRootId() const noexcept;
+    std::uint64_t EnsureSceneRoot();
+    bool AddScriptCard(std::uint64_t nodeId, std::string_view typeId);
     bool DeleteNode(std::uint64_t nodeId) override;
     bool ReparentNode(std::uint64_t nodeId, std::uint64_t newParentId) override;
     bool MoveNode(
@@ -288,7 +301,9 @@ public:
     };
 
     [[nodiscard]] const std::vector<NodeRecord>& Nodes() const noexcept { return nodes_; }
-    [[nodiscard]] std::vector<NodeRecord>& NodesMutable() noexcept { return nodes_; }
+    [[nodiscard]] std::vector<NodeRecord>& NodesMutable() noexcept { ++contentRevision_; return nodes_; }
+    // Authored content invalidation; renderer-only preview overrides do not participate.
+    [[nodiscard]] std::uint64_t ContentRevision() const noexcept { return contentRevision_; }
     void ReplaceAllNodes(std::vector<NodeRecord> nextNodes);
     void BumpNextNodeId(std::uint64_t candidateNextId) noexcept {
         if (candidateNextId > nextNodeId_) nextNodeId_ = candidateNextId;
@@ -303,12 +318,14 @@ private:
     EditorTransactionBus& txBus_;
     ComponentSchemaRegistry& registry_;
     LivePatchHook livePatchHook_;
+    const PreviewProperties* renderPreviewProperties_ = nullptr;
     CardActionHook cardActionHook_;
 
     realscript::text::AssetGuid guid_{};
     std::string docKind_ = "AeroSchemaDOM";
     std::string docName_ = "MainStage";
     std::uint64_t nextNodeId_ = 1u;
+    std::uint64_t contentRevision_ = 0u;
     std::vector<NodeRecord> nodes_;
     mutable std::string baselineSnapshotText_;
     mutable std::unordered_map<std::uint64_t, std::string> baselineNodeTexts_;

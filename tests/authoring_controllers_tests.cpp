@@ -2,6 +2,7 @@
 #include "aero_studio/core/ProjectValidator.hpp"
 #include "aero_studio/assets/AssetDatabase.hpp"
 #include "aero_studio/editors/MotionAuthoringController.hpp"
+#include "aero_studio/editors/MotionPenDraft.hpp"
 #include "aero_studio/editors/SequencerEditorController.hpp"
 #include "aero_studio/editors/SpriteSheetSlicer.hpp"
 #include "aero_studio/editors/VisualGraphEditorController.hpp"
@@ -803,6 +804,15 @@ int TestMotionAuthoringControllerLivePatchUndoAndRiveImport() {
 
     // 3. Non-destructive Scrub + StateMachine Graph Projection + Live Trigger Highlight
     std::vector<motion_editor_node_pose_t> scrubbedPoses;
+    const auto scrubClips = ctrl.GetClips();
+    CHECK_TRUE(!scrubClips.empty() && std::isfinite(scrubClips[0].durationSec) && scrubClips[0].durationSec > 0.0f);
+    CHECK_TRUE(ctrl.ScrubClip(0u, -2.0f, &scrubbedPoses));
+    CHECK_TRUE(ctrl.CurrentTime() == 0.0f);
+    CHECK_TRUE(ctrl.ScrubActiveClip(scrubClips[0].durationSec + 999.0f));
+    CHECK_TRUE(ctrl.CurrentTime() == scrubClips[0].durationSec);
+    CHECK_TRUE(!ctrl.ScrubActiveClip(std::numeric_limits<float>::quiet_NaN()));
+    CHECK_TRUE(!ctrl.ScrubActiveClip(std::numeric_limits<float>::infinity()));
+    CHECK_TRUE(ctrl.CurrentTime() == scrubClips[0].durationSec);
     CHECK_TRUE(ctrl.ScrubClip(0u, 0.25f, &scrubbedPoses));
     CHECK_TRUE(scrubbedPoses.size() == sum.nodeCount);
 
@@ -862,8 +872,21 @@ int TestMotionAuthoringControllerLivePatchUndoAndRiveImport() {
 
         const float px = worldMats[1u].tx;
         const float py = worldMats[1u].ty;
-        const std::uint32_t picked = ctrl.PickNodeAtArtboardPoint(px + 2.0f, py - 2.0f, 20.0f);
-        CHECK_TRUE(picked != MOTION_EDITOR_INVALID_INDEX);
+        // Drawn vector shapes (kind == 2) are picked via PickVectorNodeAtArtboardPoint, not
+        // by their unrelated node origin; verify PickNodeAtArtboardPoint on a non-Shape rig node.
+        std::uint32_t rigPickIdx = MOTION_EDITOR_INVALID_INDEX;
+        for (std::size_t i = 1u; i < allNodes.size(); ++i) {
+            if (!allNodes[i].hidden && allNodes[i].kind != 2u) {
+                rigPickIdx = static_cast<std::uint32_t>(i);
+                break;
+            }
+        }
+        if (rigPickIdx != MOTION_EDITOR_INVALID_INDEX) {
+            const float rpx = worldMats[rigPickIdx].tx;
+            const float rpy = worldMats[rigPickIdx].ty;
+            const std::uint32_t picked = ctrl.PickNodeAtArtboardPoint(rpx + 2.0f, rpy - 2.0f, 20.0f);
+            CHECK_TRUE(picked != MOTION_EDITOR_INVALID_INDEX);
+        }
 
         // Gizmo hit-testing across Translate (XY/X/Y), Rotate (Z), Scale (Center/X/Y)
         CHECK_TRUE(ctrl.HitTestGizmoAtArtboardPoint(px, py, StudioGizmoMode::Translate, 60.0f) == StudioGizmoAxis::XY);
@@ -1034,6 +1057,11 @@ int TestMotionAuthoringControllerLivePatchUndoAndRiveImport() {
         const auto nodesAfterAdd = mCtrl.GetNodes();
         CHECK_TRUE(boneIdx < nodesAfterAdd.size() && nodesAfterAdd[boneIdx].kind == 1u);
         CHECK_TRUE(mCtrl.SelectedNodeIndex() == boneIdx);
+        {
+            std::vector<aero::motion::MotionMat2D> mWorld;
+            CHECK_TRUE(mCtrl.ComputeNodeWorldMatrices(mWorld) && boneIdx < mWorld.size());
+            CHECK_TRUE(mCtrl.PickNodeAtArtboardPoint(mWorld[boneIdx].tx + 2.0f, mWorld[boneIdx].ty - 2.0f, 20.0f) == boneIdx);
+        }
         CHECK_TRUE(mBus.Undo());
         CHECK_TRUE(mCtrl.GetSummary().nodeCount == nodesBefore);
         CHECK_TRUE(mCtrl.SelectedNodeIndex() != MOTION_EDITOR_INVALID_INDEX);
@@ -1792,6 +1820,29 @@ int TestAnim2dAtlasBatch() {
     using namespace aero_studio;
     EditorTransactionBus bus;
     MotionAuthoringController ctrl(bus);
+    CHECK_TRUE(ctrl.CreateBlankAnim2dDocument("AtlasBinding", 100.0f, 10.0f));
+    CHECK_TRUE(ctrl.AddOrPatchSlotAnim2D("body", "atlas.png", {}, {}, {}, false, true, false, 0u, true));
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->clips[0].visualTracks[0].frames.empty());
+    CHECK_TRUE(bus.Undo());
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->clips[0].visualTracks[0].frames.size() == 1u);
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->slots[0].baseColorPath.empty());
+    CHECK_TRUE(bus.Redo());
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->clips[0].visualTracks[0].frames.empty());
+    CHECK_TRUE(ctrl.AppendSliceToVisualTrackAnim2D(0u, 0u, "First"));
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->clips[0].visualTracks[0].frames.size() == 1u);
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->clips[0].visualTracks[0].frames.front().sliceName == "First");
+    std::uint32_t atlasClip = MOTION_EDITOR_INVALID_INDEX;
+    CHECK_TRUE(ctrl.AddClip("AtlasNewClip", 1.0f, 1u, &atlasClip, true));
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->clips[atlasClip].visualTracks[0].frames.empty());
+
+    CHECK_TRUE(ctrl.CreateBlankAnim2dDocument("FullFrame", 100.0f, 10.0f));
+    aero_engine::anim2d::Anim2DVisualFrameDef fullTexture{};
+    fullTexture.texturePath = "explicit-full.png";
+    CHECK_TRUE(ctrl.PatchVisualFrameAnim2D(0u, 0u, 0u, fullTexture));
+    CHECK_TRUE(ctrl.AddOrPatchSlotAnim2D("body", "atlas.png", {}, {}, {}, false, true, false, 0u, true));
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->clips[0].visualTracks[0].frames.size() == 1u);
+    CHECK_TRUE(ctrl.GetAnim2DAsset()->clips[0].visualTracks[0].frames.front().texturePath == "explicit-full.png");
+
     CHECK_TRUE(ctrl.CreateBlankAnim2dDocument("AtlasBatch", 100.0f, 10.0f));
     aero_engine::anim2d::Anim2DVisualFrameDef f0{};
     f0.sliceName = "OldFirst";
@@ -1928,7 +1979,7 @@ int TestAnim2dV4ProAuthoringCurvesRootMotionAndValidator() {
 
     // 1. Load upgraded CyberKnight.anim2d (version=4) and verify v4 fields round-trip cleanly
     const std::filesystem::path cyberPath =
-        std::filesystem::path(__FILE__).parent_path().parent_path() / "examples/2d_cyber_knight/anims/CyberKnight.anim2d";
+        std::filesystem::path(__FILE__).parent_path().parent_path() / "tests/fixtures/actor_binding/anims/CyberKnight.anim2d";
     if (std::filesystem::is_regular_file(cyberPath)) {
         std::string loadErr;
         CHECK_TRUE(ctrl.LoadAnim2dFile(cyberPath, &loadErr));
@@ -2123,9 +2174,97 @@ int TestAnim2dV4ProAuthoringCurvesRootMotionAndValidator() {
     return 0;
 }
 
+int TestMotionPenGeometryAndPersistence() {
+    using namespace aero::motion;
+    using aero_studio::MotionPenDraft;
+    MotionPenDraft draft;
+    CHECK_TRUE(draft.Down(40.0f, 60.0f, 8.0f, 2.0f) == MotionPenDraft::Press::Place);
+    CHECK_TRUE(draft.Move(75.0f, 35.0f, 3.0f));
+    CHECK_TRUE(draft.Up(75.0f, 35.0f, 3.0f));
+    CHECK_TRUE(draft.Anchors()[0].handle_x == 35.0f && draft.Anchors()[0].handle_y == -25.0f);
+    CHECK_TRUE(draft.Down(140.0f, 55.0f, 8.0f, 2.0f) == MotionPenDraft::Press::Place);
+    CHECK_TRUE(draft.Up(140.0f, 55.0f, 3.0f));
+    CHECK_TRUE(draft.Anchors()[1].handle_x == 0.0f);
+    CHECK_TRUE(draft.Down(107.0f, 152.0f, 8.0f, 2.0f) == MotionPenDraft::Press::Place);
+    CHECK_TRUE(draft.Up(107.0f, 152.0f, 3.0f));
+    CHECK_TRUE(draft.Down(42.0f, 61.0f, 8.0f, 2.0f) == MotionPenDraft::Press::Close);
+    CHECK_TRUE(draft.Anchors().size() == 3u && !draft.IsDragging());
+
+    MotionDocumentBuilder builder;
+    MotionArtboardDef first{};
+    first.name = builder.InternString("Main");
+    first.nodesRange = {0u, 2u};
+    MotionArtboardDef second{};
+    second.name = builder.InternString("Other");
+    second.nodesRange = {2u, 2u};
+    builder.artboards = {first, second};
+    MotionNodeDef group{};
+    group.name = builder.InternString("Root");
+    MotionNodeDef original{};
+    original.name = builder.InternString("Existing Shape");
+    original.kind = MotionNodeKind::Shape;
+    original.parentNodeIdx = 0u;
+    MotionNodeDef child{};
+    child.name = builder.InternString("Other Child");
+    child.parentNodeIdx = 2u;
+    builder.nodes = {group, original, group, child};
+    std::vector<std::uint8_t> source;
+    CHECK_TRUE(builder.BuildAmobBytes(source));
+
+    aero_studio::EditorTransactionBus bus;
+    aero_studio::MotionAuthoringController motion(bus);
+    CHECK_TRUE(motion.LoadAmobBytes(source.data(), source.size()));
+    std::uint32_t open = MOTION_EDITOR_INVALID_INDEX;
+    std::uint32_t closed = MOTION_EDITOR_INVALID_INDEX;
+    CHECK_TRUE(motion.AddVectorPath(draft.Anchors(), false, &open));
+    CHECK_TRUE(open == 2u);
+    CHECK_TRUE(motion.AddVectorPath(draft.Anchors(), true, &closed));
+    CHECK_TRUE(closed == 3u);
+    CHECK_TRUE(bus.Undo());
+    CHECK_TRUE(motion.GetSummary().nodeCount == 3u);
+    CHECK_TRUE(bus.Redo());
+    CHECK_TRUE(motion.GetSummary().nodeCount == 4u);
+
+    std::vector<std::uint8_t> output;
+    CHECK_TRUE(motion.ExportAmobBytes(output));
+    MotionDocumentOwner decoded;
+    CHECK_TRUE(DecodeAmobOwned(output.data(), output.size(), decoded));
+    const auto& doc = decoded.View();
+    CHECK_TRUE(doc.nodes.size() == 6u);
+    CHECK_TRUE(doc.artboards.size() == 2u && doc.artboards[1].nodesRange.offset == 4u);
+    CHECK_TRUE(doc.nodes[5].parentNodeIdx == 4u);
+    const auto order = doc.u32Indices.subspan(doc.artboards[0].renderOrderRange.offset, doc.artboards[0].renderOrderRange.count);
+    CHECK_TRUE(order.size() == 4u && order[1] == 1u && order[2] == open && order[3] == closed);
+    CHECK_TRUE(doc.nodes[open].kind == MotionNodeKind::Shape && doc.nodes[open].paintsRange.count == 1u);
+    CHECK_TRUE(doc.nodes[closed].kind == MotionNodeKind::Shape && doc.nodes[closed].paintsRange.count == 2u);
+    const auto& openPath = doc.paths[doc.nodes[open].pathsRange.offset];
+    const auto& closedPath = doc.paths[doc.nodes[closed].pathsRange.offset];
+    CHECK_TRUE(openPath.closed == 0u && closedPath.closed == 1u);
+    CHECK_TRUE(openPath.verticesRange.count == 3u && closedPath.verticesRange.count == 3u);
+    const auto& curve = doc.pathVertices[closedPath.verticesRange.offset];
+    CHECK_TRUE(curve.vertexFlags == 1u && curve.inX == -35.0f && curve.outY == -25.0f);
+    CHECK_TRUE(curve.x + doc.nodes[closed].x == 40.0f && curve.y + doc.nodes[closed].y == 60.0f);
+
+    CHECK_TRUE(draft.Pop() && draft.Anchors().size() == 2u);
+    CHECK_TRUE(!motion.AddVectorPath(draft.Anchors(), true));
+    draft.Clear();
+    CHECK_TRUE(!draft.Pop() && !draft.Hover() && !draft.IsDragging());
+    return 0;
+}
+
+#include "MotionVectorTopologyTest.inl"
+
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string_view(argv[1]) == "--motion-topology") return TestMotionVectorTopology();
+    if (int rc = TestMotionVectorTopology(); rc != 0) return rc;
+    if (argc > 1 && std::string_view(argv[1]) == "--motion-pen") {
+        const int result = TestMotionPenGeometryAndPersistence();
+        if (result == 0) std::cout << "[PASS] Motion pen geometry, AMOB roundtrip and Undo/Redo.\n";
+        return result;
+    }
+    if (int rc = TestMotionPenGeometryAndPersistence(); rc != 0) return rc;
     if (argc > 1 && std::string_view(argv[1]) == "--anim2d-atlas-batch") {
         const int result = TestAnim2dAtlasBatch();
         if (result == 0) std::cout << "[PASS] Anim2D atlas batch checks.\n";

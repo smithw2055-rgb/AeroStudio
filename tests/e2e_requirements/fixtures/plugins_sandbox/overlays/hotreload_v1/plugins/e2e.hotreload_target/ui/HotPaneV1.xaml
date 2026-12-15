@@ -1,6 +1,0 @@
-<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        x:Name="HotPaneV1Root"
-        Padding="6">
-  <TextBlock Text="Hot Reload V1" FontSize="12" Foreground="#FFE2E8F0"/>
-</Border>

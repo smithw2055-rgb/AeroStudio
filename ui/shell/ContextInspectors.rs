@@ -66,19 +66,12 @@ public partial class StudioShell {
     // 2. Script Context Panel (.rs / .cs)
     private StackPanel _scriptCtxPanel;
     private TextBlock _scriptCtxStatsText;
-    private TextBlock _scriptCtxOutlineTitle;
     private TextBlock _scriptCtxDiagsTitle;
     private TextBlock _scriptCtxRefsTitle;
-    private StackPanel _scriptOutlinePanel;
     private StackPanel _scriptDiagPanel;
     private StackPanel _scriptRefsPanel;
     public Border _scriptRefsCard;
     public Button _btnScriptCtxDiagBadge;
-    public TextBox _scriptOutlineFilterBox;
-    public Button _btnScrOutlineKind;
-    public ContextMenu _scrOutlineKindMenu;
-    public string _scrOutlineFilter = "";
-    public string _scrOutlineKindFilter = "All";
     private Button _btnCtxScriptSave;
     private Button _btnCtxScriptFormat;
     private Button _btnCtxScriptComplete;
@@ -160,8 +153,6 @@ public partial class StudioShell {
         this._xamlDomMenuElemId = -1;
         this._xamlDomMenuTag = "";
         this._xamlDomMenuName = "";
-        this._scrOutlineFilter = "";
-        this._scrOutlineKindFilter = "All";
         this._graphCtxDomainUi = "FSM";
         this._graphCtxNodeCountUi = 0;
         this._graphCtxLinkCountUi = 0;
@@ -210,7 +201,7 @@ public partial class StudioShell {
         hdrRow.Orientation = Orientation.Horizontal;
         hdrRow.Spacing = 6.0f;
 
-        this._btnCtxInspBack = this.MakeTinyButton(
+        this._btnCtxInspBack = this.MakeInspectorActionButton("chevron_left", 
             this.GetInspectorBackButtonLabel(),
             this.LocText("TipBackToEntity", "Switch Inspector Back to Selected Entity"),
             "Theme.BgInput", "Theme.AccentHover", "show_entity_inspector");
@@ -333,8 +324,6 @@ public partial class StudioShell {
 
     private void BuildScriptContextPanel() {
         var self = this;
-        this._scrOutlineFilter = "";
-        this._scrOutlineKindFilter = "All";
         this._scriptCtxPanel = new StackPanel();
         this._scriptCtxPanel.Orientation = Orientation.Vertical;
         this._scriptCtxPanel.Spacing = 5.0f;
@@ -365,17 +354,17 @@ public partial class StudioShell {
         var scriptActRow = new WrapPanel();
         scriptActRow.Orientation = Orientation.Horizontal;
         scriptActRow.Spacing = 4.0f;
-        this._btnCtxScriptSave = this.MakeTinyButton(this.LocText("BtnSave", "Save"), "Save Script & Trigger Live Hot-Reload (Ctrl+S)", "Theme.BgInput", "Theme.Success", "");
+        this._btnCtxScriptSave = this.MakeInspectorActionButton("save", this.LocText("BtnSave", "Save"), "Save Script & Trigger Live Hot-Reload (Ctrl+S)", "Theme.BgInput", "Theme.Success", "");
         this.SetDualIconButtonContent(this._btnCtxScriptSave, "save", "BtnSave", "Save", "Theme.Success", "Theme.TextSecondary", 11.0f);
         this.MarkButtonLocalChrome(this._btnCtxScriptSave);
         this._btnCtxScriptSave.Click += (object s, RoutedEventArgs e) => { self.RequestSaveScript(); };
 
-        this._btnCtxScriptFormat = this.MakeTinyButton(this.LocText("BtnFormat", "Format"), "Format Current Script via RealScript Language Server", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnCtxScriptFormat = this.MakeInspectorActionButton("format", this.LocText("BtnFormat", "Format"), "Format Current Script via RealScript Language Server", "Theme.BgInput", "Theme.TextSecondary", "");
         this.SetDualIconButtonContent(this._btnCtxScriptFormat, "format", "BtnFormat", "Format", "Theme.TextSecondary", "Theme.TextSecondary", 11.0f);
         this.MarkButtonLocalChrome(this._btnCtxScriptFormat);
         this._btnCtxScriptFormat.Click += (object s, RoutedEventArgs e) => { self.RequestCodeFormat(); };
 
-        this._btnCtxScriptComplete = this.MakeTinyButton(this.LocText("BtnComplete", "IntelliSense"), "Trigger RealScript IntelliSense (Ctrl+Space)", "Theme.BgInput", "Theme.AccentHover", "");
+        this._btnCtxScriptComplete = this.MakeInspectorActionButton("complete", this.LocText("BtnComplete", "IntelliSense"), "Trigger RealScript IntelliSense (Ctrl+Space)", "Theme.BgInput", "Theme.AccentHover", "");
         this.SetDualIconButtonContent(this._btnCtxScriptComplete, "complete", "BtnComplete", "IntelliSense", "Theme.AccentHover", "Theme.TextSecondary", 11.0f);
         this.MarkButtonLocalChrome(this._btnCtxScriptComplete);
         this._btnCtxScriptComplete.Click += (object s, RoutedEventArgs e) => { self.RequestCodeComplete(); };
@@ -386,77 +375,6 @@ public partial class StudioShell {
         this._scriptCtxPanel.AddChild(scriptActRow);
 
         // Keep legacy outline widgets initialized off-screen; left Hierarchy owns the symbol tree
-        var hiddenOutlineHost = new StackPanel();
-        hiddenOutlineHost.Visibility = Visibility.Collapsed;
-
-        var outlineHdrRow = new Grid();
-        outlineHdrRow.SetColumnDefinitions("*,Auto");
-        outlineHdrRow.ColumnSpacing = 4.0f;
-
-        this._scriptCtxOutlineTitle = this.MakeCtxSectionTitle(this.LocText("CtxScriptOutlineTitle", "Code Outline"));
-        this._scriptCtxOutlineTitle.Margin = new Thickness(0.0f);
-        this._scriptCtxOutlineTitle.VerticalAlignment = VerticalAlignment.Center;
-        UIElement.SetGridColumn(this._scriptCtxOutlineTitle, 0);
-
-        this._btnScrOutlineKind = this.MakeDropdownButton("All", "Filter Outline by Symbol Kind", "Theme.BgInput", "Theme.TextSecondary");
-        this._btnScrOutlineKind.Height = 22.0f;
-        this._btnScrOutlineKind.FontSize = 11.5f;
-        this.SetDropdownButtonLabel(this._btnScrOutlineKind, "All", "Theme.TextSecondary");
-        this.MarkButtonLocalChrome(this._btnScrOutlineKind);
-        this._btnScrOutlineKind.Click += (object s, RoutedEventArgs e) => {
-            if (self._scrOutlineKindMenu != null && self._scrOutlineKindMenu.IsOpen &&
-                self.IsSameElement(self._scrOutlineKindMenu.PlacementTarget, self._btnScrOutlineKind)) {
-                self._scrOutlineKindMenu.IsOpen = false;
-                return;
-            }
-            if (self._scrOutlineKindMenu == null) {
-                var cm = new ContextMenu();
-                self.PrepareCleanContextMenu(cm);
-                string[] kinds = new string[4];
-                kinds[0] = "All"; kinds[1] = "Types"; kinds[2] = "Methods"; kinds[3] = "Fields";
-                string[] kIcons = new string[4];
-                kIcons[0] = "layers"; kIcons[1] = "sym_class"; kIcons[2] = "sym_fn"; kIcons[3] = "sym_field";
-                for (int ki = 0; ki < 4; ki += 1) {
-                    string capK = kinds[ki];
-                    MenuItem mi = self.MakeStudioMenuItem(kIcons[ki], capK, "", false, false, "Theme.TextSecondary");
-                    mi.Click += (object s2, RoutedEventArgs e2) => {
-                        self._scrOutlineKindFilter = capK;
-                        if (self._btnScrOutlineKind != null) { self.SetDropdownButtonLabel(self._btnScrOutlineKind, capK, "Theme.TextSecondary"); }
-                        self.RebuildScriptOutlineUi();
-                    };
-                    cm.AddItem(mi);
-                }
-                self._scrOutlineKindMenu = cm;
-            }
-            self._scrOutlineKindMenu.PlacementTarget = self._btnScrOutlineKind;
-            self._scrOutlineKindMenu.IsOpen = true;
-        };
-        UIElement.SetGridColumn(this._btnScrOutlineKind, 1);
-
-        outlineHdrRow.AddChild(this._scriptCtxOutlineTitle);
-        outlineHdrRow.AddChild(this._btnScrOutlineKind);
-        hiddenOutlineHost.AddChild(outlineHdrRow);
-
-        this._scriptOutlineFilterBox = new TextBox();
-        this.StyleStudioTextBox(this._scriptOutlineFilterBox);
-        this._scriptOutlineFilterBox.PlaceholderText = "Filter symbols...";
-        this._scriptOutlineFilterBox.Height = 24.0f;
-        this._scriptOutlineFilterBox.FontSize = 12.0f;
-        this._scriptOutlineFilterBox.TextChanged += (object s, TextChangedEventArgs e) => {
-            self._scrOutlineFilter = self._scriptOutlineFilterBox.Text == null ? "" : self._scriptOutlineFilterBox.Text.Trim().ToLower();
-            self.RebuildScriptOutlineUi();
-        };
-        hiddenOutlineHost.AddChild(this._scriptOutlineFilterBox);
-
-        var outlineCard = this.MakeCtxCardBorder();
-        outlineCard.Padding = new Thickness(4.0f, 4.0f, 4.0f, 4.0f);
-        this._scriptOutlinePanel = new StackPanel();
-        this._scriptOutlinePanel.Orientation = Orientation.Vertical;
-        this._scriptOutlinePanel.Spacing = 1.0f;
-        outlineCard.Child = this._scriptOutlinePanel;
-        hiddenOutlineHost.AddChild(outlineCard);
-        this._scriptCtxPanel.AddChild(hiddenOutlineHost);
-
         // 1. [Export] Properties Preview Card
         this._scriptCtxExportsTitle = this.MakeCtxSectionTitle(this.LocText("CtxScriptExportsTitle", "[Export] Properties"));
         this._scriptCtxPanel.AddChild(this._scriptCtxExportsTitle);
@@ -525,9 +443,9 @@ public partial class StudioShell {
         var actRow = new WrapPanel();
         actRow.Orientation = Orientation.Horizontal;
         actRow.Spacing = 4.0f;
-        actRow.AddChild(this.MakeTinyButton(this.LocText("BtnAddNode", "+Node"), "Add Node to Graph", "Theme.BgInput", "Theme.AccentHover", "graph_add_node"));
-        actRow.AddChild(this.MakeTinyButton(this.LocText("BtnConnect", "Connect"), "Connect Selected Nodes", "Theme.BgInput", "Theme.TextSecondary", "graph_connect"));
-        actRow.AddChild(this.MakeTinyButton(this.LocText("BtnSaveCompile", "Save & Compile"), "Save & Compile Graph", "Theme.BgInput", "Theme.Success", "graph_save_compile"));
+        actRow.AddChild(this.MakeInspectorActionButton("node_add", this.LocText("BtnAddNode", "+Node"), "Add Node to Graph", "Theme.BgInput", "Theme.AccentHover", "graph_add_node"));
+        actRow.AddChild(this.MakeInspectorActionButton("connect", this.LocText("BtnConnect", "Connect"), "Connect Selected Nodes", "Theme.BgInput", "Theme.TextSecondary", "graph_connect"));
+        actRow.AddChild(this.MakeInspectorActionButton("compile", this.LocText("BtnSaveCompile", "Save & Compile"), "Save & Compile Graph", "Theme.BgInput", "Theme.Success", "graph_save_compile"));
         this._graphCtxPanel.AddChild(actRow);
 
         // Keep legacy node list off-screen; left Hierarchy owns the full node tree
@@ -568,12 +486,12 @@ public partial class StudioShell {
         var actRow = new WrapPanel();
         actRow.Orientation = Orientation.Horizontal;
         actRow.Spacing = 4.0f;
-        actRow.AddChild(this.MakeTinyButton("Play", "Play Clip", "Theme.BgInput", "Theme.Success", "seq_play"));
-        actRow.AddChild(this.MakeTinyButton("Pause", "Pause Clip", "Theme.BgInput", "Theme.Warning", "seq_pause"));
-        actRow.AddChild(this.MakeTinyButton("Stop", "Stop & Rewind", "Theme.BgInput", "Theme.Danger", "seq_stop"));
-        actRow.AddChild(this.MakeTinyButton("AutoKey", "Toggle Auto-Key", "Theme.BgInput", "Theme.AccentHover", "seq_toggle_autokey"));
-        actRow.AddChild(this.MakeTinyButton("+Key", "Insert Keyframe", "Theme.BgInput", "Theme.TextSecondary", "seq_add_key"));
-        actRow.AddChild(this.MakeTinyButton("Save", "Save Clip (.aseq)", "Theme.BgInput", "Theme.Success", "seq_save"));
+        actRow.AddChild(this.MakeInspectorActionButton("play", "Play", "Play Clip", "Theme.BgInput", "Theme.Success", "seq_play"));
+        actRow.AddChild(this.MakeInspectorActionButton("pause", "Pause", "Pause Clip", "Theme.BgInput", "Theme.Warning", "seq_pause"));
+        actRow.AddChild(this.MakeInspectorActionButton("stop", "Stop", "Stop & Rewind", "Theme.BgInput", "Theme.Danger", "seq_stop"));
+        actRow.AddChild(this.MakeInspectorActionButton("autokey", "AutoKey", "Toggle Auto-Key", "Theme.BgInput", "Theme.AccentHover", "seq_toggle_autokey"));
+        actRow.AddChild(this.MakeInspectorActionButton("keyframe_add", "+Key", "Insert Keyframe", "Theme.BgInput", "Theme.TextSecondary", "seq_add_key"));
+        actRow.AddChild(this.MakeInspectorActionButton("save", "Save", "Save Clip (.aseq)", "Theme.BgInput", "Theme.Success", "seq_save"));
         this._seqCtxPanel.AddChild(actRow);
 
         this._seqCtxTracksTitle = this.MakeCtxSectionTitle(this.LocText("CtxSeqTracksTitle", "Animation Tracks"));
@@ -603,7 +521,7 @@ public partial class StudioShell {
         btnCol.Orientation = Orientation.Vertical;
         btnCol.Spacing = 4.0f;
 
-        this._btnCtxOpenScene = this.MakeTinyButton(this.LocText("BtnOpenScene", "Open Scene"), "Load Scene in Viewport & Outliner", "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnCtxOpenScene = this.MakeInspectorActionButton("folder_open", this.LocText("BtnOpenScene", "Open Scene"), "Load Scene in Viewport & Outliner", "Theme.Accent", "Theme.TextOnAccent", "");
         this._btnCtxOpenScene.Height = 26.0f;
         this._btnCtxOpenScene.Click += (object s, RoutedEventArgs e) => {
             if (self._sceneAssetCtxPath.Length > 0) {
@@ -611,7 +529,7 @@ public partial class StudioShell {
             }
         };
 
-        this._btnCtxSpawnPrefab = this.MakeTinyButton(this.LocText("BtnSpawn", "+Spawn"), "Instantiate Prefab into Active Scene", "Theme.Success", "Theme.TextOnAccent", "");
+        this._btnCtxSpawnPrefab = this.MakeInspectorActionButton("cube_add", this.LocText("BtnSpawn", "+Spawn"), "Instantiate Prefab into Active Scene", "Theme.Success", "Theme.TextOnAccent", "");
         this._btnCtxSpawnPrefab.Height = 24.0f;
         this._btnCtxSpawnPrefab.Click += (object s, RoutedEventArgs e) => {
             if (self._sceneAssetCtxPath.Length > 0) {
@@ -619,7 +537,7 @@ public partial class StudioShell {
             }
         };
 
-        this._btnCtxIsolatePrefab = this.MakeTinyButton(this.LocText("BtnIsolate", "Isolate"), "Edit Prefab in Isolation Stage", "Theme.Purple", "Theme.TextOnAccent", "");
+        this._btnCtxIsolatePrefab = this.MakeInspectorActionButton("prefab", this.LocText("BtnIsolate", "Isolate"), "Edit Prefab in Isolation Stage", "Theme.Purple", "Theme.TextOnAccent", "");
         this._btnCtxIsolatePrefab.Height = 24.0f;
         this._btnCtxIsolatePrefab.Click += (object s, RoutedEventArgs e) => {
             if (self._sceneAssetCtxPath.Length > 0) {
@@ -627,7 +545,7 @@ public partial class StudioShell {
             }
         };
 
-        this._btnCtxFindSceneRefs = this.MakeTinyButton(this.LocText("BtnRefs", "Refs"), "Inspect Asset References", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnCtxFindSceneRefs = this.MakeInspectorActionButton("search_scan", this.LocText("BtnRefs", "Refs"), "Inspect Asset References", "Theme.BgInput", "Theme.TextSecondary", "");
         this._btnCtxFindSceneRefs.Height = 24.0f;
         this._btnCtxFindSceneRefs.Click += (object s, RoutedEventArgs e) => {
             if (self._sceneAssetCtxPath.Length > 0) {
@@ -1674,6 +1592,14 @@ public partial class StudioShell {
         this.UpdateProblemsTabBadgeVisual();
     }
 
+    public void HostBeginScriptOutline(string path) {
+        if (this._scriptOutlinePath != path) {
+            this._scriptOutlinePath = path;
+            this._scriptOutlineExpanded = new Dictionary<string, bool>();
+        }
+        this.HostClearScriptOutline();
+    }
+
     public void HostClearScriptOutline() {
         this._scrSymKinds = new string[0];
         this._scrSymNames = new string[0];
@@ -1681,7 +1607,6 @@ public partial class StudioShell {
         this._scrSymVis = new string[0];
         this._scrSymDepths = new int[0];
         this._scrSymLines = new int[0];
-        if (this._scriptOutlinePanel != null) { this.ClearPanelChildrenSafely(this._scriptOutlinePanel); }
     }
 
     public void HostAddScriptSymbol(string kind, string symName, int line1) {
@@ -1699,9 +1624,7 @@ public partial class StudioShell {
     }
 
     public void HostCommitScriptOutline() {
-        this.RebuildScriptOutlineUi();
         this.RebuildScriptExportsUi();
-        this.RebuildHierarchyScriptList();
     }
 
     internal void RebuildScriptExportsUi() {
@@ -1788,136 +1711,6 @@ public partial class StudioShell {
             emptyTb.FontSize = 11.5f;
             this.BindThemeForeground(emptyTb, "Theme.TextMuted");
             this._scriptExportsPanel.AddChild(emptyTb);
-        }
-    }
-
-    public void RebuildScriptOutlineUi() {
-        if (this._scriptOutlinePanel == null) { return; }
-        this.ClearPanelChildrenSafely(this._scriptOutlinePanel);
-        var self = this;
-        int total = this._scrSymNames != null ? this._scrSymNames.Length : 0;
-        if (total == 0) {
-            var emptyTb = new TextBlock(this.LocText("CtxNoSymbols", "No symbols detected"));
-            emptyTb.FontSize = 11.5f;
-            emptyTb.Margin = new Thickness(4.0f, 4.0f, 4.0f, 4.0f);
-            this.BindThemeForeground(emptyTb, "Theme.TextMuted");
-            this._scriptOutlinePanel.AddChild(emptyTb);
-            return;
-        }
-        string fq = this._scrOutlineFilter == null ? "" : this._scrOutlineFilter;
-        string kf = this._scrOutlineKindFilter == null ? "All" : this._scrOutlineKindFilter;
-        int shown = 0;
-
-        for (int i = 0; i < total; i += 1) {
-            string kind = this._scrSymKinds[i];
-            string nm = this._scrSymNames[i];
-            string det = (this._scrSymDetails != null && i < this._scrSymDetails.Length) ? this._scrSymDetails[i] : "";
-            string vis = (this._scrSymVis != null && i < this._scrSymVis.Length) ? this._scrSymVis[i] : "";
-            int depth = (this._scrSymDepths != null && i < this._scrSymDepths.Length) ? this._scrSymDepths[i] : 0;
-            int ln = this._scrSymLines[i];
-
-            if (kf == "Types" && kind != "class" && kind != "struct" && kind != "iface" && kind != "enum" && kind != "mod" && kind != "ns") { continue; }
-            if (kf == "Methods" && kind != "fn" && kind != "ctor") { continue; }
-            if (kf == "Fields" && kind != "field" && kind != "prop" && kind != "event") { continue; }
-            if (fq.Length > 0 && !nm.ToLower().Contains(fq) && !det.ToLower().Contains(fq)) { continue; }
-
-            shown += 1;
-            int capLn = ln;
-            bool isType = (kind == "class" || kind == "struct" || kind == "iface" || kind == "enum");
-            bool isMod = (kind == "mod" || kind == "ns");
-            bool isPriv = (vis == "private");
-
-            string symIcon = "sym_field";
-            string badgeFg = "Theme.TextSecondary";
-            string badgeBg = "Theme.BgInput";
-            if (isMod) { symIcon = "script_rs"; badgeFg = "Theme.Info"; }
-            else if (kind == "class") { symIcon = "sym_class"; badgeFg = "Theme.AccentHover"; badgeBg = "Theme.AccentSubtle"; }
-            else if (kind == "struct") { symIcon = "sym_struct"; badgeFg = "Theme.Success"; }
-            else if (kind == "iface") { symIcon = "sym_class"; badgeFg = "Theme.Purple"; }
-            else if (kind == "enum") { symIcon = "sym_enum"; badgeFg = "Theme.Warning"; }
-            else if (kind == "ctor" || kind == "fn") { symIcon = "sym_fn"; badgeFg = kind == "ctor" ? "Theme.Warning" : "Theme.AccentHover"; }
-            else if (kind == "prop") { symIcon = "sym_prop"; badgeFg = "Theme.Success"; }
-            else if (kind == "event") { symIcon = "bolt"; badgeFg = "Theme.Warning"; }
-            else if (kind == "field") { symIcon = "sym_field"; badgeFg = "Theme.Info"; }
-
-            var rowBorder = new Border();
-            rowBorder.CornerRadius = new CornerRadius(3.0f);
-            rowBorder.Background = Brushes.Transparent();
-            float leftPad = 4.0f + (float)depth * 14.0f;
-            rowBorder.Padding = new Thickness(leftPad, 3.0f, 6.0f, 3.0f);
-            if (depth > 0) {
-                rowBorder.BorderThickness = new Thickness(1.0f, 0.0f, 0.0f, 0.0f);
-                rowBorder.Margin = new Thickness(9.0f, 0.0f, 0.0f, 0.0f);
-                rowBorder.Padding = new Thickness(8.0f, 3.0f, 6.0f, 3.0f);
-                this.BindThemeBorder(rowBorder, "Theme.BorderSubtle");
-            }
-            Border capRow = rowBorder;
-            rowBorder.AddStateInvalidatedHook(() => {
-                capRow.Background = capRow.IsMouseOver ? self.ThemeBrush("Theme.BgHover") : Brushes.Transparent();
-            });
-            rowBorder.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
-                self.DispatchCommand("code_goto_line", self.EncodePayloadPair("codeLine", EditorMath.IntToStr(capLn)));
-                if (e != null) { e.Handled = true; }
-            };
-
-            var rowGrid = new Grid();
-            rowGrid.SetColumnDefinitions("18,*,Auto");
-            rowGrid.ColumnSpacing = 5.0f;
-
-            var badge = new Border();
-            badge.Width = 16.0f;
-            badge.Height = 16.0f;
-            badge.CornerRadius = new CornerRadius(3.0f);
-            badge.VerticalAlignment = VerticalAlignment.Center;
-            this.BindThemeBackground(badge, badgeBg);
-            Path symIc = this.MakeVectorIcon(symIcon, 11.5f, badgeFg);
-            symIc.HorizontalAlignment = HorizontalAlignment.Center;
-            symIc.VerticalAlignment = VerticalAlignment.Center;
-            badge.Child = symIc;
-            UIElement.SetGridColumn(badge, 0);
-
-            var mainFlow = new StackPanel();
-            mainFlow.Orientation = Orientation.Horizontal;
-            mainFlow.Spacing = 4.0f;
-            mainFlow.VerticalAlignment = VerticalAlignment.Center;
-            UIElement.SetGridColumn(mainFlow, 1);
-
-            var nameTb = new TextBlock(nm);
-            nameTb.FontSize = 12.0f;
-            nameTb.FontWeight = isType ? "Bold" : "Normal";
-            nameTb.VerticalAlignment = VerticalAlignment.Center;
-            this.BindThemeForeground(nameTb, isType ? "Theme.TextPrimary" : (isPriv ? "Theme.TextSecondary" : "Theme.TextPrimary"));
-            mainFlow.AddChild(nameTb);
-
-            if (det != null && det.Length > 0) {
-                var detTb = new TextBlock(det);
-                detTb.FontSize = 11.5f;
-                detTb.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
-                detTb.VerticalAlignment = VerticalAlignment.Center;
-                this.BindThemeForeground(detTb, "Theme.TextMuted");
-                mainFlow.AddChild(detTb);
-            }
-
-            var lnTb = new TextBlock(":" + EditorMath.IntToStr(ln));
-            lnTb.FontSize = 11.5f;
-            lnTb.FontFamily = "JetBrains Mono, Cascadia Mono, Consolas, Microsoft YaHei UI";
-            lnTb.VerticalAlignment = VerticalAlignment.Center;
-            this.BindThemeForeground(lnTb, "Theme.TextMuted");
-            UIElement.SetGridColumn(lnTb, 2);
-
-            rowGrid.AddChild(badge);
-            rowGrid.AddChild(mainFlow);
-            rowGrid.AddChild(lnTb);
-            rowBorder.Child = rowGrid;
-            this._scriptOutlinePanel.AddChild(rowBorder);
-        }
-
-        if (shown == 0) {
-            var noMatchTb = new TextBlock("No symbols match filter.");
-            noMatchTb.FontSize = 11.5f;
-            noMatchTb.Margin = new Thickness(4.0f);
-            this.BindThemeForeground(noMatchTb, "Theme.TextMuted");
-            this._scriptOutlinePanel.AddChild(noMatchTb);
         }
     }
 
@@ -2273,9 +2066,9 @@ public partial class StudioShell {
                                            (isActiveScene ? " (Currently Active)" : "");
         }
         if (this._btnCtxOpenScene != null) {
-            this._btnCtxOpenScene.SetContent(isPrefab
+            this.SetInspectorActionLabel(this._btnCtxOpenScene, "folder_open", isPrefab
                 ? this.BpLoc("BtnEditPrefabIsolate", "Edit Prefab (Isolate)", "独立编辑预制体")
-                : this.LocText("BtnOpenScene", "Open Scene"));
+                : this.LocText("BtnOpenScene", "Open Scene"), "Theme.TextOnAccent");
         }
         if (this._btnCtxSpawnPrefab != null) {
             this._btnCtxSpawnPrefab.Visibility = isPrefab ? Visibility.Visible : Visibility.Collapsed;
@@ -2287,7 +2080,7 @@ public partial class StudioShell {
 
     private void ApplyLocalizedContextInspectorUi() {
         if (this._btnCtxInspBack != null) {
-            this._btnCtxInspBack.SetContent(this.GetInspectorBackButtonLabel());
+            this.SetInspectorActionLabel(this._btnCtxInspBack, "chevron_left", this.GetInspectorBackButtonLabel(), "Theme.AccentHover");
             string target = (this._inspectorBackTargetLabel != null && this._inspectorBackTargetLabel.Length > 0)
                 ? this._inspectorBackTargetLabel
                 : this.LocText("BtnBackToEntity", "Entity");
@@ -2295,7 +2088,6 @@ public partial class StudioShell {
         }
         if (this._xamlCtxTreeTitle != null) { this._xamlCtxTreeTitle.Text = this.LocText("CtxXamlTreeTitle", "XAML Visual Tree"); }
         if (this._xamlCtxPropsTitle != null) { this._xamlCtxPropsTitle.Text = this.LocText("CtxXamlPropsTitle", "Element Properties"); }
-        if (this._scriptCtxOutlineTitle != null) { this._scriptCtxOutlineTitle.Text = this.LocText("CtxScriptOutlineTitle", "Symbols & Outline"); }
         if (this._scriptCtxExportsTitle != null) { this._scriptCtxExportsTitle.Text = this.LocText("CtxScriptExportsTitle", "[Export] Properties"); }
         if (this._scriptCtxDiagsTitle != null) { this._scriptCtxDiagsTitle.Text = this.LocText("CtxScriptDiagsTitle", "Diagnostics Summary"); }
         if (this._scriptCtxRefsTitle != null) { this._scriptCtxRefsTitle.Text = this.LocText("CtxScriptRefsTitle", "Attached Entities"); }
@@ -2303,13 +2095,13 @@ public partial class StudioShell {
         if (this._graphCtxSummaryTitle != null) { this._graphCtxSummaryTitle.Text = this.LocText("CtxGraphSummaryTitle", "Graph Overview & Diagnostics"); }
         if (this._seqCtxTracksTitle != null) { this._seqCtxTracksTitle.Text = this.LocText("CtxSeqTracksTitle", "Animation Tracks"); }
         if (this._btnCtxOpenScene != null) {
-            this._btnCtxOpenScene.SetContent(this._sceneAssetCtxIsPrefab
+            this.SetInspectorActionLabel(this._btnCtxOpenScene, "folder_open", this._sceneAssetCtxIsPrefab
                 ? this.BpLoc("BtnEditPrefabIsolate", "Edit Prefab (Isolate)", "独立编辑预制体")
-                : this.LocText("BtnOpenScene", "Open Scene"));
+                : this.LocText("BtnOpenScene", "Open Scene"), "Theme.TextOnAccent");
         }
-        if (this._btnCtxSpawnPrefab != null) { this._btnCtxSpawnPrefab.SetContent(this.LocText("BtnSpawn", "+Spawn")); }
-        if (this._btnCtxIsolatePrefab != null) { this._btnCtxIsolatePrefab.SetContent(this.LocText("BtnIsolate", "Isolate")); }
-        if (this._btnCtxFindSceneRefs != null) { this._btnCtxFindSceneRefs.SetContent(this.LocText("BtnRefs", "Refs")); }
+        if (this._btnCtxSpawnPrefab != null) { this.SetInspectorActionLabel(this._btnCtxSpawnPrefab, "cube_add", this.LocText("BtnSpawn", "+Spawn"), "Theme.TextOnAccent"); }
+        if (this._btnCtxIsolatePrefab != null) { this.SetInspectorActionLabel(this._btnCtxIsolatePrefab, "prefab", this.LocText("BtnIsolate", "Isolate"), "Theme.TextOnAccent"); }
+        if (this._btnCtxFindSceneRefs != null) { this.SetInspectorActionLabel(this._btnCtxFindSceneRefs, "search_scan", this.LocText("BtnRefs", "Refs"), "Theme.TextSecondary"); }
         if (this._xamlInspFilterBox != null) {
             this._xamlInspFilterBox.PlaceholderText = this.LocText("InspFilterPropsHint", "Filter properties (Margin, Brush, Text...)");
         }

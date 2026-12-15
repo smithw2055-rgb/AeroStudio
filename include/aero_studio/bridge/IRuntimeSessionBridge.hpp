@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -49,6 +50,21 @@ struct RuntimeLogItem {
     int severity = 0; // 0=Info, 1=Warn, 2=Error
     std::string message;
 };
+
+enum class LiveSceneTreeResult { Unavailable, Full, Unchanged };
+
+struct LiveSceneTreeTimings {
+    double rpcMs = 0.0;
+    double parseMs = 0.0;
+    std::size_t responseBytes = 0u;
+};
+
+struct ProcessMemoryUsage {
+    std::uint64_t privateBytes = 0u;
+    std::uint64_t workingSetBytes = 0u;
+};
+
+[[nodiscard]] std::optional<ProcessMemoryUsage> QueryCurrentProcessMemoryUsage() noexcept;
 
 struct LiveRuntimeEntityNode {
     std::uint64_t id = 0u;
@@ -145,7 +161,9 @@ public:
     void PrewarmActiveXaml();
     void SetPreviewResolution(std::uint32_t width, std::uint32_t height);
     void SetPreviewResolutionEx(std::uint32_t logicalWidth, std::uint32_t logicalHeight, float dpiScale);
-    void SetPreferGpuBackend(bool preferGpu) noexcept { preferGpuD3D11_ = preferGpu; }
+    void SetPreferGpuBackend(bool preferGpu) noexcept {
+        previewRenderBackend_ = preferGpu ? aero::RequestedBackend::D3D11 : aero::RequestedBackend::Software;
+    }
 
     // IRuntimeSessionBridge
     [[nodiscard]] RuntimeRunMode RunMode() const noexcept override { return RuntimeRunMode::StandaloneUiRunner; }
@@ -206,6 +224,11 @@ private:
         std::string& outEffectiveXaml,
         std::string& outCacheKey) const;
     bool RebuildSandboxUi(std::string* outError = nullptr);
+    bool AttachSandboxUiDebugger();
+    void ExecuteSandboxFrame(std::function<void()> operation);
+    void ResumeSandboxFrame(bool terminate = false);
+    [[nodiscard]] bool IsSandboxFrameSuspended() const noexcept;
+    struct DebugFrame;
     void RebuildSceneScriptRuntime();
     bool SyncLiveVmToSandboxUi();
     void RenderSandboxFrame();
@@ -224,7 +247,11 @@ private:
     std::uint32_t width_ = 800u;
     std::uint32_t height_ = 450u;
     bool visible_ = true;
-    bool preferGpuD3D11_ = false;
+    aero::RequestedBackend previewRenderBackend_ = aero::RequestedBackend::Software;
+    // Borrowed handles, owned exclusively by sandboxHost_'s Win32 OpenGL context.
+    void* previewGlDc_ = nullptr;
+    void* previewGlContext_ = nullptr;
+    bool previewTracedNativeReadback_ = false;
     std::uint64_t frameRevision_ = 0u;
     std::uint64_t publishedRevision_ = 0u;
     std::uint64_t interactionCount_ = 0u;
@@ -238,6 +265,14 @@ private:
     std::unordered_map<std::string, std::string> lastSyncedVmValues_;
 
     std::unique_ptr<aero::AeroAppHost> sandboxHost_;
+    ScriptDebuggerSession* debuggerSession_ = nullptr;
+    std::shared_ptr<realscript::debug::DebugController> uiDebugController_;
+    std::unique_ptr<DebugFrame> debugFrame_;
+    struct DeferredPreviewSize {
+        std::uint32_t width, height;
+        float dpiScale;
+    };
+    std::optional<DeferredPreviewSize> deferredPreviewSize_;
     std::string cachedProgramKey_;
     std::shared_ptr<const aero::ProgramImage> cachedProgramImage_;
     std::string cachedRootClassName_;
@@ -280,8 +315,27 @@ public:
     [[nodiscard]] const std::string& RemoteRhiBackend() const noexcept { return remoteRhiBackend_; }
     [[nodiscard]] bool HasZeroCopyDxgiShare() const noexcept { return sharedD3dSrv_ != nullptr; }
     [[nodiscard]] bool HasSharedMemoryRing() const noexcept { return shmChannel_.IsOpen(); }
+    bool PopCursorTelemetry(std::vector<std::uint8_t>& packet) {
+        aero_bridge::shm::ShmOpCode opcode{};
+        while (shmChannel_.PopTelemetry(opcode, packet))
+            if (opcode == aero_bridge::shm::ShmOpCode::GameCursorPixels) return true;
+        return false;
+    }
+    [[nodiscard]] bool HasLoadedHudInPlayFrame() const noexcept {
+        // AeroEngine reports a generation only after its live HUD host loads the XAML.
+        // Other hosts may use the same protocol without compositing project HUDs.
+        if (!connected_ || remoteEngineName_ != "AeroEngine") return false;
+        const auto* header = shmChannel_.Header();
+        if (!header || header->publishedFrameRev.load(std::memory_order_acquire) == 0u) return false;
+        constexpr std::uint32_t playing = 1u << 0u;
+        constexpr std::uint32_t ejectedCamera = 1u << 3u;
+        const auto flags = header->runtimeFlags.load(std::memory_order_relaxed);
+        return (flags & playing) != 0u && (flags & ejectedCamera) == 0u &&
+            header->xamlReloadGeneration.load(std::memory_order_acquire) != 0u;
+    }
     [[nodiscard]] std::uint32_t CrashRecoveryCount() const noexcept { return crashRecoveryCount_; }
     [[nodiscard]] std::uint32_t ChildProcessId() const noexcept { return childProcessId_; }
+    [[nodiscard]] std::optional<ProcessMemoryUsage> QueryChildProcessMemoryUsage() const noexcept;
     [[nodiscard]] std::uint64_t ProcessedSharedMemoryCommands() const noexcept;
 
     // Daemon crash watchdog: detects terminated child host, respawns, and replays scene state
@@ -313,7 +367,11 @@ public:
         int chunkSize,
         const int* cells,
         std::size_t count);
-    bool EnumerateLiveSceneTree(std::vector<LiveRuntimeEntityNode>& outNodes);
+    LiveSceneTreeResult EnumerateLiveSceneTree(
+        std::vector<LiveRuntimeEntityNode>& outNodes, bool allowUnchanged, LiveSceneTreeTimings* timings = nullptr);
+    bool EnumerateLiveSceneTree(std::vector<LiveRuntimeEntityNode>& outNodes, LiveSceneTreeTimings* timings = nullptr) {
+        return EnumerateLiveSceneTree(outNodes, false, timings) == LiveSceneTreeResult::Full;
+    }
     bool InspectLiveEntity(std::uint64_t entityId, LiveRuntimeInspectData& outData);
     bool SetCameraEjected(bool ejected);
     [[nodiscard]] bool IsCameraEjected() const noexcept { return cameraEjected_; }
@@ -371,13 +429,14 @@ private:
     void SetPlayRunning() noexcept;
     void FlushPendingViewportResize();
     void ReleaseSharedD3dResources() noexcept;
-    bool TryOpenSharedD3dTexture(std::uintptr_t rawSharedHandle);
+    bool TryOpenSharedD3dTexture(std::uintptr_t rawSharedHandle, std::uint64_t frameRevision);
 
     RuntimeRunMode runMode_ = RuntimeRunMode::LaunchExternalHost;
     RuntimeSessionState state_ = RuntimeSessionState::Stopped;
     bool connected_ = false;
     bool visible_ = true;
     std::uint64_t nextRpcId_ = 1u;
+    std::uint64_t liveSceneTreeRevision_ = 0u;
 
     void* pipeHandle_ = nullptr;
     std::unique_ptr<PipeRequest> playRequest_;
@@ -391,6 +450,10 @@ private:
     std::uintptr_t openedSharedHandle_ = 0u;
     void* sharedD3dTex_ = nullptr;
     void* sharedD3dSrv_ = nullptr;
+    void* sharedD3dMutex_ = nullptr;
+    void* sharedD3dSnapshotTex_ = nullptr;
+    void* retiredD3dSnapshotSrv_ = nullptr;
+    std::uint64_t sharedD3dSnapshotRevision_ = 0u;
 
     std::uint32_t width_ = 640u;
     std::uint32_t height_ = 360u;
@@ -418,6 +481,7 @@ private:
     std::uint32_t childProcessId_ = 0u;
     bool cameraEjected_ = false;
     std::string keptPlaySceneText_;
+    std::string pipeReadBuffer_;
 };
 
 } // namespace aero_studio::bridge

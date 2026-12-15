@@ -785,8 +785,8 @@ public partial class StudioShell {
         this._a2AtlasMultiSelect = enabled;
         if (this._anim2dBtnReplaceMode != null) {
             this._anim2dBtnReplaceMode.SetToolTip(this.BpLoc("TipAtlasSliceSelection",
-                "Click a slice, drag it to SpriteFrames, or drag a box. Box replacement starts at the current frame.",
-                "点击选片、拖到 SpriteFrames，或拖拽框选。框选替换从当前帧开始。"));
+                "Click a slice to apply the displayed mode. In Clips, drop on a frame to replace it, or on + to append.",
+                "单击切片按当前模式立即处理。在动画片段中，拖到已有帧会替换，拖到 + 会追加。"));
             this.RefreshAnim2dDrawerChrome();
         }
     }
@@ -1554,7 +1554,7 @@ public partial class StudioShell {
         this._anim2dBtnReplaceMode = new Button();
         this._anim2dBtnReplaceMode.Height = 20.0f;
         this._anim2dBtnReplaceMode.Padding = new Thickness(6.0f, 0.0f, 6.0f, 0.0f);
-        this._anim2dBtnReplaceMode.SetContent(this.LocText("BtnSliceAppend", "+Append"));
+        this._anim2dBtnReplaceMode.SetContent(this.LocText("BtnSliceAppend", "Click: Append"));
         this._anim2dBtnReplaceMode.SetToolTip(this.LocText("TipClickSliceAppend", "Click slice to append frame (toggle to Replace current frame)"));
         this.StyleActionToggleButton(this._anim2dBtnReplaceMode, false);
         this._anim2dBtnReplaceMode.Click += (object s, RoutedEventArgs e) => {
@@ -1759,8 +1759,8 @@ public partial class StudioShell {
         if (this._anim2dBtnReplaceMode != null) {
             this._anim2dBtnReplaceMode.Visibility = this._anim2dSlicesDrawerExpanded && this._a2AtlasMultiSelect ? Visibility.Visible : Visibility.Collapsed;
             this._anim2dBtnReplaceMode.SetContent(this._anim2dSliceReplaceMode
-                ? this.LocText("BtnSliceReplace", "Replace")
-                : this.LocText("BtnSliceAppend", "+Append"));
+                ? this.LocText("BtnSliceReplace", "Click: Replace")
+                : this.LocText("BtnSliceAppend", "Click: Append"));
             this.StyleActionToggleButton(this._anim2dBtnReplaceMode, this._anim2dSliceReplaceMode);
         }
         if (this._anim2dSliceSearchBox != null) {
@@ -1891,7 +1891,11 @@ public partial class StudioShell {
         if (list.Length == 0) { return; }
         bool scene = this._activeStageDocKind == "scene";
         int frameCount = scene ? this._sceneAnimFrames.Length : this._a2FrameSliceNames.Length;
-        bool replace = this._anim2dSliceReplaceMode && dropFrame != frameCount;
+        bool replace = this._anim2dSliceReplaceMode && dropFrame != frameCount && (scene || frameCount > 0);
+        // In Clips, the drop target expresses the action, not the click mode.
+        if (!scene && dropFrame >= 0) {
+            replace = dropFrame < frameCount;
+        }
         string enc = this.EncodePayloadPair("extra.slices", list) + this.EncodePayloadPair("extra.replace", replace ? "1" : "0");
         if (dropFrame >= 0 && replace) {
             enc = enc + this.EncodePayloadPair("extra.replaceFrame", EditorMath.IntToStr(dropFrame));
@@ -2177,7 +2181,7 @@ public partial class StudioShell {
         this.BindThemeForeground(this._a2EvTriggerLbl, "Theme.TextSecondary");
         UIElement.SetGridColumn(this._a2EvTriggerLbl, 0);
 
-        this._a2EvOpenScriptBtn = this.MakeTinyButton("Edit .rs", "Open Bound RealScript Controller", "Theme.BgInput", "Theme.AccentHover", "");
+        this._a2EvOpenScriptBtn = this.MakeInspectorActionButton("script", "Edit", "Open Bound RealScript Controller", "Theme.BgInput", "Theme.AccentHover", "");
         this._a2EvOpenScriptBtn.Height = 20.0f;
         this._a2EvOpenScriptBtn.Click += (object s, RoutedEventArgs e) => {
             self.DispatchCommand("anim2d_open_controller_script", "");
@@ -2212,7 +2216,7 @@ public partial class StudioShell {
         btnRow.SetColumnDefinitions("*,*");
         btnRow.ColumnSpacing = 5.0f;
 
-        this._a2EvAddEventBtn = this.MakeTinyButton("+ Add Event", "Add Animation Event at Playhead", "Theme.BgInput", "Theme.TextPrimary", "");
+        this._a2EvAddEventBtn = this.MakeInspectorActionButton("add", "Event", "Add Animation Event at Playhead", "Theme.BgInput", "Theme.TextPrimary", "");
         this._a2EvAddEventBtn.Height = 24.0f;
         this._a2EvAddEventBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
         this._a2EvAddEventBtn.Click += (object s, RoutedEventArgs e) => {
@@ -2222,7 +2226,7 @@ public partial class StudioShell {
         };
         UIElement.SetGridColumn(this._a2EvAddEventBtn, 0);
 
-        this._a2EvAddActionBtn = this.MakeTinyButton("+ Script Track", "Add Script Action (PlaySound / SpawnFX / SetVelocity / Method)", "Theme.BgInput", "Theme.TextPrimary", "");
+        this._a2EvAddActionBtn = this.MakeInspectorActionButton("script_add", "Track", "Add Script Action (PlaySound / SpawnFX / SetVelocity / Method)", "Theme.BgInput", "Theme.TextPrimary", "");
         this._a2EvAddActionBtn.Height = 24.0f;
         this._a2EvAddActionBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
 
@@ -4472,7 +4476,7 @@ public partial class StudioShell {
         root.SetRowDefinitions("34,*");
         root.Visibility = Visibility.Collapsed;
 
-        // Row 0: Pure Animation Outliner Header ([+ Animation]  ...  [SM] [RS])
+        // Row 0: Animation outliner actions and workspace shortcuts.
         var toolBarWrap = new Border();
         toolBarWrap.Padding = new Thickness(6.0f, 4.0f, 6.0f, 4.0f);
         toolBarWrap.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 1.0f);
@@ -4520,10 +4524,11 @@ public partial class StudioShell {
 
         this._a2BtnHeaderSm = new Button();
         this._a2BtnHeaderSm.Height = 22.0f;
-        this._a2BtnHeaderSm.Padding = new Thickness(7.0f, 0.0f, 7.0f, 0.0f);
+        this._a2BtnHeaderSm.Width = 24.0f;
+        this._a2BtnHeaderSm.Padding = new Thickness(0.0f);
         this._a2BtnHeaderSm.CornerRadius = new CornerRadius(4.0f);
-        this._a2BtnHeaderSm.FontSize = 10.5f;
-        this._a2BtnHeaderSm.SetContent("SM");
+        this._a2BtnHeaderSm.Name = "Anim2dStateMachineShortcut";
+        this._a2BtnHeaderSm.SetContent(this.MakeVectorIcon("graph", 14.0f, "Theme.TextSecondary"));
         this._a2BtnHeaderSm.SetToolTip(this.BpLoc("TipHeaderStateMachine", "State Machine (Toggle Stage Graph)", "状态机 (切换状态机画布)"));
         this._a2BtnHeaderSm.Click += (object s, RoutedEventArgs e) => {
             if (self._anim2dCanvasKind == "tree" || self._anim2dCanvasKind == "blendspace2d") {
@@ -4540,10 +4545,11 @@ public partial class StudioShell {
 
         this._a2BtnHeaderScript = new Button();
         this._a2BtnHeaderScript.Height = 22.0f;
-        this._a2BtnHeaderScript.Padding = new Thickness(7.0f, 0.0f, 7.0f, 0.0f);
+        this._a2BtnHeaderScript.Width = 24.0f;
+        this._a2BtnHeaderScript.Padding = new Thickness(0.0f);
         this._a2BtnHeaderScript.CornerRadius = new CornerRadius(4.0f);
-        this._a2BtnHeaderScript.FontSize = 10.5f;
-        this._a2BtnHeaderScript.SetContent("RS");
+        this._a2BtnHeaderScript.Name = "Anim2dControllerScriptShortcut";
+        this._a2BtnHeaderScript.SetContent(this.MakeVectorIcon("script_scroll", 14.0f, "Theme.TextSecondary"));
         this._a2BtnHeaderScript.SetToolTip(this.BpLoc("TipHeaderScript", "Controller Script (.rs)", "绑定脚本 (.rs)"));
         this._a2BtnHeaderScript.Click += (object s, RoutedEventArgs e) => {
             self.DispatchCommand("anim2d_select_nav_item", self.EncodePayloadPair("extra.kind", "script"));
@@ -4617,9 +4623,13 @@ public partial class StudioShell {
         bool isActor = (this._anim2dCanvasKind == "actor");
         if (this._a2BtnHeaderSm != null) {
             this.StyleActionToggleButton(this._a2BtnHeaderSm, isSm);
+            Path icon = this._a2BtnHeaderSm.Content as Path;
+            if (icon != null) { icon.SetResourceReference("Fill", isSm ? "Theme.TextPrimary" : "Theme.TextSecondary"); }
         }
         if (this._a2BtnHeaderScript != null) {
             this.StyleActionToggleButton(this._a2BtnHeaderScript, isScript);
+            Path icon = this._a2BtnHeaderScript.Content as Path;
+            if (icon != null) { icon.SetResourceReference("Fill", isScript ? "Theme.TextPrimary" : "Theme.TextSecondary"); }
         }
         if (this._a2BtnHeaderSettings != null) {
             if (isActor) {

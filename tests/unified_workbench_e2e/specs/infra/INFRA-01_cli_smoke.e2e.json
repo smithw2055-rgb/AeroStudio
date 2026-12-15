@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "id": "INFRA-01",
-  "title": "CLI headless smoke on cloned hud_ui_workbench with repo immutability guard",
+  "title": "CLI headless smoke on cloned xaml_binding with repo immutability guard",
   "tier": 1,
   "milestone": "M1",
   "feature": "INFRA",
   "timeout_sec": 45,
   "workspace": {
-    "clone_from": "examples/hud_ui_workbench",
+    "clone_from": "tests/fixtures/xaml_binding",
     "overlay_dir": null,
     "extra_files": {}
   },
@@ -32,8 +32,8 @@
     {
       "type": "file_not_modified_in_repo",
       "paths": [
-        "examples/hud_ui_workbench",
-        "examples/3d_physics_playground",
+        "tests/fixtures/xaml_binding",
+        "tests/fixtures/inspector_session",
         "src",
         "include",
         "ui"

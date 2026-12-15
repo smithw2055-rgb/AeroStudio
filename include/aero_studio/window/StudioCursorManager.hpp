@@ -19,6 +19,8 @@ enum class StudioCursorShape : std::uint8_t {
     Crosshair = 8,        // IDC_CROSS    - 精准拾取 / 绘制模式
     Wait = 9,             // IDC_WAIT     - 耗时阻塞任务 (如 AOT Cook 导出)
     NotAllowed = 10,      // IDC_NO       - 禁用状态交互控件
+    PathAnchor = 11,
+    PathSegment = 12,
 };
 
 [[nodiscard]] const char* CursorShapeName(StudioCursorShape shape) noexcept;

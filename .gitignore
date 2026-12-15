@@ -1,10 +1,20 @@
 build/
-build*/ 
+build*/
 out/
 .vs/
 .vscode/
 .aerocache/
 __pycache__/
+fixtures/
+# Keep the authored test fixtures available in clean checkouts.
+!/tests/fixtures/
+/tests/fixtures/*
+!/tests/fixtures/README.md
+!/tests/fixtures/actor_binding/
+!/tests/fixtures/asset_preview/
+!/tests/fixtures/inspector_session/
+!/tests/fixtures/tilemap_session/
+!/tests/fixtures/xaml_binding/
 *.pyc
 *.user
 *.suo

@@ -53,7 +53,8 @@ find_package(RealScriptGamePack CONFIG REQUIRED HINTS "${_GAMEPACK_HINT}")
 find_package(AeroGUI2 CONFIG REQUIRED HINTS "${_AEROGUI2_HINT}")
 find_package(AeroEngine CONFIG REQUIRED HINTS "${_AEROENGINE_HINT}")
 
-set(_AEROSTUDIO_LIB_DIR "${AEROSTUDIO_BUILD_DIR}/Release")
+set(AEROSTUDIO_LIB_CONFIG "Release" CACHE STRING "Configuration subdir for prebuilt AeroStudio static libraries")
+set(_AEROSTUDIO_LIB_DIR "${AEROSTUDIO_BUILD_DIR}/${AEROSTUDIO_LIB_CONFIG}")
 if(NOT EXISTS "${_AEROSTUDIO_LIB_DIR}/aero_studio_core.lib")
     message(FATAL_ERROR "Expected prebuilt studio libraries under ${_AEROSTUDIO_LIB_DIR}")
 endif()
@@ -63,9 +64,10 @@ if(NOT _AEROGUI2_DIR_NORM)
     set(_AEROGUI2_DIR_NORM "${AeroGUI2_DIR}")
 endif()
 
-set(_WORKBENCH_AEROPKG "${AEROSTUDIO_BUILD_DIR}/Release/packages/Aero.UI.Workbench.aeropkg")
+# Package compiler output is authoritative; the executable-side copy can be older.
+set(_WORKBENCH_AEROPKG "${AEROSTUDIO_BUILD_DIR}/packages/Aero.UI.Workbench.aeropkg")
 if(NOT EXISTS "${_WORKBENCH_AEROPKG}")
-    set(_WORKBENCH_AEROPKG "${AEROSTUDIO_BUILD_DIR}/packages/Aero.UI.Workbench.aeropkg")
+    set(_WORKBENCH_AEROPKG "${_AEROSTUDIO_LIB_DIR}/packages/Aero.UI.Workbench.aeropkg")
 endif()
 
 add_executable(unified_e2e_driver unified_e2e_driver.cpp)
@@ -120,10 +122,17 @@ if(WIN32)
         d3d11
         dxgi
         opengl32
+        windowscodecs
+        ole32
+        shell32
+        uuid
+        winmm
     )
 endif()
 
-add_custom_command(TARGET unified_e2e_driver POST_BUILD
+add_custom_target(unified_e2e_stage_workbench
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:unified_e2e_driver>"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "$<TARGET_FILE:AeroGUI::aerogui_stdlib>"
         "$<TARGET_FILE_DIR:unified_e2e_driver>"
@@ -132,5 +141,8 @@ add_custom_command(TARGET unified_e2e_driver POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${_WORKBENCH_AEROPKG}"
         "$<TARGET_FILE_DIR:unified_e2e_driver>/packages/Aero.UI.Workbench.aeropkg"
+    COMMAND ${CMAKE_COMMAND} -E touch
+        "$<TARGET_FILE_DIR:unified_e2e_driver>/unified_e2e_driver.stage"
     COMMENT "Staging aerogui_stdlib.dll and Aero.UI.Workbench.aeropkg for unified_e2e_driver"
 )
+add_dependencies(unified_e2e_driver unified_e2e_stage_workbench)

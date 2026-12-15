@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <future>
 #include <set>
 #include <thread>
 #include <vector>
@@ -15,31 +16,6 @@ namespace aero_studio {
 using namespace detail;
 
 namespace {
-
-[[nodiscard]] bool IsBundledExampleProject(
-    const std::filesystem::path& studioRoot,
-    const std::filesystem::path& projectRoot) {
-    if (studioRoot.empty() || projectRoot.empty()) return false;
-    auto normPathStr = [](const std::filesystem::path& p) {
-        std::error_code ec;
-        std::filesystem::path norm = std::filesystem::weakly_canonical(p, ec);
-        if (ec) norm = p.lexically_normal();
-        std::string s = ToUtf8GenericStr(norm);
-        while (s.size() > 1u && s.back() == '/') s.pop_back();
-#ifdef _WIN32
-        for (char& ch : s) {
-            if (ch >= 'A' && ch <= 'Z') {
-                ch = static_cast<char>(ch + ('a' - 'A'));
-            }
-        }
-#endif
-        return s;
-    };
-    const std::string exDir = normPathStr(studioRoot / "examples");
-    const std::string projDir = normPathStr(projectRoot);
-    if (exDir.empty() || projDir.empty()) return false;
-    return projDir == exDir || projDir.rfind(exDir + "/", 0) == 0;
-}
 
 void DecodeUtf8CodePointsAboveAscii(std::string_view utf8, std::set<std::uint32_t>& outCps) {
     std::size_t i = 0u;
@@ -134,9 +110,10 @@ void LoadStudioSystemFonts(
     (void)tryLoadFont("C:/Windows/Fonts/consola.ttf", "Consolas", false);
     (void)tryLoadFont("C:/Windows/Fonts/consolab.ttf", "Consolas", false);
     if (!fonts.HasFontFamily("JetBrains Mono")) {
-        if (std::filesystem::exists("C:/Windows/Fonts/JetBrainsMono-Regular.ttf")) {
+        std::error_code fec;
+        if (std::filesystem::exists("C:/Windows/Fonts/JetBrainsMono-Regular.ttf", fec)) {
             (void)tryLoadFont("C:/Windows/Fonts/JetBrainsMono-Regular.ttf", "JetBrains Mono", false);
-        } else if (std::filesystem::exists("C:/Windows/Fonts/CascadiaMono.ttf")) {
+        } else if (std::filesystem::exists("C:/Windows/Fonts/CascadiaMono.ttf", fec)) {
             (void)tryLoadFont("C:/Windows/Fonts/CascadiaMono.ttf", "JetBrains Mono", false);
         } else {
             (void)tryLoadFont("C:/Windows/Fonts/consola.ttf", "JetBrains Mono", false);
@@ -145,11 +122,8 @@ void LoadStudioSystemFonts(
     const std::string cjkTag = CanonicalCjkLangTag(activeLang.empty() ? config.initialLanguage : activeLang);
     // Load one CJK fallback family once by default (~18.8 MB) instead of duplicating huge .ttc collections
     const bool loadedYaHei = tryLoadFont("C:/Windows/Fonts/msyh.ttc", "Microsoft YaHei UI", false);
-    if (cjkTag == "zh-CN" || cjkTag == "zh-TW") {
+    if (cjkTag == "zh") {
         (void)tryLoadFont("C:/Windows/Fonts/msyhbd.ttc", "Microsoft YaHei UI", false);
-    } else if (cjkTag == "ja") {
-        (void)tryLoadFont("C:/Windows/Fonts/YuGothM.ttc", "Yu Gothic UI", false);
-        (void)tryLoadFont("C:/Windows/Fonts/msgothic.ttc", "MS Gothic", false);
     }
     if (!loadedYaHei) {
         (void)tryLoadFont("C:/Windows/Fonts/simhei.ttf", "SimHei", false);
@@ -188,7 +162,7 @@ StudioWorkbenchSession::StudioWorkbenchSession(const WorkbenchConfig& config)
       profiler_(600u),
       tearOff_(config.stdlibDllPath, config.studioRootDir / ".aerocache", config.headless, config.enableHighDpi, config.dpiScale, ResolveRequestedUiBackend(config)),
       packager_(assetDb_),
-      projectHub_(config.studioRootDir / ".aerocache" / "hub") {
+      projectHub_(config.headless ? std::filesystem::path{} : config.studioRootDir / ".aerocache" / "hub") {
     schemaDoc_.SetCardActionHook([this](std::uint64_t nodeId, std::string_view cardId, std::string_view actionId) -> bool {
         (void)cardId;
         if (actionId == "BakeNavMesh") {
@@ -318,6 +292,17 @@ StudioWorkbenchSession::StudioWorkbenchSession(const WorkbenchConfig& config)
         };
 
         if (payload.kind == DragPayloadKind::Entity) {
+            if (targetKind == DragDropTargetKind::SequencerTimeline) {
+                if (activeSequencerPath_.empty() || activeDocumentRelPath_ != RelativeProjectPath(activeSequencerPath_)) {
+                    outRejectReason = "Open a scene Sequencer clip to add tracks";
+                    return false;
+                }
+                if (payload.entityIds.size() != 1u || !schemaDoc_.NodeExists(payload.entityIds.front())) {
+                    outRejectReason = "Select one existing scene entity";
+                    return false;
+                }
+                return true;
+            }
             if (targetKind == DragDropTargetKind::OutlinerEntity) {
                 if (!schemaDoc_.NodeExists(targetEntityId)) {
                     outRejectReason = "Target entity does not exist";
@@ -475,6 +460,9 @@ StudioWorkbenchSession::StudioWorkbenchSession(const WorkbenchConfig& config)
 }
 
 StudioWorkbenchSession::~StudioWorkbenchSession() {
+    if (xamlValidationJob_.valid()) {
+        (void)xamlValidationJob_.get();
+    }
     pluginRegistry_.Clear();
     autoSave_.ShutdownCleanly();
     debugger_.StopDapServer();
@@ -485,7 +473,6 @@ StudioWorkbenchSession::~StudioWorkbenchSession() {
     }
     if (!config_.headless && layoutDirty_ &&
         !assetDb_.ProjectRoot().empty() &&
-        !IsBundledExampleProject(config_.studioRootDir, assetDb_.ProjectRoot()) &&
         appHost_.RootScriptObject().valid()) {
         (void)SaveDockLayout();
     }
@@ -576,6 +563,59 @@ std::filesystem::path StudioWorkbenchSession::DiscoverOfficialRuntimeHostExe(
         }
     }
     return {};
+}
+
+bool StudioWorkbenchSession::ProjectUsesExternalRuntime() const {
+    return projectSettings_.HasExternalRuntimeHost() ||
+        projectSettings_.defaultRenderMode == "2D" || projectSettings_.defaultRenderMode == "3D" ||
+        projectSettings_.HasCapability("scene2d") || projectSettings_.HasCapability("scene3d");
+}
+
+bool StudioWorkbenchSession::EnsureProjectRuntimeHost(std::string* outError) {
+    if (HasExternalRuntimeConnected()) return true;
+    if (!ProjectUsesExternalRuntime()) return false;
+
+    std::filesystem::path hostExe;
+    std::string hostArgs;
+    if (projectSettings_.HasExternalRuntimeHost()) {
+        hostExe = U8Path(projectSettings_.runtimeExecutable);
+        if (!hostExe.is_absolute()) hostExe = assetDb_.ProjectRoot() / hostExe;
+        hostArgs = projectSettings_.runtimeArgs;
+        // Security gate: opening an untrusted project.aeroproj must not silently execute
+        // arbitrary OS binaries (e.g. cmd.exe / powershell.exe) or control-char arguments.
+        const char* allowUntrusted = std::getenv("AEROSTUDIO_ALLOW_UNTRUSTED_RUNTIME");
+        const bool trustedOverride = (allowUntrusted != nullptr && std::string_view(allowUntrusted) == "1");
+        std::string stemLower = ToUtf8GenericStr(hostExe.stem());
+        for (char& ch : stemLower) {
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        }
+        const bool knownHostName =
+            stemLower == "aero_runtime_host" ||
+            stemLower == "aero_engine_host" ||
+            stemLower == "aero_player";
+        const bool badArgs = hostArgs.find('\n') != std::string::npos ||
+                             hostArgs.find('\r') != std::string::npos ||
+                             hostArgs.find('\0') != std::string::npos;
+        if ((!trustedOverride && !knownHostName) || badArgs) {
+            if (outError) {
+                *outError = "Blocked untrusted project runtimeExecutable/runtimeArgs (" +
+                    ToUtf8GenericStr(hostExe) + "). Set AEROSTUDIO_ALLOW_UNTRUSTED_RUNTIME=1 to override.";
+            }
+            return false;
+        }
+    } else if (config_.autoSpawnEngineDaemon &&
+               (!config_.headless || config_.forceAutoSpawnInHeadless || config_.allowRuntimeHostInHeadless)) {
+        hostExe = DiscoverOfficialRuntimeHostExe(config_.studioRootDir);
+    }
+
+    std::error_code ec;
+    if (hostExe.empty() || !std::filesystem::is_regular_file(hostExe, ec)) {
+        if (outError) *outError = hostExe.empty()
+            ? "No AeroEngine runtime host found. Configure runtimeExecutable or install aero_runtime_host."
+            : "Runtime host executable not found: " + ToUtf8GenericStr(hostExe);
+        return false;
+    }
+    return ConnectExternalRuntimeHost(hostExe, hostArgs, outError);
 }
 
 bool StudioWorkbenchSession::ConnectExternalRuntimeHost(
@@ -1090,7 +1130,113 @@ bool StudioWorkbenchSession::InitializeUI(std::string* outError) {
     return true;
 }
 
+namespace {
+template<class Work, class Pulse>
+auto RunProjectIo(Work work, Pulse pulse) {
+    auto job = std::async(std::launch::async, std::move(work));
+    while (job.wait_for(std::chrono::milliseconds(16)) != std::future_status::ready) {
+        pulse();
+    }
+    return job.get();
+}
+
+struct PreparedProjectSwitch {
+    std::filesystem::path folder;
+    std::unique_ptr<AssetDatabase> assets;
+    std::string error;
+};
+} // namespace
+
+bool StudioWorkbenchSession::QueueProjectSwitch(std::filesystem::path target) {
+    if (target.empty() || projectSwitchRunning_ || pendingProjectSwitch_) return false;
+    pendingProjectSwitch_ = std::move(target);
+    UpdateProjectSwitchOverlay(1, ToUtf8GenericStr(pendingProjectSwitch_->filename()));
+    return true;
+}
+
+void StudioWorkbenchSession::UpdateProjectSwitchOverlay(int phase, std::string_view detail) {
+    (void)InvokeShellMethod(appHost_, "HostSetProjectSwitchOverlay",
+        {aero::UnifiedValue{static_cast<std::int64_t>(phase)},
+         aero::UnifiedValue{aero::StringValue{detail}}});
+}
+
+void StudioWorkbenchSession::PulseProjectSwitchUi() {
+    // Pump and draw only the already-mounted workbench and its scrim. Do not
+    // re-enter StepFrame, the project watcher, simulation, or command dispatch.
+    if (!config_.headless) (void)appHost_.WindowHost().PumpPlatformEvents(0, nullptr);
+    appHost_.StepFrame(0.016f, true);
+    (void)InvokeShellMethod(appHost_, "HostClearQueuedCommands");
+}
+
+void StudioWorkbenchSession::ProcessPendingProjectSwitch() {
+    if (!pendingProjectSwitch_ || projectSwitchRunning_) return;
+    auto target = std::move(*pendingProjectSwitch_);
+    pendingProjectSwitch_.reset();
+    projectSwitchRunning_ = true;
+    struct ResetBusy { bool& busy; ~ResetBusy() { busy = false; } } reset{projectSwitchRunning_};
+    const auto previous = assetDb_.ProjectRoot();
+    const auto detail = ToUtf8GenericStr(target.filename());
+    auto pulse = [this] { PulseProjectSwitchUi(); };
+    pulse(); // Present the in-window overlay before the scan can start.
+    bool ok = false;
+    bool attemptedInstall = false;
+    std::string error;
+    try {
+        auto prepared = RunProjectIo([target = std::move(target), extensions = assetDb_.CustomExtensions()] {
+            PreparedProjectSwitch out;
+            std::error_code ec;
+            const bool isFile = std::filesystem::is_regular_file(target, ec);
+            out.folder = isFile ? target.parent_path() : target;
+            const auto manifest = ProjectHubService::FindProjectManifest(out.folder);
+            if (manifest.empty() || (isFile && !std::filesystem::equivalent(target, manifest, ec))) {
+                out.error = "Choose a folder containing a single .aeroproj project.";
+                return out;
+            }
+            ProjectSettings settings;
+            if (!settings.LoadFromFile(manifest, &out.error)) return out;
+            out.assets = std::make_unique<AssetDatabase>();
+            for (const auto& [ext, importer] : extensions) out.assets->RegisterCustomExtension(ext, importer);
+            if (!out.assets->OpenProjectRoot(out.folder, &out.error)) out.assets.reset();
+            return out;
+        }, pulse);
+        error = std::move(prepared.error);
+        if (prepared.assets && !appHost_.IsCloseRequested()) {
+            UpdateProjectSwitchOverlay(2, detail);
+            pulse();
+            attemptedInstall = true;
+            ok = OpenProjectImpl(prepared.folder, &error, prepared.assets.get());
+            if (ok) {
+                // The Editor and Viewport are attached. Present once with the
+                // scrim still up, then leave the ready project visible.
+                RenderSceneViewportAndPublishTexture();
+                pulse();
+            }
+        }
+    } catch (const std::exception& e) {
+        error = e.what();
+    }
+    if (!ok && attemptedInstall && !previous.empty() && !appHost_.IsCloseRequested()) {
+        std::string ignored;
+        (void)OpenProjectImpl(previous, &ignored, nullptr); // Previous project was clean.
+    }
+    UpdateProjectSwitchOverlay(0, "");
+    if (!ok && !appHost_.IsCloseRequested()) {
+        if (error.empty()) error = "Could not open the selected project.";
+        AppendConsoleLog(ConsoleSeverity::Error, "ProjectHub", error);
+        SyncProjectHubToUi();
+        (void)InvokeShellMethod(appHost_, "HostOpenProjectHub",
+            {aero::UnifiedValue{assetDb_.ProjectRoot().empty()}});
+        (void)InvokeShellMethod(appHost_, "HostSetProjectHubStatus",
+            {aero::UnifiedValue{false}, aero::UnifiedValue{aero::StringValue{std::string_view{error}}}});
+    }
+}
+
 bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir, std::string* outError) {
+    return OpenProjectImpl(projectDir, outError, nullptr);
+}
+
+bool StudioWorkbenchSession::OpenProjectImpl(const std::filesystem::path& projectDir, std::string* outError,
+                                             AssetDatabase* preparedAssets) {
     pluginRegistry_.Clear();
     autoSave_.ShutdownCleanly();
     RedockAllShellPanes();
@@ -1107,7 +1253,9 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
     assetDb_.StopBackgroundWatcher();
     sceneSelectionUiFrame_ = 0u;
     UnregisterCachedAssetThumbnails();
-    if (!assetDb_.OpenProjectRoot(projectDir, outError)) {
+    if (preparedAssets) {
+        assetDb_.AdoptPreparedWorkspace(*preparedAssets);
+    } else if (!assetDb_.OpenProjectRoot(projectDir, outError)) {
         return false;
     }
     pluginRegistry_.SetRoots(config_.studioRootDir, assetDb_.ProjectRoot());
@@ -1115,6 +1263,10 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
     schemaRegistry_.RegisterDefaults();
     schemaDoc_.ReplaceAllNodes({});
     activeScenePath_.clear();
+    preIsolationScenePath_.clear();
+    preIsolationSavedSceneContent_.clear();
+    preIsolationSceneWasDirty_ = false;
+    CaptureSavedSceneContent();
 
     transactionBus_.Clear();
     lastSyncedHistoryRevision_ = ~0ull;
@@ -1240,7 +1392,6 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
     lastExternalFrameCache_ = {};
     lastExternalFramePollFrame_.reset();
     swViewportTexCache_.clear();
-    publishedThumbMtimeByUri_.clear();
     sceneViewportW_ = 0u;
     sceneViewportH_ = 0u;
     motionViewportW_ = 0u;
@@ -1302,8 +1453,7 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
     }
 
     // Open primary Schema Document (.ascene) if present and supported by project capabilities
-    const bool supportsScene =
-        projectSettings_.HasCapability("scene3d") || projectSettings_.HasCapability("scene2d");
+    const bool supportsScene = ProjectUsesExternalRuntime();
     const auto scenes = assetDb_.AssetsOfKind(AssetKind::Scene);
     const AssetRecord* chosenScene = nullptr;
     if (!projectSettings_.startupScenePath.empty()) {
@@ -1338,73 +1488,24 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
         } else if (!schemaDoc_.LoadFromFile(activeScenePath_, outError)) {
             return false;
         }
+        CaptureSavedSceneContent();
     }
 
-    // Configure default 2D/3D camera & grid per .aeroproj capabilities / defaultRenderMode
-    if (projectSettings_.defaultRenderMode == "2D" ||
-        (!projectSettings_.HasCapability("scene3d") && projectSettings_.HasCapability("scene2d"))) {
-        cameraOrtho2D_ = true;
-        cameraOrthoHalfHeight_ = 6.0f;
-        std::uint64_t camNodeId = 0u;
-        for (const auto& nr : schemaDoc_.Nodes()) {
-            if (!nr.meta.active) continue;
-            if (std::find(nr.cardOrder.begin(), nr.cardOrder.end(), "CameraComponent") != nr.cardOrder.end()) {
-                if (camNodeId == 0u ||
-                    schemaDoc_.GetPropertyValue(nr.meta.nodeId, "CameraComponent", "IsPrimary") == "true") {
-                    camNodeId = nr.meta.nodeId;
-                    if (schemaDoc_.GetPropertyValue(nr.meta.nodeId, "CameraComponent", "IsPrimary") == "true") {
-                        break;
-                    }
-                }
-            }
-        }
-        if (camNodeId != 0u) {
-            const std::string oh = schemaDoc_.GetPropertyValue(camNodeId, "CameraComponent", "OrthoHalfHeight");
-            if (!oh.empty()) {
-                const float parsedOh = std::strtof(oh.c_str(), nullptr);
-                if (std::isfinite(parsedOh) && parsedOh >= 0.25f) {
-                    cameraOrthoHalfHeight_ = std::clamp(parsedOh, 0.25f, 150.0f);
-                }
-            }
-            const std::string pxStr = schemaDoc_.GetPropertyValue(camNodeId, "Transform", "Position.X");
-            const std::string pyStr = schemaDoc_.GetPropertyValue(camNodeId, "Transform", "Position.Y");
-            if (!pxStr.empty() || !pyStr.empty()) {
-                const float camX = pxStr.empty() ? cameraTarget_.x : std::strtof(pxStr.c_str(), nullptr);
-                const float camY = pyStr.empty() ? cameraTarget_.y : std::strtof(pyStr.c_str(), nullptr);
-                if (std::isfinite(camX) && std::isfinite(camY)) {
-                    cameraTarget_.x = camX;
-                    cameraTarget_.y = camY;
-                    cameraPos_.x = camX;
-                    cameraPos_.y = camY;
-                }
-            }
-        }
+    cameraOrtho2D_ = projectSettings_.defaultRenderMode == "2D" ||
+        (!projectSettings_.HasCapability("scene3d") && projectSettings_.HasCapability("scene2d"));
+    if (cameraOrtho2D_) {
+        FrameOpened2DScene();
         drawWorldGrid_ = true;
     } else {
-        cameraOrtho2D_ = false;
         cameraOrthoHalfHeight_ = 6.0f;
     }
 
-    // Auto-launch External Engine Host if configured in project.aeroproj or auto-daemon enabled for 2D/3D scenes
-    if (supportsScene) {
-        std::filesystem::path hostExe;
-        std::string hostArgs;
-        if (projectSettings_.HasExternalRuntimeHost()) {
-            hostExe = U8Path(projectSettings_.runtimeExecutable);
-            if (!hostExe.is_absolute()) {
-                hostExe = assetDb_.ProjectRoot() / hostExe;
-            }
-            hostArgs = projectSettings_.runtimeArgs;
-        } else if (config_.autoSpawnEngineDaemon &&
-                   (!config_.headless || config_.forceAutoSpawnInHeadless || config_.allowRuntimeHostInHeadless)) {
-            hostExe = DiscoverOfficialRuntimeHostExe(config_.studioRootDir);
-        }
-        std::error_code ec;
-        if (!hostExe.empty() && std::filesystem::exists(hostExe, ec)) {
-            std::string extErr;
-            if (!ConnectExternalRuntimeHost(hostExe, hostArgs, &extErr) && !extErr.empty()) {
-                AppendConsoleLog(ConsoleSeverity::Warn, "RuntimeBridge", extErr);
-            }
+    const bool mayAutoLaunch = config_.autoSpawnEngineDaemon &&
+        (!config_.headless || config_.forceAutoSpawnInHeadless || config_.allowRuntimeHostInHeadless);
+    if (supportsScene && (projectSettings_.HasExternalRuntimeHost() || mayAutoLaunch)) {
+        std::string extErr;
+        if (!EnsureProjectRuntimeHost(&extErr) && !extErr.empty()) {
+            AppendConsoleLog(ConsoleSeverity::Warn, "RuntimeBridge", extErr);
         }
     }
 
@@ -1418,21 +1519,39 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
     if (!config_.headless && !IsEphemeralTestPathStr(ToUtf8GenericStr(assetDb_.ProjectRoot()))) {
         projectHub_.RecordRecentProject(projectSettings_.projectName, assetDb_.ProjectRoot(), projectSettingsPath_);
     }
-    fsTimestampBaseline_ = GitStatusScanner::CaptureFilesystemTimestamps(assetDb_.ProjectRoot());
-    RefreshGitStatus();
+    if (projectSwitchRunning_) {
+        const auto root = assetDb_.ProjectRoot();
+        auto scan = RunProjectIo([root] {
+            auto timestamps = GitStatusScanner::CaptureFilesystemTimestamps(root);
+            GitStatusScanner scanner;
+            auto statuses = scanner.ScanDirectory(root, &timestamps);
+            return std::make_pair(std::move(timestamps), std::move(statuses));
+        }, [this] { PulseProjectSwitchUi(); });
+        fsTimestampBaseline_ = std::move(scan.first);
+        lastGitStatus_ = std::move(scan.second);
+    } else {
+        fsTimestampBaseline_ = GitStatusScanner::CaptureFilesystemTimestamps(assetDb_.ProjectRoot());
+        RefreshGitStatus();
+    }
 
     bakedThumbnailCount_ = 0u;
-    for (const auto& rec : assetDb_.AllAssets()) {
-        if (assetDb_.BakeAssetThumbnailToCache(rec.guid, nullptr)) {
-            ++bakedThumbnailCount_;
-        }
-    }
 
     // Compile all .agraph + .rs scripts into StandaloneUiPreviewRunner for editor inspection;
     // ExternalRuntimeHost compiles scripts lazily on Play or explicit Save+HotReload.
     const auto allSources = GatherProjectScriptsAndGraphs();
     if (!allSources.empty()) {
-        lastReloadStats_ = uiPreviewRunner_->HotReloadScripts(allSources);
+        if (projectSwitchRunning_) {
+            UpdateProjectSwitchOverlay(3, projectSettings_.projectName);
+            // The preview runner was stopped above. Compiling in that state
+            // does not touch a UI, live VM or graphics context.
+            lastReloadStats_ = RunProjectIo([runner = uiPreviewRunner_.get(), &allSources] {
+                return runner->HotReloadScripts(allSources);
+            }, [this] { PulseProjectSwitchUi(); });
+            UpdateProjectSwitchOverlay(4, projectSettings_.projectName);
+            PulseProjectSwitchUi();
+        } else {
+            lastReloadStats_ = uiPreviewRunner_->HotReloadScripts(allSources);
+        }
         ++scriptSchemaGenCounter_;
         RegisterScriptTypesIntoSchemaRegistry();
         for (const auto& d : lastReloadStats_.diagnostics) {
@@ -1479,7 +1598,14 @@ bool StudioWorkbenchSession::OpenProject(const std::filesystem::path& projectDir
     SyncXamlResourcesToUi();
     UpdateUiPreviewRunnerContext();
     if (uiPreviewRunner_ && !config_.headless && !HasExternalRuntimeConnected()) {
-        uiPreviewRunner_->PrewarmActiveXaml();
+        if (projectSwitchRunning_) {
+            // Prewarm only compiles an image into the stopped runner's cache;
+            // it never creates or mounts the preview window.
+            RunProjectIo([runner = uiPreviewRunner_.get()] { runner->PrewarmActiveXaml(); },
+                         [this] { PulseProjectSwitchUi(); });
+        } else {
+            uiPreviewRunner_->PrewarmActiveXaml();
+        }
     }
 
     const auto graphs = assetDb_.AssetsOfKind(AssetKind::StateGraph);
@@ -2174,7 +2300,7 @@ bool StudioWorkbenchSession::IsShellPaneVisible(std::string_view paneId) const n
 }
 
 bool StudioWorkbenchSession::HasContinuousDesktopActivity() const noexcept {
-    if (sceneSelectionUiFrame_ != 0u) return true;
+    if (pendingProjectSwitch_ || pendingVisibleAssetThumbnails_ || sceneSelectionUiFrame_ != 0u) return true;
     if (pendingXamlValidation_ || xamlValidationJob_.valid()) return true;
     if (ActiveRuntimeBridge().State() == bridge::RuntimeSessionState::Running ||
         (externalRuntimeBridge_ && externalRuntimeBridge_->IsStartingPlay()) ||
@@ -2480,7 +2606,9 @@ void StudioWorkbenchSession::SyncWindowTitle() {
         else if (!activeXamlPath_.empty()) activeDoc = ToUtf8GenericStr(activeXamlPath_.filename());
         else if (!activeScriptPath_.empty()) activeDoc = ToUtf8GenericStr(activeScriptPath_.filename());
     }
-    const bool dirty = IsActiveSceneDirty();
+    const auto activeTab = std::find_if(openDocumentTabs_.begin(), openDocumentTabs_.end(),
+        [this](const auto& tab) { return tab.relPath == activeDocumentRelPath_; });
+    const bool dirty = activeTab != openDocumentTabs_.end() ? activeTab->isDirty : IsActiveSceneDirty();
     std::string fullTitle = "AeroStudio";
     if (!proj.empty()) {
         fullTitle += " \xE2\x80\x94 " + proj + " [" + modeBadge + "]";
@@ -2536,7 +2664,10 @@ void StudioWorkbenchSession::SyncTilemapPreviewLockToUi() {
 }
 
 void StudioWorkbenchSession::FinishPlayStart() {
-    outlinerRemotePieMode_ = HasExternalRuntimeConnected();
+    // Keep the editable hierarchy in normal Play. Rebuilding the live entity
+    // tree synchronously on spawn/destruction blocks the presentation thread.
+    // Remote runtime inspection is still available via the explicit toggle.
+    outlinerRemotePieMode_ = false;
     AttachDebuggerToActiveRuntime();
     profiler_.ClearSnapshots();
     currentRewindSnapshotIndex_ = 0u;
@@ -2603,11 +2734,45 @@ void StudioWorkbenchSession::PollExternalPlayStart() {
     SyncStatusBarToUi();
 }
 
+bool StudioWorkbenchSession::TickDocumentRecovery(double dtSeconds) {
+    const bool allowAutoSave = !ActiveRuntimeBridge().IsRunning() &&
+                               !assetDb_.IsInPrefabIsolation() &&
+                               (!activeScenePath_.empty() || !activeXamlPath_.empty()) &&
+                               IsActiveSceneDirty();
+    // Terrain edits can run continuously. Checkpoint committed strokes at a
+    // shorter cadence, without serializing any partial drag or replacing the scene.
+    constexpr double kTerrainRecoveryMaxIntervalSeconds = 20.0;
+    const AutoSaveFramePolicy recoveryFrame{
+        tilemapViewportPainting_,
+        tilemapBrushEnabled_ && activeEditorMode_ == EditorContextMode::Scene && !activeScenePath_.empty()
+            ? kTerrainRecoveryMaxIntervalSeconds : 0.0};
+    std::filesystem::path autoSavedPath;
+    const bool didAutoSave = autoSave_.Tick(
+            dtSeconds,
+            [this]() {
+                return !activeScenePath_.empty() ? schemaDoc_.SerializeToText() : xamlController_.SourceText();
+            },
+            transactionBus_.Revision(),
+            transactionBus_.CurrentTopCommandId(),
+            allowAutoSave,
+            &autoSavedPath,
+            nullptr,
+            recoveryFrame);
+    if (didAutoSave) {
+        AppendConsoleLog(ConsoleSeverity::Info, "AutoSave", "Saved recovery snapshot: " + ToUtf8GenericStr(autoSavedPath.filename()));
+        SyncAutoSaveToUi();
+        SyncStatusBarToUi();
+    }
+    return didAutoSave;
+}
+
 void StudioWorkbenchSession::StepFrame(float dtSeconds) {
     ++frameCounter_;
     const auto t0 = std::chrono::steady_clock::now();
     PollBackgroundAssetChanges();
     (void)ProcessPendingUiMailbox();
+    ProcessPendingProjectSwitch();
+    ClearTimelinePreviewOnContextChange();
     PollExternalPlayStart();
     if (hasPendingCodeHover_ &&
         (t0 - lastCodeHoverEvalAt_) >= std::chrono::milliseconds(60)) {
@@ -2621,7 +2786,8 @@ void StudioWorkbenchSession::StepFrame(float dtSeconds) {
         if (externalRuntimeBridge_->CheckAndRecoverDaemon(schemaDoc_.SerializeToText())) {
             DrainRuntimeDiagnosticsToConsole();
             SyncEditorCameraToExternalHost();
-            if (!activeXamlPath_.empty() && ActiveRuntimeBridge().IsRunning()) {
+            if (!activeXamlPath_.empty() && ActiveRuntimeBridge().IsRunning() &&
+                RelativeProjectPath(activeXamlPath_) == projectSettings_.startupXamlPath) {
                 (void)externalRuntimeBridge_->HotReloadXaml(
                     RelativeProjectPath(activeXamlPath_), xamlController_.SourceText());
             }
@@ -2670,10 +2836,13 @@ void StudioWorkbenchSession::StepFrame(float dtSeconds) {
         (void)sequencerEditor_.Advance(
             static_cast<double>(dtSeconds),
             [this](std::uint64_t eid, std::string_view path, float val) {
-                ApplyTimelineSampleToSchema(eid, path, val);
+                ApplyTimelinePreviewSample(eid, path, val);
             });
     }
-    const bool wasMotionPlaying = motionEditor_.IsPlaying();
+    if (motionInteractivePreview_ && activeEditorMode_ != EditorContextMode::Motion)
+        (void)SetMotionInteractivePreview(false);
+    if (motionInteractivePreview_) TickMotionInteractivePreview(dtSeconds);
+    const bool wasMotionPlaying = !motionInteractivePreview_ && motionEditor_.IsPlaying();
     if (wasMotionPlaying) {
         SyncMotionScrubNodePlayback(false);
         std::vector<MotionEventKeyView> firedMotionEvents;
@@ -2826,6 +2995,7 @@ void StudioWorkbenchSession::StepFrame(float dtSeconds) {
         }
         appHost_.StepFrame(0.0f, forceSync);
     }
+    SyncVisibleAssetThumbnails(); // Use card layout/clip from the completed UI frame.
     PollXamlValidation();
     ApplyDeferredSceneSelectionUi();
     SyncActiveTearOffWindows();
@@ -2839,7 +3009,6 @@ void StudioWorkbenchSession::StepFrame(float dtSeconds) {
     prof.cpuSimMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
     prof.cpuWorldRenderMs = std::chrono::duration<double, std::milli>(t2 - t1).count();
     prof.cpuUiRenderMs = std::chrono::duration<double, std::milli>(t3 - t2).count();
-    profiler_.RecordFrameProfile(prof);
 
     if (gameStatsHudEnabled_ || (ActiveRuntimeBridge().IsRunning() && (frameCounter_ % 10u == 0u))) {
         SyncGameViewportHudToUi();
@@ -2848,32 +3017,23 @@ void StudioWorkbenchSession::StepFrame(float dtSeconds) {
         outlinerRemotePieMode_ && (frameCounter_ % 15u == 0u) &&
         !(deferSceneSelectionForOutlinerMenu_ && sceneSelectionUiFrame_ != 0u)) {
         if (IsShellPaneVisible("hierarchy") || tearOff_.IsPaneTornOff("hierarchy")) {
-            SyncOutlinerToUi(true);
+            const auto started = std::chrono::steady_clock::now();
+            SyncOutlinerToUi(true, &prof);
+            prof.remoteHierarchyPolled = true;
+            prof.remoteHierarchyMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - started).count();
         }
         if (selectedEntityId_ != 0u &&
             (IsShellPaneVisible("inspector") || tearOff_.IsPaneTornOff("inspector"))) {
+            const auto started = std::chrono::steady_clock::now();
             SyncInspectorToUi(false, true);
+            prof.remoteInspectorPolled = true;
+            prof.remoteInspectorMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - started).count();
         }
     }
 
-    const bool allowAutoSave = !ActiveRuntimeBridge().IsRunning() &&
-                               !assetDb_.IsInPrefabIsolation() &&
-                               (!activeScenePath_.empty() || !activeXamlPath_.empty());
-    std::filesystem::path autoSavedPath;
-    if (autoSave_.Tick(
-            static_cast<double>(dtSeconds),
-            [this]() {
-                return !activeScenePath_.empty() ? schemaDoc_.SerializeToText() : xamlController_.SourceText();
-            },
-            transactionBus_.Revision(),
-            transactionBus_.CurrentTopCommandId(),
-            allowAutoSave,
-            &autoSavedPath,
-            nullptr)) {
-        AppendConsoleLog(ConsoleSeverity::Info, "AutoSave", "Saved recovery snapshot: " + ToUtf8GenericStr(autoSavedPath.filename()));
-        SyncAutoSaveToUi();
-        SyncStatusBarToUi();
-    }
+    (void)TickDocumentRecovery(static_cast<double>(dtSeconds));
 
     if (ActiveRuntimeBridge().IsRunning() && (frameCounter_ % 5u == 0u)) {
         std::string snapErr;
@@ -2894,6 +3054,12 @@ void StudioWorkbenchSession::StepFrame(float dtSeconds) {
     } else if (wasSequencerPlaying) {
         SyncSequencerToUi();
     }
+
+    // Include all StepFrame work, including periodic remote UI, snapshots, and profiler UI itself.
+    // SyncProfilerToUi reads prior completed frames intentionally.
+    prof.frameRemainderMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t3).count();
+    profiler_.RecordFrameProfile(prof);
 }
 
 void StudioWorkbenchSession::UpdateMouseCursor(bool isBusy) {
@@ -2903,6 +3069,23 @@ void StudioWorkbenchSession::UpdateMouseCursor(bool isBusy) {
     ctx.hasHoveredGizmoAxis = (hoveredGizmoAxis_ != StudioGizmoAxis::None);
     ctx.isBusy = isBusy;
     currentCursorShape_ = cursorManager_.ResolveCursor(appHost_, ctx);
+    if (!isBusy && motionViewportNodeId_.IsValid() &&
+        (IsMotionPointEditMode() || motionStagePanning_)) {
+        const auto& input = appHost_.InputRouter();
+        auto active = input.CapturedNode();
+        if (!active.IsValid()) active = input.HoveredNode();
+        // Override only the Motion canvas (or its capture), never the
+        // toolbar, timeline, Scene viewport or other adjacent controls.
+        for (int depth = 0; depth < 32 && active.IsValid(); ++depth) {
+            if (active == motionViewportNodeId_) {
+                currentCursorShape_ = motionStagePanning_ ? StudioCursorShape::Move : motionPointCursor_;
+                break;
+            }
+            const auto* node = appHost_.World().GetNode(active);
+            if (!node || !node->alive) break;
+            active = node->parent;
+        }
+    }
     if (!hasAppliedCursorOnce_ || currentCursorShape_ != lastAppliedCursorShape_) {
         hasAppliedCursorOnce_ = true;
         lastAppliedCursorShape_ = currentCursorShape_;
@@ -2959,6 +3142,7 @@ std::uint64_t StudioWorkbenchSession::RunDesktopLoop(std::uint64_t maxFrames) {
     std::uint64_t renderedFrames = 1u;
     auto lastStepClock = std::chrono::steady_clock::now();
     bool wasIdleSleeping = false;
+    auto lastUiActivity = lastStepClock;
 
     while (!appHost_.IsCloseRequested()) {
         if (maxFrames > 0u && renderedFrames >= maxFrames) {
@@ -3003,27 +3187,8 @@ std::uint64_t StudioWorkbenchSession::RunDesktopLoop(std::uint64_t maxFrames) {
                 const std::size_t logsBefore = consoleEntries_.size();
                 PollBackgroundAssetChanges();
                 PollAndAutoRedockClosedTearOffWindows();
-                const bool allowAutoSave =
-                    !ActiveRuntimeBridge().IsRunning() &&
-                    !assetDb_.IsInPrefabIsolation() &&
-                    (!activeScenePath_.empty() || !activeXamlPath_.empty());
-                std::filesystem::path autoSavedPath;
-                const bool didAutoSave = autoSave_.Tick(
-                    static_cast<double>(quietDt),
-                    [this]() {
-                        return !activeScenePath_.empty() ? schemaDoc_.SerializeToText() : xamlController_.SourceText();
-                    },
-                    transactionBus_.Revision(),
-                    transactionBus_.CurrentTopCommandId(),
-                    allowAutoSave,
-                    &autoSavedPath,
-                    nullptr);
-                if (didAutoSave) {
-                    AppendConsoleLog(ConsoleSeverity::Info, "AutoSave", "Saved recovery snapshot: " + ToUtf8GenericStr(autoSavedPath.filename()));
-                    SyncAutoSaveToUi();
-                    SyncStatusBarToUi();
-                }
                 const bool mailboxActed = ProcessPendingUiMailbox();
+                const bool didAutoSave = TickDocumentRecovery(static_cast<double>(quietDt));
                 if (!mailboxActed &&
                     !didAutoSave &&
                     transactionBus_.Revision() == revBefore &&
@@ -3031,6 +3196,12 @@ std::uint64_t StudioWorkbenchSession::RunDesktopLoop(std::uint64_t maxFrames) {
                     !appHost_.World().HasAnyDirty() &&
                     !appHost_.AnimEngine().HasActiveAnimations() &&
                     !HasContinuousDesktopActivity()) {
+                    // Only service the deferred whole-pool pass after a real quiet wait:
+                    // not at mouse-up, nor during the next input/paint frame.
+                    if (!tilemapViewportPainting_ && sleptIdle &&
+                        afterPump - lastUiActivity >= std::chrono::milliseconds(750)) {
+                        appHost_.ServiceIdleUiGc();
+                    }
                     wasIdleSleeping = true;
                     continue;
                 }
@@ -3045,6 +3216,7 @@ std::uint64_t StudioWorkbenchSession::RunDesktopLoop(std::uint64_t maxFrames) {
                 0.05f);
         }
         lastStepClock = afterPump;
+        lastUiActivity = afterPump;
         wasIdleSleeping = false;
 
         const std::uint64_t framesBefore = appHost_.WindowHost().Telemetry().framesRendered;

@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "id": "T4-SCEN-02",
-  "title": "UI/Motion full authoring loop on cloned hud_ui_workbench: MotionView, Binding Pill, Design Data Legendary, Split .rs, Events & Validate",
+  "title": "UI/Motion full authoring loop on cloned xaml_binding: MotionView, Binding Pill, Design Data Legendary, Split .rs, Events & Validate",
   "tier": 4,
   "milestone": "M4",
   "feature": "SCEN",
   "timeout_sec": 90,
   "workspace": {
-    "clone_from": "examples/hud_ui_workbench",
+    "clone_from": "tests/fixtures/xaml_binding",
     "overlay_dir": null,
     "extra_files": {
       "sampledata/Default.json": {
@@ -92,6 +92,6 @@
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/hud_ui_workbench", "examples/3d_physics_playground", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/fixtures/xaml_binding", "tests/fixtures/inspector_session", "src", "include", "ui"] }
   ]
 }

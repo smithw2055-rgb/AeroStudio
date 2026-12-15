@@ -14,6 +14,7 @@
   "steps": [
     {
       "name": "state1_scene_visual_and_layout_audit",
+      "stop_on_fail": false,
       "type": "driver_session",
       "lang": "en",
       "theme": "DarkSlate",
@@ -25,8 +26,12 @@
         { "action": "execute_command", "command": "focus_pane_diagnostics" },
         { "action": "select_entity", "entity_id": 3 },
         { "action": "step_frames", "count": 3, "dt": 0.016 },
+        { "action": "query_ui_layout", "save_as": "lay_tm_before_scroll" },
+        { "action": "inject_wheel", "x": 1418, "y": 485, "delta_y": -2 },
+        { "action": "step_frames", "count": 2, "dt": 0.016 },
         { "action": "query_ui_layout", "save_as": "lay_tm" },
         { "action": "capture_bmp", "out_path": "state1_tilemap.bmp", "width": 1440, "height": 860 },
+        { "action": "inject_wheel", "x": 1418, "y": 485, "delta_y": 2 },
         { "action": "select_entity", "entity_id": 6 },
         { "action": "step_frames", "count": 3, "dt": 0.016 },
         { "action": "read_member", "member": "_vpIs2DMode", "save_as": "is2d" },
@@ -58,6 +63,7 @@
         { "type": "ui_tree", "required_visible": ["hierarchy", "project", "document_stage", "inspector", "diagnostics"], "required_absent_in_dock": ["outliner", "xaml_objects", "xaml_states", "assets", "viewport", "game_viewport", "script", "xaml", "agraph", "history", "tilemap_palette", "console", "validator", "sequencer", "xaml_storyboard"], "dock_not_contains": ["aero-dock-v1:"], "active_center_pane": "document_stage" },
         { "type": "layout_bounds", "target": "TopMenuBar", "found": true, "visible": true, "max_height": 26 },
         { "type": "layout_bounds", "target": "MainToolBar", "found": true, "visible": true, "max_height": 36 },
+        { "type": "layout_bounds", "target": "SceneContextBar", "found": true, "visible": true, "min_height": 28, "max_height": 36, "within_window": true },
         { "type": "layout_bounds", "target": "BtnSave", "found": true, "visible": true },
         { "type": "layout_bounds", "target": "BtnUndo", "found": true, "visible": true },
         { "type": "layout_bounds", "target": "BtnRedo", "found": true, "visible": true },
@@ -76,7 +82,22 @@
         { "type": "layout_bounds", "target": "document_stage", "found": true, "visible": true, "min_width": 720, "max_width": 980, "min_height": 420, "min_x": 230, "within_window": true, "no_overlap_with": ["hierarchy", "project", "inspector", "diagnostics"] },
         { "type": "layout_bounds", "target": "inspector", "found": true, "visible": true, "min_width": 230, "max_width": 375, "min_height": 680, "min_x": 1060, "within_window": true, "no_overlap_with": ["hierarchy", "project", "document_stage", "diagnostics"] },
         { "type": "layout_bounds", "target": "diagnostics", "found": true, "visible": true, "min_width": 720, "min_height": 160, "min_y": 500, "within_window": true, "no_overlap_with": ["hierarchy", "project", "document_stage", "inspector"] },
-        { "type": "state_equals", "json_path": "variables.lay_tm.slots.tilemap_palette.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.lay_tm.chrome.TilemapPaletteCanvas.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.lay_tm.chrome.TilemapPaletteCanvas.enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.lay_tm.chrome._btnTmPalBrush.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.lay_tm.chrome._btnTmPalBrush.enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.lay_tm.slots.tilemap_palette.in_dock_spec", "expected": false },
+        { "type": "state_equals", "json_path": "variables.lay_tm.chrome.TilemapBrushesDrawer.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.lay.chrome.TilemapPaletteCanvas.found", "expected": false },
+        {
+          "type": "bmp_visual_check",
+          "path": "state1_tilemap.bmp",
+          "checks": [
+            { "kind": "bmp_region_color_presence", "label": "Selected Terrain_Floor row uses DarkSlate Theme.BgSelected", "region": { "x": 6, "y": 187, "width": 266, "height": 28 }, "target_rgb": [33, 53, 84], "tolerance": 6, "min_ratio": 0.75 },
+            { "kind": "bmp_region_color_presence", "label": "Unselected HudMount row uses DarkSlate Theme.BgPanel", "region": { "x": 6, "y": 296, "width": 266, "height": 26 }, "target_rgb": [26, 28, 32], "tolerance": 6, "min_ratio": 0.75 }
+          ]
+        },
+        { "type": "bmp_diff", "path_a": "state1_tilemap.bmp", "path_b": "state1_audit.bmp", "region": { "x": 6, "y": 296, "width": 266, "height": 26 }, "min_changed_ratio": 0.75, "channel_threshold": 10 },
         {
           "type": "bmp_visual_check",
           "path": "state1_audit.bmp",
@@ -88,8 +109,8 @@
             { "kind": "bmp_region_luma", "region": { "nx": 0.0, "ny": 0.0, "nw": 1.0, "nh": 0.065 }, "min_luma": 0.08, "max_luma": 0.30 },
             { "kind": "bmp_region_color_presence", "region": { "nx": 0.08, "ny": 0.02, "nw": 0.35, "nh": 0.045 }, "target_rgb": [63, 185, 80], "tolerance": 45, "min_ratio": 0.001 },
             { "kind": "bmp_region_color_presence", "region": { "nx": 0.20, "ny": 0.06, "nw": 0.60, "nh": 0.045 }, "target_rgb": [0, 122, 204], "tolerance": 55, "min_ratio": 0.002 },
-            { "kind": "bmp_region_color_presence", "region": { "nx": 0.0, "ny": 0.08, "nw": 0.20, "nh": 0.44 }, "target_rgb": [38, 79, 120], "tolerance": 35, "min_ratio": 0.008 },
-            { "kind": "bmp_region_color_presence", "region": { "nx": 0.20, "ny": 0.11, "nw": 0.60, "nh": 0.05 }, "target_rgb": [0, 122, 204], "tolerance": 50, "min_ratio": 0.003 },
+            { "kind": "bmp_region_color_presence", "label": "Selected HudMount Outliner row uses DarkSlate Theme.BgSelected", "region": { "x": 6, "y": 296, "width": 266, "height": 26 }, "target_rgb": [33, 53, 84], "tolerance": 6, "min_ratio": 0.75 },
+            { "kind": "bmp_region_color_presence", "label": "Active 3D scene pill uses DarkSlate Theme.BgToggleActive", "region": { "x": 327, "y": 72, "width": 21, "height": 16 }, "target_rgb": [50, 54, 65], "tolerance": 6, "min_ratio": 0.60 },
             { "kind": "bmp_region_color_presence", "region": { "nx": 0.25, "ny": 0.16, "nw": 0.52, "nh": 0.50 }, "target_rgb": [41, 184, 250], "tolerance": 70, "min_ratio": 0.002 },
             { "kind": "bmp_region_color_presence", "region": { "nx": 0.80, "ny": 0.08, "nw": 0.20, "nh": 0.88 }, "target_rgb": [56, 189, 248], "tolerance": 75, "min_ratio": 0.0005 },
             { "kind": "bmp_region_color_presence", "region": { "nx": 0.80, "ny": 0.08, "nw": 0.20, "nh": 0.88 }, "target_rgb": [177, 128, 215], "tolerance": 75, "min_ratio": 0.0003 },
@@ -101,13 +122,13 @@
       ]
     },
     {
-      "name": "verify_tilemap_drawer_strictly_inside_document_stage",
+      "name": "verify_tilemap_brushes_strictly_inside_inspector",
       "type": "python_check",
-      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nlay = s['variables']['lay_tm']\nstage = lay['slots']['document_stage']\ndrawer = lay['slots']['tilemap_palette']\nassert drawer['visible'] and drawer['found'] and drawer['in_dock_spec']\nassert drawer['y'] >= stage['y'] + stage['height'] - 10\nassert drawer['width'] >= 400 and drawer['height'] >= 120\n",
+      "code": "import json, pathlib\ns = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nlay = s['variables']['lay_tm']\ninspector = lay['slots']['inspector']\ncanvas = lay['chrome']['TilemapPaletteCanvas']\nbefore = s['variables']['lay_tm_before_scroll']['chrome']['TilemapPaletteCanvas']\nassert before['y'] > canvas['y'] + 60, (before, canvas)\nbutton = lay['chrome']['_btnTmPalBrush']\nassert inspector['found'] and inspector['visible'] and inspector['in_dock_spec'], inspector\nassert canvas['width'] >= 180 and canvas['height'] >= 140, canvas\nassert button['width'] >= 16 and button['height'] >= 16, button\nfor node in (canvas, button):\n    assert node['found'] and node['visible'] and node['enabled'] and not node['in_dock_spec'], node\n    assert node['x'] >= inspector['x'] and node['y'] >= inspector['y'], (node, inspector)\n    assert node['x'] + node['width'] <= inspector['x'] + inspector['width'] + 1, (node, inspector)\n    assert node['y'] + node['height'] <= inspector['y'] + inspector['height'] + 1, (node, inspector)\nassert not lay['slots']['tilemap_palette']['in_dock_spec'], lay['slots']['tilemap_palette']\n",
       "expected_exit_code": 0
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/fixtures/inspector_session", "src", "include", "ui"] }
   ]
 }

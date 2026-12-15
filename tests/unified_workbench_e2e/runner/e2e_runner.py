@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import filecmp
 import fnmatch
 import json
 import os
@@ -211,23 +212,27 @@ def _driver_needs_rebuild(build_dir: Path, e2e_build_dir: Path, e2e_root: Path) 
         aero_lib_dir / "aero_studio_bridge.lib",
         aero_lib_dir / "aero_studio_foundation.lib",
         e2e_root / "cpp_driver" / "unified_e2e_driver.cpp",
-        e2e_root / "cpp_driver" / "CMakeLists.txt",
     ]
     for dep in deps:
         if dep.is_file() and dep.stat().st_mtime > drv_mtime:
             return True
 
+    stage_stamp = e2e_out_dir / "unified_e2e_driver.stage"
+    build_definition = e2e_root / "cpp_driver" / "CMakeLists.txt"
+    stage_mtime = stage_stamp.stat().st_mtime if stage_stamp.is_file() else drv_mtime
+    if build_definition.is_file() and build_definition.stat().st_mtime > stage_mtime:
+        return True
+
     src_aeropkg_candidates = [
-        aero_lib_dir / "packages" / "Aero.UI.Workbench.aeropkg",
         aero_build_root / "packages" / "Aero.UI.Workbench.aeropkg",
+        aero_lib_dir / "packages" / "Aero.UI.Workbench.aeropkg",
     ]
     src_aeropkg = next((p for p in src_aeropkg_candidates if p.is_file()), None)
     staged_aeropkg = e2e_out_dir / "packages" / "Aero.UI.Workbench.aeropkg"
     if src_aeropkg is not None:
         if not staged_aeropkg.is_file():
             return True
-        src_mtime = src_aeropkg.stat().st_mtime
-        if src_mtime > drv_mtime or src_mtime > staged_aeropkg.stat().st_mtime:
+        if not filecmp.cmp(src_aeropkg, staged_aeropkg, shallow=False):
             return True
 
     return False
@@ -415,6 +420,7 @@ def _run_single_test(
                 exe_str = resolve_placeholders(step["executable"], vars_map)
                 exe_path = Path(exe_str)
                 if not exe_path.is_file():
+                    step_rec["status"] = "blocked"
                     step_rec["errors"].append(f"Target executable missing: {exe_path}")
                 else:
                     args = [str(resolve_placeholders(a, vars_map)) for a in (step.get("args") or [])]
@@ -457,6 +463,7 @@ def _run_single_test(
             elif stype == "driver_session":
                 driver_exe = e2e_build_dir / "unified_e2e_driver.exe"
                 if not driver_exe.is_file():
+                    step_rec["status"] = "blocked"
                     step_rec["errors"].append(f"Driver missing (run with --BuildDriver): {driver_exe}")
                 else:
                     actions_file = ws.scratch_dir / f"step_{sidx}_actions.json"
@@ -584,24 +591,33 @@ def _run_single_test(
 
             step_rec["duration_sec"] = round(time.monotonic() - st0, 4)
             if step_rec["errors"]:
-                step_rec["status"] = "failed"
+                if step_rec["status"] != "blocked":
+                    step_rec["status"] = "failed"
                 for e in step_rec["errors"]:
                     all_errors.append(f"[{step_name}] {e}")
             test_result["steps"].append(step_rec)
 
-            if step_rec["status"] == "failed" and step.get("stop_on_fail", True):
+            if step_rec["status"] != "passed" and step.get("stop_on_fail", True):
                 break
 
-        for a in top_assertions:
-            all_errors.extend(
-                evaluate_assertion(a, ws, vars_map, last_stdout, last_stderr, last_state, last_exit_code)
-            )
+        blocked = any(step["status"] == "blocked" for step in test_result["steps"])
+        if not blocked:
+            for a in top_assertions:
+                all_errors.extend(
+                    evaluate_assertion(a, ws, vars_map, last_stdout, last_stderr, last_state, last_exit_code)
+                )
 
-        # Unconditional repo immutability verification
-        all_errors.extend(ws.verify_repo_paths_unmodified(dedup_watch))
+        # Immutable project/source protection still applies even when a step is blocked.
+        repo_errors = ws.verify_repo_paths_unmodified(dedup_watch)
+        all_errors.extend(repo_errors)
 
         test_result["errors"] = all_errors
-        test_result["status"] = "passed" if not all_errors else "failed"
+        if not all_errors:
+            test_result["status"] = "passed"
+        elif blocked and not repo_errors and not any(step["status"] == "failed" for step in test_result["steps"]):
+            test_result["status"] = "blocked"
+        else:
+            test_result["status"] = "failed"
 
     except Exception as exc:
         test_result["errors"].append(f"Harness exception: {exc}")
@@ -632,6 +648,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--milestone", default="all")
     parser.add_argument("--tier", default="all")
     parser.add_argument("--filter", default="")
+    parser.add_argument("--ids", default="", help="Comma-separated exact manifest IDs")
     parser.add_argument("--studio-root", required=True)
     parser.add_argument("--build-dir", required=True)
     parser.add_argument("--e2e-build-dir", required=True)
@@ -658,17 +675,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[E2E ERROR] {exc}", file=sys.stderr)
         return 2
 
-    need_build = args.build_driver or (
-        not args.dry_run and not args.validate_suite and _driver_needs_rebuild(build_dir, e2e_build_dir, e2e_root)
-    )
-    if need_build:
-        print("[E2E] Configuring & building cpp_driver into build_unified_e2e/ (Release)...")
-        ok, msg = _build_cpp_driver(studio_root, e2e_root, build_dir, e2e_build_dir, cmake_bin_dir)
-        if not ok:
-            print(f"[E2E ERROR] {msg}", file=sys.stderr)
-            return 2
-        print(f"[E2E] {msg}")
-
     all_manifests = _discover_manifests(e2e_root)
     seen_ids: dict[str, Path] = {}
     valid_entries: list[tuple[Path, dict[str, Any]]] = []
@@ -687,6 +693,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {err}", file=sys.stderr)
         return 2
 
+    exact_ids = {item.strip() for item in args.ids.split(",") if item.strip()}
+    if args.ids and not exact_ids:
+        print("[E2E ERROR] --Ids requires at least one exact manifest ID.", file=sys.stderr)
+        return 2
+    not_found = exact_ids - set(seen_ids)
+    if not_found:
+        print(f"[E2E ERROR] Unknown manifest IDs: {', '.join(sorted(not_found))}", file=sys.stderr)
+        return 2
+
     selected: list[tuple[Path, dict[str, Any]]] = []
     for mpath, manifest in valid_entries:
         rel_path = mpath.relative_to(e2e_root).as_posix()
@@ -696,7 +711,16 @@ def main(argv: list[str] | None = None) -> int:
             continue
         if not _matches_filter(manifest, rel_path, args.filter):
             continue
+        if exact_ids and manifest["id"] not in exact_ids:
+            continue
         selected.append((mpath, manifest))
+
+    if not selected:
+        print("[E2E ERROR] No matching manifests; nothing was tested.", file=sys.stderr)
+        return 2
+    if exact_ids - {manifest["id"] for _, manifest in selected}:
+        print("[E2E ERROR] A requested ID is excluded by other filters.", file=sys.stderr)
+        return 2
 
     if args.validate_suite and args.dry_run:
         mode = "validate_and_dry_run"
@@ -711,38 +735,106 @@ def main(argv: list[str] | None = None) -> int:
     t_suite_start = time.monotonic()
     test_results: list[dict[str, Any]] = []
 
-    if args.validate_suite or args.dry_run:
-        print(
-            f"[E2E] Validated {len(valid_entries)} manifest(s); "
-            f"{len(selected)} matched filter (mode={mode})."
-        )
-        for mpath, manifest in selected:
-            rel_path = mpath.relative_to(e2e_root).as_posix()
-            if args.dry_run:
-                print(
-                    f"  [DRY-RUN] {manifest['id']} (tier={manifest['tier']}, milestone={manifest['milestone']}, "
-                    f"feature={manifest['feature']}) - {manifest['title']} [{rel_path}]"
-                )
-            test_results.append(
-                {
-                    "id": manifest["id"],
-                    "title": manifest["title"],
-                    "tier": manifest["tier"],
-                    "milestone": manifest["milestone"],
-                    "feature": manifest["feature"],
-                    "manifest": rel_path,
-                    "status": "validated" if args.validate_suite else "dry_run",
-                    "duration_sec": 0.0,
-                    "steps": [{"name": s["name"], "type": s["type"], "status": "planned"} for s in manifest["steps"]],
-                    "errors": [],
-                    "workspace_kept": None,
-                }
-            )
+    report_path = Path(args.out_report) if args.out_report else None
+    if report_path is not None:
+        if not report_path.is_absolute():
+            report_path = studio_root / report_path
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def base_record(mpath: Path, manifest: dict[str, Any], status: str) -> dict[str, Any]:
+        return {
+            "id": manifest["id"],
+            "title": manifest["title"],
+            "tier": manifest["tier"],
+            "milestone": manifest["milestone"],
+            "feature": manifest["feature"],
+            "manifest": mpath.relative_to(e2e_root).as_posix(),
+            "status": status,
+            "duration_sec": 0.0,
+            "steps": [{"name": step["name"], "type": step["type"], "status": "planned"} for step in manifest["steps"]],
+            "errors": [],
+            "workspace_kept": None,
+        }
+
+    def counts(items: list[dict[str, Any]]) -> dict[str, int]:
+        return {status.replace("-", "_"): sum(item["status"] == status for item in items)
+                for status in ("passed", "failed", "blocked", "format-only", "pending")}
+
+    timestamp = _utc_now_iso()
+    test_results = [base_record(mpath, manifest, "pending" if mode == "live" else "format-only")
+                    for mpath, manifest in selected]
+
+    def checkpoint(complete: bool) -> dict[str, Any]:
+        totals = counts(test_results)
+        summary = {
+            "total_discovered": len(valid_entries),
+            "total_selected": len(test_results),
+            **totals,
+            "duration_sec": round(time.monotonic() - t_suite_start, 4),
+            "by_tier": {
+                f"tier{tier}": {"total": len(items), **counts(items)}
+                for tier in sorted(VALID_TIERS)
+                for items in [[item for item in test_results if item["tier"] == tier]]
+            },
+        }
+        if report_path is not None:
+            report = {
+                "schema_version": 2,
+                "run_id": run_id,
+                "timestamp_utc": timestamp,
+                "updated_utc": _utc_now_iso(),
+                "complete": complete,
+                "mode": mode,
+                "filters": {"tiers": sorted(tier_filter), "milestones": sorted(milestone_filter),
+                            "filter": args.filter, "ids": sorted(exact_ids)},
+                "paths": {"studio_root": str(studio_root), "build_dir": str(build_dir),
+                          "e2e_build_dir": str(e2e_build_dir)},
+                "summary": summary,
+                "tests": test_results,
+            }
+            temp = report_path.with_name(f".{report_path.name}.{run_id}.tmp")
+            temp.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            for attempt in range(20):
+                try:
+                    os.replace(temp, report_path)
+                    break
+                except PermissionError:
+                    # Windows readers may hold the JSON briefly without delete sharing.
+                    if attempt == 19:
+                        raise
+                    time.sleep(0.05)
+        return summary
+
+    need_build = args.build_driver or (mode == "live" and _driver_needs_rebuild(build_dir, e2e_build_dir, e2e_root))
+    if need_build:
+        print("[E2E] Configuring & building cpp_driver (Release)...")
+        if mode == "live":
+            checkpoint(False)
+        ok, msg = _build_cpp_driver(studio_root, e2e_root, build_dir, e2e_build_dir, cmake_bin_dir)
+        if not ok:
+            for result in test_results:
+                result["status"] = "blocked"
+                result["errors"] = [f"Driver preflight failed: {msg}"]
+            blocked_summary = checkpoint(True)
+            print(f"[E2E ERROR] {msg}", file=sys.stderr)
+            if report_path is not None:
+                print(f"[E2E] Report written to: {report_path}")
+            print(f"[E2E] Summary: {blocked_summary['blocked']} blocked before execution")
+            return 2
+        print(f"[E2E] {msg}")
+
+    if mode != "live":
+        print(f"[E2E] Validated {len(valid_entries)} manifest(s); {len(selected)} matched filter (mode={mode}).")
+        if args.dry_run:
+            for result in test_results:
+                print(f"  [FORMAT-ONLY] {result['id']} (tier={result['tier']}, milestone={result['milestone']}, "
+                      f"feature={result['feature']}) - {result['title']} [{result['manifest']}]")
     else:
         shot_dir = Path(args.screenshot_out_dir).resolve() if args.screenshot_out_dir else None
+        checkpoint(False)
         print(f"[E2E] Running {len(selected)} test(s) (run_id={run_id})...")
-        for mpath, manifest in selected:
-            res = _run_single_test(
+        for index, (mpath, manifest) in enumerate(selected):
+            result = _run_single_test(
                 manifest=manifest,
                 manifest_path=mpath,
                 run_id=run_id,
@@ -754,67 +846,24 @@ def main(argv: list[str] | None = None) -> int:
                 keep_on_failure=args.keep_workspaces_on_failure,
                 screenshot_out_dir=shot_dir,
             )
-            test_results.append(res)
-            tag = "PASS" if res["status"] == "passed" else "FAIL"
-            print(f"  [{tag}] {res['id']} ({res['duration_sec']:.2f}s) - {res['title']}")
-            if res["status"] != "passed":
-                for err in res["errors"]:
+            test_results[index] = result
+            checkpoint(False)
+            tag = {"passed": "PASS", "failed": "FAIL", "blocked": "BLOCKED"}[result["status"]]
+            print(f"  [{tag}] ({index + 1}/{len(selected)}) {result['id']} "
+                  f"({result['duration_sec']:.2f}s) - {result['title']}")
+            if result["status"] != "passed":
+                for err in result["errors"]:
                     print(f"      -> {err}")
-                if res["workspace_kept"]:
-                    print(f"      -> workspace kept at: {res['workspace_kept']}")
+                if result["workspace_kept"]:
+                    print(f"      -> workspace kept at: {result['workspace_kept']}")
 
-    total_dur = round(time.monotonic() - t_suite_start, 4)
-    passed_count = sum(1 for r in test_results if r["status"] in {"passed", "validated", "dry_run"})
-    failed_count = sum(1 for r in test_results if r["status"] == "failed")
-
-    tier_summary: dict[str, dict[str, int]] = {}
-    for t in sorted(VALID_TIERS):
-        t_items = [r for r in test_results if r["tier"] == t]
-        tier_summary[f"tier{t}"] = {
-            "total": len(t_items),
-            "passed": sum(1 for r in t_items if r["status"] in {"passed", "validated", "dry_run"}),
-            "failed": sum(1 for r in t_items if r["status"] == "failed"),
-        }
-
-    report = {
-        "schema_version": 1,
-        "run_id": run_id,
-        "timestamp_utc": _utc_now_iso(),
-        "mode": mode,
-        "filters": {
-            "tiers": sorted(tier_filter),
-            "milestones": sorted(milestone_filter),
-            "filter": args.filter,
-        },
-        "paths": {
-            "studio_root": str(studio_root),
-            "build_dir": str(build_dir),
-            "e2e_build_dir": str(e2e_build_dir),
-        },
-        "summary": {
-            "total_discovered": len(valid_entries),
-            "total_selected": len(test_results),
-            "passed": passed_count,
-            "failed": failed_count,
-            "duration_sec": total_dur,
-            "by_tier": tier_summary,
-        },
-        "tests": test_results,
-    }
-
-    if args.out_report:
-        out_p = Path(args.out_report)
-        if not out_p.is_absolute():
-            out_p = studio_root / out_p
-        out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        print(f"[E2E] Report written to: {out_p}")
-
-    print(
-        f"[E2E] Summary: selected={len(test_results)}, passed={passed_count}, "
-        f"failed={failed_count}, duration={total_dur:.2f}s"
-    )
-    return 0 if failed_count == 0 else 1
+    summary = checkpoint(True)
+    if report_path is not None:
+        print(f"[E2E] Report written to: {report_path}")
+    print(f"[E2E] Summary: selected={summary['total_selected']}, passed={summary['passed']}, "
+          f"failed={summary['failed']}, blocked={summary['blocked']}, format_only={summary['format_only']}, "
+          f"duration={summary['duration_sec']:.2f}s")
+    return 0 if not (summary["failed"] or summary["blocked"]) else 1
 
 
 if __name__ == "__main__":

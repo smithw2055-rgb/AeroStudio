@@ -8,10 +8,14 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <fstream>
+#include <iomanip>
+#include <locale>
 #include <mutex>
 #include <sstream>
 #include <unordered_map>
@@ -26,11 +30,68 @@
 #endif
 #include <windows.h>
 #include <d3d11.h>
+#include <dxgi.h>
+#include <wrl/client.h>
+#include <psapi.h>
 #endif
 
 namespace aero_studio::bridge {
 
 namespace {
+class ScopedPreviewGlContext final {
+public:
+    ScopedPreviewGlContext() noexcept {
+#ifdef _WIN32
+        dc_ = ::wglGetCurrentDC();
+        context_ = ::wglGetCurrentContext();
+#endif
+    }
+    ~ScopedPreviewGlContext() {
+#ifdef _WIN32
+        if (context_ != ::wglGetCurrentContext() || dc_ != ::wglGetCurrentDC()) {
+            const bool restored = ::wglMakeCurrent(dc_, context_) != FALSE;
+            if (std::getenv("AERO_TRACE") != nullptr)
+                std::fprintf(stderr, "[AERO_TRACE] XamlPreviewGlContextRestored=%d\n", restored ? 1 : 0);
+        }
+#endif
+    }
+    ScopedPreviewGlContext(const ScopedPreviewGlContext&) = delete;
+    ScopedPreviewGlContext& operator=(const ScopedPreviewGlContext&) = delete;
+
+    bool Activate(void* dc, void* context) const noexcept {
+#ifdef _WIN32
+        if (!context) return dc == nullptr;
+        const auto hdc = static_cast<HDC>(dc);
+        const auto hglrc = static_cast<HGLRC>(context);
+        return hdc && ((::wglGetCurrentContext() == hglrc && ::wglGetCurrentDC() == hdc) ||
+            ::wglMakeCurrent(hdc, hglrc) != FALSE);
+#else
+        return !context && !dc;
+#endif
+    }
+#ifdef _WIN32
+    [[nodiscard]] HGLRC OriginalContext() const noexcept { return context_; }
+private:
+    HDC dc_ = nullptr;
+    HGLRC context_ = nullptr;
+#endif
+};
+} // namespace
+
+namespace {
+
+#ifdef _WIN32
+std::optional<ProcessMemoryUsage> QueryProcessMemoryUsage(HANDLE process) noexcept {
+    if (!process) return std::nullopt;
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    const auto size = static_cast<DWORD>(sizeof(counters));
+    counters.cb = size;
+    if (!K32GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), size)) {
+        return std::nullopt;
+    }
+    return ProcessMemoryUsage{counters.PrivateUsage, counters.WorkingSetSize};
+}
+#endif
 
 std::string ReadUtf8File(const std::filesystem::path& p) {
     std::ifstream in(p, std::ios::binary);
@@ -46,21 +107,38 @@ std::string ToUtf8GenericStr(const std::filesystem::path& p) {
 }
 
 std::string JsonEscapeSimple(std::string_view sv) {
+    static constexpr char kHex[] = "0123456789abcdef";
     std::string out;
     out.reserve(sv.size() + 8u);
     for (unsigned char c : sv) {
         switch (c) {
             case '"': out += "\\\""; break;
             case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
             case '\n': out += "\\n"; break;
             case '\r': out += "\\r"; break;
             case '\t': out += "\\t"; break;
             default:
-                if (c >= 0x20u) out.push_back(static_cast<char>(c));
+                if (c < 0x20u) {
+                    out += "\\u00";
+                    out.push_back(kHex[(c >> 4u) & 0xFu]);
+                    out.push_back(kHex[c & 0xFu]);
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
                 break;
         }
     }
     return out;
+}
+
+[[nodiscard]] std::string FormatFiniteJsonNumber(double v, int precision = 4) {
+    if (!std::isfinite(v)) return "0";
+    std::ostringstream oss;
+    oss.imbue(std::locale::classic());
+    oss << std::fixed << std::setprecision(precision) << v;
+    return oss.str();
 }
 
 std::vector<std::uint8_t> HexDecodeBytes(std::string_view hex) {
@@ -496,6 +574,162 @@ void LoadSandboxSystemFonts(aero::UIResourceStore* store, std::string_view sourc
 // ============================================================================
 // StandaloneUiPreviewRunner
 // ============================================================================
+namespace {
+
+// This preview already bound its controller to this immutable ProgramImage.
+// Avoid rebuilding the debugger's symbol/line indexes on each script call.
+class PreviewDebugHook final : public realscript::debug::RuntimeDebugHook {
+public:
+    PreviewDebugHook(std::shared_ptr<realscript::debug::DebugController> controller,
+                     std::shared_ptr<const realscript::runtime::ProgramImage> program)
+        : controller_(std::move(controller)), program_(std::move(program)) {}
+    void bindProgram(const realscript::runtime::ProgramImage& program) override {
+        if (&program != program_.get()) controller_->bindProgram(program);
+    }
+    void beginExecution() override { controller_->beginExecution(); }
+    void endExecution() noexcept override { controller_->endExecution(); }
+    bool hasPendingInterruption() const noexcept override {
+        return controller_->hasPendingInterruption();
+    }
+    bool onSequencePoint(const std::vector<realscript::debug::DebugFrameView>& frames,
+                         realscript::runtime::ManagedHeap* heap) override {
+        static const bool trace = std::getenv("AERO_STUDIO_DEBUG_TRACE_UI") != nullptr;
+        if (trace && !frames.empty() && frames.back().function && frames.back().point) {
+            const auto& top = frames.back();
+            const auto& source = top.function->debugInfo.sourceName;
+            if (source.find("Hud") != std::string::npos) {
+                std::fprintf(stderr, "[UI DBG] %s %s:%zu:%zu block=%u pc=%u depth=%zu term=%d\n",
+                    top.function->name.c_str(), source.c_str(),
+                    top.point->range.start.line + 1u, top.point->range.start.column + 1u,
+                    top.point->blockId, top.point->instructionIndex, frames.size(),
+                    top.point->terminator ? 1 : 0);
+            }
+        }
+        return controller_->onSequencePoint(frames, heap);
+    }
+    bool onException(const std::vector<realscript::debug::DebugFrameView>& frames,
+                     realscript::runtime::ManagedHeap* heap, realscript::runtime::ErrorCode code,
+                     std::string id, std::string description, bool uncaught, bool runtimeError) override {
+        return controller_->onException(frames, heap, code, std::move(id),
+                                        std::move(description), uncaught, runtimeError);
+    }
+
+private:
+    std::shared_ptr<realscript::debug::DebugController> controller_;
+    std::shared_ptr<const realscript::runtime::ProgramImage> program_;
+};
+
+} // namespace
+
+// The sandbox and editor run on the same Windows UI owner thread. Keep the
+// paused VM/native event stack on its own fiber, rather than handing the UI
+// tree to a worker or pumping reentrant platform messages inside the VM.
+struct StandaloneUiPreviewRunner::DebugFrame {
+#ifdef _WIN32
+    void* owner = nullptr;
+    void* fiber = nullptr;
+    bool convertedThread = false;
+    bool suspended = false;
+    bool terminate = false;
+    std::function<void()> operation;
+    std::exception_ptr error;
+
+    static void WINAPI Run(void* data) {
+        auto& frame = *static_cast<DebugFrame*>(data);
+        try {
+            frame.operation();
+        } catch (...) {
+            frame.error = std::current_exception();
+        }
+        ::SwitchToFiber(frame.owner);
+        // A completed frame is always deleted without returning to this entry.
+        std::terminate();
+    }
+#endif
+};
+
+bool StandaloneUiPreviewRunner::IsSandboxFrameSuspended() const noexcept {
+#ifdef _WIN32
+    return debugFrame_ && debugFrame_->suspended;
+#else
+    return false;
+#endif
+}
+
+void StandaloneUiPreviewRunner::ResumeSandboxFrame(bool terminate) {
+#ifdef _WIN32
+    if (!debugFrame_ || (terminate && !debugFrame_->suspended)) return;
+    const ScopedPreviewGlContext gl;
+    if (!gl.Activate(previewGlDc_, previewGlContext_)) {
+        // A suspended fiber must still be unwound if its context is unavailable.
+        terminate = true;
+    }
+    auto& frame = *debugFrame_;
+    frame.suspended = false;
+    frame.terminate = terminate;
+    ::SwitchToFiber(frame.fiber);
+    if (frame.suspended) return;
+    ::DeleteFiber(frame.fiber);
+    if (frame.convertedThread) (void)::ConvertFiberToThread();
+    const auto error = frame.error;
+    debugFrame_.reset();
+    if (error && !terminate) std::rethrow_exception(error);
+    if (deferredPreviewSize_) {
+        const auto size = *deferredPreviewSize_;
+        deferredPreviewSize_.reset();
+        if (!terminate) SetPreviewResolutionEx(size.width, size.height, size.dpiScale);
+    }
+#else
+    (void)terminate;
+#endif
+}
+
+void StandaloneUiPreviewRunner::ExecuteSandboxFrame(std::function<void()> operation) {
+    if (IsSandboxFrameSuspended()) return;
+    const ScopedPreviewGlContext gl;
+    if (!gl.Activate(previewGlDc_, previewGlContext_)) return;
+    if (uiDebugController_ && sandboxHost_) {
+        const auto breakpoints = uiDebugController_->breakpoints();
+        const bool armed = std::any_of(breakpoints.begin(), breakpoints.end(),
+            [](const auto& bp) { return bp.verified; });
+        if (!armed) {
+            operation();
+            return;
+        }
+        auto hook = std::make_shared<PreviewDebugHook>(uiDebugController_, sandboxHost_->Program());
+        operation = [this, hook = std::move(hook), run = std::move(operation)] {
+            auto& domains = sandboxHost_->Domains();
+            domains.setUiDebugger(hook);
+            struct ResetHook {
+                aero::ExecutionDomainContext& ctx;
+                ~ResetHook() { ctx.setUiDebugger({}); }
+            } reset{domains};
+            run();
+        };
+#ifdef _WIN32
+        if (!debugFrame_) {
+            auto frame = std::make_unique<DebugFrame>();
+            frame->operation = std::move(operation);
+            frame->convertedThread = !::IsThreadAFiber();
+            frame->owner = frame->convertedThread
+                ? ::ConvertThreadToFiberEx(nullptr, FIBER_FLAG_FLOAT_SWITCH) : ::GetCurrentFiber();
+            if (frame->owner) {
+                frame->fiber = ::CreateFiberEx(64u * 1024u, 8u * 1024u * 1024u,
+                    FIBER_FLAG_FLOAT_SWITCH, &DebugFrame::Run, frame.get());
+                if (frame->fiber) {
+                    debugFrame_ = std::move(frame);
+                    ResumeSandboxFrame();
+                    return;
+                }
+                if (frame->convertedThread) (void)::ConvertFiberToThread();
+            }
+            operation = std::move(frame->operation);
+        }
+#endif
+    }
+    operation();
+}
+
 StandaloneUiPreviewRunner::StandaloneUiPreviewRunner(
     std::filesystem::path studioRootDir,
     std::filesystem::path stdlibDllPath)
@@ -609,6 +843,8 @@ void StandaloneUiPreviewRunner::RebuildSceneScriptRuntime() {
 }
 
 bool StandaloneUiPreviewRunner::SyncLiveVmToSandboxUi() {
+    const ScopedPreviewGlContext gl;
+    if (!gl.Activate(previewGlDc_, previewGlContext_)) return false;
     if (!hasLiveVmBridge_ || discoveredVmProps_.empty() ||
         !sandboxHost_ || !sceneScriptRt_ || !scriptVm_ || trackedVmComponents_.empty()) {
         return false;
@@ -751,6 +987,10 @@ void StandaloneUiPreviewRunner::SetPreviewResolutionEx(
     const std::uint32_t nextPhysH = std::clamp(
         static_cast<std::uint32_t>(std::lround(static_cast<float>(nextLogicalH) * nextDpi)), 64u, 4096u);
 
+    if (IsSandboxFrameSuspended()) {
+        deferredPreviewSize_ = DeferredPreviewSize{nextLogicalW, nextLogicalH, nextDpi};
+        return;
+    }
     const bool dpiChanged = std::fabs(nextDpi - dpiScale_) > 1e-3f;
     const bool sizeChanged = (nextLogicalW != logicalWidth_ || nextLogicalH != logicalHeight_ ||
                               nextPhysW != width_ || nextPhysH != height_);
@@ -761,6 +1001,8 @@ void StandaloneUiPreviewRunner::SetPreviewResolutionEx(
     height_ = nextPhysH;
 
     if (sandboxHost_ && (dpiChanged || sizeChanged)) {
+        const ScopedPreviewGlContext gl;
+        if (!gl.Activate(previewGlDc_, previewGlContext_)) return;
         if (dpiChanged) {
             sandboxHost_->WindowHost().UpdateDpiScale(dpiScale_);
         }
@@ -846,6 +1088,7 @@ bool StandaloneUiPreviewRunner::BuildSandboxCompileInput(
     }
     input.treeShakeStdlib = true;
     input.optimizeBytecode = false;
+    input.emitScriptDebugInfo = true;
     input.allowDiskCache = !studioRootDir_.empty();
     if (!studioRootDir_.empty()) {
         input.cacheDir = ToUtf8GenericStr(studioRootDir_ / ".aerocache");
@@ -1155,6 +1398,10 @@ void StandaloneUiPreviewRunner::PrewarmActiveXaml() {
 }
 
 bool StandaloneUiPreviewRunner::RebuildSandboxUi(std::string* outError) {
+    if (IsSandboxFrameSuspended()) {
+        if (outError) *outError = "Resume or stop the paused UI script before reloading";
+        return false;
+    }
     aero::AeroV3CompileInput input{};
     std::string effectiveXaml;
     std::string cacheKey;
@@ -1191,17 +1438,47 @@ bool StandaloneUiPreviewRunner::RebuildSandboxUi(std::string* outError) {
     hc.enableHighDpi = (dpiScale_ > 1.01f);
     hc.dpiScale = dpiScale_;
     hc.headless = true;
-    hc.requestedBackend = preferGpuD3D11_ ? aero::RequestedBackend::D3D11 : aero::RequestedBackend::Software;
-    hc.preferSoftwareRasterizer = !preferGpuD3D11_;
+    hc.requestedBackend = previewRenderBackend_;
+    hc.preferSoftwareRasterizer = hc.requestedBackend == aero::RequestedBackend::Software;
     if (!projectRoot_.empty()) {
         hc.assetSearchDirs.push_back(ToUtf8GenericStr(projectRoot_));
         hc.assetSearchDirs.push_back(ToUtf8GenericStr(projectRoot_ / "ui"));
     }
 
+    const ScopedPreviewGlContext restoreEditorGl;
     auto nextHost = std::make_unique<aero::AeroAppHost>(hc);
-    if (!nextHost->InitializeRuntime()) {
+    bool initialized = nextHost->InitializeRuntime();
+    void* nextGlDc = nullptr;
+    void* nextGlContext = nullptr;
+    if (hc.requestedBackend == aero::RequestedBackend::OpenGL) {
+#ifdef _WIN32
+        if (initialized && nextHost->ActiveBackendName() == "gl") {
+            const HGLRC current = ::wglGetCurrentContext();
+            const HDC dc = ::wglGetCurrentDC();
+            if (current && dc && current != restoreEditorGl.OriginalContext()) {
+                nextGlContext = current;
+                nextGlDc = dc;
+            }
+        }
+#endif
+        if (!nextGlContext) {
+            const std::string why = !initialized ? nextHost->LastError() : "No independently owned WGL context";
+            pendingLogs_.push_back({1, "OpenGL could not start an independent live preview; using Software: " + why});
+            nextHost->Shutdown();
+            hc.requestedBackend = aero::RequestedBackend::Software;
+            hc.preferSoftwareRasterizer = true;
+            nextHost = std::make_unique<aero::AeroAppHost>(hc);
+            initialized = nextHost->InitializeRuntime();
+        }
+    }
+    if (!initialized) {
         if (outError) *outError = nextHost->LastError();
         return false;
+    }
+    if (std::getenv("AERO_TRACE") != nullptr) {
+        const auto backend = nextHost->ActiveBackendName();
+        std::fprintf(stderr, "[AERO_TRACE] XamlPreviewBackend=%.*s\n",
+            static_cast<int>(backend.size()), backend.data());
     }
     LoadSandboxSystemFonts(nextHost->ResourceStore().get(), effectiveXaml);
 
@@ -1212,9 +1489,22 @@ bool StandaloneUiPreviewRunner::RebuildSandboxUi(std::string* outError) {
     }
 
     if (sandboxHost_) {
+        sandboxHost_->Domains().setUiDebugger({});
         sandboxHost_->Shutdown();
     }
     sandboxHost_ = std::move(nextHost);
+    previewTracedNativeReadback_ = false;
+    previewGlDc_ = nextGlDc;
+    previewGlContext_ = nextGlContext;
+    if (!restoreEditorGl.Activate(previewGlDc_, previewGlContext_)) {
+        if (outError) *outError = "Could not activate preview's owned OpenGL context";
+        sandboxHost_->Shutdown();
+        sandboxHost_.reset();
+        previewGlDc_ = nullptr;
+        previewGlContext_ = nullptr;
+        return false;
+    }
+    (void)AttachSandboxUiDebugger();
     lastSyncedVmValues_.clear();
     if (hasLiveVmBridge_ && sandboxHost_->RootScriptObject().valid()) {
         (void)sandboxHost_->InvokeScriptFunction(
@@ -1229,6 +1519,8 @@ bool StandaloneUiPreviewRunner::RebuildSandboxUi(std::string* outError) {
 
 bool StandaloneUiPreviewRunner::CaptureSandboxRgba() {
     if (!sandboxHost_) return false;
+    const ScopedPreviewGlContext gl;
+    if (!gl.Activate(previewGlDc_, previewGlContext_)) return false;
     auto& winHost = sandboxHost_->WindowHost();
     if (winHost.IsInitialized()) {
         (void)winHost.TickAndPresentFrame(0.0f, true, aero::UiPhase_RenderRecord);
@@ -1237,6 +1529,12 @@ bool StandaloneUiPreviewRunner::CaptureSandboxRgba() {
         if (winHost.CaptureFramebufferRgba8(latestRgba_, capW, capH) &&
             capW > 0u && capH > 0u &&
             latestRgba_.size() == static_cast<std::size_t>(capW) * static_cast<std::size_t>(capH) * 4u) {
+            if (!previewTracedNativeReadback_ && std::getenv("AERO_TRACE") != nullptr) {
+                previewTracedNativeReadback_ = true;
+                const auto backend = winHost.ActiveBackendName();
+                std::fprintf(stderr, "[AERO_TRACE] XamlPreviewNativeReadback=%.*s (%ux%u)\n",
+                    static_cast<int>(backend.size()), backend.data(), capW, capH);
+            }
             width_ = capW;
             height_ = capH;
             ++frameRevision_;
@@ -1252,6 +1550,8 @@ bool StandaloneUiPreviewRunner::CaptureSandboxRgba() {
 
 void StandaloneUiPreviewRunner::RenderSandboxFrame() {
     if (!sandboxHost_) return;
+    const ScopedPreviewGlContext gl;
+    if (!gl.Activate(previewGlDc_, previewGlContext_)) return;
     sandboxHost_->StepFrame(1.0f / 60.0f, true);
     (void)CaptureSandboxRgba();
 }
@@ -1300,10 +1600,16 @@ bool StandaloneUiPreviewRunner::Start(std::string* outError) {
 void StandaloneUiPreviewRunner::Pause(bool paused) {
     if (state_ == RuntimeSessionState::Stopped) return;
     state_ = paused ? RuntimeSessionState::Paused : RuntimeSessionState::Running;
+    if (!paused && IsSandboxFrameSuspended()) ResumeSandboxFrame();
 }
 
 void StandaloneUiPreviewRunner::StepSingleFrame(float dtSeconds) {
     if (state_ == RuntimeSessionState::Stopped || !sandboxHost_) return;
+    if (IsSandboxFrameSuspended()) {
+        state_ = RuntimeSessionState::Running;
+        ResumeSandboxFrame();
+        return;
+    }
     if (sceneScriptRt_) {
         if (!sceneScriptsStarted_) {
             sceneScriptRt_->start();
@@ -1312,29 +1618,44 @@ void StandaloneUiPreviewRunner::StepSingleFrame(float dtSeconds) {
         sceneScriptRt_->update(static_cast<double>(dtSeconds));
         (void)SyncLiveVmToSandboxUi();
     }
-    sandboxHost_->StepFrame(dtSeconds, true);
-    ClearUiRunnerFrameEdges(this);
-    (void)CaptureSandboxRgba();
+    ExecuteSandboxFrame([this, dtSeconds] {
+        sandboxHost_->StepFrame(dtSeconds, true);
+        ClearUiRunnerFrameEdges(this);
+        (void)CaptureSandboxRgba();
+    });
 }
 
 void StandaloneUiPreviewRunner::Stop(bool keepChanges) {
     (void)keepChanges;
+    const ScopedPreviewGlContext restoreEditorGl;
+    ResumeSandboxFrame(true);
+    uiDebugController_.reset();
     ResetUiRunnerActions(this, false);
     sceneScriptRt_.reset();
     sceneScriptsStarted_ = false;
     trackedVmComponents_.clear();
     lastSyncedVmValues_.clear();
     pendingFrameCaptures_ = 0u;
+    if (debuggerSession_) {
+        debuggerSession_->DetachFromScriptRuntime();
+        debuggerSession_->DetachFromUiProgram();
+        debuggerSession_ = nullptr;
+    }
     scriptVm_.reset();
     if (sandboxHost_) {
+        sandboxHost_->Domains().setUiDebugger({});
         sandboxHost_->Shutdown();
         sandboxHost_.reset();
     }
+    previewGlDc_ = nullptr;
+    previewGlContext_ = nullptr;
     state_ = RuntimeSessionState::Stopped;
 }
 
 void StandaloneUiPreviewRunner::Tick(float dtSeconds) {
     if (state_ != RuntimeSessionState::Running || !sandboxHost_) return;
+    const ScopedPreviewGlContext gl;
+    if (!gl.Activate(previewGlDc_, previewGlContext_)) return;
     bool vmChanged = false;
     if (sceneScriptRt_) {
         if (!sceneScriptsStarted_) {
@@ -1346,23 +1667,29 @@ void StandaloneUiPreviewRunner::Tick(float dtSeconds) {
         }
         vmChanged = SyncLiveVmToSandboxUi();
     }
-    const bool preDirty = sandboxHost_->World().HasAnyDirty();
-    sandboxHost_->StepFrame(dtSeconds, vmChanged || pendingFrameCaptures_ > 0u || preDirty);
-    const bool postDirty = sandboxHost_->World().HasAnyDirty();
-    ClearUiRunnerFrameEdges(this);
-    if (vmChanged || pendingFrameCaptures_ > 0u || preDirty || postDirty ||
-        sandboxHost_->AnimEngine().HasActiveAnimations()) {
-        if (pendingFrameCaptures_ > 0u) {
-            --pendingFrameCaptures_;
+    ExecuteSandboxFrame([this, vmChanged, dtSeconds] {
+        const bool preDirty = sandboxHost_->World().HasAnyDirty();
+        sandboxHost_->StepFrame(dtSeconds, vmChanged || pendingFrameCaptures_ > 0u || preDirty);
+        const bool postDirty = sandboxHost_->World().HasAnyDirty();
+        ClearUiRunnerFrameEdges(this);
+        if (vmChanged || pendingFrameCaptures_ > 0u || preDirty || postDirty ||
+            sandboxHost_->AnimEngine().HasActiveAnimations()) {
+            if (pendingFrameCaptures_ > 0u) {
+                --pendingFrameCaptures_;
+            }
+            (void)CaptureSandboxRgba();
         }
-        (void)CaptureSandboxRgba();
-    }
+    });
 }
 
 RuntimeReloadStats StandaloneUiPreviewRunner::HotReloadScripts(
     const std::vector<realscript::compiler::SourceFile>& scriptSources) {
     const auto t0 = std::chrono::steady_clock::now();
     RuntimeReloadStats stats{};
+    if (IsSandboxFrameSuspended()) {
+        stats.diagnostics.push_back("Resume or stop the paused UI script before reloading");
+        return stats;
+    }
     latestScripts_ = scriptSources;
 
     std::vector<realscript::compiler::SourceFile> effective;
@@ -1381,6 +1708,7 @@ RuntimeReloadStats StandaloneUiPreviewRunner::HotReloadScripts(
         if (state_ != RuntimeSessionState::Stopped) {
             sceneScriptRt_.reset();
             sceneScriptsStarted_ = false;
+            if (debuggerSession_) debuggerSession_->DetachFromScriptRuntime();
             scriptVm_.reset();
             if (hasUiScripts) {
                 std::string uiErr;
@@ -1430,7 +1758,9 @@ RuntimeReloadStats StandaloneUiPreviewRunner::HotReloadScripts(
     }
 
     if (state_ != RuntimeSessionState::Stopped) {
+        if (debuggerSession_) debuggerSession_->DetachFromScriptRuntime();
         scriptVm_ = std::make_unique<realscript::game::ScriptRuntime>(compiledProgram_);
+        if (debuggerSession_) debuggerSession_->AttachToScriptRuntime(*scriptVm_);
         RebuildSceneScriptRuntime();
         std::string uiErr;
         if ((hasUiScripts || hasLiveVmBridge_ || !discoveredScriptTypes_.empty()) &&
@@ -1471,40 +1801,42 @@ bool StandaloneUiPreviewRunner::HotReloadXaml(
 
 void StandaloneUiPreviewRunner::SendPointerEvent(const ViewportInputEvent& ev) {
     if (state_ != RuntimeSessionState::Running || !sandboxHost_) return;
-    const float vpW = static_cast<float>(std::max<std::uint32_t>(sandboxHost_->Config().viewportWidth, 1u));
-    const float vpH = static_cast<float>(std::max<std::uint32_t>(sandboxHost_->Config().viewportHeight, 1u));
-    const float px = std::clamp(ev.normX, 0.0f, 1.0f) * vpW;
-    const float py = std::clamp(ev.normY, 0.0f, 1.0f) * vpH;
-    const auto btn = ev.button == 1
-        ? aero::PointerButton::Right
-        : (ev.button == 2 ? aero::PointerButton::Middle : aero::PointerButton::Left);
+    ExecuteSandboxFrame([this, ev] {
+        const float vpW = static_cast<float>(std::max<std::uint32_t>(sandboxHost_->Config().viewportWidth, 1u));
+        const float vpH = static_cast<float>(std::max<std::uint32_t>(sandboxHost_->Config().viewportHeight, 1u));
+        const float px = std::clamp(ev.normX, 0.0f, 1.0f) * vpW;
+        const float py = std::clamp(ev.normY, 0.0f, 1.0f) * vpH;
+        const auto btn = ev.button == 1
+            ? aero::PointerButton::Right
+            : (ev.button == 2 ? aero::PointerButton::Middle : aero::PointerButton::Left);
 
-    switch (ev.kind) {
-        case ViewportInputEvent::Kind::PointerMove:
-            sandboxHost_->InjectPointerMove(px, py);
-            break;
-        case ViewportInputEvent::Kind::PointerDown:
-            sandboxHost_->InjectPointerButton(px, py, btn, true);
-            ++interactionCount_;
-            break;
-        case ViewportInputEvent::Kind::PointerUp:
-            sandboxHost_->InjectPointerButton(px, py, btn, false);
-            ++interactionCount_;
-            break;
-        case ViewportInputEvent::Kind::Wheel:
-            sandboxHost_->InjectMouseWheel(px, py, 0.0f, ev.wheelDelta);
-            break;
-        case ViewportInputEvent::Kind::KeyDown:
-            sandboxHost_->InjectKey(static_cast<aero::KeyCode>(ev.keyCode), true);
-            break;
-        case ViewportInputEvent::Kind::KeyUp:
-            sandboxHost_->InjectKey(static_cast<aero::KeyCode>(ev.keyCode), false);
-            break;
-        default:
-            break;
-    }
-    pendingFrameCaptures_ = std::max<std::uint32_t>(pendingFrameCaptures_, 2u);
-    RenderSandboxFrame();
+        switch (ev.kind) {
+            case ViewportInputEvent::Kind::PointerMove:
+                sandboxHost_->InjectPointerMove(px, py);
+                break;
+            case ViewportInputEvent::Kind::PointerDown:
+                sandboxHost_->InjectPointerButton(px, py, btn, true);
+                ++interactionCount_;
+                break;
+            case ViewportInputEvent::Kind::PointerUp:
+                sandboxHost_->InjectPointerButton(px, py, btn, false);
+                ++interactionCount_;
+                break;
+            case ViewportInputEvent::Kind::Wheel:
+                sandboxHost_->InjectMouseWheel(px, py, 0.0f, ev.wheelDelta);
+                break;
+            case ViewportInputEvent::Kind::KeyDown:
+                sandboxHost_->InjectKey(static_cast<aero::KeyCode>(ev.keyCode), true);
+                break;
+            case ViewportInputEvent::Kind::KeyUp:
+                sandboxHost_->InjectKey(static_cast<aero::KeyCode>(ev.keyCode), false);
+                break;
+            default:
+                break;
+        }
+        pendingFrameCaptures_ = std::max<std::uint32_t>(pendingFrameCaptures_, 2u);
+        RenderSandboxFrame();
+    });
 }
 
 void StandaloneUiPreviewRunner::SendInputAction(std::string_view action, bool pressed) {
@@ -1517,9 +1849,11 @@ void StandaloneUiPreviewRunner::SendInputAction(std::string_view action, bool pr
 
 void StandaloneUiPreviewRunner::SendInputKey(std::uint16_t aeroKeyCode, bool pressed) {
     if (state_ != RuntimeSessionState::Running || !sandboxHost_) return;
-    sandboxHost_->InjectKey(static_cast<aero::KeyCode>(aeroKeyCode), pressed);
-    pendingFrameCaptures_ = std::max<std::uint32_t>(pendingFrameCaptures_, 2u);
-    RenderSandboxFrame();
+    ExecuteSandboxFrame([this, aeroKeyCode, pressed] {
+        sandboxHost_->InjectKey(static_cast<aero::KeyCode>(aeroKeyCode), pressed);
+        pendingFrameCaptures_ = std::max<std::uint32_t>(pendingFrameCaptures_, 2u);
+        RenderSandboxFrame();
+    });
 }
 
 std::vector<RuntimeLogItem> StandaloneUiPreviewRunner::DrainLogs() {
@@ -1547,25 +1881,40 @@ std::optional<realscript::game::InspectorTypeSchema> StandaloneUiPreviewRunner::
     return realscript::game::inspectTypeSchema(probeRt, metadata_, std::string(canonicalTypeName));
 }
 
+bool StandaloneUiPreviewRunner::AttachSandboxUiDebugger() {
+    if (!debuggerSession_ || !sandboxHost_ || !sandboxHost_->ScriptInterpreter()) return false;
+    uiDebugController_ = debuggerSession_->AttachToUiProgram(
+        sandboxHost_->Program(), sandboxHost_->ScriptInterpreter()->heap(),
+        [this]() -> std::optional<realscript::debug::ResumeMode> {
+#ifdef _WIN32
+            if (!debugFrame_ || !::IsThreadAFiber() || ::GetCurrentFiber() != debugFrame_->fiber ||
+                !IsPaused()) return std::nullopt;
+            if (!debugFrame_->terminate) {
+                debugFrame_->suspended = true;
+                ::SwitchToFiber(debugFrame_->owner);
+            }
+            if (debugFrame_->terminate) return realscript::debug::ResumeMode::Terminate;
+            return debuggerSession_->PendingUiResumeMode();
+#else
+            return std::nullopt;
+#endif
+        });
+    return static_cast<bool>(uiDebugController_);
+}
+
 bool StandaloneUiPreviewRunner::AttachDebugger(ScriptDebuggerSession& debugger) {
-    if (compiledProgram_.valid()) {
-        debugger.BindProgram(compiledProgram_.program(), scriptApi_ ? scriptApi_->heap() : nullptr);
-        if (scriptVm_) {
-            debugger.AttachToScriptRuntime(*scriptVm_);
-            return true;
-        }
-        return false;
-    }
-    if (sandboxHost_ && sandboxHost_->Program()) {
-        const auto* interp = sandboxHost_->ScriptInterpreter();
-        debugger.BindProgram(sandboxHost_->Program(), interp ? interp->heap() : nullptr);
-        return true;
-    }
-    return false;
+    debuggerSession_ = &debugger;
+    if (scriptVm_) debugger.AttachToScriptRuntime(*scriptVm_);
+    const bool uiAttached = AttachSandboxUiDebugger();
+    return uiAttached || static_cast<bool>(scriptVm_);
 }
 
 void StandaloneUiPreviewRunner::OnViewportResized(const ViewportResizeDesc& desc) {
-    preferGpuD3D11_ = (desc.hostUiBackend == aero::BackendKind::D3D11 && desc.hostNativeDevice != nullptr);
+    previewRenderBackend_ = (desc.hostUiBackend == aero::BackendKind::D3D11 && desc.hostNativeDevice != nullptr)
+        ? aero::RequestedBackend::D3D11 : aero::RequestedBackend::Software;
+#ifdef _WIN32
+    if (desc.hostUiBackend == aero::BackendKind::OpenGL) previewRenderBackend_ = aero::RequestedBackend::OpenGL;
+#endif
     const float nextDpi = std::clamp(std::isfinite(desc.dpiScale) && desc.dpiScale > 0.0f ? desc.dpiScale : 1.0f, 1.0f, 4.0f);
     const std::uint32_t lw = desc.logicalWidth > 0u
         ? desc.logicalWidth
@@ -1694,51 +2043,92 @@ bool QueryExternalBridgeLiveTelemetry(
 
 void ExternalProcessRuntimeBridge::ReleaseSharedD3dResources() noexcept {
 #ifdef _WIN32
-    if (sharedD3dSrv_) {
-        static_cast<ID3D11ShaderResourceView*>(sharedD3dSrv_)->Release();
-        sharedD3dSrv_ = nullptr;
-    }
-    if (sharedD3dTex_) {
-        static_cast<ID3D11Texture2D*>(sharedD3dTex_)->Release();
-        sharedD3dTex_ = nullptr;
-    }
-    openedSharedHandle_ = 0u;
+    if (retiredD3dSnapshotSrv_) static_cast<ID3D11ShaderResourceView*>(retiredD3dSnapshotSrv_)->Release();
+    if (sharedD3dSrv_) static_cast<ID3D11ShaderResourceView*>(sharedD3dSrv_)->Release();
+    if (sharedD3dMutex_) static_cast<IDXGIKeyedMutex*>(sharedD3dMutex_)->Release();
+    if (sharedD3dSnapshotTex_) static_cast<ID3D11Texture2D*>(sharedD3dSnapshotTex_)->Release();
+    if (sharedD3dTex_) static_cast<ID3D11Texture2D*>(sharedD3dTex_)->Release();
 #endif
+    retiredD3dSnapshotSrv_ = nullptr;
+    sharedD3dSrv_ = nullptr;
+    sharedD3dMutex_ = nullptr;
+    sharedD3dSnapshotTex_ = nullptr;
+    sharedD3dTex_ = nullptr;
+    openedSharedHandle_ = 0u;
+    sharedD3dSnapshotRevision_ = 0u;
 }
 
-bool ExternalProcessRuntimeBridge::TryOpenSharedD3dTexture(std::uintptr_t rawSharedHandle) {
+bool ExternalProcessRuntimeBridge::TryOpenSharedD3dTexture(
+    std::uintptr_t rawSharedHandle, std::uint64_t frameRevision) {
 #ifdef _WIN32
-    if (rawSharedHandle == 0u || hostD3dDevice_ == nullptr) return false;
-    if (rawSharedHandle == openedSharedHandle_ && sharedD3dSrv_ != nullptr) {
+    using Microsoft::WRL::ComPtr;
+    if (rawSharedHandle == 0u || frameRevision == 0u || !hostD3dDevice_) return false;
+    auto* dev = static_cast<ID3D11Device*>(hostD3dDevice_);
+    const auto copyCompleted = [dev](ID3D11Texture2D* snapshot, ID3D11Texture2D* shared, IDXGIKeyedMutex* mutex) {
+        // Leave the previous private texture untouched on contention. Never give
+        // the GUI compositor an SRV that samples the cross-process texture.
+        if (mutex->AcquireSync(0u, 0u) != S_OK) return false;
+        ComPtr<ID3D11DeviceContext> ctx;
+        dev->GetImmediateContext(ctx.GetAddressOf());
+        ctx->CopyResource(snapshot, shared);
+        ctx->Flush();
+        return SUCCEEDED(mutex->ReleaseSync(0u));
+    };
+    if (rawSharedHandle == openedSharedHandle_ && sharedD3dSrv_) {
+        if (sharedD3dSnapshotRevision_ == frameRevision) return true;
+        if (sharedD3dMutex_ && !copyCompleted(static_cast<ID3D11Texture2D*>(sharedD3dSnapshotTex_),
+                                             static_cast<ID3D11Texture2D*>(sharedD3dTex_),
+                                             static_cast<IDXGIKeyedMutex*>(sharedD3dMutex_))) return false;
+        sharedD3dSnapshotRevision_ = frameRevision;
         return true;
     }
-    ReleaseSharedD3dResources();
-    auto* d3dDev = static_cast<ID3D11Device*>(hostD3dDevice_);
-    ID3D11Texture2D* tex = nullptr;
-    const HRESULT hr = d3dDev->OpenSharedResource(
-        reinterpret_cast<HANDLE>(rawSharedHandle),
-        __uuidof(ID3D11Texture2D),
-        reinterpret_cast<void**>(&tex));
-    if (FAILED(hr) || !tex) return false;
 
-    ID3D11ShaderResourceView* srv = nullptr;
-    if (FAILED(d3dDev->CreateShaderResourceView(tex, nullptr, &srv)) || !srv) {
-        tex->Release();
+    ComPtr<ID3D11Texture2D> tex;
+    if (FAILED(dev->OpenSharedResource(reinterpret_cast<HANDLE>(rawSharedHandle), IID_PPV_ARGS(tex.GetAddressOf())))) {
         return false;
     }
-    sharedD3dTex_ = tex;
-    sharedD3dSrv_ = srv;
+    ComPtr<IDXGIKeyedMutex> mutex;
+    ComPtr<ID3D11Texture2D> snapshot;
+    ID3D11Texture2D* presented = tex.Get();
+    if (SUCCEEDED(tex.As(&mutex))) {
+        D3D11_TEXTURE2D_DESC desc{};
+        tex->GetDesc(&desc);
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        desc.MiscFlags = 0u;
+        if (FAILED(dev->CreateTexture2D(&desc, nullptr, snapshot.GetAddressOf())) ||
+            !copyCompleted(snapshot.Get(), tex.Get(), mutex.Get())) return false;
+        presented = snapshot.Get();
+    }
+    ComPtr<ID3D11ShaderResourceView> srv;
+    if (FAILED(dev->CreateShaderResourceView(presented, nullptr, srv.GetAddressOf()))) return false;
+
+    // Existing viewport URIs may still refer to the last view during resize.
+    // Keep it alive across publication of the replacement.
+    auto* previous = sharedD3dSrv_;
+    sharedD3dSrv_ = nullptr;
+    ReleaseSharedD3dResources();
+    retiredD3dSnapshotSrv_ = previous;
+    sharedD3dTex_ = tex.Detach();
+    sharedD3dMutex_ = mutex.Detach();
+    sharedD3dSnapshotTex_ = snapshot.Detach();
+    sharedD3dSrv_ = srv.Detach();
     openedSharedHandle_ = rawSharedHandle;
+    sharedD3dSnapshotRevision_ = frameRevision;
     return true;
 #else
     (void)rawSharedHandle;
+    (void)frameRevision;
     return false;
 #endif
 }
 
 struct ExternalProcessRuntimeBridge::PipeRequest {
 #ifdef _WIN32
-    PipeRequest(HANDLE pipe, std::string_view line) : pipe_(pipe), message_(line) {
+    static constexpr std::size_t kMaxResponseBytes = 64u * 1024u * 1024u;
+    static constexpr DWORD kSyncRpcTimeoutMs = 30000u;
+
+    PipeRequest(HANDLE pipe, std::string_view line, std::string* carryover = nullptr)
+        : pipe_(pipe), message_(line), carryover_(carryover) {
         message_.push_back('\n');
         io_.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     }
@@ -1755,7 +2145,22 @@ struct ExternalProcessRuntimeBridge::PipeRequest {
     bool Advance(bool wait) {
         started = true;
         if (!io_.hEvent) return true;
+        const ULONGLONG deadline = wait ? (GetTickCount64() + kSyncRpcTimeoutMs) : 0u;
         for (;;) {
+            if (sent_ >= message_.size() && carryover_ && !carryover_->empty()) {
+                const std::size_t nl = carryover_->find('\n');
+                if (nl != std::string::npos) {
+                    if (response.size() + nl > kMaxResponseBytes) return true;
+                    response.append(carryover_->data(), nl);
+                    carryover_->erase(0, nl + 1u);
+                    if (!response.empty() && response.back() == '\r') response.pop_back();
+                    succeeded = true;
+                    return true;
+                }
+                if (response.size() + carryover_->size() > kMaxResponseBytes) return true;
+                response.append(*carryover_);
+                carryover_->clear();
+            }
             DWORD bytes = 0;
             if (!pending_) {
                 ResetEvent(io_.hEvent);
@@ -1768,7 +2173,19 @@ struct ExternalProcessRuntimeBridge::PipeRequest {
                 if (!ok && GetLastError() != ERROR_IO_PENDING) return true;
                 pending_ = true;
             }
-            if (!GetOverlappedResult(pipe_, &io_, &bytes, wait ? TRUE : FALSE)) {
+            if (wait) {
+                const ULONGLONG now = GetTickCount64();
+                const DWORD rem = (now < deadline) ? static_cast<DWORD>(deadline - now) : 0u;
+                const DWORD wr = WaitForSingleObject(io_.hEvent, rem);
+                if (wr != WAIT_OBJECT_0) {
+                    CancelIoEx(pipe_, &io_);
+                    DWORD ignored = 0;
+                    GetOverlappedResult(pipe_, &io_, &ignored, TRUE);
+                    pending_ = false;
+                    return true;
+                }
+            }
+            if (!GetOverlappedResult(pipe_, &io_, &bytes, FALSE)) {
                 if (GetLastError() == ERROR_IO_INCOMPLETE) return false;
                 pending_ = false;
                 return true;
@@ -1780,8 +2197,14 @@ struct ExternalProcessRuntimeBridge::PipeRequest {
                 continue;
             }
             const auto* newline = static_cast<const char*>(std::memchr(chunk_, '\n', bytes));
-            response.append(chunk_, newline ? static_cast<std::size_t>(newline - chunk_) : bytes);
+            const std::size_t appendLen = newline ? static_cast<std::size_t>(newline - chunk_) : static_cast<std::size_t>(bytes);
+            if (response.size() + appendLen > kMaxResponseBytes) return true;
+            response.append(chunk_, appendLen);
             if (newline) {
+                const std::size_t afterNl = appendLen + 1u;
+                if (carryover_ && afterNl < static_cast<std::size_t>(bytes)) {
+                    carryover_->append(chunk_ + afterNl, static_cast<std::size_t>(bytes) - afterNl);
+                }
                 if (!response.empty() && response.back() == '\r') response.pop_back();
                 succeeded = true;
                 return true;
@@ -1800,6 +2223,7 @@ private:
     bool pending_ = false;
     std::size_t sent_ = 0;
     std::string message_;
+    std::string* carryover_ = nullptr;
     char chunk_[65536];
 #endif
 };
@@ -1814,7 +2238,7 @@ ExternalProcessRuntimeBridge::~ExternalProcessRuntimeBridge() {
 std::string ExternalProcessRuntimeBridge::SendRpcRequest(std::string_view jsonLine) {
 #ifdef _WIN32
     if (!connected_ || playRequest_) return {};
-    PipeRequest request(static_cast<HANDLE>(pipeHandle_), jsonLine);
+    PipeRequest request(static_cast<HANDLE>(pipeHandle_), jsonLine, &pipeReadBuffer_);
     (void)request.Advance(true);
     if (!request.succeeded) {
         connected_ = false;
@@ -1835,8 +2259,9 @@ bool ExternalProcessRuntimeBridge::LaunchHostProcess(
     std::string* outError) {
     DisconnectAndTerminate();
 #ifdef _WIN32
-    if (!std::filesystem::exists(hostExe)) {
-        if (outError) *outError = "External runtime executable not found: " + hostExe.string();
+    std::error_code fsEc;
+    if (!std::filesystem::exists(hostExe, fsEc) || fsEc) {
+        if (outError) *outError = "External runtime executable not found: " + hostExe.u8string();
         return false;
     }
     launchedHostExe_ = hostExe;
@@ -1844,33 +2269,74 @@ bool ExternalProcessRuntimeBridge::LaunchHostProcess(
     launchedExtraArgs_ = std::string(extraArgs);
     launchedSchemaRegistry_ = targetSchemaRegistry;
 
+    auto quoteWin32W = [](std::wstring_view arg) -> std::wstring {
+        std::wstring out;
+        out.reserve(arg.size() + 2u);
+        out.push_back(L'"');
+        std::size_t backslashes = 0u;
+        for (wchar_t ch : arg) {
+            if (ch == L'\\') {
+                ++backslashes;
+            } else if (ch == L'"') {
+                out.append(backslashes * 2u + 1u, L'\\');
+                out.push_back(L'"');
+                backslashes = 0u;
+            } else {
+                if (backslashes > 0u) {
+                    out.append(backslashes, L'\\');
+                    backslashes = 0u;
+                }
+                out.push_back(ch);
+            }
+        }
+        if (backslashes > 0u) {
+            out.append(backslashes * 2u, L'\\');
+        }
+        out.push_back(L'"');
+        return out;
+    };
+    auto utf8ToWide = [](std::string_view s) -> std::wstring {
+        if (s.empty()) return {};
+        const int needed = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+        if (needed <= 0) return {};
+        std::wstring out(static_cast<std::size_t>(needed), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), needed);
+        return out;
+    };
+
     const std::uint64_t seqId = ++nextRpcId_;
-    const std::string pipeId = "aerostudio_ipc_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(seqId);
-    const std::string shmId = "aerostudio_shm_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(seqId);
-    std::string cmdLine = "\"" + hostExe.string() + "\" --aero-ipc " + pipeId + " --aero-shm " + shmId;
+    const std::uint64_t nonce = static_cast<std::uint64_t>(GetTickCount64());
+    const std::string suffix = std::to_string(GetCurrentProcessId()) + "_" + std::to_string(nonce) + "_" + std::to_string(seqId);
+    const std::string pipeId = "aerostudio_ipc_" + suffix;
+    const std::string shmId = "aerostudio_shm_" + suffix;
+    std::wstring cmdLineW = quoteWin32W(hostExe.wstring()) +
+        L" --aero-ipc " + utf8ToWide(pipeId) +
+        L" --aero-shm " + utf8ToWide(shmId);
     if (!projectRoot.empty()) {
-        cmdLine += " --project \"" + projectRoot.string() + "\"";
+        cmdLineW += L" --project " + quoteWin32W(projectRoot.wstring());
     }
     if (!extraArgs.empty()) {
-        cmdLine += " " + std::string(extraArgs);
+        cmdLineW += L" " + utf8ToWide(extraArgs);
     }
 
-    STARTUPINFOA si{};
+    STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    const std::string workDir = projectRoot.empty() ? hostExe.parent_path().string() : projectRoot.string();
-    if (!CreateProcessA(
-            nullptr,
-            cmdLine.data(),
+    const std::wstring workDirW = projectRoot.empty() ? hostExe.parent_path().wstring() : projectRoot.wstring();
+    std::vector<wchar_t> mutableCmdW(cmdLineW.begin(), cmdLineW.end());
+    mutableCmdW.push_back(L'\0');
+    if (!CreateProcessW(
+            hostExe.c_str(),
+            mutableCmdW.data(),
             nullptr,
             nullptr,
             FALSE,
             CREATE_NO_WINDOW,
             nullptr,
-            workDir.c_str(),
+            workDirW.empty() ? nullptr : workDirW.c_str(),
             &si,
             &pi)) {
-        if (outError) *outError = "Failed to spawn external runtime process: " + hostExe.string();
+        if (outError) *outError = "Failed to spawn external runtime process: " + hostExe.u8string();
         return false;
     }
     CloseHandle(pi.hThread);
@@ -1897,7 +2363,7 @@ bool ExternalProcessRuntimeBridge::AttachToPipe(
     bool childExited = false;
     for (int i = 0; i < 440; ++i) {
         hPipe = CreateFileA(fullPipe.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
-            FILE_FLAG_OVERLAPPED, nullptr);
+            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
         if (hPipe != INVALID_HANDLE_VALUE) break;
         if (childProcessHandle_ && (i % 4) == 0 &&
             WaitForSingleObject(static_cast<HANDLE>(childProcessHandle_), 0) == WAIT_OBJECT_0) {
@@ -1914,6 +2380,16 @@ bool ExternalProcessRuntimeBridge::AttachToPipe(
         }
         return false;
     }
+    if (childProcessId_ != 0u) {
+        ULONG serverPid = 0u;
+        if (GetNamedPipeServerProcessId(hPipe, &serverPid) &&
+            serverPid != static_cast<ULONG>(childProcessId_)) {
+            CloseHandle(hPipe);
+            if (outError) *outError = "IPC pipe server PID mismatch (rejected potential pipe impersonation)";
+            return false;
+        }
+    }
+    pipeReadBuffer_.clear();
     pipeHandle_ = hPipe;
     connected_ = true;
     if (!childProcessHandle_) {
@@ -1962,6 +2438,7 @@ bool ExternalProcessRuntimeBridge::AttachToPipe(
 }
 
 void ExternalProcessRuntimeBridge::DisconnectAndTerminate() noexcept {
+    liveSceneTreeRevision_ = 0u;
     const bool interruptedPlay = IsStartingPlay();
     playRequest_.reset();
     cancelPlayStart_ = false;
@@ -1978,6 +2455,7 @@ void ExternalProcessRuntimeBridge::DisconnectAndTerminate() noexcept {
         CloseHandle(static_cast<HANDLE>(pipeHandle_));
     }
     pipeHandle_ = nullptr;
+    pipeReadBuffer_.clear();
     connected_ = false;
 
     if (childProcessHandle_) {
@@ -2041,6 +2519,7 @@ bool ExternalProcessRuntimeBridge::CheckAndRecoverDaemon(std::string_view fallba
         CloseHandle(static_cast<HANDLE>(pipeHandle_));
     }
     pipeHandle_ = nullptr;
+    pipeReadBuffer_.clear();
     connected_ = false;
     if (WaitForSingleObject(hProc, 0) == WAIT_TIMEOUT) TerminateProcess(hProc, 0);
     CloseHandle(hProc);
@@ -2067,17 +2546,17 @@ bool ExternalProcessRuntimeBridge::CheckAndRecoverDaemon(std::string_view fallba
     }
     if (savedCam.valid) {
         SaveBridgeCameraState(this, savedCam);
-        char camRpc[320]{};
-        std::snprintf(
-            camRpc,
-            sizeof(camRpc),
-            "{\"id\":%llu,\"method\":\"set_camera\",\"px\":%.4f,\"py\":%.4f,\"pz\":%.4f,\"tx\":%.4f,\"ty\":%.4f,\"tz\":%.4f,\"fov\":%.2f,\"orthoHalfHeight\":%.4f,\"ortho\":%s}",
-            static_cast<unsigned long long>(++nextRpcId_),
-            savedCam.px, savedCam.py, savedCam.pz,
-            savedCam.tx, savedCam.ty, savedCam.tz,
-            savedCam.fov,
-            savedCam.orthoHalfHeight,
-            savedCam.ortho ? "true" : "false");
+        const std::string camRpc =
+            "{\"id\":" + std::to_string(++nextRpcId_) +
+            ",\"method\":\"set_camera\",\"px\":" + FormatFiniteJsonNumber(savedCam.px) +
+            ",\"py\":" + FormatFiniteJsonNumber(savedCam.py) +
+            ",\"pz\":" + FormatFiniteJsonNumber(savedCam.pz) +
+            ",\"tx\":" + FormatFiniteJsonNumber(savedCam.tx) +
+            ",\"ty\":" + FormatFiniteJsonNumber(savedCam.ty) +
+            ",\"tz\":" + FormatFiniteJsonNumber(savedCam.tz) +
+            ",\"fov\":" + FormatFiniteJsonNumber(savedCam.fov, 2) +
+            ",\"orthoHalfHeight\":" + FormatFiniteJsonNumber(savedCam.orthoHalfHeight) +
+            ",\"ortho\":" + std::string(savedCam.ortho ? "true" : "false") + "}";
         (void)SendRpcRequest(camRpc);
     }
     pendingLogs_.push_back({
@@ -2146,14 +2625,17 @@ bool ExternalProcessRuntimeBridge::SyncPatchProperty(std::uint64_t entityId, std
         cam.ortho = (vals[7] > 0.5f);
         cam.orthoHalfHeight = std::clamp(vals[8] > 0.1f ? vals[8] : 6.0f, 0.25f, 150.0f);
         SaveBridgeCameraState(this, cam);
-        char camRpc[320]{};
-        std::snprintf(
-            camRpc,
-            sizeof(camRpc),
-            "{\"id\":%llu,\"method\":\"set_camera\",\"px\":%.4f,\"py\":%.4f,\"pz\":%.4f,\"tx\":%.4f,\"ty\":%.4f,\"tz\":%.4f,\"fov\":%.2f,\"orthoHalfHeight\":%.4f,\"ortho\":%s}",
-            static_cast<unsigned long long>(++nextRpcId_),
-            cam.px, cam.py, cam.pz, cam.tx, cam.ty, cam.tz, cam.fov, cam.orthoHalfHeight,
-            cam.ortho ? "true" : "false");
+        const std::string camRpc =
+            "{\"id\":" + std::to_string(++nextRpcId_) +
+            ",\"method\":\"set_camera\",\"px\":" + FormatFiniteJsonNumber(cam.px) +
+            ",\"py\":" + FormatFiniteJsonNumber(cam.py) +
+            ",\"pz\":" + FormatFiniteJsonNumber(cam.pz) +
+            ",\"tx\":" + FormatFiniteJsonNumber(cam.tx) +
+            ",\"ty\":" + FormatFiniteJsonNumber(cam.ty) +
+            ",\"tz\":" + FormatFiniteJsonNumber(cam.tz) +
+            ",\"fov\":" + FormatFiniteJsonNumber(cam.fov, 2) +
+            ",\"orthoHalfHeight\":" + FormatFiniteJsonNumber(cam.orthoHalfHeight) +
+            ",\"ortho\":" + std::string(cam.ortho ? "true" : "false") + "}";
         const std::string resp = SendRpcRequest(camRpc);
         return resp.find("\"ok\":true") != std::string::npos;
     }
@@ -2197,19 +2679,66 @@ bool ExternalProcessRuntimeBridge::SyncPaintTileChunk(
         static_cast<std::uint32_t>(packet.size()));
 }
 
-bool ExternalProcessRuntimeBridge::EnumerateLiveSceneTree(std::vector<LiveRuntimeEntityNode>& outNodes) {
+std::optional<ProcessMemoryUsage> QueryCurrentProcessMemoryUsage() noexcept {
+#ifdef _WIN32
+    return QueryProcessMemoryUsage(GetCurrentProcess());
+#else
+    return std::nullopt;
+#endif
+}
+
+std::optional<ProcessMemoryUsage> ExternalProcessRuntimeBridge::QueryChildProcessMemoryUsage() const noexcept {
+#ifdef _WIN32
+    if (connected_ && childProcessHandle_ && WaitForSingleObject(static_cast<HANDLE>(childProcessHandle_), 0) == WAIT_TIMEOUT) {
+        return QueryProcessMemoryUsage(static_cast<HANDLE>(childProcessHandle_));
+    }
+#endif
+    return std::nullopt;
+}
+
+LiveSceneTreeResult ExternalProcessRuntimeBridge::EnumerateLiveSceneTree(
+    std::vector<LiveRuntimeEntityNode>& outNodes, bool allowUnchanged, LiveSceneTreeTimings* timings) {
+    using Clock = std::chrono::steady_clock;
+    if (timings) *timings = {};
     outNodes.clear();
-    if (!connected_) return false;
-    const std::string resp = SendRpcRequest(
-        "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"enumerate_tree\"}");
+    const auto known = allowUnchanged ? liveSceneTreeRevision_ : 0u;
+    liveSceneTreeRevision_ = 0u; // A failed/malformed round trip forces resynchronization.
+    if (!connected_) return LiveSceneTreeResult::Unavailable;
+    const auto rpcStarted = timings ? Clock::now() : Clock::time_point{};
+    std::string request = "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"enumerate_tree\"";
+    if (known != 0u) request += ",\"knownRevision\":" + std::to_string(known);
+    const std::string resp = SendRpcRequest(request + "}");
+    const auto parseStarted = timings ? Clock::now() : Clock::time_point{};
+    if (timings) {
+        timings->rpcMs = std::chrono::duration<double, std::milli>(parseStarted - rpcStarted).count();
+        timings->responseBytes = resp.size();
+    }
+    struct ParseScope {
+        LiveSceneTreeTimings* timings;
+        Clock::time_point started;
+        ~ParseScope() {
+            if (timings) timings->parseMs = std::chrono::duration<double, std::milli>(Clock::now() - started).count();
+        }
+    } parseScope{timings, parseStarted};
     std::string parseErr;
     const auto parsed = realscript::tooling::Json::parse(resp, parseErr);
-    if (!parsed.has_value() || !parsed->isObject()) return false;
+    if (!parsed.has_value() || !parsed->isObject()) return LiveSceneTreeResult::Unavailable;
+    if (const auto* ok = parsed->find("ok"); !ok || !ok->isBool() || !ok->boolValue()) return LiveSceneTreeResult::Unavailable;
     if (const auto* ej = parsed->find("ejected"); ej && ej->isBool()) {
         cameraEjected_ = ej->boolValue();
     }
+    std::uint64_t revision = 0u;
+    if (const auto* rev = parsed->find("hierarchyRevision"); rev && rev->isNumber()) {
+        const auto value = rev->integerValue(0);
+        if (value > 0) revision = static_cast<std::uint64_t>(value);
+    }
+    if (const auto* unchanged = parsed->find("unchanged"); unchanged && unchanged->isBool() && unchanged->boolValue()) {
+        if (known == 0u || revision != known) return LiveSceneTreeResult::Unavailable;
+        liveSceneTreeRevision_ = revision;
+        return LiveSceneTreeResult::Unchanged;
+    }
     const auto* arr = parsed->find("nodes");
-    if (!arr || !arr->isArray()) return false;
+    if (!arr || !arr->isArray()) return LiveSceneTreeResult::Unavailable;
     outNodes.reserve(arr->arrayValue().size());
     for (const auto& item : arr->arrayValue()) {
         if (!item.isObject()) continue;
@@ -2229,7 +2758,8 @@ bool ExternalProcessRuntimeBridge::EnumerateLiveSceneTree(std::vector<LiveRuntim
         }
         if (n.id != 0u) outNodes.push_back(std::move(n));
     }
-    return true;
+    liveSceneTreeRevision_ = revision;
+    return LiveSceneTreeResult::Full;
 }
 
 bool ExternalProcessRuntimeBridge::InspectLiveEntity(std::uint64_t entityId, LiveRuntimeInspectData& outData) {
@@ -2317,14 +2847,16 @@ bool ExternalProcessRuntimeBridge::BeginPlay(std::string_view sceneText) {
     if (sceneText.empty()) {
         playRequestPhase_ = PlayRequestPhase::Play;
         playRequest_ = std::make_unique<PipeRequest>(pipe,
-            "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"play\",\"previewScriptOptLevel\":\"O0\"}");
+            "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"play\",\"previewScriptOptLevel\":\"O0\"}",
+            &pipeReadBuffer_);
     } else {
         playRequestPhase_ = PlayRequestPhase::LoadScene;
         lastLoadedSceneArg_ = sceneText;
         lastLoadedSceneWasRawText_ = true;
         playRequest_ = std::make_unique<PipeRequest>(pipe,
             "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"load_scene\",\"sceneText\":\"" +
-            JsonEscapeSimple(sceneText) + "\"}");
+            JsonEscapeSimple(sceneText) + "\"}",
+            &pipeReadBuffer_);
     }
     return true;
 #else
@@ -2342,7 +2874,8 @@ bool ExternalProcessRuntimeBridge::BeginStop(bool keepChanges, std::string_view 
     playRequestPhase_ = PlayRequestPhase::Stop;
     playRequest_ = std::make_unique<PipeRequest>(static_cast<HANDLE>(pipeHandle_),
         "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"stop\",\"keepChanges\":" +
-        (keepChanges ? "true" : "false") + "}");
+        (keepChanges ? "true" : "false") + "}",
+        &pipeReadBuffer_);
     return true;
 #else
     (void)keepChanges;
@@ -2391,13 +2924,15 @@ ExternalProcessRuntimeBridge::PlayStartResult ExternalProcessRuntimeBridge::Poll
     if (phase == PlayRequestPhase::LoadScene && !cancelPlayStart_) {
         playRequestPhase_ = PlayRequestPhase::Play;
         playRequest_ = std::make_unique<PipeRequest>(pipe,
-            "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"play\",\"previewScriptOptLevel\":\"O0\"}");
+            "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"play\",\"previewScriptOptLevel\":\"O0\"}",
+            &pipeReadBuffer_);
         return PlayStartResult::Pending;
     }
     if (phase == PlayRequestPhase::Play && cancelPlayStart_) {
         playRequestPhase_ = PlayRequestPhase::Stop;
         playRequest_ = std::make_unique<PipeRequest>(pipe,
-            "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"stop\",\"keepChanges\":false}");
+            "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"stop\",\"keepChanges\":false}",
+            &pipeReadBuffer_);
         return PlayStartResult::Pending;
     }
     if (phase == PlayRequestPhase::Play) {
@@ -2414,7 +2949,8 @@ ExternalProcessRuntimeBridge::PlayStartResult ExternalProcessRuntimeBridge::Poll
                 lastLoadedSceneWasRawText_ = true;
                 playRequest_ = std::make_unique<PipeRequest>(pipe,
                     "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"load_scene\",\"sceneText\":\"" +
-                    JsonEscapeSimple(lastLoadedSceneArg_) + "\"}");
+                    JsonEscapeSimple(lastLoadedSceneArg_) + "\"}",
+                    &pipeReadBuffer_);
                 return PlayStartResult::Pending;
             }
         }
@@ -2524,6 +3060,12 @@ void ExternalProcessRuntimeBridge::SendPointerEvent(const ViewportInputEvent& ev
             std::to_string(ev.button) + ",\"down\":" + (isDown ? "true" : "false") +
             ",\"normX\":" + std::to_string(ev.normX) + ",\"normY\":" + std::to_string(ev.normY) + "}");
     } else if (ev.kind == ViewportInputEvent::Kind::PointerMove) {
+        if (ev.normX < 0.0f || ev.normX > 1.0f || ev.normY < 0.0f || ev.normY > 1.0f) {
+            hasLastPiePos_ = false;
+            (void)SendRpcRequest("{\"id\":" + std::to_string(++nextRpcId_) +
+                ",\"method\":\"feed_mouse\",\"normX\":-1,\"normY\":-1}");
+            return;
+        }
         const float dxPx = hasLastPiePos_
             ? ((ev.normX - lastPieNormX_) * static_cast<float>(std::max<std::uint32_t>(1u, width_)))
             : 0.0f;
@@ -2581,13 +3123,16 @@ std::vector<RuntimeLogItem> ExternalProcessRuntimeBridge::DrainLogs() {
 }
 
 void ExternalProcessRuntimeBridge::OnViewportResized(const ViewportResizeDesc& desc) {
-    hostD3dDevice_ = desc.hostUiBackend == aero::BackendKind::D3D11 ? desc.hostNativeDevice : nullptr;
+    void* device = desc.hostUiBackend == aero::BackendKind::D3D11 ? desc.hostNativeDevice : nullptr;
+    if (device != hostD3dDevice_) {
+        ReleaseSharedD3dResources();
+        hostD3dDevice_ = device;
+    }
     const std::uint32_t nw = std::max(16u, desc.physicalWidth > 0u ? desc.physicalWidth : desc.logicalWidth);
     const std::uint32_t nh = std::max(16u, desc.physicalHeight > 0u ? desc.physicalHeight : desc.logicalHeight);
     if (nw == width_ && nh == height_) return;
     width_ = nw;
     height_ = nh;
-    ReleaseSharedD3dResources();
     pendingViewportResize_ = true;
     FlushPendingViewportResize();
 }
@@ -2652,19 +3197,24 @@ void ExternalProcessRuntimeBridge::OnViewportInput(const ViewportInputEvent& ev)
         }
         (void)SendRpcRequest(
             "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"viewport_input\",\"wheel\":" +
-            std::to_string(ev.wheelDelta) + "}");
+            FormatFiniteJsonNumber(ev.wheelDelta) + "}");
     }
 }
 
 bool ExternalProcessRuntimeBridge::PollFrameOutput(ViewportFrameOutput& outFrame) {
     if (!connected_ || !visible_) return false;
 
-    // Zero-blocking Shared-Memory fast path when host D3D11 device + DXGI shared texture are active
+    // Cross-process D3D11 frames are copied into a Studio-owned texture.
+    // A busy or stale surface is a missed frame, not a reason to show edit pixels.
     if (const auto* hdr = shmChannel_.Header(); hdr != nullptr && hostD3dDevice_ != nullptr) {
+        const auto revision = hdr->publishedFrameRev.load(std::memory_order_acquire);
+        if (revision == 0u) return false;
+        if (IsRunning() && remoteEngineName_ == "AeroEngine" &&
+            (hdr->runtimeFlags.load(std::memory_order_relaxed) & 1u) == 0u) return false;
         const std::uint32_t slot = hdr->activeSharedTexSlot.load(std::memory_order_acquire) & 1u;
         const auto rawShared = static_cast<std::uintptr_t>(hdr->sharedNtHandles[slot].load(std::memory_order_acquire));
-        if (rawShared != 0u && TryOpenSharedD3dTexture(rawShared)) {
-            outFrame.frameRevision = hdr->publishedFrameRev.load(std::memory_order_acquire);
+        if (rawShared != 0u && TryOpenSharedD3dTexture(rawShared, revision)) {
+            outFrame.frameRevision = revision;
             const std::uint32_t w = hdr->viewportWidth.load(std::memory_order_relaxed);
             const std::uint32_t h = hdr->viewportHeight.load(std::memory_order_relaxed);
             std::memcpy(outFrame.metadata.viewMatrix, hdr->viewMatrix, sizeof(outFrame.metadata.viewMatrix));
@@ -2677,15 +3227,17 @@ bool ExternalProcessRuntimeBridge::PollFrameOutput(ViewportFrameOutput& outFrame
             outFrame.gpuTexture = aero::NativeTextureHandle{};
             outFrame.gpuTexture.backend = aero::BackendKind::D3D11;
             outFrame.gpuTexture.format = aero::TextureFormat::RGBA8_UNORM;
-            outFrame.gpuTexture.width = w > 0u ? w : width_;
-            outFrame.gpuTexture.height = h > 0u ? h : height_;
+            outFrame.gpuTexture.width = (w > 0u && w <= 16384u) ? w : width_;
+            outFrame.gpuTexture.height = (h > 0u && h <= 16384u) ? h : height_;
             outFrame.gpuTexture.mipLevels = 1u;
             outFrame.gpuTexture.isPremultiplied = true;
             outFrame.gpuTexture.primary = reinterpret_cast<std::uintptr_t>(sharedD3dSrv_);
             outFrame.cpuFallback.clear();
-            outFrame.overlayBadgeText = remoteEngineName_ + " (" + remoteRhiBackend_ + " Zero-Copy SHM+DXGI)";
+            outFrame.overlayBadgeText = remoteEngineName_ + " (" + remoteRhiBackend_ +
+                (sharedD3dMutex_ ? " Snapshot SHM+DXGI)" : " Zero-Copy SHM+DXGI)");
             return true;
         }
+        if (rawShared != 0u && sharedD3dMutex_) return false;
     }
 
     const bool wantCpuFallback = (hostD3dDevice_ == nullptr);
@@ -2697,8 +3249,11 @@ bool ExternalProcessRuntimeBridge::PollFrameOutput(ViewportFrameOutput& outFrame
     if (!parsed.has_value() || !parsed->isObject()) return false;
 
     outFrame.frameRevision = static_cast<std::uint64_t>(parsed->find("frameRevision") ? parsed->find("frameRevision")->integerValue(0) : 0);
-    const auto w = static_cast<std::uint32_t>(parsed->find("width") ? parsed->find("width")->integerValue(width_) : width_);
-    const auto h = static_cast<std::uint32_t>(parsed->find("height") ? parsed->find("height")->integerValue(height_) : height_);
+    const std::int64_t rawW = parsed->find("width") ? parsed->find("width")->integerValue(static_cast<std::int64_t>(width_)) : static_cast<std::int64_t>(width_);
+    const std::int64_t rawH = parsed->find("height") ? parsed->find("height")->integerValue(static_cast<std::int64_t>(height_)) : static_cast<std::int64_t>(height_);
+    if (rawW <= 0 || rawW > 16384 || rawH <= 0 || rawH > 16384) return false;
+    const auto w = static_cast<std::uint32_t>(rawW);
+    const auto h = static_cast<std::uint32_t>(rawH);
 
     if (const auto* vm = parsed->find("viewMatrix"); vm && vm->isArray() && vm->arrayValue().size() == 16u) {
         for (std::size_t i = 0; i < 16u; ++i) outFrame.metadata.viewMatrix[i] = static_cast<float>(vm->arrayValue()[i].numberValue());
@@ -2725,13 +3280,19 @@ bool ExternalProcessRuntimeBridge::PollFrameOutput(ViewportFrameOutput& outFrame
     outFrame.gpuTexture.mipLevels = 1u;
     outFrame.gpuTexture.isPremultiplied = true;
 
-    if (rawShared != 0u && TryOpenSharedD3dTexture(rawShared)) {
+    const auto* sharedRevJson = parsed->find("sharedFrameRevision");
+    const auto sharedRev = sharedRevJson
+        ? static_cast<std::uint64_t>(sharedRevJson->integerValue(0)) : outFrame.frameRevision;
+    if (rawShared != 0u && TryOpenSharedD3dTexture(rawShared, sharedRev)) {
+        outFrame.frameRevision = sharedRev;
         outFrame.gpuTexture.backend = aero::BackendKind::D3D11;
         outFrame.gpuTexture.primary = reinterpret_cast<std::uintptr_t>(sharedD3dSrv_);
         outFrame.cpuFallback.clear();
-        outFrame.overlayBadgeText = remoteEngineName_ + " (" + remoteRhiBackend_ + " Zero-Copy DXGI)";
+        outFrame.overlayBadgeText = remoteEngineName_ + " (" + remoteRhiBackend_ +
+            (sharedD3dMutex_ ? " Snapshot DXGI)" : " Zero-Copy DXGI)");
         return true;
     }
+    if (rawShared != 0u && sharedD3dMutex_) return false;
 
     outFrame.gpuTexture.backend = aero::BackendKind::Software;
     if (const auto* hex = parsed->find("rgbaHex"); hex && hex->isString()) {
@@ -2747,7 +3308,12 @@ bool ExternalProcessRuntimeBridge::PollFrameOutput(ViewportFrameOutput& outFrame
         }
     }
     outFrame.overlayBadgeText = remoteEngineName_ + " (" + remoteRhiBackend_ + " IPC)";
-    return !outFrame.cpuFallback.empty();
+    const std::size_t expectedBytes = static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u;
+    if (outFrame.cpuFallback.size() < expectedBytes) {
+        outFrame.cpuFallback.clear();
+        return false;
+    }
+    return true;
 }
 
 std::vector<std::uint64_t> ExternalProcessRuntimeBridge::PickEntitiesInRect(int x0, int y0, int x1, int y1) {

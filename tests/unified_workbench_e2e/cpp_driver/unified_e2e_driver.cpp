@@ -1,4 +1,5 @@
 #include "aero/motion/MotionBinaryCodec.hpp"
+#include "aero/runtime/AssemblyRuntimeRegistry.hpp"
 #include "aero/visual/VisualInputRouter.hpp"
 #include "aero_studio/assets/AssetDatabase.hpp"
 #include "aero_studio/bindings/StudioWorkbenchSession.hpp"
@@ -15,6 +16,7 @@
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -349,6 +351,23 @@ void PreloadWindowsFonts(aero_studio::StudioWorkbenchSession& session) {
     return false;
 }
 
+[[nodiscard]] bool IsVisualNodeTreeEnabled(
+    const aero::AeroAppHost& host,
+    aero::VisualNodeId nodeId) {
+    const aero::VisualNodeId rootId = host.World().Root();
+    for (int depth = 0; depth < 64 && nodeId.IsValid(); ++depth) {
+        const auto* node = host.World().GetNode(nodeId);
+        if (!node || !node->layout.isEnabled) {
+            return false;
+        }
+        if (nodeId == rootId) {
+            return true;
+        }
+        nodeId = node->parent;
+    }
+    return false;
+}
+
 [[nodiscard]] bool DockSpecContainsPane(std::string_view dockSpec, std::string_view paneId) {
     if (dockSpec.empty() || paneId.empty()) {
         return false;
@@ -378,6 +397,7 @@ void PreloadWindowsFonts(aero_studio::StudioWorkbenchSession& session) {
     Json::Object out;
     bool found = false;
     bool visible = false;
+    bool enabled = false;
     float x = 0.0f;
     float y = 0.0f;
     float w = 0.0f;
@@ -390,6 +410,7 @@ void PreloadWindowsFonts(aero_studio::StudioWorkbenchSession& session) {
             found = true;
             matchedName = name;
             visible = IsVisualNodeTreeVisible(host, nid);
+            enabled = IsVisualNodeTreeEnabled(host, nid);
             x = host.World().GetLayoutRectScalar(nid, aero::VisualLayoutRectQuery::ViewportX);
             y = host.World().GetLayoutRectScalar(nid, aero::VisualLayoutRectQuery::ViewportY);
             w = host.World().GetLayoutRectScalar(nid, aero::VisualLayoutRectQuery::ViewportWidth);
@@ -401,6 +422,7 @@ void PreloadWindowsFonts(aero_studio::StudioWorkbenchSession& session) {
     const bool inDockSpec = !paneIdForDock.empty() && DockSpecContainsPane(dockSpec, paneIdForDock);
     out["found"] = Json(found);
     out["visible"] = Json(visible);
+    out["enabled"] = Json(enabled);
     out["in_dock_spec"] = Json(inDockSpec);
     out["matched_name"] = Json(matchedName);
     out["x"] = Json(static_cast<double>(x));
@@ -661,6 +683,8 @@ void PreloadWindowsFonts(aero_studio::StudioWorkbenchSession& session) {
         "DocumentTabBar",
         "TilemapToolStrip",
         "TilemapBrushesDrawer",
+        "TilemapPaletteCanvas",
+        "_btnTmPalBrush",
         "_xamlLeftToolStrip",
         "_xamlTopContextBar",
         "SceneContextBar",
@@ -711,13 +735,14 @@ void PreloadWindowsFonts(aero_studio::StudioWorkbenchSession& session) {
     const auto& host = session.AppHost();
     const aero::ObjectRef rootObj = host.RootScriptObject();
 
+    // State JSON is UTF-8 even when Windows has a different ANSI code page.
     Json::Array scriptTabs;
     for (const auto& p : session.OpenScriptTabs()) {
-        scriptTabs.emplace_back(p.generic_string());
+        scriptTabs.emplace_back(p.generic_u8string());
     }
     Json::Array xamlTabs;
     for (const auto& p : session.OpenXamlTabs()) {
-        xamlTabs.emplace_back(p.generic_string());
+        xamlTabs.emplace_back(p.generic_u8string());
     }
 
     std::string activeDocTabPath;
@@ -747,10 +772,10 @@ void PreloadWindowsFonts(aero_studio::StudioWorkbenchSession& session) {
 
     Json::Object obj;
     obj["active_editor_mode"] = Json(EditorContextModeToString(session.ActiveEditorContextMode()));
-    obj["active_script_path"] = Json(session.ActiveScriptPath().generic_string());
-    obj["active_xaml_path"] = Json(session.ActiveXamlPath().generic_string());
-    obj["active_scene_path"] = Json(session.ActiveScenePath().generic_string());
-    obj["active_motion_path"] = Json(session.ActiveMotionPath().generic_string());
+    obj["active_script_path"] = Json(session.ActiveScriptPath().generic_u8string());
+    obj["active_xaml_path"] = Json(session.ActiveXamlPath().generic_u8string());
+    obj["active_scene_path"] = Json(session.ActiveScenePath().generic_u8string());
+    obj["active_motion_path"] = Json(session.ActiveMotionPath().generic_u8string());
     obj["is_active_scene_dirty"] = Json(session.IsActiveSceneDirty());
     obj["open_script_tabs"] = Json(std::move(scriptTabs));
     obj["open_xaml_tabs"] = Json(std::move(xamlTabs));
@@ -955,9 +980,20 @@ void PreloadWindowsFonts(aero_studio::StudioWorkbenchSession& session) {
     const auto& me = session.MotionEditor();
     Json::Object out;
     out["loaded"] = Json(me.IsLoaded());
-    out["active_file_path"] = Json(me.ActiveFilePath().generic_string());
+    out["active_file_path"] = Json(me.ActiveFilePath().generic_u8string());
     out["playing"] = Json(me.IsPlaying());
-    out["current_time_sec"] = Json(static_cast<double>(me.CurrentTime()));
+    // Preserve the shortest decimal that round-trips the controller's float.
+    // Widening first would expose float representation noise as meaningful JSON digits.
+    const float motionTime = me.CurrentTime();
+    double decimalTime = static_cast<double>(motionTime);
+    char timeBuffer[64];
+    const auto formatted = std::to_chars(timeBuffer, timeBuffer + sizeof(timeBuffer), motionTime);
+    if (formatted.ec == std::errc{}) {
+        double parsedTime = decimalTime;
+        const auto parsed = std::from_chars(timeBuffer, formatted.ptr, parsedTime);
+        if (parsed.ec == std::errc{} && parsed.ptr == formatted.ptr) decimalTime = parsedTime;
+    }
+    out["current_time_sec"] = Json(decimalTime);
 
     float artW = 0.0f;
     float artH = 0.0f;
@@ -1393,7 +1429,7 @@ void PreloadWindowsFonts(aero_studio::StudioWorkbenchSession& session) {
     aotObj["pruned_dead_asset_count"] = Json(static_cast<std::int64_t>(aot.prunedDeadAssetCount));
     aotObj["pruned_mir_functions"] = Json(static_cast<std::int64_t>(aot.prunedMirFunctions));
     aotObj["pak_entry_count"] = Json(static_cast<std::int64_t>(aot.pakEntryCount));
-    aotObj["generated_pak_path"] = Json(aot.generatedPakPath.generic_string());
+    aotObj["generated_pak_path"] = Json(aot.generatedPakPath.generic_u8string());
     out["aot_report"] = Json(std::move(aotObj));
     return Json(std::move(out));
 }
@@ -2096,7 +2132,7 @@ void PreloadWindowsFonts(aero_studio::StudioWorkbenchSession& session) {
     std::vector<std::uint8_t> finalBytes;
     (void)ctrl.ExportAmobBytes(finalBytes, nullptr);
     Json::Object obj;
-    obj["path"] = Json(outPath.generic_string());
+    obj["path"] = Json(outPath.generic_u8string());
     obj["preset"] = Json(preset);
     obj["byte_size"] = Json(static_cast<std::int64_t>(finalBytes.size()));
     obj["artboard_count"] = Json(static_cast<std::int64_t>(sum.artboardCount));
@@ -2168,7 +2204,7 @@ void PreloadWindowsFonts(aero_studio::StudioWorkbenchSession& session) {
                 ++motionVerified;
             } else {
                 ++motionFailed;
-                motionErrors.emplace_back(entry.path().generic_string() + ": " + merr);
+                motionErrors.emplace_back(entry.path().generic_u8string() + ": " + merr);
             }
         }
     }
@@ -2347,19 +2383,39 @@ int main(int argc, char** argv) {
     auto writeFatalJson = [&](const std::string& stage, const std::string& errText) {
         Json::Object rootErr;
         rootErr["ok"] = Json(false);
-        rootErr["project_dir"] = Json(currentProjectDir.generic_string());
+        rootErr["project_dir"] = Json(currentProjectDir.generic_u8string());
         rootErr["error_stage"] = Json(stage);
         rootErr["error"] = Json(errText);
         (void)WriteFileUtf8(opts.outPath, Json(std::move(rootErr)).dump() + "\n");
     };
 
     if (!opts.noUi) {
+        // Prefer the package staged beside this test driver over the shared
+        // CMake build tree, so a frozen E2E run cannot silently load another version.
+        std::error_code packageEc;
+        const auto stagedPackages =
+            std::filesystem::absolute(std::filesystem::path(argv[0]), packageEc).parent_path() / "packages";
+        if (!packageEc && std::filesystem::is_regular_file(stagedPackages / "Aero.UI.Workbench.aeropkg", packageEc)) {
+            aero::AssemblyRuntimeRegistry::Global().AddAssemblySearchDirectory(stagedPackages.generic_string());
+        }
         aero_studio::WorkbenchConfig cfg{};
+        const auto stagedStdlib = stagedPackages.parent_path() / "aerogui_stdlib.dll";
+        std::error_code stdlibEc;
+        if (stagedStdlib.is_absolute() && std::filesystem::is_regular_file(stagedStdlib, stdlibEc)) {
+            cfg.stdlibDllPath = stagedStdlib;
+        }
+        std::fprintf(stdout, "[unified_e2e_driver] stdlib=%s\n", cfg.stdlibDllPath.generic_u8string().c_str());
         cfg.windowWidth = opts.width;
         cfg.windowHeight = opts.height;
         cfg.headless = true;
         cfg.preferSoftwareRasterizer = (opts.rhiBackend == aero_studio::RhiBackendPreference::Software);
         cfg.rhiBackend = opts.rhiBackend;
+        // The workbench's normal headless mode intentionally defaults UI to
+        // software. An explicit test backend must select its UI device too.
+        if (opts.rhiBackend == aero_studio::RhiBackendPreference::D3D11)
+            cfg.uiBackend = aero::RequestedBackend::D3D11;
+        else if (opts.rhiBackend == aero_studio::RhiBackendPreference::OpenGL33)
+            cfg.uiBackend = aero::RequestedBackend::OpenGL;
         cfg.dpiScale = opts.dpiScale;
         cfg.initialLanguage = opts.lang;
         cfg.initialTheme = opts.theme;
@@ -2849,7 +2905,7 @@ int main(int argc, char** argv) {
                         }
                     }
                     Json::Object bmpObj;
-                    bmpObj["path"] = Json(bmpPath.generic_string());
+                    bmpObj["path"] = Json(bmpPath.generic_u8string());
                     bmpObj["width"] = Json(static_cast<std::int64_t>(w));
                     bmpObj["height"] = Json(static_cast<std::int64_t>(h));
                     bmpObj["byte_size"] = Json(static_cast<std::int64_t>(54u + pxCount * 4u));
@@ -2887,7 +2943,7 @@ int main(int argc, char** argv) {
 
     Json::Object rootOut;
     rootOut["ok"] = Json(allOk);
-    rootOut["project_dir"] = Json(currentProjectDir.generic_string());
+    rootOut["project_dir"] = Json(currentProjectDir.generic_u8string());
     rootOut["actions"] = Json(std::move(actionResults));
     rootOut["variables"] = Json(std::move(variables));
     rootOut["queries"] = Json(std::move(queries));

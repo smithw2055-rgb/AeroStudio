@@ -1,10 +1,20 @@
 #include "aero_studio/bindings/StudioWorkbenchSession.hpp"
+#include "../src/editor/bindings/SessionInternal.hpp"
 #include "aero_studio/bridge/IAssetPreviewProvider.hpp"
 #include "aero_studio/bridge/IViewportSurfaceBridge.hpp"
 #include "aero/render/ImageAtlas.hpp"
+#include "aero/render/UIResourceStore.hpp"
+#include "aero/render/FontAtlas.hpp"
+#include "aero/motion/MotionBinaryCodec.hpp"
+#include "aero_studio/motion/MotionVectorExport.hpp"
+#include "aero/render/SoftwareRasterizer.hpp"
+#include "aero/visual/UnifiedMotionRuntime.hpp"
+#include "aero/visual/VisualRenderAdapter.hpp"
+#include <realscript/semantic/Semantic.h>
 #include "aero_engine/anim2d/Anim2DRuntime.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -15,6 +25,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <string>
 #include <string_view>
 
@@ -96,7 +107,7 @@ int RunProcessExitCode(const std::wstring& cmdLine) {
     return static_cast<int>(exitCode);
 #else
     (void)cmdLine;
-    return 0;
+    return -1;
 #endif
 }
 
@@ -111,7 +122,7 @@ int BenchmarkUiLatency(aero::RequestedBackend backend, int warmSamples, bool til
             workspace.path, "TilemapLatency", TemplateKind::Platformer2D, &projectPath, &error));
     } else {
         std::error_code ec;
-        std::filesystem::copy(std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/3d_physics_playground",
+        std::filesystem::copy(std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/inspector_session",
                               workspace.path, std::filesystem::copy_options::recursive |
                                                   std::filesystem::copy_options::overwrite_existing, ec);
         CHECK_TRUE(!ec);
@@ -442,6 +453,7 @@ int BenchmarkFullScenePlay(int sampleCount, aero::RequestedBackend backend, bool
         CHECK_TRUE(session.ExecuteCommand("set_outliner_pie_mode", outlinerMode));
         for (int i = 0; i < 5; ++i) CHECK_TRUE(step());
         std::vector<double> wall, sim, render, ui, tail, treeSample, otherSample;
+        std::size_t hierarchyPolls = 0u, hierarchyFull = 0u, hierarchyUnchanged = 0u, hierarchyBytes = 0u;
         CHECK_TRUE(session.ActiveViewportBridge().PollFrameOutput(frame));
         const auto firstRevision = frame.frameRevision;
         const auto firstPresent = window.Telemetry().framesRendered;
@@ -457,6 +469,12 @@ int BenchmarkFullScenePlay(int sampleCount, aero::RequestedBackend backend, bool
             ui.push_back(profile.cpuUiRenderMs);
             tail.push_back(ms - profile.cpuSimMs - profile.cpuWorldRenderMs - profile.cpuUiRenderMs);
             (profile.frameNumber % 15u == 0u ? treeSample : otherSample).push_back(ms);
+            if (profile.remoteHierarchyPolled) {
+                ++hierarchyPolls;
+                hierarchyFull += profile.remoteHierarchyFull ? 1u : 0u;
+                hierarchyUnchanged += profile.remoteHierarchyUnchanged ? 1u : 0u;
+                hierarchyBytes += profile.remoteHierarchyResponseBytes;
+            }
         }
         const double elapsed = std::chrono::duration<double>(Clock::now() - start).count();
         CHECK_TRUE(session.ActiveViewportBridge().PollFrameOutput(frame));
@@ -470,7 +488,10 @@ int BenchmarkFullScenePlay(int sampleCount, aero::RequestedBackend backend, bool
                   << " after_profile_p95_ms=" << percentile(tail, 0.95)
                   << " interval_15_p50_ms=" << percentile(treeSample, 0.50)
                   << " other_p50_ms=" << percentile(otherSample, 0.50)
+                  << " hierarchy_polls=" << hierarchyPolls << " hierarchy_full=" << hierarchyFull
+                  << " hierarchy_unchanged=" << hierarchyUnchanged << " hierarchy_response_bytes=" << hierarchyBytes
                   << " producer_fps=" << revisions / elapsed << " presents_per_sec=" << presents / elapsed << std::endl;
+        if (mode == "local") CHECK_TRUE(hierarchyPolls == 0u);
     }
     auto& host = session.AppHost();
     const auto root = host.RootScriptObject();
@@ -528,7 +549,7 @@ int TestSelfHostedWorkbenchHeadlessSession() {
 
     const ScopedTempDir hudProjGuard("hud_ui_headless");
     const ScopedTempDir decoupledGuard("decoupled");
-    const std::filesystem::path srcHudProj = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/hud_ui_workbench";
+    const std::filesystem::path srcHudProj = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/xaml_binding";
     std::error_code hudCopyEc;
     std::filesystem::copy(
         srcHudProj,
@@ -547,7 +568,7 @@ int TestSelfHostedWorkbenchHeadlessSession() {
     const std::filesystem::path& hudProj = hudProjGuard.path;
     std::string openErr;
     if (!session.OpenProject(hudProj, &openErr)) {
-        std::cerr << "[FAIL] OpenProject(hud_ui_workbench) failed: " << openErr << "\n";
+        std::cerr << "[FAIL] OpenProject(xaml_binding) failed: " << openErr << "\n";
         return 1;
     }
     session.StepFrame(0.016f);
@@ -567,6 +588,8 @@ int TestSelfHostedWorkbenchHeadlessSession() {
     // Interactive Pure UI Play Mode via StandaloneUiPreviewRunner + GameViewport pointer forwarding
     CHECK_TRUE(session.ExecuteCommand("play"));
     CHECK_TRUE(session.ActiveRuntimeBridge().IsRunning());
+    CHECK_TRUE(session.ExecuteCommand("play")); // Duplicate Play is an acknowledged no-op.
+    CHECK_TRUE(session.ActiveRuntimeBridge().IsRunning());
     session.StepFrame(0.016f);
 
     EditorCommandPayload ptrDown{};
@@ -578,6 +601,8 @@ int TestSelfHostedWorkbenchHeadlessSession() {
     CHECK_TRUE(session.ExecuteCommand("game_viewport_pointer_up", ptrDown));
 
     CHECK_TRUE(session.ExecuteCommand("pause"));
+    CHECK_TRUE(session.ActiveRuntimeBridge().IsPaused());
+    CHECK_TRUE(session.ExecuteCommand("play"));
     CHECK_TRUE(session.ActiveRuntimeBridge().IsPaused());
     CHECK_TRUE(session.ExecuteCommand("step"));
     CHECK_TRUE(session.ExecuteCommand("stop"));
@@ -1201,7 +1226,7 @@ int TestSelfHostedWorkbenchHeadlessSession() {
             CHECK_TRUE(session.MotionEditor().GetTransitionConditions(idleTr).size() == cBefore);
         }
 
-        // Clean up temporary baked test output inside example project
+        // Clean up temporary baked test output inside test fixture
         std::error_code cleanEc;
         std::filesystem::remove_all(hudProj / "Motion", cleanEc);
     }
@@ -1216,7 +1241,7 @@ int TestAeroStudioCliModes() {
         return 1;
     }
     const ScopedTempDir cliGuard("cli_modes");
-    const std::filesystem::path srcHudProj = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/hud_ui_workbench";
+    const std::filesystem::path srcHudProj = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/xaml_binding";
     const std::filesystem::path hudProj = cliGuard.path / "hud_proj";
     std::error_code ec;
     std::filesystem::create_directories(hudProj, ec);
@@ -1240,6 +1265,12 @@ int TestAeroStudioCliModes() {
     CHECK_TRUE(RunProcessExitCode(aotCmd) == 0);
     CHECK_TRUE(std::filesystem::exists(cliOut / "aot/cooked_assets/game.aeropak"));
 
+    const auto invalidPlayer = L"\"" + cliExe.wstring() + L"\" --export-player \"" +
+        (cliOut / "invalid_player").wstring() + L"\" --project \"" + hudProj.wstring() + L"\" --d3d11-bc1";
+    CHECK_TRUE(RunProcessExitCode(invalidPlayer) == 2);
+    CHECK_TRUE(RunProcessExitCode(aotCmd + L" --export-player duplicate") == 2);
+    CHECK_TRUE(!std::filesystem::exists(cliOut / "invalid_player/cooked_assets/game.aeropak"));
+
     // 3. --open-asset + --screenshot (M4 F18) and invalid --open-asset failure
     const std::filesystem::path xamlShot = cliOut / "hud_open_asset.bmp";
     const std::wstring openAssetShotCmd =
@@ -1256,7 +1287,7 @@ int TestAeroStudioCliModes() {
     // 4. --open-asset + --drill-down + --select-xaml preserves drill-down (M4 R2 Reviewer Finding 2)
     const std::filesystem::path ddProj = cliGuard.path / "dd_proj";
     std::filesystem::copy(
-        std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/3d_physics_playground",
+        std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/inspector_session",
         ddProj,
         std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
         ec);
@@ -1293,7 +1324,7 @@ int TestM1UnifiedWorkbenchPhase1() {
 
     const ScopedTempDir platProjGuard("m1_plat");
     const ScopedTempDir legacyCfgGuard("m1_legacy_cfg");
-    const std::filesystem::path srcPlatProj = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/2d_platformer";
+    const std::filesystem::path srcPlatProj = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/tilemap_session";
     std::error_code platCopyEc;
     std::filesystem::copy(
         srcPlatProj,
@@ -1301,6 +1332,14 @@ int TestM1UnifiedWorkbenchPhase1() {
         std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
         platCopyEc);
     CHECK_TRUE(!platCopyEc);
+
+    const auto crlfScript = platProjGuard.path / "scripts/LineEndingsRegression.rs";
+    const std::string crlfSource = "// @aero-asset guid=39c60875-b536-4e39-9af2-1c076d9c8734\r\n// Original Windows source\r\n// Keep blank line below\r\n\r\n";
+    {
+        std::ofstream script(crlfScript, std::ios::binary);
+        script << crlfSource;
+        CHECK_TRUE(script.good());
+    }
 
     StudioWorkbenchSession session(cfg);
     std::string initErr;
@@ -1312,7 +1351,7 @@ int TestM1UnifiedWorkbenchPhase1() {
     const std::filesystem::path& platProj = platProjGuard.path;
     std::string openErr;
     if (!session.OpenProject(platProj, &openErr)) {
-        std::cerr << "[FAIL] M1 OpenProject(2d_platformer) failed: " << openErr << "\n";
+        std::cerr << "[FAIL] M1 OpenProject(tilemap_session) failed: " << openErr << "\n";
         return 1;
     }
     session.StepFrame(0.016f);
@@ -1377,6 +1416,28 @@ int TestM1UnifiedWorkbenchPhase1() {
     auto strVal = [](std::string_view sv) {
         return aero::UnifiedValue{aero::StringValue{sv}};
     };
+
+    // D3D11 publishing is an explicit per-dialog choice, not a remembered
+    // project setting. Exercise real script dispatch with an invalid key.
+    {
+        CHECK_TRUE(invokeVoid(rootObj, "HostOpenBuildPublishModal"));
+        session.StepFrame(0.016f);
+        const auto keyBox = readObjMember(rootObj, "BuildBc1TerrainBox");
+        CHECK_TRUE(keyBox.valid() && invokeStr(keyBox, "get_Text").empty());
+        CHECK_TRUE(invokeVoid(keyBox, "set_Text", {strVal("textures/terrain/not-present.png")}));
+        if (std::filesystem::is_regular_file(std::filesystem::path(AEROENGINE_BUILD_DIR) / "Release/aero_player.exe")) {
+            CHECK_TRUE(invokeVoid(readObjMember(rootObj, "BuildOutputDirBox"), "set_Text", {strVal("build_test_bc1")}));
+            CHECK_TRUE(invokeVoid(rootObj, "TriggerExecuteBuildPublish"));
+            session.StepFrame(0.016f);
+            CHECK_TRUE(readBoolMember(rootObj, "_bpHasResult") && !readBoolMember(rootObj, "_bpResultOk"));
+            CHECK_TRUE(readStrMember(rootObj, "_bpResultSummary").find("not-present.png") != std::string::npos);
+        }
+        CHECK_TRUE(invokeVoid(rootObj, "HostCloseBuildPublishModal"));
+        CHECK_TRUE(invokeVoid(rootObj, "HostOpenBuildPublishModal"));
+        CHECK_TRUE(invokeStr(keyBox, "get_Text").empty());
+        CHECK_TRUE(invokeVoid(rootObj, "HostCloseBuildPublishModal"));
+        session.StepFrame(0.016f);
+    }
 
     // 1. 5-slot dock topology: 6 persistent panes registered, debugger & profiler hidden by default
     const aero::ObjectRef mainDock = readObjMember(rootObj, "MainDock");
@@ -1462,7 +1523,7 @@ int TestM1UnifiedWorkbenchPhase1() {
     CHECK_TRUE(session.ExecuteCommand("focus_pane_viewport"));
     session.StepFrame(0.016f);
 
-    // 3. Tilemap Brushes contextual Inspector card on examples/2d_platformer (GroundTilemap id=2 vs PlayerHero id=3)
+    // 3. Tilemap Brushes contextual Inspector card on tests/fixtures/tilemap_session (GroundTilemap id=2 vs PlayerHero id=3)
     auto hasCustomHost = [&](const char* cid) -> bool {
         aero::UnifiedValue out{};
         std::vector<aero::UnifiedValue> argv{aero::UnifiedValue{aero::StringValue{std::string_view{cid}}}};
@@ -1833,6 +1894,45 @@ int TestM1UnifiedWorkbenchPhase1() {
         session.StepFrame(0.016f);
     }
 
+    // 5J. LF returned by the editor is not a change to CRLF source.
+    {
+        EditorCommandPayload openScript{};
+        openScript.assetPath = "scripts/LineEndingsRegression.rs";
+        auto isClean = [&] {
+            for (const auto& tab : session.OpenDocumentTabs()) {
+                if (tab.relPath == openScript.assetPath) return !tab.isDirty;
+            }
+            return false;
+        };
+        CHECK_TRUE(session.ExecuteCommand("open_asset", openScript));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(isClean());
+
+        const std::string editorSource = "// @aero-asset guid=39c60875-b536-4e39-9af2-1c076d9c8734\n// Original Windows source\n// Keep blank line below\n\n";
+        // Exercise the representation mismatch even on backends which
+        // preserve CRLF when HostSetScriptBuffer loads the document.
+        CHECK_TRUE(invokeVoid(rootObj, "HostSetScriptBuffer", {strVal(editorSource + "\n")}));
+        CHECK_TRUE(session.ExecuteCommand("close_document_tab", openScript));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(invokeBool(readObjMember(rootObj, "DirtyCloseConfirmPopup"), "get_IsOpen"));
+        EditorCommandPayload cancelClose = openScript;
+        cancelClose.extras["action"] = "cancel";
+        CHECK_TRUE(session.ExecuteCommand("confirm_close_dirty_document", cancelClose));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(invokeStr(rootObj, "HostGetScriptBuffer") == editorSource + "\n");
+
+        CHECK_TRUE(invokeVoid(rootObj, "HostSetScriptBuffer", {strVal(editorSource)}));
+        CHECK_TRUE(session.ExecuteCommand("close_document_tab", openScript));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(!invokeBool(readObjMember(rootObj, "DirtyCloseConfirmPopup"), "get_IsOpen"));
+        for (const auto& tab : session.OpenDocumentTabs()) {
+            CHECK_TRUE(tab.relPath != openScript.assetPath);
+        }
+        std::ifstream saved(crlfScript, std::ios::binary);
+        const std::string savedBytes((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
+        CHECK_TRUE(savedBytes == crlfSource);
+    }
+
     std::cout << "[PASS] TestM1UnifiedWorkbenchPhase1 passed.\n";
     return 0;
 }
@@ -1844,7 +1944,7 @@ int TestM2UnifiedAnimationAndAmobDecoupling() {
     const ScopedTempDir m2ProjGuard("m2_e2e");
     const ScopedTempDir m2Proj2Guard("m2_e2e_proj2");
     const auto& m2Proj = m2ProjGuard.path;
-    const auto srcProj = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/hud_ui_workbench";
+    const auto srcProj = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/xaml_binding";
     std::filesystem::copy(srcProj, m2Proj, std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
     CHECK_TRUE(!ec);
     CHECK_TRUE(SeedBlankAmobInTempWorkspace(m2Proj));
@@ -2332,6 +2432,9 @@ int TestM2UnifiedAnimationAndAmobDecoupling() {
 
     // M2-C (.aseq & .xaml): Sequencer stage + full-width timeline + non-zero CubicBezier tangents, and XAML States+Storyboard
     {
+        CHECK_TRUE(session.ExecuteCommand("create_empty"));
+        const auto bindTarget = session.SelectedEntityId();
+        CHECK_TRUE(bindTarget != 0u && session.SchemaDoc().NodeExists(bindTarget));
         EditorCommandPayload openSeq{};
         openSeq.assetPath = "animations/IntroFade.aseq";
         CHECK_TRUE(session.ExecuteCommand("open_asset", openSeq));
@@ -2349,8 +2452,21 @@ int TestM2UnifiedAnimationAndAmobDecoupling() {
         {
             // RealScript UI click checks in .aseq mode: +Track, +Key, Scrub, Linear (0), CubicOut (2), Del Key, Split .rs
             const std::size_t seqTracksBefore = session.SequencerEditor().Clip().floatTracks.size();
+            // +Track opens a channel picker. It must not mutate the clip until the choice is committed.
+            const auto revBeforePicker = session.TransactionBus().Revision();
             CHECK_TRUE(clickUiMember("_btnAnimAddTrack"));
+            CHECK_TRUE(readObjMember(rootObj, "_seqTrackPickerCard").valid());
+            CHECK_TRUE(session.SequencerEditor().Clip().floatTracks.size() == seqTracksBefore);
+            CHECK_TRUE(session.TransactionBus().Revision() == revBeforePicker);
+            CHECK_TRUE(host.InvokeScriptMethod(rootObj, "CloseStudioModal",
+                {aero::UnifiedValue{aero::StringValue{std::string_view{"seq_track_picker"}}}}, nullptr));
+            EditorCommandPayload bind{};
+            bind.entityId = bindTarget;
+            bind.assetPath = openSeq.assetPath;
+            bind.propPath = "Transform/Position.X";
+            CHECK_TRUE(session.ExecuteCommand("seq_bind_track", bind));
             CHECK_TRUE(session.SequencerEditor().Clip().floatTracks.size() == seqTracksBefore + 1u);
+            CHECK_TRUE(session.SequencerEditor().FindFloatTrackIndex(bindTarget, bind.propPath) >= 0);
 
             CHECK_TRUE(host.InvokeScriptMethod(rootObj, "DispatchAnimScrub", {aero::UnifiedValue{aero::FloatValue{260.0f}}}));
             session.StepFrame(0.016f);
@@ -2507,7 +2623,7 @@ int TestM3CompositionLiveBackdropAndBindingLoop() {
     using namespace aero_studio;
 
     const std::filesystem::path studioRoot(AEROSTUDIO_ROOT_DIR);
-    const std::filesystem::path srcProj = studioRoot / "examples/hud_ui_workbench";
+    const std::filesystem::path srcProj = studioRoot / "tests/fixtures/xaml_binding";
     const ScopedTempDir m3ProjGuard("m3_e2e");
     const std::filesystem::path& m3Proj = m3ProjGuard.path;
     std::error_code ec;
@@ -3325,12 +3441,12 @@ int TestM4CapabilityPruningAndPlayDebug() {
         return readStrValue(host, out);
     };
 
-    // 1. UI-only morphology (cloned examples/hud_ui_workbench)
+    // 1. UI-only morphology (cloned tests/fixtures/xaml_binding)
     {
         const ScopedTempDir hudGuard("m4_hud");
         std::error_code ec;
         std::filesystem::copy(
-            std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/hud_ui_workbench",
+            std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/xaml_binding",
             hudGuard.path,
             std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
             ec);
@@ -3356,12 +3472,12 @@ int TestM4CapabilityPruningAndPlayDebug() {
         CHECK_TRUE(session.ExecuteCommand("stop"));
     }
 
-    // 2. 2D morphology (cloned examples/2d_platformer)
+    // 2. 2D morphology (cloned tests/fixtures/tilemap_session)
     {
         const ScopedTempDir platGuard("m4_plat2d");
         std::error_code ec;
         std::filesystem::copy(
-            std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/2d_platformer",
+            std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/tilemap_session",
             platGuard.path,
             std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
             ec);
@@ -3385,7 +3501,7 @@ int TestM4CapabilityPruningAndPlayDebug() {
         // 2b. 2D -> UI project switch in same session resets _vpIs2DMode to false (M4 R2 Challenger Finding 1)
         const ScopedTempDir hudSwitchGuard("m4_2d_to_ui");
         std::filesystem::copy(
-            std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/hud_ui_workbench",
+            std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/xaml_binding",
             hudSwitchGuard.path,
             std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
             ec);
@@ -3396,12 +3512,12 @@ int TestM4CapabilityPruningAndPlayDebug() {
         CHECK_TRUE(session.ShowWorldGrid());
     }
 
-    // 3. 3D headless script tick & debugger breakpoint (cloned examples/3d_physics_playground)
+    // 3. 3D headless script tick & debugger breakpoint (cloned tests/fixtures/inspector_session)
     {
         const ScopedTempDir p3dGuard("m4_3d_dbg");
         std::error_code ec;
         std::filesystem::copy(
-            std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/3d_physics_playground",
+            std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/inspector_session",
             p3dGuard.path,
             std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
             ec);
@@ -3470,7 +3586,7 @@ int TestM4CapabilityPruningAndPlayDebug() {
         const ScopedTempDir strayGuard("m4_ui_stray_scene");
         std::error_code ec;
         std::filesystem::copy(
-            std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/hud_ui_workbench",
+            std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/xaml_binding",
             strayGuard.path,
             std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
             ec);
@@ -3481,7 +3597,7 @@ int TestM4CapabilityPruningAndPlayDebug() {
         }
         std::filesystem::create_directories(strayGuard.path / "scenes", ec);
         std::filesystem::copy_file(
-            std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/2d_platformer/scenes/Level1.ascene",
+            std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/tilemap_session/scenes/Level1.ascene",
             strayGuard.path / "scenes/Stray.ascene",
             std::filesystem::copy_options::overwrite_existing,
             ec);
@@ -3511,7 +3627,7 @@ int TestM4CapabilityPruningAndPlayDebug() {
         const ScopedTempDir recGuard("m4_reconcile_rows");
         std::error_code ec;
         std::filesystem::copy(
-            std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/3d_physics_playground",
+            std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/inspector_session",
             recGuard.path,
             std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
             ec);
@@ -3519,7 +3635,7 @@ int TestM4CapabilityPruningAndPlayDebug() {
         CHECK_TRUE(SeedBlankAmobInTempWorkspace(recGuard.path));
         std::filesystem::create_directories(recGuard.path / "ui", ec);
         std::filesystem::copy_file(
-            std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/hud_ui_workbench/ui/HudWorkbench.xaml",
+            std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/xaml_binding/ui/HudWorkbench.xaml",
             recGuard.path / "ui/HudWorkbench.xaml",
             std::filesystem::copy_options::overwrite_existing,
             ec);
@@ -3582,6 +3698,266 @@ int TestM4CapabilityPruningAndPlayDebug() {
     return 0;
 }
 
+int TestAnim2DAssetMove() {
+    using namespace aero_studio;
+    ScopedTempDir ws("anim2d_asset_move");
+    CHECK_TRUE(ProjectSettings{}.SaveToFile(ws.path / "project.aeroproj"));
+    std::filesystem::create_directories(ws.path / "actors");
+    std::filesystem::create_directories(ws.path / "archive");
+    const auto atlas = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/actor_binding/textures/CyberAtlas.png";
+    for (const char* target : {"actors/A.png", "Shadow.png", "actors/Shadow.png"})
+        CHECK_TRUE(std::filesystem::copy_file(atlas, ws.path / target));
+    const auto content = [](std::string rootPath, std::string localPath, std::string shadowLocal) {
+        return "@aero-anim2d version=5\r\nactor name=\"Unit\"\r\n"
+               "slot name=\"body\" tex=\"" + rootPath + "\" normal=\"" + localPath +
+               "\" mask=\"{12345678-9abc-def0-1234-56789abcdef0}\" # tex=\"actors/A.png\"\r\n"
+               "slot name=\"shadow\" tex=\"Shadow.png\" emissive=\"" + shadowLocal + "\"\r\n"
+               "audio name=\"Alias\" path=\"" + localPath + "\"\r\n"
+               "skin name=\"Blue\" body=\"" + localPath + "\"\r\n"
+               "state name=\"Idle\" clip=\"actors/A.png\"\r\n"
+               "mount name=\"Test\" mask=\"actors/A.png\"\r\n"
+               "event payload=\"not a path: tex=\\\"actors/A.png\\\"\"";
+    };
+    const std::string original = content("actors/A.png", "./A.png", "./Shadow.png");
+    std::ofstream(ws.path / "actors/U.anim2d", std::ios::binary) << original;
+    auto read = [&](const char* name) {
+        std::ifstream file(ws.path / name, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.uiBackend = aero::RequestedBackend::Software;
+    cfg.autoSpawnEngineDaemon = false;
+    StudioWorkbenchSession session(cfg);
+    std::string error;
+    CHECK_TRUE(session.InitializeUI(&error) && session.OpenProject(ws.path, &error));
+    auto guid = [&](const char* p) {
+        const auto* rec = session.Assets().FindByRelativePath(p);
+        return rec ? rec->guid : realscript::text::AssetGuid{};
+    };
+    const auto texGuid = guid("actors/A.png");
+    CHECK_TRUE(texGuid.valid());
+    auto depends = [&](const char* owner) {
+        const auto* rec = session.Assets().FindByRelativePath(owner);
+        return rec && rec->outgoingDeps.count(texGuid) != 0;
+    };
+    CHECK_TRUE(depends("actors/U.anim2d"));
+    EditorCommandPayload rename{};
+    rename.assetPath = "actors/A.png"; rename.textPayload = "New Atlas.png";
+    CHECK_TRUE(session.ExecuteCommand("rename_asset", rename));
+    CHECK_TRUE(guid("actors/New Atlas.png") == texGuid && depends("actors/U.anim2d"));
+    CHECK_TRUE(read("actors/U.anim2d") == content("actors/New Atlas.png", "./New Atlas.png", "./Shadow.png"));
+    CHECK_TRUE(session.ExecuteCommand("undo") && read("actors/U.anim2d") == original);
+    CHECK_TRUE(session.ExecuteCommand("redo"));
+    CHECK_TRUE(session.ExecuteCommand("move_asset:actors/New Atlas.png->archive"));
+    CHECK_TRUE(read("actors/U.anim2d") == content("archive/New Atlas.png", "../archive/New Atlas.png", "./Shadow.png"));
+    CHECK_TRUE(guid("archive/New Atlas.png") == texGuid && depends("actors/U.anim2d"));
+    // Moving the file that *owns* relative references must also preserve its targets.
+    CHECK_TRUE(session.ExecuteCommand("move_asset:actors/U.anim2d->archive"));
+    CHECK_TRUE(read("archive/U.anim2d") == content("archive/New Atlas.png", "New Atlas.png", "./Shadow.png"));
+    CHECK_TRUE(depends("archive/U.anim2d"));
+    CHECK_TRUE(read("archive/U.anim2d").find("# tex=\"actors/A.png\"") != std::string::npos);
+    return 0;
+}
+
+int TestOutlinerSelectionRetainsControlsAndInlineEditor() {
+    using namespace aero_studio;
+    const ScopedTempDir workspace("outliner_selection");
+    std::error_code ec;
+    std::filesystem::copy(std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/tilemap_session",
+        workspace.path, std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
+    CHECK_TRUE(!ec);
+
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+    cfg.autoSpawnEngineDaemon = false;
+    StudioWorkbenchSession session(cfg);
+    CHECK_TRUE(session.InitializeUI(nullptr));
+    CHECK_TRUE(session.OpenProject(workspace.path, nullptr));
+    session.StepFrame(0.016f);
+
+    auto& host = session.AppHost();
+    const auto root = host.RootScriptObject();
+    const auto idArg = [](std::int64_t id) { return aero::UnifiedValue{id}; };
+    const auto stringArg = [](std::string_view text) { return aero::UnifiedValue{aero::StringValue{text}}; };
+    const auto object = [](const aero::UnifiedValue& value) {
+        const auto* ref = std::get_if<aero::ObjectRef>(&value);
+        return ref ? *ref : aero::ObjectRef{};
+    };
+    const auto rowHeader = [&](std::int64_t id) {
+        aero::UnifiedValue out{};
+        return host.InvokeScriptMethod(root, "OutlinerRowHeaderForEntity", {idArg(id)}, &out)
+            ? object(out) : aero::ObjectRef{};
+    };
+    const auto renameBox = [&] {
+        aero::UnifiedValue out{};
+        return host.ReadScriptMember(root, "_outlinerRenameBox", out) ? object(out) : aero::ObjectRef{};
+    };
+
+    auto row2 = rowHeader(2);
+    auto row3 = rowHeader(3);
+    CHECK_TRUE(row2.valid() && row3.valid());
+    const auto readText = [&](const aero::ObjectRef& control) -> std::string {
+        aero::UnifiedValue value{};
+        if (!host.InvokeScriptMethod(control, "get_Text", {}, &value)) return {};
+        const auto* text = std::get_if<aero::StringValue>(&value);
+        return text ? std::string(text->str()) : std::string{};
+    };
+    aero::UnifiedValue labelValue{};
+    CHECK_TRUE(host.InvokeScriptMethod(row3, "ChildAt", {idArg(1)}, &labelValue));
+    const auto nameLabel = object(labelValue);
+    CHECK_TRUE(nameLabel.valid() && readText(nameLabel) == "PlayerHero");
+    aero::UnifiedValue toolTip{};
+    CHECK_TRUE(host.InvokeScriptMethod(nameLabel, "get_ToolTipBox", {}, &toolTip) && object(toolTip).valid());
+    CHECK_TRUE(session.SchemaDoc().FindTreeNode(3u)->uniqueName == "Player");
+    session.SelectEntity(3u);
+    session.StepFrame(0.016f);
+    aero::UnifiedValue uniqueNameLabel{};
+    CHECK_TRUE(host.ReadScriptMember(root, "_txtInspectorUniqueName", uniqueNameLabel));
+    const auto aliasLabel = object(uniqueNameLabel);
+    CHECK_TRUE(aliasLabel.valid() && readText(aliasLabel) == "%Player");
+    session.SelectEntity(2u);
+    CHECK_TRUE(readText(aliasLabel).empty());
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostSetOutlinerFilter", {stringArg("MainCam2D")}));
+    CHECK_TRUE(rowHeader(1).valid() && !rowHeader(3).valid());
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostSetOutlinerFilter", {stringArg("")}));
+    // Filtering rebuilds the rows; capture the new controls for the identity checks below.
+    row2 = rowHeader(2);
+    row3 = rowHeader(3);
+    CHECK_TRUE(row2.valid() && row3.valid());
+    const auto keep2 = host.Domains().uiHeap().retain(row2);
+    const auto keep3 = host.Domains().uiHeap().retain(row3);
+    session.SelectEntity(2u);
+    session.ToggleEntitySelection(3u);
+    CHECK_TRUE(session.IsEntitySelected(2u) && session.IsEntitySelected(3u));
+    CHECK_TRUE(rowHeader(2) == row2 && rowHeader(3) == row3);
+    session.SetSelectedEntities({3u});
+    CHECK_TRUE(!session.IsEntitySelected(2u) && session.IsEntitySelected(3u));
+    CHECK_TRUE(rowHeader(2) == row2 && rowHeader(3) == row3);
+
+    CHECK_TRUE(host.InvokeScriptMethod(root, "BeginOutlinerRename", {idArg(2)}));
+    const auto editingHeader = rowHeader(2);
+    const auto edit = renameBox();
+    CHECK_TRUE(editingHeader.valid() && edit.valid());
+    const auto keepEdit = host.Domains().uiHeap().retain(edit);
+    CHECK_TRUE(host.InvokeScriptMethod(edit, "set_Text", {stringArg("unsaved draft")}));
+    session.SelectEntity(3u);
+    CHECK_TRUE(rowHeader(2) == editingHeader && renameBox() == edit);
+    aero::UnifiedValue draft{};
+    CHECK_TRUE(host.InvokeScriptMethod(edit, "get_Text", {}, &draft));
+    const auto* text = std::get_if<aero::StringValue>(&draft);
+    CHECK_TRUE(text && text->str() == "unsaved draft");
+    CHECK_TRUE(host.InvokeScriptMethod(root, "CancelOutlinerRename"));
+
+    // The hidden selection still updates the logical model without rebuilding a filter result.
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostSetOutlinerFilter", {stringArg("GroundTilemap")}));
+    const auto filtered = rowHeader(2);
+    CHECK_TRUE(filtered.valid() && !rowHeader(3).valid());
+    session.SelectEntity(3u);
+    CHECK_TRUE(rowHeader(2) == filtered && !rowHeader(3).valid());
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostSetOutlinerFilter", {stringArg("")}));
+    CHECK_TRUE(rowHeader(3).valid());
+
+    // Reparenting is structural and must take the full synchronization path.
+    CHECK_TRUE(session.ReparentEntity(3u, 2u));
+    const auto* moved = session.SchemaDoc().FindTreeNode(3u);
+    CHECK_TRUE(moved && moved->parentId == 2u && rowHeader(3).valid());
+    return 0;
+}
+
+int TestVisibleAssetThumbnailBudgetAndLifetime() {
+    using namespace aero_studio;
+    const ScopedTempDir project("visible_thumbnail_budget");
+    std::error_code ec;
+    std::filesystem::create_directory(project.path / "nested", ec);
+    CHECK_TRUE(!ec);
+    for (int i = 1000; i < 1128; ++i) {
+        std::ofstream file(project.path / ("Fixture" + std::to_string(i) + ".adata"), std::ios::binary);
+        file << "fixture_value=" << i << '\n';
+        CHECK_TRUE(file.good());
+    }
+    {
+        std::ofstream file(project.path / "nested/NestedCard.adata", std::ios::binary);
+        file << "fixture_value=1\n";
+        CHECK_TRUE(file.good());
+    }
+
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+    cfg.windowWidth = 1000u;
+    cfg.windowHeight = 740u;
+    cfg.autoSpawnEngineDaemon = false;
+    StudioWorkbenchSession session(cfg);
+    CHECK_TRUE(session.InitializeUI(nullptr) && session.OpenProject(project.path, nullptr));
+    session.StepFrame(0.016f);
+    const auto cache = project.path / ".aerocache/thumbs";
+    CHECK_TRUE(!std::filesystem::exists(cache) && session.ResidentAssetThumbnailCount() == 0u);
+
+    auto& host = session.AppHost();
+    const auto root = host.RootScriptObject();
+    const auto arg = [](std::string_view text) { return aero::UnifiedValue{aero::StringValue{text}}; };
+    const auto demand = [&]() -> std::string {
+        aero::UnifiedValue value{};
+        if (!host.InvokeScriptMethod(root, "HostAssetThumbnailDemand",
+            {aero::UnifiedValue{std::int64_t{48}}}, &value)) return {};
+        if (const auto* text = std::get_if<aero::StringValue>(&value)) return std::string(text->str());
+        if (const auto* ref = std::get_if<aero::ObjectRef>(&value); ref && ref->valid()) {
+            if (const auto s = host.Domains().uiHeap().stringView(*ref)) return std::string(*s);
+        }
+        return {};
+    };
+    const auto catalogCount = [&] {
+        aero::UnifiedValue value{};
+        std::int64_t count = -1;
+        if (host.ReadScriptMember(root, "AssetCatalogPublishCount", value)) (void)value.tryGetInt64(count);
+        return count;
+    };
+    CHECK_TRUE(catalogCount() > 0);
+    const auto revision = catalogCount();
+    CHECK_TRUE(host.InvokeScriptMethod(root, "OpenOverlayContentDrawer"));
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostSetProjectViewMode", {arg("grid")}));
+    session.StepFrame(0.016f);
+    CHECK_TRUE(session.ResidentAssetThumbnailCount() <= 4u);
+    for (int i = 0; i < 14; ++i) session.StepFrame(0.016f);
+    const auto first = demand();
+    CHECK_TRUE(!first.empty() && session.ResidentAssetThumbnailCount() > 0u &&
+        session.ResidentAssetThumbnailCount() <= 48u);
+
+    aero::UnifiedValue scrollValue{};
+    CHECK_TRUE(host.ReadScriptMember(root, "_projectGridScroll", scrollValue));
+    const auto* scroll = std::get_if<aero::ObjectRef>(&scrollValue);
+    CHECK_TRUE(scroll && scroll->valid());
+    CHECK_TRUE(host.InvokeScriptMethod(*scroll, "ScrollToVerticalOffset", {aero::UnifiedValue{aero::FloatValue{900.0f}}}));
+    for (int i = 0; i < 14; ++i) session.StepFrame(0.016f);
+    CHECK_TRUE(!demand().empty() && demand() != first && session.ResidentAssetThumbnailCount() > 0u &&
+        session.ResidentAssetThumbnailCount() <= 48u);
+    CHECK_TRUE(catalogCount() == revision && !std::filesystem::exists(cache));
+
+    CHECK_TRUE(host.InvokeScriptMethod(root, "SelectAssetFolder", {arg("nested")}));
+    for (int i = 0; i < 4; ++i) session.StepFrame(0.016f);
+    CHECK_TRUE(session.ResidentAssetThumbnailCount() <= 1u && catalogCount() == revision);
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostSetProjectViewMode", {arg("list")}));
+    session.StepFrame(0.016f);
+    CHECK_TRUE(demand().empty() && session.ResidentAssetThumbnailCount() == 0u);
+    CHECK_TRUE(session.ExecuteCommand("refresh_assets"));
+    CHECK_TRUE(catalogCount() == revision && !std::filesystem::exists(cache));
+
+    const auto* record = session.Assets().FindByRelativePath("nested/NestedCard.adata");
+    CHECK_TRUE(record != nullptr);
+    std::filesystem::path baked;
+    CHECK_TRUE(session.Assets().BakeAssetThumbnailToCache(record->guid, &baked));
+    CHECK_TRUE(std::filesystem::file_size(baked) == 16u + 64u * 64u * 4u);
+    return 0;
+}
+
 int TestAssetBrowserRetainsControlsAcrossSelectionAndDrawerToggle() {
     using namespace aero_studio;
 
@@ -3613,10 +3989,15 @@ int TestAssetBrowserRetainsControlsAcrossSelectionAndDrawerToggle() {
     };
 
     constexpr std::string_view firstPath = "First.rs";
-    constexpr std::string_view secondPath = "Second.rs";
+    constexpr std::string_view secondPath = "Second.import.rs";
+    constexpr std::string_view firstSidecar = "First.rs.import";
+    constexpr std::string_view secondSidecar = "Second.import.rs.IMPORT";
     CHECK_TRUE(host.InvokeScriptMethod(root, "HostClearAssets"));
     CHECK_TRUE(host.InvokeScriptMethod(root, "HostAddAsset", {str(firstPath), str("Script"), aero::UnifiedValue{false}}));
     CHECK_TRUE(host.InvokeScriptMethod(root, "HostAddAsset", {str(secondPath), str("Script"), aero::UnifiedValue{false}}));
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostAddAsset", {str(firstSidecar), str("Asset"), aero::UnifiedValue{false}}));
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostAddAssetWithVcs",
+        {str(secondSidecar), str("Asset"), aero::UnifiedValue{false}, str("M")}));
     CHECK_TRUE(host.InvokeScriptMethod(root, "HostCommitAssets"));
 
     for (const std::string_view mode : {"tree", "grid", "list"}) {
@@ -3624,6 +4005,7 @@ int TestAssetBrowserRetainsControlsAcrossSelectionAndDrawerToggle() {
         const auto firstRow = row(firstPath);
         const auto secondRow = row(secondPath);
         CHECK_TRUE(firstRow.valid() && secondRow.valid());
+        CHECK_TRUE(!row(firstSidecar).valid() && !row(secondSidecar).valid());
         CHECK_TRUE(host.InvokeScriptMethod(root, "HostSelectAssetPath", {str(firstPath)}));
         CHECK_TRUE(host.InvokeScriptMethod(root, "HostSelectAssetPath", {str(secondPath)}));
         CHECK_TRUE(row(firstPath) == firstRow && row(secondPath) == secondRow);
@@ -3656,6 +4038,35 @@ int TestAssetBrowserRetainsControlsAcrossSelectionAndDrawerToggle() {
     CHECK_TRUE(host.InvokeScriptMethod(root, "CloseOverlayContentDrawer"));
     session.StepFrame(0.016f);
     CHECK_TRUE(row(secondPath) == listRow);
+
+    // Exercise the actual catalog publisher (above tests the legacy script-side batch).
+    const ScopedTempDir project("asset_catalog_revision");
+    {
+        std::ofstream seed(project.path / "Seed.rs", std::ios::binary);
+        seed << "// catalog fixture\n";
+        CHECK_TRUE(seed.good());
+    }
+    CHECK_TRUE(session.OpenProject(project.path, nullptr));
+    const auto publishCount = [&] {
+        aero::UnifiedValue value{};
+        std::int64_t count = -1;
+        if (host.ReadScriptMember(root, "AssetCatalogPublishCount", value)) {
+            (void)value.tryGetInt64(count);
+        }
+        return count;
+    };
+    CHECK_TRUE(session.ExecuteCommand("refresh_assets"));
+    const auto baselineCount = publishCount();
+    CHECK_TRUE(baselineCount > 0 && session.Assets().FindByRelativePath("Seed.rs") != nullptr);
+    CHECK_TRUE(session.ExecuteCommand("refresh_assets"));
+    CHECK_TRUE(publishCount() == baselineCount);
+    {
+        std::ofstream added(project.path / "Added.rs", std::ios::binary);
+        added << "// catalog changed\n";
+        CHECK_TRUE(added.good());
+    }
+    CHECK_TRUE(session.ExecuteCommand("refresh_assets"));
+    CHECK_TRUE(publishCount() > baselineCount && session.Assets().FindByRelativePath("Added.rs") != nullptr);
     return 0;
 }
 
@@ -3674,7 +4085,7 @@ int TestM5WorkbenchErgonomicsAndGizmoRayParity() {
     const ScopedTempDir projGuard("m5_ergonomics");
     std::error_code ec;
     std::filesystem::copy(
-        std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/3d_physics_playground",
+        std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/inspector_session",
         projGuard.path,
         std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
         ec);
@@ -4069,6 +4480,26 @@ int TestTilemapGridAndLayersArchitecture() {
     CHECK_TRUE(session.SchemaDoc().GetPropertyValue(fogId, "TilemapLayer", "LayerKind") == "FogOfWar");
     CHECK_TRUE(session.SchemaDoc().GetPropertyValue(fogId, "TilemapLayer", "CollisionEnabled") == "false");
 
+    // Preview is off by default, works on nonvisual grids without mutating the scene,
+    // and restores the original editor overlay when switched back to Terrain.
+    session.SelectEntity(terrainId);
+    session.StepFrame(0.016f);
+    const std::string beforeLayerPreview = session.SchemaDoc().SerializeToText();
+    const auto previewRevision = session.TransactionBus().Revision();
+    const auto terrainGizmos = session.LastHardwareGizmoLineCount();
+    EditorCommandPayload fogPreview{};
+    fogPreview.extras["mode"] = "8";
+    CHECK_TRUE(session.ExecuteCommand("tilemap_cycle_debug_overlay", fogPreview));
+    CHECK_TRUE(session.LastHardwareGizmoLineCount() > terrainGizmos);
+    CHECK_TRUE(session.SchemaDoc().SerializeToText() == beforeLayerPreview);
+    CHECK_TRUE(session.SchemaDoc().FindTreeNode(fogId)->active);
+    EditorCommandPayload terrainPreview{};
+    terrainPreview.extras["mode"] = "0";
+    CHECK_TRUE(session.ExecuteCommand("tilemap_cycle_debug_overlay", terrainPreview));
+    CHECK_TRUE(session.LastHardwareGizmoLineCount() == terrainGizmos);
+    CHECK_TRUE(session.SchemaDoc().SerializeToText() == beforeLayerPreview);
+    CHECK_TRUE(session.TransactionBus().Revision() == previewRevision);
+
     // 3) Hierarchy visibility, lock, and drag-reorder (MoveNode) on TilemapLayer entities
     {
         EditorCommandPayload visP{};
@@ -4186,6 +4617,36 @@ int TestTilemapGridAndLayersArchitecture() {
         CHECK_TRUE(tmCanvas.valid());
         CHECK_TRUE(invokeFloatProp(tmCanvas, "get_Width") >= 39.0f * 32.0f);
         CHECK_TRUE(invokeFloatProp(tmCanvas, "get_Height") >= 38.0f * 32.0f);
+        // Exercise the real TextBox.TextChanged path on a 1,482-cell atlas.
+        const auto queryBox = readObjMember(rootObj, "_tmSearchBox");
+        CHECK_TRUE(queryBox.valid());
+        const auto readTextMember = [&](const char* name) -> std::string {
+            aero::UnifiedValue value{};
+            if (host.ReadScriptMember(rootObj, name, value)) {
+                if (const auto* text = std::get_if<aero::StringValue>(&value)) return text->str();
+            }
+            return {};
+        };
+        const auto activeBefore = readIntMember(rootObj, "_tmActiveTileId");
+        const auto drawCountBefore = readIntMember(rootObj, "TilemapPaletteDrawCount");
+        CHECK_TRUE(activeBefore > 0 && drawCountBefore >= 0);
+        const auto filterBefore = readTextMember("_tmSearchFilter");
+        const auto metadataBefore = readTextMember("_tmAtlasMetadataRevision");
+        for (const std::string_view text : {"#", "#1", "#13", "#133", "#1332"}) {
+            CHECK_TRUE(host.InvokeScriptMethod(queryBox, "set_Text", {aero::UnifiedValue{aero::StringValue{text}}}));
+            CHECK_TRUE(readTextMember("_tmPaletteQuery") == text);
+            CHECK_TRUE(readTextMember("_tmSearchFilter") == filterBefore);
+            CHECK_TRUE(readTextMember("_tmAtlasMetadataRevision") == metadataBefore);
+            CHECK_TRUE(readIntMember(rootObj, "_tmActiveTileId") == activeBefore);
+            CHECK_TRUE(readIntMember(rootObj, "TilemapPaletteDrawCount") == drawCountBefore);
+        }
+        // Invoke the same submit handler as the Enter routed event. Selection
+        // and scrolling may repaint; rebuilding atlas metadata is unnecessary.
+        CHECK_TRUE(host.InvokeScriptMethod(rootObj, "SubmitTilemapPaletteQuery", {}));
+        CHECK_TRUE(readIntMember(rootObj, "_tmActiveTileId") == 1332);
+        CHECK_TRUE(readTextMember("_tmSearchFilter") == filterBefore);
+        CHECK_TRUE(readTextMember("_tmAtlasMetadataRevision") == metadataBefore);
+
     }
 
     // 5b) Per-Tile Inspector: inspect tile -> edit collision box & RTS flags -> save .import & undo/redo -> back
@@ -4678,6 +5139,389 @@ int TestTilemapGridAndLayersArchitecture() {
     std::error_code ec;
     CHECK_TRUE(std::filesystem::exists(projGuard.path / "prefabs/LevelTilemapGridPrefab.ascene", ec));
 
+    // Drop a texture with an authored grid but no named slices (the Byways-style
+    // sidecar) onto Default Tileset. The path and dimensions are one undo item.
+    {
+        constexpr auto atlasPath = "textures/TileAtlas.png";
+        auto authoredSidecar = projGuard.path / "textures/TileAtlas.png.import";
+        TextureImportSettings authored{};
+        CHECK_TRUE(SpriteSheetSlicer::LoadTextureImportSidecar(authoredSidecar, authored, nullptr));
+        authored.gridCols = 39;
+        authored.gridRows = 38;
+        authored.slices.clear();
+        {
+            std::ofstream stream(authoredSidecar, std::ios::binary | std::ios::trunc);
+            stream << SpriteSheetSlicer::SerializeTextureImportToText(authored);
+            CHECK_TRUE(stream.good());
+        }
+
+        const std::string emptyGridName = "TilemapGrid_" + std::to_string(session.SchemaDoc().NodeCount() + 1u);
+        CHECK_TRUE(session.ExecuteCommand("create_tilemap_grid"));
+        const auto emptyGrid = session.SchemaDoc().FindNodeByName(emptyGridName);
+        CHECK_TRUE(emptyGrid != 0u);
+        session.SelectEntity(emptyGrid);
+        const auto prop = [&](std::string_view key) { return session.SchemaDoc().GetPropertyValue(emptyGrid, "TilemapGrid", key); };
+        const auto checkedDrop = [&] {
+            EditorCommandPayload from{};
+            from.assetPath = atlasPath;
+            from.SetExtraString("kind", "Asset");
+            from.SetExtraString("assetKind", "Texture");
+            if (!session.ExecuteCommand("dnd_begin", from)) return false;
+            EditorCommandPayload to{};
+            to.entityId = emptyGrid;
+            to.SetExtraString("targetKind", "Inspector");
+            to.SetExtraString("targetPane", "inspector");
+            to.propPath = "TilemapGrid/TilesetPath";
+            return session.ExecuteCommand("dnd_commit", to);
+        };
+        const std::string beforeBinding = session.SchemaDoc().SerializeToText();
+        CHECK_TRUE(checkedDrop());
+        CHECK_TRUE(prop("TilesetPath") == atlasPath && prop("TilesetCols") == "39" && prop("TilesetRows") == "38");
+        CHECK_TRUE(session.ExecuteCommand("undo"));
+        CHECK_TRUE(session.SchemaDoc().SerializeToText() == beforeBinding);
+        CHECK_TRUE(session.ExecuteCommand("redo"));
+        CHECK_TRUE(prop("TilesetPath") == atlasPath && prop("TilesetCols") == "39" && prop("TilesetRows") == "38");
+        CHECK_TRUE(session.ExecuteCommand("undo"));
+
+        EditorCommandPayload picker{};
+        picker.propPath = "TilemapGrid/TilesetPath";
+        picker.valueKind = "asset";
+        picker.textPayload = atlasPath;
+        CHECK_TRUE(session.ExecuteCommand("commit_prop", picker));
+        CHECK_TRUE(prop("TilesetPath") == atlasPath && prop("TilesetCols") == "39" && prop("TilesetRows") == "38");
+        CHECK_TRUE(session.ExecuteCommand("undo"));
+        CHECK_TRUE(session.SchemaDoc().SerializeToText() == beforeBinding);
+
+        // A painted inheriting visual layer blocks atlas dimension inference.
+        std::uint64_t visualLayer = 0u;
+        for (const auto& node : session.SchemaDoc().Nodes()) {
+            if (const auto* info = session.SchemaDoc().FindTreeNode(node.meta.nodeId); info && info->parentId == emptyGrid) {
+                visualLayer = node.meta.nodeId;
+                break;
+            }
+        }
+        CHECK_TRUE(visualLayer != 0u);
+        session.SelectEntity(visualLayer);
+        EditorCommandPayload paint{};
+        paint.extras["tx"] = "0";
+        paint.extras["ty"] = "0";
+        paint.extras["tileId"] = "2";
+        const std::string cellsBeforePaint = session.SchemaDoc().GetPropertyValue(visualLayer, "TilemapLayer", "Cells");
+        CHECK_TRUE(session.ExecuteCommand("tilemap_paint_cell", paint));
+        const std::string painted = session.SchemaDoc().GetPropertyValue(visualLayer, "TilemapLayer", "Cells");
+        CHECK_TRUE(painted != cellsBeforePaint);
+        session.SelectEntity(emptyGrid);
+        const std::string colsBefore = prop("TilesetCols"), rowsBefore = prop("TilesetRows");
+        CHECK_TRUE(checkedDrop());
+        CHECK_TRUE(prop("TilesetPath") == atlasPath && prop("TilesetCols") == colsBefore && prop("TilesetRows") == rowsBefore);
+        CHECK_TRUE(session.SchemaDoc().GetPropertyValue(visualLayer, "TilemapLayer", "Cells") == painted);
+
+        // Exercise a finite map under the real Scene viewport down/move/up
+        // command sequence. Cast the fresh grid onto the platformer fixture's
+        // known visible two-row strip, away from the project data on disk.
+        CHECK_TRUE(session.SchemaDoc().SetPropertyDirectWithoutUndo(emptyGrid, "Transform", "Position", "-8,-2,0"));
+        CHECK_TRUE(session.SchemaDoc().SetPropertyDirectWithoutUndo(emptyGrid, "TilemapGrid", "Width", "16"));
+        CHECK_TRUE(session.SchemaDoc().SetPropertyDirectWithoutUndo(emptyGrid, "TilemapGrid", "Height", "2"));
+        session.SelectEntity(visualLayer);
+        CHECK_TRUE(session.ExecuteCommand("tilemap_mode_brush"));
+        EditorCommandPayload stamp{};
+        stamp.extras["activeTileId"] = "7";
+        stamp.extras["tileIds"] = "7";
+        stamp.extras["stampCols"] = "1";
+        stamp.extras["stampRows"] = "1";
+        CHECK_TRUE(session.ExecuteCommand("tilemap_set_stamp", stamp));
+        session.StepFrame(0.016f);
+        const auto brushPointer = [](float x, float y, bool leftHeld) {
+            EditorCommandPayload pointer{};
+            pointer.pointerX = x;
+            pointer.pointerY = y;
+            pointer.button = 0;
+            pointer.SetExtraBool("hasPointer", true);
+            pointer.SetExtraBool("leftHeld", leftHeld);
+            return pointer;
+        };
+        const auto preStroke = session.SchemaDoc().SerializeToText();
+        const auto undoBefore = session.TransactionBus().UndoCount();
+        CHECK_TRUE(session.ExecuteCommand("viewport_pointer_down", brushPointer(0.43f, 0.77f, true)));
+        const auto afterFirstCell = session.SchemaDoc().SerializeToText();
+        CHECK_TRUE(afterFirstCell != preStroke);
+        CHECK_TRUE(session.ExecuteCommand("viewport_pointer_move", brushPointer(0.55f, 0.77f, true)));
+        const auto afterStroke = session.SchemaDoc().SerializeToText();
+        CHECK_TRUE(afterStroke != afterFirstCell && session.TransactionBus().UndoCount() == undoBefore);
+
+        // Mouse capture can deliver an out-of-client move, then another move
+        // back inside with no new click. Neither may extend or restart paint.
+        CHECK_TRUE(session.ExecuteCommand("viewport_pointer_move", brushPointer(-1.0f, -1.0f, true)));
+        CHECK_TRUE(session.SchemaDoc().SerializeToText() == afterStroke);
+        CHECK_TRUE(session.TransactionBus().UndoCount() == undoBefore + 1u);
+        CHECK_TRUE(session.ExecuteCommand("viewport_pointer_move", brushPointer(0.66f, 0.77f, true)));
+        CHECK_TRUE(session.ExecuteCommand("viewport_pointer_up", brushPointer(0.66f, 0.77f, false)));
+        CHECK_TRUE(session.SchemaDoc().SerializeToText() == afterStroke);
+        CHECK_TRUE(session.TransactionBus().UndoCount() == undoBefore + 1u);
+
+        CHECK_TRUE(session.ExecuteCommand("undo") && session.SchemaDoc().SerializeToText() == preStroke);
+        CHECK_TRUE(session.ExecuteCommand("redo") && session.SchemaDoc().SerializeToText() == afterStroke);
+
+        // A stroke started wholly outside the viewport is also a no-op.
+        const auto postRedoUndo = session.TransactionBus().UndoCount();
+        CHECK_TRUE(session.ExecuteCommand("viewport_pointer_down", brushPointer(-1.0f, -1.0f, true)));
+        CHECK_TRUE(session.ExecuteCommand("viewport_pointer_up", brushPointer(-1.0f, -1.0f, false)));
+        CHECK_TRUE(session.SchemaDoc().SerializeToText() == afterStroke);
+        CHECK_TRUE(session.TransactionBus().UndoCount() == postRedoUndo);
+
+        // A due terrain checkpoint must contain the entire committed stroke,
+        // not the partial drag, and must not overwrite the project scene.
+        if (std::getenv("AERO_TEST_TERRAIN_RECOVERY")) {
+            auto& autosave = session.AutoSave();
+            autosave.SetEnabled(true);
+            autosave.SetIntervalSeconds(120.0);
+            const auto baselineSnapshot = autosave.LastWrittenSnapshotPath();
+            const auto sceneFile = session.ActiveScenePath();
+            const auto readFile = [](const std::filesystem::path& p) {
+                std::ifstream in(p, std::ios::binary);
+                return std::string(std::istreambuf_iterator<char>(in), {});
+            };
+            const auto originalOnDisk = readFile(sceneFile);
+            CHECK_TRUE(!originalOnDisk.empty());
+            auto nextStamp = stamp;
+            nextStamp.extras["activeTileId"] = "8";
+            nextStamp.extras["tileIds"] = "8";
+            CHECK_TRUE(session.ExecuteCommand("tilemap_set_stamp", nextStamp));
+            CHECK_TRUE(session.ExecuteCommand("viewport_pointer_down", brushPointer(0.43f, 0.77f, true)));
+            for (int i = 0; i < 21; ++i) session.StepFrame(1.0f);
+            CHECK_TRUE(autosave.LastWrittenSnapshotPath() == baselineSnapshot);
+            CHECK_TRUE(session.ExecuteCommand("viewport_pointer_up", brushPointer(0.43f, 0.77f, false)));
+            session.StepFrame(0.016f);
+            const auto snapshot = autosave.LastWrittenSnapshotPath();
+            if (snapshot.empty() || snapshot == baselineSnapshot) {
+                std::cerr << "[terrain recovery] dirty=" << session.IsActiveSceneDirty()
+                          << " pending=" << autosave.HasPendingAutoSave(session.TransactionBus().Revision(),
+                                 session.TransactionBus().CurrentTopCommandId())
+                          << " mode=" << static_cast<int>(session.ActiveEditorContextMode())
+                          << " xamlOpen=" << !session.ActiveXamlPath().empty()
+                          << " revision=" << session.TransactionBus().Revision()
+                          << " changed=" << (session.SchemaDoc().SerializeToText() != afterStroke)
+                          << " dir=" << autosave.AutoSaveDir() << '\n';
+            }
+            CHECK_TRUE(!snapshot.empty() && snapshot != baselineSnapshot);
+            CHECK_TRUE(session.SchemaDoc().SerializeToText() != afterStroke);
+            CHECK_TRUE(readFile(snapshot) == session.SchemaDoc().SerializeToText());
+            CHECK_TRUE(readFile(sceneFile) == originalOnDisk);
+            session.StepFrame(1.0f);
+            CHECK_TRUE(autosave.LastWrittenSnapshotPath() == snapshot);
+            std::cout << "[PASS] Terrain recovery writes a complete stroke without replacing the scene.\n";
+        }
+
+        // Extended stress on a disposable authoring fixture (never the user's map).
+        if (std::getenv("AERO_TEST_DESERT_BRUSH_STRESS")) {
+            CHECK_TRUE(session.SchemaDoc().SetPropertyDirectWithoutUndo(emptyGrid, "TilemapGrid", "TilesetCols", "46"));
+            CHECK_TRUE(session.SchemaDoc().SetPropertyDirectWithoutUndo(emptyGrid, "TilemapGrid", "TilesetRows", "45"));
+            session.SelectEntity(emptyGrid);
+            session.SelectEntity(visualLayer);
+            session.StepFrame(0.016f);
+            auto& host = session.AppHost();
+            const auto rootObj = host.RootScriptObject();
+            aero::UnifiedValue boxValue{};
+            CHECK_TRUE(host.ReadScriptMember(rootObj, "_tmSearchBox", boxValue));
+            const auto* box = std::get_if<aero::rs_rt::ObjectRef>(&boxValue);
+            CHECK_TRUE(box && box->valid());
+            const auto stableScene = session.SchemaDoc().SerializeToText();
+            double maxMs = 0.0;
+            const auto allStart = std::chrono::steady_clock::now();
+            std::size_t peakUiBytes = 0;
+            std::array<std::uint64_t, 5> phaseAlloc{};
+            const auto allocation = [&] { return host.Domains().uiHeap().statistics().bytesAllocated; };
+            // Diagnostic A/B only: stop mutation and drain to distinguish
+            // transient GC debt from objects retained by roots. Never turn
+            // this on for the acceptance benchmark or the live editor.
+            const bool retentionProbe = std::getenv("AERO_TEST_UI_GC_RETENTION_PROBE") != nullptr;
+            const bool continuousBrush = std::getenv("AERO_TEST_DESERT_CONTINUOUS_BRUSH") != nullptr;
+            CHECK_TRUE(!(continuousBrush && retentionProbe));
+            const bool checkpointDuringStress = std::getenv("AERO_TEST_DESERT_BRUSH_RECOVERY") != nullptr;
+            CHECK_TRUE(!checkpointDuringStress || continuousBrush);
+            std::size_t recoverySnapshots = 0u;
+            std::filesystem::path lastObservedSnapshot = session.AutoSave().LastWrittenSnapshotPath();
+            const auto readStressFile = [](const std::filesystem::path& path) {
+                std::ifstream in(path, std::ios::binary);
+                return std::string(std::istreambuf_iterator<char>(in), {});
+            };
+            const auto originalStressFile = checkpointDuringStress ? readStressFile(session.ActiveScenePath()) : std::string{};
+            const auto verifyRecoverySnapshot = [&] {
+                const auto& path = session.AutoSave().LastWrittenSnapshotPath();
+                if (path == lastObservedSnapshot) return true;
+                lastObservedSnapshot = path;
+                ++recoverySnapshots;
+                return readStressFile(path) == session.SchemaDoc().SerializeToText();
+            };
+            if (checkpointDuringStress) {
+                CHECK_TRUE(!originalStressFile.empty());
+                session.AutoSave().SetEnabled(true);
+                // Exercise several writes in one run; live editor uses its regular terrain cadence.
+                session.AutoSave().SetIntervalSeconds(5.0);
+            } else if (continuousBrush) {
+                EditorCommandPayload noAutoSave{};
+                noAutoSave.SetExtraBool("enabled", false);
+                CHECK_TRUE(session.ExecuteCommand("autosave_set_config", noAutoSave));
+            }
+            const auto continuousUndoBaseline = session.TransactionBus().UndoCount();
+            const int iterations = retentionProbe ? 120 : 1000;
+            auto drainAndMeasure = [&](int step) {
+                auto& heap = host.Domains().uiHeap();
+                aero::rs_rt::RootSet roots;
+                const auto before = heap.statistics().liveBytes;
+                heap.collectFull(roots);
+                const auto afterOne = heap.statistics().liveBytes;
+                const auto boxes = host.World().SweepDeadObjectBoxes();
+                heap.collectFull(roots);
+                const auto afterTwo = heap.statistics().liveBytes;
+                const auto image = heap.snapshot(&roots);
+                using TypeKey = std::pair<int, std::uint64_t>;
+                std::map<TypeKey, std::pair<std::size_t, std::size_t>> histogram;
+                for (const auto& obj : image.objects) {
+                    auto& v = histogram[{static_cast<int>(obj.kind), obj.typeId}];
+                    v.first += obj.sizeBytes;
+                    ++v.second;
+                }
+                std::vector<std::pair<TypeKey, std::pair<std::size_t, std::size_t>>> ranks(
+                    histogram.begin(), histogram.end());
+                std::sort(ranks.begin(), ranks.end(), [](const auto& x, const auto& y) {
+                    return x.second.first > y.second.first;
+                });
+                std::cout << "[UI retention probe] step=" << step << " before=" << before
+                          << " after1=" << afterOne << " after2=" << afterTwo
+                          << " deadBoxes=" << boxes << " roots=" << image.roots.size()
+                          << " objects=" << image.objects.size()
+                          << " visualNodes=" << host.World().LiveNodeCount()
+                          << " objectBoxes=" << host.World().LiveObjectBoxCount() << std::endl;
+                const auto program = host.Program();
+                const auto describeType = [&](std::uint64_t id) {
+                    const auto* type = program ? program->resolveType(id) : nullptr;
+                    return type ? type->moduleName + "::" + type->name : std::string{};
+                };
+                std::map<std::uint32_t, std::uint64_t> typesBySlot;
+                for (const auto& obj : image.objects) typesBySlot.emplace(obj.reference.slot, obj.typeId);
+                std::map<std::pair<std::string, std::uint64_t>, std::size_t> rootTypes;
+                for (const auto& root : image.roots) {
+                    const auto it = typesBySlot.find(root.reference.slot);
+                    if (it != typesBySlot.end()) ++rootTypes[{root.kind, it->second}];
+                }
+                std::vector<std::pair<std::pair<std::string, std::uint64_t>, std::size_t>> rootsByCount(
+                    rootTypes.begin(), rootTypes.end());
+                std::sort(rootsByCount.begin(), rootsByCount.end(), [](const auto& x, const auto& y) {
+                    return x.second > y.second;
+                });
+                for (std::size_t j = 0; j < std::min<std::size_t>(12, rootsByCount.size()); ++j) {
+                    const auto& [key, n] = rootsByCount[j];
+                    std::cout << "[UI retention roots] kind=" << key.first
+                              << " type=" << key.second << " name=" << describeType(key.second)
+                              << " count=" << n << std::endl;
+                }
+                for (std::size_t j = 0; j < std::min<std::size_t>(8, ranks.size()); ++j) {
+                    std::cout << "[UI retention type] kind=" << ranks[j].first.first
+                              << " type=" << ranks[j].first.second << " name=" << describeType(ranks[j].first.second)
+                              << " bytes=" << ranks[j].second.first
+                              << " objects=" << ranks[j].second.second << std::endl;
+                }
+            };
+            if (retentionProbe) drainAndMeasure(0);
+            for (int i = 0; i < iterations; ++i) {
+                const auto begin = std::chrono::steady_clock::now();
+                auto allocBefore = allocation();
+                const auto sampleAllocation = [&](std::size_t phase) {
+                    const auto now = allocation();
+                    if (now >= allocBefore) phaseAlloc[phase] += now - allocBefore;
+                    allocBefore = now;
+                };
+                int id = 10 + ((i * 647) % 2036);
+                const auto query = "#" + std::to_string(id);
+                CHECK_TRUE(host.InvokeScriptMethod(*box, "set_Text", {aero::UnifiedValue{aero::StringValue{query}}}));
+                if (!host.InvokeScriptMethod(rootObj, "SubmitTilemapPaletteQuery", {})) {
+                    const auto mem = host.Domains().uiHeap().statistics();
+                    std::cerr << "[UI GC stress] submit error at iteration=" << i + 1
+                              << " tile=" << id << " live=" << mem.liveBytes
+                              << " objects=" << mem.liveObjects << "\n";
+                    CHECK_TRUE(false);
+                }
+                aero::UnifiedValue selected{};
+                std::int64_t selectedId = 0;
+                CHECK_TRUE(host.ReadScriptMember(rootObj, "_tmActiveTileId", selected) &&
+                    selected.tryGetInt64(selectedId) && selectedId == id);
+                sampleAllocation(0);
+                // The UI submits via the host mailbox. In the real window input
+                // goes through that mailbox too; this fixture calls native pointer
+                // commands directly, so first drain the preceding stamp event.
+                session.StepFrame(0.016f);
+                sampleAllocation(1);
+                if (checkpointDuringStress) CHECK_TRUE(verifyRecoverySnapshot());
+                CHECK_TRUE(session.ExecuteCommand("viewport_pointer_down", brushPointer(0.43f, 0.77f, true)));
+                CHECK_TRUE(session.ExecuteCommand("viewport_pointer_up", brushPointer(0.43f, 0.77f, false)));
+                CHECK_TRUE(session.SchemaDoc().SerializeToText() != stableScene);
+                aero_studio::detail::TileChunk16Data paintedChunk{};
+                CHECK_TRUE(aero_studio::detail::ParseTilemapChunkValue(
+                    session.SchemaDoc().GetPropertyValue(visualLayer, "TilemapLayer", "Chunk.0.0"), paintedChunk));
+                CHECK_TRUE(std::count(paintedChunk.tileIds.begin(), paintedChunk.tileIds.end(), id) == 1);
+                sampleAllocation(2);
+                if (!continuousBrush) {
+                    CHECK_TRUE(session.ExecuteCommand("undo") && session.SchemaDoc().SerializeToText() == stableScene);
+                } else {
+                    CHECK_TRUE(session.TransactionBus().UndoCount() >
+                               std::min(continuousUndoBaseline, std::size_t{1}));
+                }
+                sampleAllocation(3);
+                session.StepFrame(0.016f);
+                sampleAllocation(4);
+                if (checkpointDuringStress) CHECK_TRUE(verifyRecoverySnapshot());
+                if ((i % 50) == 49) {
+                    if (!continuousBrush) {
+                        host.ServiceIdleUiGc();
+                        CHECK_TRUE(session.ExecuteCommand("save_scene"));
+                    }
+                    std::cout << "[UI GC stress] " << i + 1 << "/" << iterations << "; average alloc bytes:"
+                              << " select=" << phaseAlloc[0] / 50 << " mailbox/frame=" << phaseAlloc[1] / 50
+                              << " paint=" << phaseAlloc[2] / 50 << " undo=" << phaseAlloc[3] / 50
+                              << " render/frame=" << phaseAlloc[4] / 50
+                              << "; live=" << host.Domains().uiHeap().statistics().liveBytes << std::endl;
+                    phaseAlloc.fill(0);
+                }
+                if (retentionProbe && (i + 1) % 60 == 0) drainAndMeasure(i + 1);
+                peakUiBytes = std::max(peakUiBytes, host.Domains().uiHeap().statistics().liveBytes);
+                maxMs = std::max(maxMs, std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - begin).count());
+            }
+            if (checkpointDuringStress) {
+                CHECK_TRUE(recoverySnapshots >= 5u);
+                CHECK_TRUE(readStressFile(session.ActiveScenePath()) == originalStressFile);
+                std::cout << "[continuous brush] verified recovery checkpoints=" << recoverySnapshots
+                          << "; project scene remains unchanged\n";
+            }
+            if (continuousBrush) {
+                const auto afterContinuous = session.SchemaDoc().SerializeToText();
+                CHECK_TRUE(session.ExecuteCommand("undo") && session.SchemaDoc().SerializeToText() != afterContinuous);
+                CHECK_TRUE(session.ExecuteCommand("redo") && session.SchemaDoc().SerializeToText() == afterContinuous);
+                std::cout << "[continuous brush] no manual saves, explicit idle GC or per-stroke undos; final undo/redo passed\n";
+            }
+            std::cout << "[UI GC stress] max iteration=" << maxMs << " ms, peak UI heap="
+                      << peakUiBytes << " bytes, elapsed=" << std::chrono::duration<double>(
+                          std::chrono::steady_clock::now() - allStart).count() << " s" << std::endl;
+        }
+
+        CHECK_TRUE(session.ExecuteCommand("tilemap_mode_off"));
+
+        auto& historyHost = session.AppHost();
+        const auto historyRoot = historyHost.RootScriptObject();
+        CHECK_TRUE(session.ExecuteCommand("open_undo_history"));
+        aero::UnifiedValue visible{};
+        bool historyOpen = false;
+        CHECK_TRUE(historyHost.InvokeScriptMethod(historyRoot, "HostIsUndoHistoryOpen", {}, &visible) &&
+                   visible.tryGetBool(historyOpen) && historyOpen);
+        aero::UnifiedValue currentUndoCount{};
+        std::int64_t uiUndoCount = -1;
+        CHECK_TRUE(historyHost.ReadScriptMember(historyRoot, "_histCurrentUndoCount", currentUndoCount) &&
+                   currentUndoCount.tryGetInt64(uiUndoCount) &&
+                   uiUndoCount == static_cast<std::int64_t>(session.TransactionBus().UndoCount()));
+        CHECK_TRUE(historyHost.InvokeScriptMethod(historyRoot, "HostCloseUndoHistoryDialog", {}));
+    }
+
     std::cout << "[PASS] TestTilemapGridAndLayersArchitecture passed.\n";
     return 0;
 }
@@ -4751,7 +5595,7 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
     using namespace aero_studio;
     const ScopedTempDir workspace("motion_designer_workflow");
     std::error_code ec;
-    const std::filesystem::path srcProj = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/2d_cyber_knight";
+    const std::filesystem::path srcProj = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/actor_binding";
     std::filesystem::copy(
         srcProj, workspace.path,
         std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
@@ -4837,6 +5681,14 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
     }));
 
     // 2. Import 2 distinct sprite slices into a frame-sequence clip + state and verify frame-by-frame rendering differs!
+    // Both slices are centered under the stock opaque demo Body. Keep authored
+    // bitmap-under-vector ordering, but expose the flipbook for this pixel test.
+    const auto starterNodes = session.MotionEditor().GetNodes();
+    CHECK_TRUE(starterNodes.size() > 1u && starterNodes[1].name == "Body");
+    EditorCommandPayload bodyVisibility{};
+    bodyVisibility.SetExtraInt("nodeIndex", 1);
+    bodyVisibility.SetExtraBool("hidden", true);
+    CHECK_TRUE(session.ExecuteCommand("motion_patch_node", bodyVisibility));
     EditorCommandPayload impSprites{};
     impSprites.textPayload = "textures/CyberAtlas.png";
     impSprites.SetExtraString("slicesCsv", "KnightHero,PortalGate");
@@ -4867,8 +5719,10 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
         }
     }
     CHECK_TRUE(diffPixels > 100u);
+    bodyVisibility.SetExtraBool("hidden", starterNodes[1].hidden);
+    CHECK_TRUE(session.ExecuteCommand("motion_patch_node", bodyVisibility));
 
-    // 2a. Phase 3: .amob Rig/Setup (8 tools + Curve collapsed by default) vs Animate (4 pose tools + Curve visible)
+    // 2a. Rig/Setup exposes transform and path tools; Animate keeps only its seven pose tools.
     {
         auto& amobHost = session.AppHost();
         const aero::ObjectRef amobRoot = amobHost.RootScriptObject();
@@ -4904,14 +5758,14 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
         amobDes.textPayload = "design";
         CHECK_TRUE(session.ExecuteCommand("motion_set_edit_mode", amobDes));
         session.StepFrame(0.016f);
-        CHECK_TRUE(countAmobVisibleTools() == 8);
+        CHECK_TRUE(countAmobVisibleTools() == 12); // Includes the directly usable G/R/E/A tools.
         CHECK_TRUE(amobRightVis() == aero::Visibility::Collapsed);
 
         EditorCommandPayload amobAnim{};
         amobAnim.textPayload = "animate";
         CHECK_TRUE(session.ExecuteCommand("motion_set_edit_mode", amobAnim));
         session.StepFrame(0.016f);
-        CHECK_TRUE(countAmobVisibleTools() == 7); // select, move, rotate, scale, bone, ik, hitbox
+        CHECK_TRUE(countAmobVisibleTools() == 8); // animate includes path points
         CHECK_TRUE(amobRightVis() == aero::Visibility::Visible);
     }
 
@@ -4965,6 +5819,21 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
         CHECK_TRUE(readVis("_anim2dNavTree") == aero::Visibility::Visible);
         CHECK_TRUE(readVis("_a2BtnAddPart") == aero::Visibility::Visible);
         CHECK_TRUE(readVis("_a2BtnInstantiateChild") == aero::Visibility::Visible);
+        const auto headerGlyph = [&](const char* member) -> std::string {
+            aero::UnifiedValue button{}, content{}, kind{}, data{};
+            if (!a2Host.ReadScriptMember(a2Root, member, button)) return {};
+            const auto* br = std::get_if<aero::ObjectRef>(&button);
+            if (!br || !a2Host.InvokeScriptMethod(*br, "get_Content", {}, &content)) return {};
+            const auto* icon = std::get_if<aero::ObjectRef>(&content);
+            if (!icon || !a2Host.InvokeScriptMethod(*icon, "GetTypeName", {}, &kind) ||
+                extractStrValue(kind) != "Path" ||
+                !a2Host.InvokeScriptMethod(*icon, "get_Data", {}, &data)) return {};
+            return extractStrValue(data);
+        };
+        const auto stateMachineGlyph = headerGlyph("_a2BtnHeaderSm");
+        const auto controllerScriptGlyph = headerGlyph("_a2BtnHeaderScript");
+        CHECK_TRUE(!stateMachineGlyph.empty() && !controllerScriptGlyph.empty() &&
+                   stateMachineGlyph != controllerScriptGlyph);
         CHECK_TRUE(readVis("_anim2dHierSearchBox") == aero::Visibility::Collapsed);
         CHECK_TRUE(readVis("_a2BtnHeaderSettings") == aero::Visibility::Collapsed); // No settings controls in left panel; Root Node inspects global props in Right Inspector
         CHECK_TRUE(readVis("_anim2dBreadcrumbWrap") == aero::Visibility::Visible);
@@ -5000,7 +5869,7 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
             CHECK_TRUE(fb != nullptr && !(*fb));
         }
 
-        // 5 tools visible on MotionLeftToolRail for .anim2d (select, move, rotate, scale, hitbox) out of 11 total
+        // 5 tools visible on MotionLeftToolRail for .anim2d (select, move, rotate, scale, hitbox); .amob-only tools remain hidden.
         int visibleTools = 0;
         aero::UnifiedValue railStackV{};
         CHECK_TRUE(a2Host.ReadScriptMember(a2Root, "_motionRailStack", railStackV));
@@ -5010,7 +5879,7 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
         aero::NativeHandle railStackNh{};
         CHECK_TRUE(a2Host.ReadScriptMember(*railStackRef, "__nativeHandle", railStackNhV) && railStackNhV.tryGetNativeHandle(railStackNh));
         const auto* railStackNode = a2Host.World().GetNode(a2Host.World().ResolveHandle(railStackNh));
-        CHECK_TRUE(railStackNode != nullptr && railStackNode->children.size() == 11u);
+        CHECK_TRUE(railStackNode != nullptr);
         for (const auto childId : railStackNode->children) {
             const auto* childVn = a2Host.World().GetNode(childId);
             if (childVn && childVn->layout.visibility == aero::Visibility::Visible) {
@@ -5312,6 +6181,20 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
             }
         }
 
+        // The texture controls are lazy. Open the fixture's actual atlas through
+        // the normal Inspector path while retaining the edited Motion document.
+        const std::string motionDoc(session.ActiveDocumentRelPath());
+        const auto motionMode = session.ActiveEditorContextMode();
+        CHECK_TRUE(motionDoc == "anims/CyberKnight.anim2d");
+        EditorCommandPayload inspectAtlas{};
+        inspectAtlas.assetPath = "textures/CyberAtlas.png";
+        CHECK_TRUE(session.ExecuteCommand("inspect_asset", inspectAtlas));
+        session.StepFrame(0.016f);
+        aero::UnifiedValue kindV{}, pathV{};
+        CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "HostGetInspectedAssetKind", {}, &kindV));
+        CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "HostGetInspectedAssetPath", {}, &pathV));
+        CHECK_TRUE(extractStrValue(kindV) == "Texture" && extractStrValue(pathV) == inspectAtlas.assetPath);
+
         // Slicer "To .anim2d" localized button label check (via LocText + visual child TextBlock)
         aero::UnifiedValue locBtnRes{};
         CHECK_TRUE(a2Host.InvokeScriptMethod(a2Root, "LocText", {aero::UnifiedValue{aero::StringValue{std::string_view{"BtnTexToMotion"}}}, aero::UnifiedValue{aero::StringValue{std::string_view{""}}}}, &locBtnRes));
@@ -5325,7 +6208,21 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
         aero::NativeHandle btnTexNh{};
         CHECK_TRUE(a2Host.ReadScriptMember(*btnTexRef, "__nativeHandle", btnTexNhV) && btnTexNhV.tryGetNativeHandle(btnTexNh));
         const auto* btnTexNode = a2Host.World().GetNode(a2Host.World().ResolveHandle(btnTexNh));
-        CHECK_TRUE(btnTexNode != nullptr && !btnTexNode->children.empty());
+        CHECK_TRUE(btnTexNode != nullptr && btnTexNode->layout.visibility == aero::Visibility::Visible &&
+            !btnTexNode->children.empty());
+
+        aero::UnifiedValue labelRowV{}, labelTextBlockV{}, renderedLabelV{};
+        CHECK_TRUE(a2Host.InvokeScriptMethod(*btnTexRef, "get_Content", {}, &labelRowV));
+        const auto* labelRow = std::get_if<aero::ObjectRef>(&labelRowV);
+        CHECK_TRUE(labelRow && labelRow->valid() && a2Host.InvokeScriptMethod(
+            *labelRow, "ChildAt", {aero::UnifiedValue{std::int64_t{1}}}, &labelTextBlockV));
+        const auto* label = std::get_if<aero::ObjectRef>(&labelTextBlockV);
+        CHECK_TRUE(label && label->valid() && a2Host.InvokeScriptMethod(*label, "get_Text", {}, &renderedLabelV));
+        CHECK_TRUE(extractStrValue(renderedLabelV) == "To .anim2d");
+
+        CHECK_TRUE(session.ExecuteCommand("show_entity_inspector"));
+        session.StepFrame(0.016f);
+        CHECK_TRUE(session.ActiveDocumentRelPath() == motionDoc && session.ActiveEditorContextMode() == motionMode);
     }
 
     // 3. Self-contained v3 Multi-Direction (17-Way-FlipX) + 4-Group Track Operations + Window Track E2E
@@ -5409,7 +6306,7 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
     {
         CHECK_TRUE(session.OpenProject(workspace.path, &openErr));
         EditorCommandPayload openNeon{};
-        openNeon.assetPath = "scenes/NeonRuins.ascene";
+        openNeon.assetPath = "scenes/ActorBinding.ascene";
         CHECK_TRUE(session.ExecuteCommand("open_asset", openNeon));
         session.StepFrame(0.016f);
         CHECK_TRUE(session.ActiveEditorContextMode() == EditorContextMode::Scene);
@@ -5461,7 +6358,7 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
         CHECK_TRUE(sHost.InvokeScriptMethod(sRoot, "LookupCachedKindForPath", {aero::UnifiedValue{aero::StringValue{std::string_view{"Socket2D/SocketName"}}}}, &kindSockV));
         CHECK_TRUE(extractStr(kindSockV) == "enum");
 
-        // Verify dropping .anim2d onto scene auto-attaches same-dir companion .rs script
+        // Verify dropping an explicitly bound legacy .anim2d still loads its controller.
         const std::size_t nodeCountBeforeDrop = session.SchemaDoc().NodeCount();
         EditorCommandPayload dndBeg{};
         dndBeg.assetPath = "anims/CyberKnight.anim2d";
@@ -5498,12 +6395,12 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
         CHECK_TRUE(session.ActiveEditorContextMode() == EditorContextMode::Motion);
         CHECK_TRUE(session.MotionEditor().IsAnim2d());
 
-        // Verify creating a new .anim2d asset auto-creates same-dir <stem>.rs companion script & clean v3 structure
+        // Verify new animation assets use the built-in playback without a script.
         std::filesystem::path createdCompanionAnim;
         CHECK_TRUE(session.CreateNewAnim2dAsset("anims", "CompanionHero", 100.0f, 12.0f, true, &createdCompanionAnim));
-        CHECK_TRUE(std::filesystem::exists(workspace.path / "anims" / "CompanionHero.rs"));
+        CHECK_TRUE(!std::filesystem::exists(workspace.path / "anims" / "CompanionHero.rs"));
         const auto* compA2 = session.MotionEditor().GetAnim2DAsset();
-        CHECK_TRUE(compA2 != nullptr && compA2->controllerScript == "anims/CompanionHero.rs");
+        CHECK_TRUE(compA2 != nullptr && compA2->controllerScript.empty());
         CHECK_TRUE(compA2->SerializeToText().find("@aero-anim2d version=5") != std::string::npos && !compA2->slots.empty() && !compA2->clips.empty());
     }
     return 0;
@@ -5511,11 +6408,18 @@ int TestMotionDesignerStateTimelineAndSpriteFrames() {
 
 int TestAnim2DPhase4ScenePreviewAndProgressiveDrop() {
     using namespace aero_studio;
-    const std::filesystem::path srcProj = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/2d_cyber_knight";
+    const std::filesystem::path srcProj = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/actor_binding";
     ScopedTempDir workspace("aerostudio_anim2d_phase4_");
     std::error_code copyEc;
     std::filesystem::copy(srcProj, workspace.path, std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, copyEc);
     CHECK_TRUE(!copyEc);
+    {
+        aero_engine::anim2d::Anim2DControllerAsset passive{};
+        CHECK_TRUE(aero_engine::anim2d::Anim2DControllerAsset::LoadFromFile(
+            workspace.path / "anims/CyberKnight.anim2d", passive, nullptr));
+        passive.hasBodyBox = false;
+        CHECK_TRUE(passive.SaveToFile(workspace.path / "anims/PassiveResource.anim2d", nullptr));
+    }
 
     WorkbenchConfig cfg{};
     cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
@@ -5530,7 +6434,7 @@ int TestAnim2DPhase4ScenePreviewAndProgressiveDrop() {
     std::string err;
     CHECK_TRUE(session.OpenProject(workspace.path, &err));
     EditorCommandPayload openScene{};
-    openScene.assetPath = "scenes/NeonRuins.ascene";
+    openScene.assetPath = "scenes/ActorBinding.ascene";
     CHECK_TRUE(session.ExecuteCommand("open_asset", openScene));
     session.StepFrame(0.016f);
 
@@ -5603,13 +6507,27 @@ int TestAnim2DPhase4ScenePreviewAndProgressiveDrop() {
     CHECK_TRUE(session.ExecuteCommand("commit_prop", setTime));
     CHECK_TRUE(session.SchemaDoc().GetPropertyValue(droppedId, "Sprite2D", "SliceName") == "KnightSlashFX");
 
+    // A passive placed resource is also WYSIWYG and script-bound, without a character or collision body.
+    dndBeg.assetPath = "anims/PassiveResource.anim2d";
+    CHECK_TRUE(session.ExecuteCommand("dnd_begin", dndBeg));
+    CHECK_TRUE(session.ExecuteCommand("dnd_update", dndUpd));
+    CHECK_TRUE(session.ExecuteCommand("dnd_commit", dndDrop));
+    CHECK_TRUE(session.SchemaDoc().NodeCount() == beforeCount + 2u);
+    const auto& passive = session.SchemaDoc().Nodes().back();
+    CHECK_TRUE(session.SchemaDoc().GetPropertyValue(passive.meta.nodeId, "Animator2D", "ControllerPath") ==
+        "anims/PassiveResource.anim2d");
+    CHECK_TRUE(session.SchemaDoc().GetPropertyValue(passive.meta.nodeId, "Sprite2D", "SliceName") == "KnightHero");
+    CHECK_TRUE(passive.scriptCardEnabled.count("CyberKnight::CyberKnight") == 1u);
+    CHECK_TRUE(std::find(passive.cardOrder.begin(), passive.cardOrder.end(), "CharacterBody2D") == passive.cardOrder.end());
+    CHECK_TRUE(std::find(passive.cardOrder.begin(), passive.cardOrder.end(), "Collision2D") == passive.cardOrder.end());
+
     std::cout << "[PASS] TestAnim2DPhase4ScenePreviewAndProgressiveDrop passed.\n";
     return 0;
 }
 
 int TestAnim2DKeyframesMarkersAndTrackManagement() {
     using namespace aero_studio;
-    const std::filesystem::path cyberSrc = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/2d_cyber_knight";
+    const std::filesystem::path cyberSrc = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/actor_binding";
     const std::filesystem::path tempRoot =
         std::filesystem::temp_directory_path() / ("aerostudio_anim2d_kf_test_" + std::to_string(CurrentProcessIdForTests()));
     std::error_code ec;
@@ -5876,14 +6794,2133 @@ int TestAnim2DKeyframesMarkersAndTrackManagement() {
 
 } // namespace
 
+int TestInspectorIncremental(const std::filesystem::path& bywaysSource) {
+    using namespace aero_studio;
+    using Clock = std::chrono::steady_clock;
+    const bool byways = !bywaysSource.empty();
+    const ScopedTempDir project("incremental_inspector");
+    const std::filesystem::path studioRoot(AEROSTUDIO_ROOT_DIR);
+    const auto source = byways ? bywaysSource : studioRoot / "tests/fixtures/tilemap_session";
+    std::error_code ec;
+    std::filesystem::copy(source, project.path, std::filesystem::copy_options::recursive |
+        std::filesystem::copy_options::overwrite_existing, ec);
+    CHECK_TRUE(!ec);
+    const auto copyFixture = [&](const std::filesystem::path& src, std::string_view file) {
+        ec.clear();
+        return std::filesystem::copy_file(src, project.path / file,
+            std::filesystem::copy_options::overwrite_existing, ec) && !ec;
+    };
+    if (!byways) {
+        const auto cyber = studioRoot / "tests/fixtures/actor_binding";
+        const auto mesh = studioRoot / "tests/fixtures/asset_preview/meshes";
+        CHECK_TRUE(copyFixture(cyber / "textures/CyberAtlas.png", "InspectorFixture.png"));
+        CHECK_TRUE(copyFixture(cyber / "audio/Jump.wav", "InspectorFixture.wav"));
+        CHECK_TRUE(copyFixture(studioRoot / "tests/fixtures/inspector_session/materials/HeroMetal.amat", "InspectorFixture.amat"));
+        CHECK_TRUE(copyFixture(mesh / "Box.gltf", "Box.gltf") && copyFixture(mesh / "Box.bin", "Box.bin"));
+    }
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = studioRoot;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.uiBackend = aero::RequestedBackend::Software;
+    cfg.preferSoftwareRasterizer = true;
+    cfg.autoSpawnEngineDaemon = false;
+    StudioWorkbenchSession session(cfg);
+    const auto openAt = Clock::now();
+    CHECK_TRUE(session.InitializeUI() && session.OpenProject(project.path));
+    session.StepFrame(0.016f);
+    const double firstFrameMs = std::chrono::duration<double, std::milli>(Clock::now() - openAt).count();
+    auto& host = session.AppHost();
+    const auto root = host.RootScriptObject();
+    const auto asObject = [](const aero::UnifiedValue& v) {
+        const auto* r = std::get_if<aero::ObjectRef>(&v);
+        return r ? *r : aero::ObjectRef{};
+    };
+    const auto readObject = [&](const char* member) {
+        aero::UnifiedValue value{};
+        return host.ReadScriptMember(root, member, value) ? asObject(value) : aero::ObjectRef{};
+    };
+    const auto grid = readObject("EntityInspector");
+    CHECK_TRUE(grid.valid());
+    const auto count = [&](const char* method) {
+        aero::UnifiedValue value{};
+        std::int64_t n = -1;
+        if (host.InvokeScriptMethod(grid, method, {}, &value)) (void)value.tryGetInt64(n);
+        return n;
+    };
+    const auto row = [&](std::string_view path) {
+        aero::UnifiedValue value{};
+        (void)host.InvokeScriptMethod(grid, "GetRowEditor", {aero::UnifiedValue{aero::StringValue{path}}}, &value);
+        return asObject(value);
+    };
+    const auto rowFloat = [&](const aero::ObjectRef& editor, const char* getter) {
+        aero::UnifiedValue value{};
+        float result = std::numeric_limits<float>::quiet_NaN();
+        if (host.InvokeScriptMethod(editor, getter, {}, &value)) (void)value.tryGetFloat(result);
+        return result;
+    };
+    const auto summarize = [](std::string_view name, std::vector<double> ms, std::int64_t structures, std::int64_t updates) {
+        std::sort(ms.begin(), ms.end());
+        std::cout << std::fixed << std::setprecision(2) << "[Inspector] " << name
+                  << " n=" << ms.size() << " p50_ms=" << ms[(ms.size() - 1u) / 2u]
+                  << " p95_ms=" << ms[(95u * ms.size() + 99u) / 100u - 1u]
+                  << " structural_reconciles=" << structures << " row_updates=" << updates << '\n';
+    };
+    CHECK_TRUE(session.SchemaDoc().NodeExists(1u) && session.SchemaDoc().NodeExists(2u));
+    if (byways) {
+        const auto* cam = session.SchemaDoc().FindTreeNode(1u);
+        CHECK_TRUE(cam && cam->name == "MainCam2D");
+    }
+    CHECK_TRUE(!readObject("_matInspPanel").valid() && !readObject("_texInspPanel").valid() &&
+        !readObject("_audioInspPanel").valid() && !readObject("_gltfInspPanel").valid());
+    session.SelectEntity(1u);
+    constexpr std::string_view kPosition = "Transform/Position";
+    const auto originalEditor = row(kPosition);
+    CHECK_TRUE(originalEditor.valid());
+    const float origX = rowFloat(originalEditor, "get_X");
+    const float origY = rowFloat(originalEditor, "get_Y");
+    const float origZ = rowFloat(originalEditor, "get_Z");
+    CHECK_TRUE(std::isfinite(origX) && std::isfinite(origY) && std::isfinite(origZ));
+    const auto base = count("GetStructureReconcileCount");
+    const auto stable = count("GetStableSnapshotCount");
+    const auto baseRows = count("GetRowUpdateCount");
+    CHECK_TRUE(base > 0 && stable >= 0 && baseRows > 0);
+
+    std::vector<double> warm, edits, shapes;
+    for (int i = 0; i < 6; ++i) {
+        const auto start = Clock::now();
+        session.SelectEntity(1u);
+        warm.push_back(std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+    }
+    CHECK_TRUE(count("GetStructureReconcileCount") == base && count("GetStableSnapshotCount") >= stable + 6 &&
+        count("GetRowUpdateCount") == baseRows && row(kPosition) == originalEditor);
+    summarize("same_selection", warm, 0, 0);
+
+    for (int i = 0; i < 6; ++i) {
+        EditorCommandPayload edit{};
+        edit.propPath = kPosition;
+        edit.valueKind = "vec3";
+        edit.floatVal = origX + ((i % 2 == 0) ? 0.5f : 0.0f);
+        edit.extras["valY"] = std::to_string(origY);
+        edit.extras["valZ"] = std::to_string(origZ);
+        const auto start = Clock::now();
+        CHECK_TRUE(session.ExecuteCommand("commit_prop", edit));
+        edits.push_back(std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+        CHECK_TRUE(row(kPosition) == originalEditor && std::fabs(rowFloat(originalEditor, "get_X") - edit.floatVal) < 0.001f);
+    }
+    const auto editedRows = count("GetRowUpdateCount");
+    CHECK_TRUE(count("GetStructureReconcileCount") == base && editedRows >= baseRows + 6 && editedRows <= baseRows + 18);
+    summarize("value_changes", edits, 0, editedRows - baseRows);
+
+    for (int i = 0; i < 6; ++i) {
+        const auto start = Clock::now();
+        session.SelectEntity((i % 2 == 0) ? 2u : 1u);
+        shapes.push_back(std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+    }
+    const auto shaped = count("GetStructureReconcileCount");
+    CHECK_TRUE(shaped >= base + 6 && row(kPosition).valid());
+    summarize("different_cards", shapes, shaped - base, count("GetRowUpdateCount") - editedRows);
+
+    const auto inspect = [&](std::string_view path) {
+        EditorCommandPayload asset{};
+        asset.assetPath = path;
+        return session.ExecuteCommand("inspect_asset", asset);
+    };
+    const auto texture = byways ? "textures/terrain/Byways_Minimap_HD.png" : "InspectorFixture.png";
+    CHECK_TRUE(inspect(texture));
+    const auto texturePanel = readObject("_texInspPanel");
+    CHECK_TRUE(texturePanel.valid() && !readObject("_matInspPanel").valid() &&
+        !readObject("_audioInspPanel").valid() && !readObject("_gltfInspPanel").valid());
+    CHECK_TRUE(session.ExecuteCommand("show_entity_inspector"));
+    CHECK_TRUE(inspect(texture) && readObject("_texInspPanel") == texturePanel);
+    if (!byways) {
+        CHECK_TRUE(inspect("InspectorFixture.wav") && readObject("_audioInspPanel").valid());
+        CHECK_TRUE(!readObject("_matInspPanel").valid() && !readObject("_gltfInspPanel").valid());
+        CHECK_TRUE(inspect("InspectorFixture.amat") && readObject("_matInspPanel").valid() && !readObject("_gltfInspPanel").valid());
+        CHECK_TRUE(inspect("Box.gltf") && readObject("_gltfInspPanel").valid());
+    }
+    std::cout << "[Inspector] fixture=" << (byways ? "Byways" : "tilemap_session")
+              << " first_frame_ms=" << firstFrameMs << " lazy_texture_retained=1\n";
+    return 0;
+}
+
+int TestScriptInspectorVisibility() {
+    using namespace aero_studio;
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+    cfg.uiBackend = aero::RequestedBackend::Software;
+    const ScopedTempDir project("script_inspector_visibility");
+    std::error_code ec;
+    std::filesystem::copy(std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/tilemap_session",
+        project.path, std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
+    CHECK_TRUE(!ec);
+    {
+        std::ofstream script(project.path / "scripts/InspectorVisibility.rs", std::ios::binary | std::ios::trunc);
+        CHECK_TRUE(script.good());
+        script << R"RS(module Fixture;
+public class InspectorVisibilityBase {
+    public int InheritedTuning = 13;
+    protected int ProtectedState = 8;
+}
+public class InspectorVisibility : InspectorVisibilityBase {
+    public int Capacity = 19;
+    public string Label = "public default";
+    public bool InitiallyActive = true;
+    public double Precision = 0.123456789;
+    private int InternalCounter = 6;
+    [Export] private int SerializedButPrivate = 12;
+    [HideInInspector] public int DeliberatelyHidden = 33;
+    public readonly int ConstantAtRun = 17;
+    private int[] InternalArray;
+    internal int PackageInternal = 9;
+    public int EditableProperty { get; set; } = 7;
+    public int ObservedProperty { get { return 11; } }
+    private int PrivateProperty { get; set; } = 2;
+    public int OutlinePublic(
+        int value
+    )
+    {
+        // A declaration in a comment must not become a sibling class.
+        // class OutlineFake {}
+        string braces = "}";
+        return value;
+    }
+    private int OutlinePrivate() { return 3; }
+    int OutlineImplicit() { return 5; }
+}
+)RS";
+    }
+
+    StudioWorkbenchSession session(cfg);
+    std::string error;
+    CHECK_TRUE(session.InitializeUI(&error));
+    CHECK_TRUE(session.OpenProject(project.path, &error));
+    const auto* schema = session.SchemaRegistry().FindSchema("Fixture::InspectorVisibility");
+    CHECK_TRUE(schema != nullptr);
+    const auto find = [&](std::string_view name) -> const bridge::PropertyFieldSchema* {
+        const auto it = std::find_if(schema->fields.begin(), schema->fields.end(),
+            [&](const auto& field) { return field.path == name; });
+        return it != schema->fields.end() ? &*it : nullptr;
+    };
+    CHECK_TRUE(find("Capacity") && find("Capacity")->defaultValue == "19");
+    CHECK_TRUE(find("Label") && find("Label")->defaultValue == "public default");
+    CHECK_TRUE(find("InitiallyActive") && find("InitiallyActive")->defaultValue == "true");
+    CHECK_TRUE(find("Precision") && find("Precision")->defaultValue == "0.123456789");
+    CHECK_TRUE(find("InheritedTuning") && find("InheritedTuning")->defaultValue == "13");
+    CHECK_TRUE(!find("ProtectedState") && !find("InternalCounter") && !find("InternalArray"));
+    CHECK_TRUE(!find("PackageInternal") && !find("PrivateProperty"));
+    CHECK_TRUE(!find("SerializedButPrivate") && !find("DeliberatelyHidden"));
+    CHECK_TRUE(find("ConstantAtRun") && find("ConstantAtRun")->kind == bridge::FieldKind::ReadOnlyText);
+    CHECK_TRUE(find("EditableProperty") && find("EditableProperty")->kind == bridge::FieldKind::Int);
+    CHECK_TRUE(find("EditableProperty")->defaultValue == "7");
+    CHECK_TRUE(find("ObservedProperty") && find("ObservedProperty")->kind == bridge::FieldKind::ReadOnlyText);
+    auto& doc = session.SchemaDoc();
+    const auto node = doc.Nodes().front().meta.nodeId;
+    const std::string cardId = "Fixture::InspectorVisibility";
+    CHECK_TRUE(doc.AddScriptCard(node, cardId));
+    CHECK_TRUE(doc.SetPropertyDirectWithoutUndo(node, cardId, "Capacity", "int(150)"));
+    CHECK_TRUE(doc.SetPropertyDirectWithoutUndo(node, cardId, "InitiallyActive", "bool(false)"));
+    CHECK_TRUE(doc.SetPropertyDirectWithoutUndo(node, cardId, "Label", "\"asset label\""));
+    const auto authored = doc.SerializeToText();
+    std::vector<bridge::PropertyCardSchema> live;
+    CHECK_TRUE(doc.GetNodePropertySchema(node, live));
+    const auto c = std::find_if(live.begin(), live.end(), [&](const auto& card) { return card.cardId == cardId; });
+    CHECK_TRUE(c != live.end());
+    for (const auto& [path, expected] : std::vector<std::pair<std::string, std::string>>{
+            {"Capacity", "150"}, {"InitiallyActive", "false"}, {"Label", "asset label"}}) {
+        const auto f = std::find_if(c->fields.begin(), c->fields.end(), [&](const auto& field) { return field.path == path; });
+        CHECK_TRUE(f != c->fields.end() && f->currentValue == expected);
+    }
+    CHECK_TRUE(doc.SerializeToText() == authored && authored.find("script.prop.Capacity=int(150)") != std::string::npos);
+
+    // The bound class is the second class in the file; use compiler source data,
+    // not the first declaration or an assumed match on the file stem.
+    session.SelectEntity(node);
+    const auto verifyButton = [&] {
+        aero::UnifiedValue result{};
+        bool present = false;
+        const std::string id = "inspector_script_source:inspector_card_action:" + cardId;
+        return session.AppHost().InvokeScriptMethod(session.AppHost().RootScriptObject(),
+            "HasCustomHostContent", {aero::UnifiedValue{aero::StringValue{std::string_view{id}}}}, &result) &&
+            result.tryGetBool(present) && present;
+    };
+    CHECK_TRUE(verifyButton());
+    EditorCommandPayload edit{};
+    edit.componentName = cardId;
+    edit.textPayload = "EditScript";
+    const auto activeSceneTab = session.ActiveDocumentRelPath();
+    const auto beforeJump = doc.SerializeToText();
+    EditorCommandPayload hierarchyJump{};
+    hierarchyJump.entityId = node;
+    CHECK_TRUE(session.ExecuteCommand("open_outliner_entity_script", hierarchyJump));
+    CHECK_TRUE(doc.SerializeToText() == beforeJump);
+    CHECK_TRUE(session.ActiveScriptPath().filename() == "InspectorVisibility.rs");
+    EditorCommandPayload returnToScene{};
+    returnToScene.assetPath = activeSceneTab;
+    CHECK_TRUE(session.ExecuteCommand("select_document_tab", returnToScene));
+    CHECK_TRUE(session.ExecuteCommand("inspector_card_action", edit));
+    CHECK_TRUE(session.ActiveEditorContextMode() == EditorContextMode::Script);
+    CHECK_TRUE(session.ActiveScriptPath().filename() == "InspectorVisibility.rs");
+
+    EditorCommandPayload scene{};
+    scene.assetPath = "scenes/Level1.ascene";
+    CHECK_TRUE(session.ExecuteCommand("open_asset", scene));
+    CHECK_TRUE(session.ExecuteCommand("open_scene_settings"));
+    // Regress blank Inspector actions using the real mounted buttons: both
+    // a vector glyph and a nonempty text label must survive localization.
+    auto& uiHost = session.AppHost();
+    const auto uiRoot = uiHost.RootScriptObject();
+    const auto getText = [&](const aero::UnifiedValue& v) -> std::string {
+        if (const auto* s = std::get_if<aero::StringValue>(&v)) return s->str();
+        if (const auto* s = std::get_if<std::string>(&v)) return *s;
+        if (const auto* ref = std::get_if<aero::ObjectRef>(&v); ref && ref->valid() &&
+            ref->kind == aero::rs_rt::ObjectKind::String) {
+            if (const auto s = uiHost.Domains().stringViewAcrossDomains(*ref)) return std::string(*s);
+        }
+        return {};
+    };
+    const auto hasIconLabel = [&](std::string_view member) {
+        aero::UnifiedValue value{};
+        if (!uiHost.ReadScriptMember(uiRoot, member, value)) return false;
+        const auto* button = std::get_if<aero::ObjectRef>(&value);
+        if (!button || !button->valid()) return false;
+        std::vector<aero::ObjectRef> queue{*button};
+        bool glyph = false, label = false;
+        for (std::size_t i = 0u; i < queue.size(); ++i) {
+            const auto item = queue[i];
+            aero::UnifiedValue type{};
+            if (uiHost.InvokeScriptMethod(item, "GetTypeName", {}, &type)) {
+                const auto kind = getText(type);
+                aero::UnifiedValue result{};
+                if (kind == "Path" && uiHost.InvokeScriptMethod(item, "get_Data", {}, &result))
+                    glyph = !getText(result).empty();
+                if (kind == "TextBlock" && uiHost.InvokeScriptMethod(item, "get_Text", {}, &result))
+                    label = !getText(result).empty();
+            }
+            std::int64_t count = 0;
+            aero::UnifiedValue n{};
+            if (uiHost.InvokeScriptMethod(item, "ChildCount", {}, &n) && n.tryGetInt64(count)) {
+                for (std::int64_t j = 0; j < count; ++j) {
+                    aero::UnifiedValue child{};
+                    if (uiHost.InvokeScriptMethod(item, "ChildAt", {aero::UnifiedValue{j}}, &child)) {
+                        if (const auto* obj = std::get_if<aero::ObjectRef>(&child); obj && obj->valid())
+                            queue.push_back(*obj);
+                    }
+                }
+            }
+        }
+        return glyph && label;
+    };
+    CHECK_TRUE(hasIconLabel("_btnAddComponent"));
+    CHECK_TRUE(hasIconLabel("_btnNewSceneScript"));
+    CHECK_TRUE(hasIconLabel("_btnAssetInspBack"));
+    CHECK_TRUE(session.SetLanguage("zh"));
+    CHECK_TRUE(hasIconLabel("_btnAddComponent") && hasIconLabel("_btnNewSceneScript") &&
+        hasIconLabel("_btnAssetInspBack"));
+    EditorCommandPayload attach{};
+    attach.componentName = cardId;
+    CHECK_TRUE(session.ExecuteCommand("attach_script", attach));
+    CHECK_TRUE(verifyButton());
+    CHECK_TRUE(session.ExecuteCommand("inspector_card_action", edit));
+    CHECK_TRUE(session.ActiveEditorContextMode() == EditorContextMode::Script);
+    CHECK_TRUE(session.ActiveScriptPath().filename() == "InspectorVisibility.rs");
+    // Inspect the mounted outline rows rather than the parser's backing data.
+    // No member widget should exist on initial open or before its group expands.
+    CHECK_TRUE(session.SetLanguage("en"));
+    const auto children = [&](aero::ObjectRef item) {
+        std::vector<aero::ObjectRef> out;
+        std::int64_t count = 0;
+        aero::UnifiedValue n{};
+        if (uiHost.InvokeScriptMethod(item, "ChildCount", {}, &n) && n.tryGetInt64(count)) {
+            for (std::int64_t i = 0; i < count; ++i) {
+                aero::UnifiedValue child{};
+                if (uiHost.InvokeScriptMethod(item, "ChildAt", {aero::UnifiedValue{i}}, &child)) {
+                    if (const auto* obj = std::get_if<aero::ObjectRef>(&child); obj && obj->valid()) out.push_back(*obj);
+                }
+            }
+        }
+        return out;
+    };
+    bool foundVisibleLineNumber = false;
+    const auto rows = [&] {
+        std::unordered_map<std::string, std::vector<std::string>> map;
+        aero::UnifiedValue list{};
+        if (!uiHost.ReadScriptMember(uiRoot, "_hierarchyScriptList", list)) return map;
+        const auto* panel = std::get_if<aero::ObjectRef>(&list);
+        if (!panel || !panel->valid()) return map;
+        for (const auto row : children(*panel)) {
+            std::vector<aero::ObjectRef> queue{row};
+            std::string label;
+            std::vector<std::string> glyphs;
+            for (std::size_t i = 0; i < queue.size(); ++i) {
+                auto item = queue[i];
+                aero::UnifiedValue value{};
+                if (uiHost.InvokeScriptMethod(item, "get_Text", {}, &value)) {
+                    auto text = getText(value);
+                    if (!text.empty() && text[0] == ':') foundVisibleLineNumber = true;
+                    else if (!text.empty()) label = std::move(text);
+                }
+                if (uiHost.InvokeScriptMethod(item, "get_Data", {}, &value)) {
+                    auto geometry = getText(value);
+                    if (!geometry.empty()) glyphs.push_back(std::move(geometry));
+                }
+                const auto next = children(item);
+                queue.insert(queue.end(), next.begin(), next.end());
+            }
+            if (!label.empty()) map.emplace(std::move(label), std::move(glyphs));
+        }
+        return map;
+    };
+    const auto toggle = [&](std::string_view key) {
+        return uiHost.InvokeScriptMethod(uiRoot, "ToggleScriptOutlineBranch",
+            {aero::UnifiedValue{aero::StringValue{key}}});
+    };
+    CHECK_TRUE(rows().size() == 3 && rows().count("InspectorVisibilityBase") && rows().count("InspectorVisibility"));
+    CHECK_TRUE(toggle("class:InspectorVisibility:0"));
+    CHECK_TRUE(rows().size() == 5 && rows().count("Methods (3)") &&
+        rows().count("Fields & Properties (13)") && !rows().count("OutlinePublic(int)"));
+    CHECK_TRUE(toggle("class:InspectorVisibility:0/1"));
+    const auto methods = rows();
+    CHECK_TRUE(methods.count("OutlinePublic(int)") && methods.count("OutlinePrivate()") &&
+        methods.count("OutlineImplicit()") && !methods.count("OutlineFake"));
+    const auto& openIcon = methods.at("OutlinePublic(int)");
+    const auto& privateIcon = methods.at("OutlinePrivate()");
+    CHECK_TRUE(!openIcon.empty() && openIcon == privateIcon && privateIcon == methods.at("OutlineImplicit()"));
+    CHECK_TRUE(toggle("class:InspectorVisibility:0/0"));
+    const auto members = rows();
+    CHECK_TRUE(members.count("EditableProperty") && members.count("PrivateProperty") && !members.count("InheritedTuning"));
+    CHECK_TRUE(!members.at("EditableProperty").empty() &&
+        members.at("EditableProperty") == members.at("PrivateProperty") &&
+        members.at("EditableProperty") != openIcon && members.at("Capacity") != openIcon);
+    CHECK_TRUE(!foundVisibleLineNumber);
+    CHECK_TRUE(toggle("class:InspectorVisibilityBase:0"));
+    CHECK_TRUE(toggle("class:InspectorVisibilityBase:0/0"));
+    CHECK_TRUE(rows().count("InheritedTuning") && rows().count("OutlinePublic(int)"));
+    CHECK_TRUE(toggle("class:InspectorVisibility:0"));
+    CHECK_TRUE(rows().count("InheritedTuning") && !rows().count("OutlinePublic(int)") && !rows().count("PrivateProperty"));
+    return 0;
+}
+
+int TestDesignerDocumentCommands() {
+    using namespace aero_studio;
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+    cfg.uiBackend = aero::RequestedBackend::Software;
+    const ScopedTempDir project("designer_document_commands");
+    std::error_code ec;
+    std::filesystem::copy(std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/tilemap_session",
+        project.path, std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
+    CHECK_TRUE(!ec);
+    const auto read = [](const std::filesystem::path& path) {
+        std::ifstream input(path, std::ios::binary);
+        return std::string{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    };
+
+    // Simulate an existing default scene from a previous launch.
+    const auto oldPath = project.path / "scenes/NewScene1.ascene";
+    std::filesystem::copy_file(project.path / "scenes/Level1.ascene", oldPath, ec);
+    CHECK_TRUE(!ec);
+    const auto oldBytes = read(oldPath);
+    CHECK_TRUE(!oldBytes.empty());
+    StudioWorkbenchSession session(cfg);
+    std::string error;
+    if (!session.InitializeUI(&error)) {
+        std::cerr << error << '\n';
+        return 1;
+    }
+    CHECK_TRUE(session.OpenProject(project.path, &error));
+    const auto root = session.AppHost().RootScriptObject();
+    auto& host = session.AppHost();
+    const auto str = [](std::string_view text) { return aero::UnifiedValue{aero::StringValue{text}}; };
+    CHECK_TRUE(session.SchemaDoc().SceneRootId() == 0u);
+    const auto legacyBefore = session.SchemaDoc().SerializeToText();
+    CHECK_TRUE(session.ExecuteCommand("open_scene_settings"));
+    CHECK_TRUE(session.SchemaDoc().SceneRootId() == 0u && session.SelectedEntityId() == 0u);
+    CHECK_TRUE(!session.ExecuteCommand("duplicate_entity"));
+    CHECK_TRUE(!session.ExecuteCommand("delete_entity"));
+    CHECK_TRUE(session.SchemaDoc().SerializeToText() == legacyBefore);
+    CHECK_TRUE(!session.IsActiveSceneDirty());
+    CHECK_TRUE(host.InvokeScriptMethod(root, "OpenNewSceneModal", {str("")}, nullptr));
+
+    EditorCommandPayload named{};
+    named.extras["sceneName"] = "NewScene1.ascene";
+    CHECK_TRUE(!session.ExecuteCommand("new_scene", named));
+    CHECK_TRUE(read(oldPath) == oldBytes);
+    named.extras["sceneName"] = "../Invalid";
+    CHECK_TRUE(!session.ExecuteCommand("new_scene", named));
+    CHECK_TRUE(!std::filesystem::exists(project.path / "Invalid.ascene"));
+    CHECK_TRUE(session.ExecuteCommand("new_scene"));
+    CHECK_TRUE(std::filesystem::exists(project.path / "scenes/NewScene2.ascene"));
+    named.extras["sceneName"] = "Relay Playtest";
+    CHECK_TRUE(session.ExecuteCommand("new_scene", named));
+    const auto newScene = project.path / "scenes/Relay Playtest.ascene";
+    CHECK_TRUE(std::filesystem::exists(newScene));
+    CHECK_TRUE(read(oldPath) == oldBytes);
+    const auto newSceneBeforeEdit = read(newScene);
+    CHECK_TRUE(session.SchemaDoc().SceneRootId() == 0u);
+    CHECK_TRUE(newSceneBeforeEdit.find("script.begin") == std::string::npos);
+    CHECK_TRUE(session.ExecuteCommand("create_camera"));
+    const auto camera = session.SelectedEntityId();
+    CHECK_TRUE(session.SchemaDoc().FindTreeNode(camera)->parentId == 0u);
+    CHECK_TRUE(session.SchemaDoc().GetPropertyValue(camera, "CameraComponent", "Projection") == "Orthographic2D");
+    std::string playerType;
+    for (const auto& type : session.UiPreviewRunner().AvailableScriptTypes()) {
+        if (type.find("Player2D") != std::string::npos) { playerType = type; break; }
+    }
+    CHECK_TRUE(!playerType.empty());
+    EditorCommandPayload attach{};
+    attach.componentName = playerType;
+    CHECK_TRUE(session.ExecuteCommand("attach_script", attach));
+    CHECK_TRUE(session.ExecuteCommand("open_scene_settings"));
+    CHECK_TRUE(session.SchemaDoc().SceneRootId() == 0u);
+    EditorCommandPayload sceneName{};
+    sceneName.propPath = "SceneSettings/Name";
+    sceneName.valueKind = "string";
+    sceneName.textPayload = "Relay Designer Setup";
+    CHECK_TRUE(session.ExecuteCommand("commit_prop", sceneName));
+    CHECK_TRUE(session.SchemaDoc().GetDocumentName() == sceneName.textPayload);
+    CHECK_TRUE(session.ExecuteCommand("attach_script", attach));
+    const auto sceneRootId = session.SchemaDoc().SceneRootId();
+    CHECK_TRUE(sceneRootId != 0u && session.SelectedEntityId() == 0u);
+    CHECK_TRUE(session.SchemaDoc().FindTreeNode(camera)->parentId == 0u);
+    aero::UnifiedValue roots{};
+    CHECK_TRUE(host.InvokeScriptMethod(root, "OutlinerRootCount", {}, &roots));
+    std::int64_t rootCount = -1;
+    CHECK_TRUE(roots.tryGetInt64(rootCount) && rootCount == 1);
+    EditorCommandPayload toggle{};
+    toggle.propPath = playerType + "/__SceneBindingEnabled";
+    toggle.boolVal = false;
+    CHECK_TRUE(session.ExecuteCommand("commit_prop", toggle));
+    CHECK_TRUE(session.SchemaDoc().SerializeToText().find("script.begin=\"" + playerType + "\",false") != std::string::npos);
+    CHECK_TRUE(session.ExecuteCommand("undo"));
+    CHECK_TRUE(session.ExecuteCommand("detach_script", attach));
+    CHECK_TRUE(session.ExecuteCommand("undo"));
+    EditorCommandPayload createScript{};
+    createScript.SetExtraBool("attachToScene", true);
+    CHECK_TRUE(session.ExecuteCommand("new_script", createScript));
+    const auto expectedScene = session.SchemaDoc().SerializeToText();
+    CHECK_TRUE(expectedScene.find("script.begin=\"App::NewSceneBehaviour") != std::string::npos);
+    const auto attachment = "script.begin=\"" + playerType + "\",true";
+    const auto firstAttach = expectedScene.find(attachment);
+    CHECK_TRUE(firstAttach != std::string::npos && expectedScene.find(attachment, firstAttach + 1u) != std::string::npos);
+    CHECK_TRUE(host.InvokeScriptMethod(root, "RequestSaveActiveDocument", {}, nullptr));
+    session.StepFrame(0.016f); // Process the same queued command used by the UI.
+    const auto savedScene = read(newScene);
+    if (savedScene != expectedScene) {
+        std::cerr << "Scene did not match the edited document. Actual:\n" << savedScene
+                  << "\nExpected:\n" << expectedScene << '\n';
+    }
+    CHECK_TRUE(savedScene == expectedScene && savedScene != newSceneBeforeEdit);
+
+    EditorCommandPayload anim{};
+    anim.textPayload = "NativeOnlyActor";
+    anim.extras["openAfterCreate"] = "false";
+    CHECK_TRUE(session.ExecuteCommand("motion_create_anim2d", anim));
+    CHECK_TRUE(std::filesystem::exists(project.path / "anims/NativeOnlyActor.anim2d"));
+    CHECK_TRUE(!std::filesystem::exists(project.path / "anims/NativeOnlyActor.rs"));
+    CHECK_TRUE(read(project.path / "anims/NativeOnlyActor.anim2d").find("script=") == std::string::npos);
+
+    EditorCommandPayload open{};
+    open.assetPath = "ui/HudOverlay.xaml";
+    CHECK_TRUE(session.ExecuteCommand("open_asset", open));
+    const auto xamlPath = project.path / open.assetPath;
+    const auto namedElement = [&](std::string_view name) {
+        const auto& dom = session.XamlController().Dom();
+        for (const auto& element : dom.Elements()) {
+            const auto value = dom.GetAttributeValue(element.id, "x:Name");
+            if (value && *value == name) return element.id;
+        }
+        return std::int32_t{-1};
+    };
+    const auto coins = namedElement("CoinsText");
+    const auto health = namedElement("HealthText");
+    CHECK_TRUE(coins >= 0 && health >= 0);
+    session.XamlController().SelectElement(coins);
+    session.XamlController().ToggleSelectElement(health);
+    session.XamlController().PromoteKeyObject(coins);
+    CHECK_TRUE(session.XamlController().Session().SetAttributeFromDesigner(health, "Text", "HP: verified"));
+    CHECK_TRUE(!session.IsActiveSceneDirty());
+    CHECK_TRUE(session.SaveActiveXaml(session.XamlController().SourceText()));
+    CHECK_TRUE(session.XamlController().SelectedElementIds().size() == 2u);
+    CHECK_TRUE(session.XamlController().SelectedElementId() == health);
+    CHECK_TRUE(session.XamlController().KeyObjectElementId() == coins);
+    std::string text = read(xamlPath);
+    CHECK_TRUE(text.find("HP: verified") != std::string::npos);
+    // Move the named nodes to different DOM IDs on a save directly from a newer code buffer.
+    const auto beforeNamed = text.find("<TextBlock x:Name=\"CoinsText\"");
+    CHECK_TRUE(beforeNamed != std::string::npos);
+    text.insert(beforeNamed, "<TextBlock Text=\"New element\"/>\n    ");
+    text += "\n<!-- Designer save regression -->\n";
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostSetXamlBuffer", {str(text)}, nullptr));
+    // Visual workflow mode can differ from the actual active document.
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostSyncWorkflowDockContext", {str("scene")}, nullptr));
+    CHECK_TRUE(host.InvokeScriptMethod(root, "RequestSaveActiveDocument", {}, nullptr));
+    session.StepFrame(0.016f); // Process the same queued command used by the UI.
+    CHECK_TRUE(read(xamlPath) == text);
+    CHECK_TRUE(read(newScene) == savedScene);
+    CHECK_TRUE(session.XamlController().SelectedElementIds().size() == 2u);
+    CHECK_TRUE(session.XamlController().SelectedElementId() == namedElement("HealthText"));
+    CHECK_TRUE(session.XamlController().KeyObjectElementId() == namedElement("CoinsText"));
+    CHECK_TRUE(!session.IsActiveSceneDirty());
+    const auto intValue = [](int x) { return aero::UnifiedValue{static_cast<std::int64_t>(x)}; };
+    const auto activeVisible = [&]() {
+        for (int frame = 0; frame < 4; ++frame) session.StepFrame(0.016f);
+        aero::UnifiedValue result{};
+        bool visible = false;
+        return host.InvokeScriptMethod(root, "HostIsActiveDocumentTabVisible", {}, &result) &&
+            result.tryGetBool(visible) && visible;
+    };
+    const auto simulateTabs = [&](int activeIndex) {
+        if (!host.InvokeScriptMethod(root, "HostClearDocumentTabs", {}, nullptr)) return false;
+        for (int i = 0; i < 14; ++i) {
+            const std::string path = "scenes/tab" + std::to_string(i) + ".ascene";
+            const std::string name = i % 2 ? "A much longer document title that is truncated" : "S";
+            if (!host.InvokeScriptMethod(root, "HostAddDocumentTab",
+                    {str(path), str("scene"), str(name), aero::UnifiedValue{i == activeIndex},
+                     aero::UnifiedValue{false}}, nullptr)) return false;
+        }
+        return host.InvokeScriptMethod(root, "HostCommitDocumentTabs", {}, nullptr);
+    };
+    CHECK_TRUE(simulateTabs(13) && activeVisible());
+    CHECK_TRUE(simulateTabs(0) && activeVisible());
+
+    const auto countResults = [&]() {
+        aero::UnifiedValue value{};
+        std::int64_t count = -1;
+        if (host.InvokeScriptMethod(root, "QuickOpenResultCount", {}, &value)) (void)value.tryGetInt64(count);
+        return count;
+    };
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostOpenProjectSettings", {}, nullptr));
+    CHECK_TRUE(host.InvokeScriptMethod(root, "OpenProjectAssetPicker", {str("xaml")}, nullptr));
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostSetQuickOpenQuery", {str("Level1.ascene")}, nullptr));
+    CHECK_TRUE(countResults() == 0);
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostSetQuickOpenQuery", {str("HudOverlay")}, nullptr));
+    CHECK_TRUE(countResults() == 1);
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostExecuteTopQuickOpenResult", {}, nullptr));
+    CHECK_TRUE(host.InvokeScriptMethod(root, "OpenProjectAssetPicker", {str("scene")}, nullptr));
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostSetQuickOpenQuery", {str("HudOverlay")}, nullptr));
+    CHECK_TRUE(countResults() == 0);
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostSetQuickOpenQuery", {str("Relay Playtest")}, nullptr));
+    CHECK_TRUE(countResults() == 1);
+    CHECK_TRUE(host.InvokeScriptMethod(root, "HostExecuteTopQuickOpenResult", {}, nullptr));
+    return 0;
+}
+
+int TestDesignerDragBinding() {
+    using namespace aero_studio;
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+    cfg.uiBackend = aero::RequestedBackend::Software;
+
+    const ScopedTempDir project("designer_drag_binding");
+    std::error_code ec;
+    const auto fixtures = std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures";
+    std::filesystem::copy(fixtures / "tilemap_session", project.path, std::filesystem::copy_options::recursive, ec);
+    CHECK_TRUE(!ec);
+    std::filesystem::create_directories(project.path / "textures", ec);
+    CHECK_TRUE(!ec);
+    std::filesystem::copy_file(fixtures / "actor_binding/textures/HudPanel9Slice.png",
+                               project.path / "textures/RelayA.png", ec);
+    CHECK_TRUE(!ec);
+    std::filesystem::copy_file(fixtures / "actor_binding/textures/CyberAtlas.png",
+                               project.path / "textures/RelayB.png", ec);
+    CHECK_TRUE(!ec);
+
+    StudioWorkbenchSession session(cfg);
+    std::string error;
+    if (!session.InitializeUI(&error)) {
+        std::cerr << error << '\n';
+        return 1;
+    }
+    CHECK_TRUE(session.OpenProject(project.path, &error));
+    session.StepFrame(0.016f);
+    const auto dropAsset = [&](const char* assetPath) {
+        EditorCommandPayload from{};
+        from.assetPath = assetPath;
+        from.extras["kind"] = "asset";
+        from.extras["assetKind"] = "Tex";
+        from.extras["sourcePane"] = "assets";
+        EditorCommandPayload to{};
+        to.extras["targetKind"] = "Viewport";
+        to.extras["hasPointer"] = "1";
+        to.pointerX = 0.62f;
+        to.pointerY = 0.28f;
+        return session.ExecuteCommand("dnd_begin", from) && session.ExecuteCommand("dnd_update", to) &&
+            session.ExecuteCommand("dnd_commit", to);
+    };
+    const auto originalCount = session.SchemaDoc().NodeCount();
+    CHECK_TRUE(dropAsset("textures/RelayA.png"));
+    const auto a = session.SelectedEntityId();
+    const auto aPos = session.SchemaDoc().GetPropertyValue(a, "Transform", "Position");
+    CHECK_TRUE(session.SchemaDoc().GetPropertyValue(a, "Sprite2D", "TexturePath") == "textures/RelayA.png");
+    CHECK_TRUE(dropAsset("textures/RelayB.png"));
+    const auto b = session.SelectedEntityId();
+    CHECK_TRUE(a != b && session.SchemaDoc().NodeCount() == originalCount + 2u);
+    CHECK_TRUE(session.SchemaDoc().GetPropertyValue(a, "Sprite2D", "TexturePath") == "textures/RelayA.png");
+    CHECK_TRUE(session.SchemaDoc().GetPropertyValue(b, "Sprite2D", "TexturePath") == "textures/RelayB.png");
+    CHECK_TRUE(!aPos.empty() && aPos == session.SchemaDoc().GetPropertyValue(b, "Transform", "Position"));
+    CHECK_TRUE(session.ExecuteCommand("undo"));
+    CHECK_TRUE(!session.SchemaDoc().NodeExists(b) && session.SchemaDoc().NodeExists(a));
+    CHECK_TRUE(session.ExecuteCommand("redo"));
+    CHECK_TRUE(session.SchemaDoc().NodeExists(b));
+    CHECK_TRUE(session.ExecuteCommand("save_scene"));
+    const auto authoredBefore = session.SchemaDoc().SerializeToText();
+    const std::string authoredY = session.SchemaDoc().GetPropertyValue(a, "Transform", "Position.Y");
+
+    EditorCommandPayload from{};
+    from.entityId = a;
+    from.extras["kind"] = "entity";
+    from.extras["sourcePane"] = "hierarchy";
+    EditorCommandPayload to{};
+    to.extras["targetKind"] = "SequencerTimeline";
+    CHECK_TRUE(session.ExecuteCommand("dnd_begin", from));
+    CHECK_TRUE(!session.ExecuteCommand("dnd_update", to)); // No active clip.
+    CHECK_TRUE(session.ExecuteCommand("dnd_cancel"));
+    CHECK_TRUE(session.ExecuteCommand("new_sequencer"));
+    std::string clip;
+    for (const auto& tab : session.OpenDocumentTabs()) {
+        if (tab.assetKind == DocumentAssetKind::Sequencer) clip = tab.relPath;
+    }
+    CHECK_TRUE(!clip.empty());
+    CHECK_TRUE(session.ExecuteCommand("dnd_begin", from));
+    CHECK_TRUE(session.ExecuteCommand("dnd_update", to));
+    const auto revision = session.TransactionBus().Revision();
+    CHECK_TRUE(session.ExecuteCommand("dnd_commit", to));
+    CHECK_TRUE(session.SequencerEditor().Clip().floatTracks.empty()); // Opening the picker is not editing.
+    CHECK_TRUE(session.TransactionBus().Revision() == revision);
+    CHECK_TRUE(session.AppHost().InvokeScriptMethod(session.AppHost().RootScriptObject(), "CloseStudioModal",
+        {aero::UnifiedValue{aero::StringValue{std::string_view{"seq_track_picker"}}}}, nullptr));
+
+    EditorCommandPayload bind{};
+    bind.entityId = a;
+    bind.assetPath = "anims/Other.aseq";
+    bind.propPath = "Transform/Position.Y";
+    CHECK_TRUE(!session.ExecuteCommand("seq_bind_track", bind));
+    bind.assetPath = clip;
+    bind.propPath = "Transform/Custom.42";
+    CHECK_TRUE(!session.ExecuteCommand("seq_bind_track", bind));
+    bind.propPath = "Transform/Position.Y";
+    CHECK_TRUE(session.ExecuteCommand("seq_bind_track", bind));
+    CHECK_TRUE(session.SequencerEditor().FindFloatTrackIndex(a, bind.propPath) == 0);
+    const auto boundRevision = session.TransactionBus().Revision();
+    CHECK_TRUE(session.ExecuteCommand("seq_bind_track", bind));
+    CHECK_TRUE(session.SequencerEditor().Clip().floatTracks.size() == 1u);
+    CHECK_TRUE(session.TransactionBus().Revision() == boundRevision);
+    CHECK_TRUE(session.ExecuteCommand("undo"));
+    CHECK_TRUE(session.SequencerEditor().Clip().floatTracks.empty());
+    CHECK_TRUE(session.ExecuteCommand("redo"));
+    CHECK_TRUE(session.SequencerEditor().FindFloatTrackIndex(a, bind.propPath) == 0);
+    session.SelectEntity(b); // The toolbar must use the bound track, not the scene selection.
+    CHECK_TRUE(!authoredY.empty());
+    CHECK_TRUE(session.ExecuteCommand("seq_add_key"));
+    CHECK_TRUE(session.SequencerEditor().Clip().floatTracks.size() == 1u);
+    const auto& track = session.SequencerEditor().Clip().floatTracks.front();
+    CHECK_TRUE(track.targetEntityId == a && track.componentPropPath == bind.propPath);
+    CHECK_TRUE(track.keys.size() == 1u && std::fabs(track.Evaluate(0.0) - std::stof(authoredY)) < 0.001);
+    CHECK_TRUE(session.ExecuteCommand("save_active_document"));
+    CHECK_TRUE(session.SchemaDoc().SerializeToText() == authoredBefore);
+    CHECK_TRUE(std::filesystem::file_size(project.path / clip) > 0u);
+    return 0;
+}
+
+int TestDesignerSequencerPreviewAndSaveAll() {
+    using namespace aero_studio;
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+    cfg.uiBackend = aero::RequestedBackend::Software;
+
+    const ScopedTempDir project("designer_sequencer");
+    std::error_code ec;
+    std::filesystem::copy(std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/tilemap_session",
+                          project.path,
+                          std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
+                          ec);
+    CHECK_TRUE(!ec);
+
+    StudioWorkbenchSession session(cfg);
+    std::string error;
+    CHECK_TRUE(session.InitializeUI(&error));
+    CHECK_TRUE(session.OpenProject(project.path, &error));
+    CHECK_TRUE(session.ExecuteCommand("create_tilemap_grid"));
+    const auto layerId = session.SelectedEntityId();
+    CHECK_TRUE(session.SchemaDoc().GetPropertyValue(layerId, "TilemapLayer", "LayerKind") == "Visual");
+    CHECK_TRUE(session.ExecuteCommand("create_camera"));
+    const auto cameraId = session.SelectedEntityId();
+    CHECK_TRUE(session.SchemaDoc().GetPropertyValue(cameraId, "CameraComponent", "Projection") == "Orthographic2D");
+    CHECK_TRUE(session.ExecuteCommand("save_scene"));
+    const auto authoredScene = session.SchemaDoc().SerializeToText();
+    const auto authoredX = session.SchemaDoc().GetPropertyValue(cameraId, "Transform", "Position.X");
+
+    CHECK_TRUE(session.ExecuteCommand("new_sequencer"));
+    std::filesystem::path clipPath;
+    for (const auto& tab : session.OpenDocumentTabs()) {
+        if (tab.absPath.filename().wstring().rfind(L"NewSequence", 0u) == 0u) clipPath = tab.absPath;
+    }
+    CHECK_TRUE(!clipPath.empty());
+    CHECK_TRUE(session.SequencerEditor().AddOrUpdateFloatKey(cameraId, "Transform/Position.X",
+                                                           0.0, 1.0f, KeyframeInterpMode::Linear));
+    CHECK_TRUE(session.SequencerEditor().AddOrUpdateFloatKey(cameraId, "Transform/Position.X",
+                                                           1.0, 19.0f, KeyframeInterpMode::Linear));
+    const auto keyData = session.SequencerEditor().SerializeToText();
+    CHECK_TRUE(!session.IsActiveSceneDirty());
+    CHECK_TRUE(session.SchemaDoc().ApplyPropertyMutation(cameraId, "Transform", "Position.X", "3.75"));
+    CHECK_TRUE(session.IsActiveSceneDirty());
+    CHECK_TRUE(session.ExecuteCommand("undo"));
+    CHECK_TRUE(!session.IsActiveSceneDirty());
+    CHECK_TRUE(session.ExecuteCommand("redo"));
+    CHECK_TRUE(session.IsActiveSceneDirty());
+    CHECK_TRUE(session.ExecuteCommand("undo"));
+    CHECK_TRUE(!session.IsActiveSceneDirty());
+    const auto revision = session.TransactionBus().Revision();
+    EditorCommandPayload seek{};
+    seek.extras["timeSec"] = "1";
+    CHECK_TRUE(session.ExecuteCommand("seq_seek", seek));
+    CHECK_TRUE(session.SchemaDoc().GetPropertyValue(cameraId, "Transform", "Position.X") == authoredX);
+    CHECK_TRUE(session.SchemaDoc().SerializeToText() == authoredScene);
+    CHECK_TRUE(session.SequencerEditor().SerializeToText() == keyData);
+    CHECK_TRUE(session.TransactionBus().Revision() == revision);
+    CHECK_TRUE(session.ExecuteCommand("save_all"));
+
+    std::ifstream in(clipPath, std::ios::binary);
+    const std::string savedClip{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    CHECK_TRUE(savedClip == keyData);
+    CHECK_TRUE(session.SchemaDoc().SerializeToText() == authoredScene);
+    return 0;
+}
+
+int TestMotionVectorSkinning() {
+    using namespace aero_studio;
+    using namespace aero::motion;
+    const ScopedTempDir project("motion_vector_skinning");
+    const auto filename = project.path / "SkinnedVector.amob";
+    MotionDocumentBuilder fixture;
+    MotionArtboardDef artboard{};
+    artboard.name = fixture.InternString("Weighted Vector");
+    artboard.width = 256.0f;
+    artboard.height = 200.0f;
+    artboard.nodesRange = {0u, 5u};
+    artboard.renderOrderRange = {4u, 1u};
+    artboard.clipsRange = {0u, 1u};
+    artboard.defaultClipIdx = 0u;
+    fixture.artboards.push_back(artboard);
+    fixture.nodes.resize(5);
+    fixture.nodes[0].name = fixture.InternString("Root");
+    fixture.nodes[0].childrenRange = {0u, 4u};
+    fixture.u32Indices = {1u, 2u, 3u, 4u, 3u};
+    for (std::uint32_t i = 1u; i < 3u; ++i) {
+        auto& bone = fixture.nodes[i];
+        bone.name = fixture.InternString(i == 1u ? "Left Bone" : "Animated Right Bone");
+        bone.parentNodeIdx = 0u;
+        bone.kind = MotionNodeKind::Bone;
+        bone.x = i == 1u ? 32.0f : 120.0f;
+        bone.y = 28.0f;
+        bone.boneLength = 70.0f;
+    }
+    auto& shape = fixture.nodes[3];
+    shape.name = fixture.InternString("Vector");
+    shape.kind = MotionNodeKind::Shape;
+    shape.parentNodeIdx = 0u;
+    shape.x = 30.0f;
+    shape.y = 44.0f;
+    shape.pathsRange = {0u, 1u};
+    shape.paintsRange = {0u, 1u};
+    fixture.nodes[4].name = fixture.InternString("Unrelated");
+    fixture.nodes[4].parentNodeIdx = 0u;
+    MotionPathDef path{};
+    path.kind = MotionPathKind::Points;
+    path.closed = 1u;
+    path.verticesRange = {0u, 6u};
+    fixture.paths.push_back(path);
+    for (const auto& xy : std::array<std::pair<float,float>,6>{{{10.0f,10.0f},{80.0f,10.0f},{158.0f,10.0f},{158.0f,60.0f},{80.0f,60.0f},{10.0f,60.0f}}}) {
+        MotionPathVertexDef point{};
+        point.x = xy.first;
+        point.y = xy.second;
+        fixture.pathVertices.push_back(point);
+    }
+    MotionPaintDef paint{};
+    paint.style = MotionPaintStyle::Solid;
+    paint.solidArgb = 0xFFE03038u;
+    fixture.paints.push_back(paint);
+    MotionClipDef clip{};
+    clip.name = fixture.InternString("Deform");
+    clip.tracksRange = {0u, 1u};
+    fixture.clips.push_back(clip);
+    MotionTrackDef track{};
+    track.targetNodeIdx = 2u;
+    track.propTarget = MotionPropTarget::Y;
+    track.keyFramesRange = {0u, 2u};
+    fixture.tracks.push_back(track);
+    MotionKeyFrameDef start{}, end{};
+    start.scalarValue = 28.0f;
+    end.timeSec = 1.0f;
+    end.scalarValue = -32.0f;
+    fixture.keyFrames = {start, end};
+    std::vector<std::uint8_t> initial;
+    std::string error;
+    CHECK_TRUE(fixture.BuildAmobBytes(initial, &error));
+    {
+        std::ofstream out(filename, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(initial.data()), static_cast<std::streamsize>(initial.size()));
+        CHECK_TRUE(out.good());
+    }
+
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+    cfg.uiBackend = aero::RequestedBackend::Software;
+    StudioWorkbenchSession session(cfg);
+    CHECK_TRUE(session.InitializeUI(&error));
+    CHECK_TRUE(session.OpenProject(project.path, &error));
+    EditorCommandPayload open{}, shapePayload{}, animate{}, design{};
+    open.assetPath = "SkinnedVector.amob";
+    shapePayload.SetExtraInt("nodeIndex", 3);
+    animate.textPayload = "animate";
+    design.textPayload = "design";
+    CHECK_TRUE(session.ExecuteCommand("open_asset", open));
+    CHECK_TRUE(session.ExecuteCommand("motion_set_edit_mode", design));
+    const auto readDocument = [&](MotionDocumentOwner& owner) {
+        std::vector<std::uint8_t> bytes;
+        return session.MotionEditor().ExportAmobBytes(bytes, nullptr) &&
+            DecodeAmobOwned(bytes.data(), bytes.size(), owner, nullptr);
+    };
+    const auto redPixels = [&] {
+        const auto& image = session.LastMotionTearOffRgba();
+        std::vector<std::uint8_t> red;
+        for (std::size_t i = 0u; i+3u < image.size(); i += 4u)
+            // Count the fill, not the unrelated red transform gizmo drawn on top.
+            red.push_back(std::abs(int(image[i]) - 224) <= 2 &&
+                          std::abs(int(image[i+1u]) - 48) <= 2 &&
+                          std::abs(int(image[i+2u]) - 56) <= 2);
+        return red;
+    };
+    const auto diff = [](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
+        if (a.size() != b.size()) return (std::max)(a.size(), b.size());
+        std::size_t count = 0u;
+        for (std::size_t i = 0u; i < a.size(); ++i) count += a[i] != b[i];
+        return count;
+    };
+    const auto scrub = [&](float time) {
+        EditorCommandPayload p{};
+        p.floatVal = time;
+        if (!session.ExecuteCommand("motion_scrub", p)) return false;
+        // Let the stage settle any fitted viewport resize after a mode switch.
+        for (int i = 0; i < 4; ++i) session.StepFrame(1.0f/60.0f);
+        return true;
+    };
+    CHECK_TRUE(session.ExecuteCommand("motion_set_edit_mode", animate));
+    CHECK_TRUE(scrub(0.0f));
+    const auto initialImage = redPixels();
+    const auto restPixels = static_cast<std::size_t>(std::count(initialImage.begin(), initialImage.end(), 1u));
+    CHECK_TRUE(restPixels > 200u);
+    const auto tolerance = (std::max)(std::size_t{32}, restPixels / 100u);
+    CHECK_TRUE(scrub(0.8f));
+    const auto unboundDiff = diff(initialImage, redPixels());
+    std::cout << "[Skinning] fill=" << restPixels << " unbound diff=" << unboundDiff << '\n';
+    CHECK_TRUE(unboundDiff < tolerance); // No deformation before binding.
+
+    CHECK_TRUE(session.ExecuteCommand("motion_set_edit_mode", design));
+    CHECK_TRUE(session.ExecuteCommand("motion_vector_auto_bind", shapePayload));
+    MotionDocumentOwner bound;
+    CHECK_TRUE(readDocument(bound));
+    const auto& doc = bound.View();
+    CHECK_TRUE(doc.paths.size() == 1u && doc.pathVertices.size() == 6u && doc.skinBones.size() == 3u);
+    CHECK_TRUE(doc.skinBones[0].boneNodeIdx == kMotionInvalidIndex && doc.paths[0].skinBonesRange.count == 3u);
+    std::size_t mixed = 0u;
+    for (const auto& point : doc.pathVertices) {
+        const auto w = point.boneWeightsPacked;
+        CHECK_TRUE((point.vertexFlags & 8u) != 0u && ((w & 255u) + ((w >> 8u) & 255u)) == 255u && (w >> 16u) == 0u);
+        mixed += (w >> 8u) != 0u;
+    }
+    CHECK_TRUE(mixed > 0u);
+    CHECK_TRUE(session.ExecuteCommand("motion_set_edit_mode", animate));
+    CHECK_TRUE(scrub(0.0f));
+    const auto restDiff = diff(initialImage, redPixels());
+    CHECK_TRUE(scrub(0.8f));
+    const auto posedDiff = diff(initialImage, redPixels());
+    std::cout << "[Skinning] bind rest diff=" << restDiff << " animated diff=" << posedDiff << '\n';
+    CHECK_TRUE(restDiff < tolerance); // Binding does not jump the rest pose.
+    CHECK_TRUE(posedDiff > restPixels / 10u); // Same real canvas now bends as the right bone animates.
+
+    CHECK_TRUE(session.ExecuteCommand("motion_set_edit_mode", design));
+    EditorCommandPayload deleteNode{};
+    deleteNode.SetExtraInt("nodeIndex", 2);
+    CHECK_TRUE(!session.ExecuteCommand("motion_delete_node", deleteNode));
+    deleteNode.SetExtraInt("nodeIndex", 4);
+    CHECK_TRUE(session.ExecuteCommand("motion_delete_node", deleteNode));
+    MotionDocumentOwner survived;
+    CHECK_TRUE(readDocument(survived) && survived.View().skinBones.size() == 3u);
+    CHECK_TRUE(session.ExecuteCommand("motion_save"));
+    MotionDocumentOwner persisted;
+    CHECK_TRUE(DecodeAmobFromFile(filename, persisted, nullptr) && persisted.View().skinBones.size() == 3u);
+    CHECK_TRUE(session.ExecuteCommand("motion_vector_unbind", shapePayload));
+    MotionDocumentOwner unbound;
+    CHECK_TRUE(readDocument(unbound) && unbound.View().skinBones.empty());
+    CHECK_TRUE(session.ExecuteCommand("undo"));
+    MotionDocumentOwner undone;
+    CHECK_TRUE(readDocument(undone) && undone.View().skinBones.size() == 3u);
+    CHECK_TRUE(session.ExecuteCommand("redo"));
+    MotionDocumentOwner redone;
+    CHECK_TRUE(readDocument(redone) && redone.View().skinBones.empty());
+    return 0;
+}
+
+int TestMotionVectorTransforms() {
+    using namespace aero_studio;
+    using namespace aero::motion;
+    const ScopedTempDir project("motion_vector_transforms");
+    const auto filename=project.path/"Vectors.amob";
+    MotionDocumentBuilder doc;
+    MotionArtboardDef ab{};
+    ab.name=doc.InternString("Canvas");
+    ab.width=300.0f; ab.height=210.0f;
+    ab.nodesRange={0u,4u};
+    ab.renderOrderRange={3u,3u};
+    doc.artboards.push_back(ab);
+    doc.nodes.resize(4u);
+    doc.nodes[0].name=doc.InternString("Root");
+    doc.nodes[0].childrenRange={0u,3u};
+    doc.u32Indices={1u,2u,3u,1u,2u,3u};
+    for (std::uint32_t i=1u;i<4u;++i) {
+        auto& n=doc.nodes[i];
+        n.name=doc.InternString(i==1u?"Back fill":(i==2u?"Front fill":"Open stroke"));
+        n.kind=MotionNodeKind::Shape;
+        n.parentNodeIdx=0u;
+        n.pathsRange={i-1u,1u};
+        n.paintsRange={i-1u,1u};
+        MotionPathDef path{};
+        path.kind=MotionPathKind::Points;
+        path.closed=i<3u?1u:0u;
+        path.verticesRange={static_cast<std::uint32_t>(doc.pathVertices.size()),i<3u?4u:2u};
+        const auto vertex=[&](float x,float y) {
+            MotionPathVertexDef v{}; v.x=x; v.y=y; doc.pathVertices.push_back(v);
+        };
+        if (i==1u) { vertex(20,40); vertex(116,40); vertex(116,96); vertex(20,96); }
+        if (i==2u) { vertex(76,68); vertex(150,68); vertex(150,130); vertex(76,130); }
+        if (i==3u) { vertex(200,50); vertex(246,50); }
+        doc.paths.push_back(path);
+        MotionPaintDef paint{};
+        paint.style=MotionPaintStyle::Solid;
+        paint.solidArgb=i==1u?0xFFE8465Eu:0xFF28A9FFu;
+        if (i==3u) { paint.isStroke=1u; paint.strokeThickness=5.0f; }
+        doc.paints.push_back(paint);
+    }
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+    CHECK_TRUE(doc.BuildAmobBytes(bytes,&error));
+    {
+        std::ofstream f(filename,std::ios::binary);
+        f.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));
+        CHECK_TRUE(f.good());
+    }
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir=AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath=AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless=true;
+    cfg.preferSoftwareRasterizer=true;
+    cfg.uiBackend=aero::RequestedBackend::Software;
+    StudioWorkbenchSession session(cfg);
+    CHECK_TRUE(session.InitializeUI(&error)&&session.OpenProject(project.path,&error));
+    EditorCommandPayload open{};
+    open.assetPath="Vectors.amob";
+    CHECK_TRUE(session.ExecuteCommand("open_asset",open));
+    for (int i=0;i<4;++i) session.StepFrame(1.0f/60.0f);
+    const auto tool=[&](std::string name) {
+        EditorCommandPayload p{}; p.textPayload=std::move(name);
+        return session.ExecuteCommand("motion_set_tool",p);
+    };
+    const auto pointer=[&](std::string_view event,float x,float y,int mods=0) {
+        EditorCommandPayload p{};
+        if (!session.MotionViewportArtboardToNorm(x,y,p.pointerX,p.pointerY)) return false;
+        p.SetExtraBool("hasPointer",true);
+        p.button=0;
+        p.modifiers=mods;
+        return session.ExecuteCommand(event,p);
+    };
+    const auto click=[&](float x,float y) {
+        return pointer("motion_vp_down",x,y)&&pointer("motion_vp_up",x,y);
+    };
+    const auto drag=[&](float x,float y,float toX,float toY,int mods=0) {
+        return pointer("motion_vp_down",x,y)&&pointer("motion_vp_move",toX,toY,mods)&&pointer("motion_vp_up",toX,toY);
+    };
+    const auto closeEnough=[](float a,float b){ return std::fabs(a-b)<0.12f; };
+    auto& motion=session.MotionEditor();
+    CHECK_TRUE(tool("select"));
+    CHECK_TRUE(click(90,75)&&motion.SelectedNodeIndex()==2u); // Topmost fill, not the shared origin.
+    CHECK_TRUE(click(224,50)&&motion.SelectedNodeIndex()==3u); // Visible open stroke.
+    CHECK_TRUE(click(224,76)&&motion.SelectedNodeIndex()==MOTION_EDITOR_INVALID_INDEX);
+    CHECK_TRUE(click(45,55)&&motion.SelectedNodeIndex()==1u);
+    auto before=session.TransactionBus().Revision();
+    CHECK_TRUE(drag(45,55,63,67)&&motion.SelectedNodeIndex()==1u);
+    auto n=motion.GetNodes()[1];
+    CHECK_TRUE(closeEnough(n.x,18)&&closeEnough(n.y,12)&&session.TransactionBus().Revision()==before+1u);
+    CHECK_TRUE(session.ExecuteCommand("undo"));
+    CHECK_TRUE(closeEnough(motion.GetNodes()[1].x,0)&&closeEnough(motion.GetNodes()[1].y,0));
+    CHECK_TRUE(session.ExecuteCommand("redo"));
+    CHECK_TRUE(closeEnough(motion.GetNodes()[1].x,18)&&closeEnough(motion.GetNodes()[1].y,12));
+
+    CHECK_TRUE(tool("scale"));
+    CHECK_TRUE(drag(134,108,182,122));
+    n=motion.GetNodes()[1];
+    CHECK_TRUE(closeEnough(n.scaleX,1.5f)&&closeEnough(n.scaleY,1.25f));
+    CHECK_TRUE(closeEnough(n.x+n.scaleX*20,38)&&closeEnough(n.y+n.scaleY*40,52)); // Top-left stayed pinned.
+    CHECK_TRUE(session.ExecuteCommand("undo"));
+    CHECK_TRUE(closeEnough(motion.GetNodes()[1].scaleX,1)&&closeEnough(motion.GetNodes()[1].scaleY,1));
+    CHECK_TRUE(drag(134,108,182,108,1));
+    n=motion.GetNodes()[1];
+    CHECK_TRUE(n.scaleX>1.2f&&closeEnough(n.scaleX,n.scaleY)); // Shift locks the ratio.
+    CHECK_TRUE(closeEnough(n.x+n.scaleX*20,38)&&closeEnough(n.y+n.scaleY*40,52));
+    CHECK_TRUE(session.ExecuteCommand("undo"));
+
+    // A cancelled pointer gesture never adds a history entry.
+    CHECK_TRUE(tool("move"));
+    before=session.TransactionBus().Revision();
+    CHECK_TRUE(pointer("motion_vp_down",63,67)&&pointer("motion_vp_move",86,82));
+    CHECK_TRUE(session.ExecuteCommand("motion_vector_cancel_transform"));
+    CHECK_TRUE(closeEnough(motion.GetNodes()[1].x,18)&&closeEnough(motion.GetNodes()[1].y,12));
+    CHECK_TRUE(session.TransactionBus().Revision()==before);
+    return 0;
+}
+
+int TestSceneOpenFrames2DViewport() {
+    using namespace aero_studio;
+    const ScopedTempDir project("scene_open_camera");
+    std::filesystem::create_directories(project.path / "scenes");
+    {
+        std::ofstream manifest(project.path / "project.aeroproj", std::ios::binary);
+        manifest << R"({"projectName":"Scene framing","defaultRenderMode":"2D","capabilities":["scene2d"],"startupScenePath":"scenes/BywaysLike.ascene"})";
+        CHECK_TRUE(manifest.good());
+    }
+    const auto writeCamera = [&](const char* name, const char* position) {
+        std::ofstream scene(project.path / "scenes" / (std::string(name) + ".ascene"), std::ios::binary);
+        scene << "@aero-scene version=2 name=\"" << name << "\"\n"
+              << "[entity id=1]\nname=\"MainCam2D\"\nactive=true\n"
+              << "card.add=\"Transform\"\nprop.Transform.Position=\"" << position << "\"\n"
+              << "card.add=\"CameraComponent\"\nprop.CameraComponent.Projection=\"Orthographic2D\"\n"
+              << "prop.CameraComponent.IsPrimary=\"true\"\nprop.CameraComponent.OrthoHalfHeight=\"11.5\"\n";
+        return scene.good();
+    };
+    CHECK_TRUE(writeCamera("BywaysLike", "14,82,10"));
+    CHECK_TRUE(writeCamera("DesertLike", "1,-59.7,10"));
+    {
+        std::ofstream scene(project.path / "scenes/Cameraless.ascene", std::ios::binary);
+        scene << "@aero-scene version=2 name=\"Cameraless\"\n"
+              << "[entity id=1]\nname=\"Terrain Grid\"\nactive=true\n"
+              << "card.add=\"Transform\"\nprop.Transform.Position=\"-12,-120,0\"\n"
+              << "card.add=\"TilemapGrid\"\nprop.TilemapGrid.Width=\"128\"\n"
+              << "prop.TilemapGrid.Height=\"128\"\nprop.TilemapGrid.TileSize=\"1\"\n";
+        CHECK_TRUE(scene.good());
+    }
+
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+    cfg.uiBackend = aero::RequestedBackend::Software;
+    StudioWorkbenchSession session(cfg);
+    std::string error;
+    CHECK_TRUE(session.InitializeUI(&error));
+    CHECK_TRUE(session.OpenProject(project.path, &error));
+    const auto at = [&](float x, float y) {
+        const auto target = session.EditorCameraTarget();
+        return std::fabs(target.x - x) < 0.01f && std::fabs(target.y - y) < 0.01f;
+    };
+    CHECK_TRUE(at(14.0f, 82.0f));
+    EditorCommandPayload open{};
+    open.assetPath = "scenes/DesertLike.ascene";
+    CHECK_TRUE(session.ExecuteCommand("open_asset", open));
+    CHECK_TRUE(at(1.0f, -59.7f));
+    open.assetPath = "scenes/Cameraless.ascene";
+    CHECK_TRUE(session.ExecuteCommand("open_asset", open));
+    CHECK_TRUE(at(52.0f, -56.0f));
+    open.assetPath = "scenes/BywaysLike.ascene";
+    CHECK_TRUE(session.ExecuteCommand("select_document_tab", open));
+    CHECK_TRUE(at(14.0f, 82.0f));
+
+    EditorCommandPayload pan{};
+    pan.SetExtraString("worldX", "30");
+    pan.SetExtraString("worldY", "40");
+    CHECK_TRUE(session.ExecuteCommand("tilemap_minimap_pan", pan));
+    CHECK_TRUE(session.ExecuteCommand("select_document_tab", open));
+    CHECK_TRUE(at(30.0f, 40.0f));
+    CHECK_TRUE(!session.IsActiveSceneDirty());
+    return 0;
+}
+
+int TestMotionVectorPointEdit() {
+    using namespace aero_studio;
+    using namespace aero::motion;
+    const ScopedTempDir project("motion_vector_point_edit");
+    const auto f = project.path / "ExistingPath.amob";
+    MotionDocumentBuilder doc;
+    MotionArtboardDef ab{};
+    ab.name = doc.InternString("Existing Vector");
+    ab.width = 260.0f;
+    ab.height = 240.0f;
+    ab.nodesRange = {0u, 2u};
+    doc.artboards.push_back(ab);
+    doc.nodes.resize(2u);
+    doc.nodes[0].name = doc.InternString("Root");
+    doc.nodes[0].childrenRange = {0u, 1u};
+    doc.u32Indices = {1u};
+    auto& shape = doc.nodes[1];
+    shape.name = doc.InternString("Editable contour");
+    shape.kind = MotionNodeKind::Shape;
+    shape.parentNodeIdx = 0u;
+    shape.x = 45.0f;
+    shape.y = 50.0f;
+    shape.rotationRad = 0.23f;
+    shape.scaleX = 1.4f;
+    shape.scaleY = 0.9f;
+    shape.pathsRange = {0u, 1u};
+    shape.paintsRange = {0u, 1u};
+    MotionPaintDef paint{};
+    paint.style = MotionPaintStyle::Solid;
+    paint.solidArgb = 0xff2788dfu;
+    doc.paints.push_back(paint);
+    MotionPathDef path{};
+    path.kind = MotionPathKind::Points;
+    path.closed = 1u;
+    path.verticesRange = {0u, 4u};
+    doc.paths.push_back(path);
+    MotionPathVertexDef a{}, b{}, c{}, d{};
+    a.x = 10.0f; a.y = 20.0f;
+    a.inX = -12.0f; a.inY = 7.0f;
+    a.outX = 12.0f; a.outY = -7.0f; a.vertexFlags = 1u;
+    b.x = 77.0f; b.y = 20.0f;
+    c.x = 77.0f; c.y = 89.0f;
+    d.x = 10.0f; d.y = 89.0f;
+    doc.pathVertices = {a,b,c,d};
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+    CHECK_TRUE(doc.BuildAmobBytes(bytes, &error));
+    {
+        std::ofstream out(f, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        CHECK_TRUE(out.good());
+    }
+
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.autoSpawnEngineDaemon = false;
+#if defined(_WIN32)
+    cfg.uiBackend = aero::RequestedBackend::D3D11;
+#else
+    cfg.uiBackend = aero::RequestedBackend::Software;
+#endif
+    cfg.preferencesPathOverride = project.path / "TestPrefs";
+    StudioWorkbenchSession session(cfg);
+    CHECK_TRUE(session.InitializeUI(&error));
+    CHECK_TRUE(session.OpenProject(project.path, &error));
+    EditorCommandPayload open{}, points{}, root{};
+    open.assetPath = "ExistingPath.amob";
+    points.textPayload = "points";
+    root.SetExtraInt("nodeIndex",0);
+    CHECK_TRUE(session.ExecuteCommand("motion_open", open));
+    CHECK_TRUE(session.ExecuteCommand("motion_select_node", root));
+    CHECK_TRUE(session.ExecuteCommand("motion_set_tool", points));
+    for (int i = 0; i < 4; ++i) session.StepFrame(1.0f/60.0f);
+    std::vector<MotionMat2D> mats;
+    CHECK_TRUE(session.MotionEditor().ComputeNodeWorldMatrices(mats) && mats.size() == 2u);
+    const auto m = mats[1];
+    const auto pointer = [&](const char* cmd, float x, float y) {
+        EditorCommandPayload p{};
+        const float ax = m.m00*x + m.m01*y + m.tx;
+        const float ay = m.m10*x + m.m11*y + m.ty;
+        if (!session.MotionViewportArtboardToNorm(ax, ay, p.pointerX, p.pointerY)) return false;
+        p.button = 0;
+        p.SetExtraBool("hasPointer", true);
+        return session.ExecuteCommand(cmd, p);
+    };
+    const auto down = "motion_viewport_pointer_down";
+    const auto move = "motion_viewport_pointer_move";
+    const auto up = "motion_viewport_pointer_up";
+    CHECK_TRUE(pointer(down, 45.0f, 48.0f) && pointer(up, 45.0f, 48.0f));
+    CHECK_TRUE(session.MotionEditor().SelectedNodeIndex() == 1u);
+    const auto pointCloseEnough = [](float x,float v) { return std::abs(x-v) < 0.25f; };
+    const auto readPoint = [&] {
+        const auto pts = session.MotionEditor().GetVectorPoints(1u);
+        return pts.size() == 4u ? pts.front() : motion_editor_vector_point_t{};
+    };
+    const auto fillPixels = [&] {
+        const auto& rgba = session.LastMotionTearOffRgba();
+        std::size_t count = 0u;
+        for (std::size_t i=0u; i+3u<rgba.size(); i+=4u)
+            count += rgba[i]==0x27u && rgba[i+1u]==0x88u && rgba[i+2u]==0xdfu;
+        return count;
+    };
+    CHECK_TRUE(pointer(down,10.0f,20.0f));
+    const auto beforePixels = fillPixels();
+    CHECK_TRUE(beforePixels > 100u);
+    CHECK_TRUE(pointer(move,21.0f,32.0f));
+    CHECK_TRUE(pointCloseEnough(readPoint().x,21.0f) && pointCloseEnough(readPoint().y,32.0f)); // Live, before mouse-up.
+    CHECK_TRUE(fillPixels() != beforePixels); // The art itself must change, not just the edit overlay.
+    CHECK_TRUE(pointer(up,21.0f,32.0f));
+    CHECK_TRUE(pointCloseEnough(readPoint().out_x,12.0f) && pointCloseEnough(readPoint().out_y,-7.0f));
+    CHECK_TRUE(pointer(down,33.0f,25.0f) && pointer(move,44.0f,19.0f) && pointer(up,44.0f,19.0f));
+    CHECK_TRUE(pointCloseEnough(readPoint().out_x,23.0f) && pointCloseEnough(readPoint().in_x,-23.0f));
+    CHECK_TRUE(pointCloseEnough(readPoint().out_y,-13.0f) && pointCloseEnough(readPoint().in_y,13.0f));
+    CHECK_TRUE(session.ExecuteCommand("undo"));
+    CHECK_TRUE(pointCloseEnough(readPoint().out_x,12.0f) && pointCloseEnough(readPoint().x,21.0f));
+    CHECK_TRUE(session.ExecuteCommand("redo"));
+    CHECK_TRUE(pointCloseEnough(readPoint().out_x,23.0f));
+    CHECK_TRUE(pointer(down,21.0f,32.0f) && pointer(move,34.0f,54.0f));
+    CHECK_TRUE(session.ExecuteCommand("motion_point_cancel"));
+    CHECK_TRUE(pointer(up,34.0f,54.0f) && pointCloseEnough(readPoint().x,21.0f));
+    CHECK_TRUE(session.ExecuteCommand("motion_save"));
+    MotionDocumentOwner saved;
+    CHECK_TRUE(DecodeAmobFromFile(f,saved,&error));
+    CHECK_TRUE(saved.View().pathVertices.size() == 4u);
+    const auto& v = saved.View().pathVertices[0];
+    CHECK_TRUE(pointCloseEnough(v.x,21.0f) && pointCloseEnough(v.outX,23.0f) && pointCloseEnough(v.inY,13.0f));
+    CHECK_TRUE(saved.View().nodes[1].scaleX == 1.4f);
+    return 0;
+}
+
+int TestMotionVectorPenEdit() {
+    using namespace aero_studio;
+    using namespace aero::motion;
+    const ScopedTempDir project("motion_vector_pen_edit");
+    const auto scene = project.path / "PenContour.amob";
+
+    // An existing cubic path under a non-uniform transform. The top segment
+    // P0=(18,38), P1=(46,14), P2=(74,14), P3=(102,38) has midpoint (60,20).
+    MotionDocumentBuilder doc;
+    MotionArtboardDef ab{};
+    ab.name = doc.InternString("Pen Workflow");
+    ab.width = 540.0f;
+    ab.height = 380.0f;
+    ab.nodesRange = {0u, 2u};
+    ab.clipsRange = {0u, 1u};
+    doc.artboards.push_back(ab);
+    MotionClipDef pointClip{};
+    pointClip.name = doc.InternString("Point Motion");
+    doc.clips.push_back(pointClip);
+    doc.nodes.resize(2u);
+    doc.nodes[0].name = doc.InternString("Root");
+    doc.nodes[0].childrenRange = {0u, 1u};
+    doc.u32Indices = {1u};
+    auto& shape = doc.nodes[1];
+    shape.name = doc.InternString("Original Vector");
+    shape.kind = MotionNodeKind::Shape;
+    shape.parentNodeIdx = 0u;
+    shape.x = 50.0f; shape.y = 54.0f;
+    shape.rotationRad = 0.26f;
+    shape.scaleX = 1.25f; shape.scaleY = 0.85f;
+    shape.pathsRange = {0u, 1u};
+    shape.paintsRange = {0u, 1u};
+    MotionPaintDef paint{};
+    paint.style = MotionPaintStyle::Solid;
+    paint.solidArgb = 0xff4b89cdu;
+    doc.paints.push_back(paint);
+    MotionPathDef path{};
+    path.closed = 1u;
+    path.verticesRange = {0u, 4u};
+    doc.paths.push_back(path);
+    MotionPathVertexDef a{}, b{}, c{}, d{};
+    a.x = 18.0f; a.y = 38.0f; a.outX = 28.0f; a.outY = -24.0f; a.vertexFlags = 4u;
+    b.x = 102.0f; b.y = 38.0f; b.inX = -28.0f; b.inY = -24.0f; b.vertexFlags = 4u;
+    c.x = 102.0f; c.y = 108.0f;
+    d.x = 18.0f; d.y = 108.0f;
+    doc.pathVertices = {a,b,c,d};
+
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+    CHECK_TRUE(doc.BuildAmobBytes(bytes, &error));
+    {
+        std::ofstream out(scene, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        CHECK_TRUE(out.good());
+    }
+
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.autoSpawnEngineDaemon = false;
+#if defined(_WIN32)
+    cfg.uiBackend = aero::RequestedBackend::D3D11;
+#else
+    cfg.uiBackend = aero::RequestedBackend::Software;
+#endif
+    cfg.preferencesPathOverride = project.path / "PenTestPrefs";
+    StudioWorkbenchSession session(cfg);
+    CHECK_TRUE(session.InitializeUI(&error));
+    CHECK_TRUE(session.OpenProject(project.path, &error));
+    EditorCommandPayload open{}, select{};
+    open.assetPath = "PenContour.amob";
+    select.SetExtraInt("nodeIndex", 1);
+    CHECK_TRUE(session.ExecuteCommand("motion_open", open));
+    CHECK_TRUE(session.ExecuteCommand("motion_select_node", select));
+    for (int i = 0; i < 4; ++i) session.StepFrame(1.0f/60.0f);
+    const auto setTool = [&](std::string_view name) {
+        EditorCommandPayload tool{};
+        tool.textPayload = name;
+        return session.ExecuteCommand("motion_set_tool", tool);
+    };
+
+    std::vector<MotionMat2D> mats;
+    CHECK_TRUE(session.MotionEditor().ComputeNodeWorldMatrices(mats) && mats.size() == 2u);
+    const auto m = mats[1];
+    const auto pointer = [&](const char* cmd, float x, float y, int modifiers, bool local) {
+        EditorCommandPayload p{};
+        const float ax = local ? m.m00*x + m.m01*y + m.tx : x;
+        const float ay = local ? m.m10*x + m.m11*y + m.ty : y;
+        if (!session.MotionViewportArtboardToNorm(ax, ay, p.pointerX, p.pointerY)) return false;
+        p.button = 0;
+        p.modifiers = modifiers;
+        p.SetExtraBool("hasPointer", true);
+        return session.ExecuteCommand(cmd, p);
+    };
+    constexpr auto down = "motion_viewport_pointer_down";
+    constexpr auto move = "motion_viewport_pointer_move";
+    constexpr auto up = "motion_viewport_pointer_up";
+    const auto tap = [&](float x, float y, int modifiers = 0, bool local = true) {
+        return pointer(down, x, y, modifiers, local) && pointer(up, x, y, modifiers, local);
+    };
+    const auto drag = [&](float x0, float y0, float x1, float y1, int modifiers = 0) {
+        return pointer(down, x0, y0, modifiers, true) &&
+            pointer(move, x1, y1, modifiers, true) && pointer(up, x1, y1, modifiers, true);
+    };
+    const auto points = [&] { return session.MotionEditor().GetVectorPoints(1u); };
+    const auto close = [](float x, float y, float tol = 0.3f) { return std::abs(x-y) < tol; };
+    const auto hasTangents = [](const motion_editor_vector_point_t& p) {
+        return (p.flags & 7u) != 0u &&
+            (std::abs(p.in_x) + std::abs(p.in_y) + std::abs(p.out_x) + std::abs(p.out_y)) > 1.0f;
+    };
+
+    // Use actual pointer routing through the Motion viewport for hover. The
+    // native cursor must distinguish three targets without modifying the path.
+    CHECK_TRUE(setTool("pen"));
+    auto& host = session.AppHost();
+    aero::UnifiedValue viewportValue{}, handleValue{};
+    CHECK_TRUE(host.ReadScriptMember(host.RootScriptObject(), "MotionViewport", viewportValue));
+    const auto* viewportObj = std::get_if<aero::ObjectRef>(&viewportValue);
+    CHECK_TRUE(viewportObj && viewportObj->valid());
+    aero::NativeHandle viewportHandle{};
+    CHECK_TRUE(host.ReadScriptMember(*viewportObj, "__nativeHandle", handleValue) &&
+               handleValue.tryGetNativeHandle(viewportHandle));
+    const auto viewportId = host.World().ResolveHandle(viewportHandle);
+    CHECK_TRUE(viewportId.IsValid());
+    const auto rect = [&](aero::VisualLayoutRectQuery q) { return host.World().GetLayoutRectScalar(viewportId,q); };
+    const auto hover = [&](float x, float y, bool local) {
+        const float ax = local ? m.m00*x + m.m01*y + m.tx : x;
+        const float ay = local ? m.m10*x + m.m11*y + m.ty : y;
+        float nx = 0.0f, ny = 0.0f;
+        if (!session.MotionViewportArtboardToNorm(ax,ay,nx,ny)) return false;
+        (void)host.InputRouter().DispatchPointerMove({
+            rect(aero::VisualLayoutRectQuery::ViewportX) + rect(aero::VisualLayoutRectQuery::ViewportWidth)*nx,
+            rect(aero::VisualLayoutRectQuery::ViewportY) + rect(aero::VisualLayoutRectQuery::ViewportHeight)*ny});
+        session.StepFrame(1.0f/60.0f);
+        return true;
+    };
+    CHECK_TRUE(hover(a.x,a.y,true) && session.CurrentCursorShape() == StudioCursorShape::PathAnchor);
+    CHECK_TRUE(tap(a.x,a.y)); // Reveal this anchor's tangent handles.
+    CHECK_TRUE(hover(a.x+a.outX,a.y+a.outY,true) && session.CurrentCursorShape() == StudioCursorShape::Hand);
+    CHECK_TRUE(hover(60.0f,20.0f,true) && session.CurrentCursorShape() == StudioCursorShape::PathSegment);
+    CHECK_TRUE(hover(365.0f,245.0f,false) && session.CurrentCursorShape() == StudioCursorShape::Arrow);
+    CHECK_TRUE(setTool("points") && hover(a.x,a.y,true) && session.CurrentCursorShape() == StudioCursorShape::PathAnchor);
+    CHECK_TRUE(hover(60.0f,20.0f,true) && session.CurrentCursorShape() == StudioCursorShape::PathSegment);
+    (void)host.InputRouter().DispatchPointerMove({1.0f,1.0f});
+    session.StepFrame(1.0f/60.0f);
+    CHECK_TRUE(session.CurrentCursorShape() != StudioCursorShape::PathSegment);
+    CHECK_TRUE(setTool("pen"));
+    CHECK_TRUE(points().size() == 4u && session.MotionEditor().SelectedNodeIndex() == 1u);
+
+    // Ctrl-click just outside the curve still inserts on the curve.
+    CHECK_TRUE(tap(60.0f, 19.35f, aero::KeyMod_Ctrl));
+    const auto split = points();
+    CHECK_TRUE(split.size() == 5u && session.MotionEditor().GetSummary().nodeCount == 2u);
+    CHECK_TRUE(split[1].path_index == 0u && split[1].vertex_index == 1u);
+    CHECK_TRUE(close(split[1].x, 60.0f, 1.0f) && close(split[1].y, 20.0f, 0.5f));
+    CHECK_TRUE(close(split[0].out_x, 14.0f, 1.0f) && close(split[0].out_y, -12.0f, 1.0f));
+    CHECK_TRUE(close(split[1].in_x, -14.0f, 1.0f) && close(split[1].out_x, 14.0f, 1.0f));
+    CHECK_TRUE(close(split[2].in_x, -14.0f, 1.0f) && close(split[2].in_y, -12.0f, 1.0f));
+
+    // A normal drag changes the live anchor without creating another point.
+    CHECK_TRUE(pointer(down, split[1].x, split[1].y, 0, true));
+    CHECK_TRUE(pointer(move, 69.0f, 33.0f, 0, true));
+    const auto live = points();
+    CHECK_TRUE(live.size() == 5u && close(live[1].x, 69.0f) && close(live[1].y, 33.0f));
+    CHECK_TRUE(pointer(up, 69.0f, 33.0f, 0, true));
+    CHECK_TRUE(tap(live[1].x, live[1].y, aero::KeyMod_Ctrl));
+    CHECK_TRUE(points().size() == 4u);
+    CHECK_TRUE(session.ExecuteCommand("undo"));
+    CHECK_TRUE(points().size() == 5u && close(points()[1].x, 69.0f));
+    CHECK_TRUE(tap(points()[1].x, points()[1].y)); // Explicitly select the restored point.
+    CHECK_TRUE(session.ExecuteCommand("motion_point_delete"));
+    CHECK_TRUE(points().size() == 4u);
+    CHECK_TRUE(session.ExecuteCommand("undo") && points().size() == 5u);
+    CHECK_TRUE(session.ExecuteCommand("redo") && points().size() == 4u);
+
+    // Plain Pen clicks on an existing segment also insert in place.
+    CHECK_TRUE(tap(60.0f, 108.0f));
+    const auto edgeSplit = points();
+    CHECK_TRUE(edgeSplit.size() == 5u && close(edgeSplit[3].x, 60.0f) && close(edgeSplit[3].y, 108.0f));
+    CHECK_TRUE(session.ExecuteCommand("undo") && points().size() == 4u);
+
+    // Pen Alt-click toggles a corner/smooth anchor. S and C point actions
+    // explicitly set the same states. Alt-drag pulls handles without moving it.
+    CHECK_TRUE(tap(d.x, d.y, aero::KeyMod_Alt));
+    CHECK_TRUE(hasTangents(points().back()));
+    CHECK_TRUE(tap(d.x, d.y, aero::KeyMod_Alt));
+    CHECK_TRUE((points().back().flags & 7u) == 0u);
+    CHECK_TRUE(tap(d.x, d.y));
+    CHECK_TRUE(session.ExecuteCommand("motion_point_smooth") && hasTangents(points().back()));
+    CHECK_TRUE(session.ExecuteCommand("motion_point_corner") && (points().back().flags & 7u) == 0u);
+    CHECK_TRUE(drag(d.x, d.y, 43.0f, 94.0f, aero::KeyMod_Alt));
+    const auto curved = points().back();
+    CHECK_TRUE(close(curved.x, d.x) && close(curved.y, d.y) && hasTangents(curved));
+    CHECK_TRUE(close(curved.in_x, -curved.out_x) && close(curved.in_y, -curved.out_y));
+
+    const float handleX = curved.x + curved.out_x;
+    const float handleY = curved.y + curved.out_y;
+    CHECK_TRUE(drag(handleX, handleY, handleX + 10.0f, handleY + 12.0f, aero::KeyMod_Alt));
+    const auto detached = points().back();
+    CHECK_TRUE(close(detached.x, d.x) && close(detached.y, d.y) &&
+               close(detached.in_x, curved.in_x) && close(detached.in_y, curved.in_y));
+    CHECK_TRUE((detached.flags & 7u) == 4u &&
+               (!close(detached.out_x, curved.out_x) || !close(detached.out_y, curved.out_y)));
+
+    // A still enters direct point edit and can move an existing anchor.
+    CHECK_TRUE(setTool("points"));
+    CHECK_TRUE(drag(c.x, c.y, 115.0f, 112.0f));
+    CHECK_TRUE(points().size() == 4u && close(points()[2].x, 115.0f) && close(points()[2].y, 112.0f));
+
+    // With the original path still selected, one blank pointer-down must
+    // begin a new draft, including tangent drag on that very first vertex.
+    CHECK_TRUE(session.MotionEditor().SelectedNodeIndex() == 1u && setTool("pen"));
+    CHECK_TRUE(pointer(down, 365.0f, 245.0f, 0, false));
+    CHECK_TRUE(pointer(move, 398.0f, 221.0f, 0, false));
+    CHECK_TRUE(pointer(up, 398.0f, 221.0f, 0, false));
+    CHECK_TRUE(tap(455.0f, 252.0f, 0, false) && tap(405.0f, 328.0f, 0, false));
+    CHECK_TRUE(session.MotionEditor().GetSummary().nodeCount == 2u);
+    CHECK_TRUE(tap(365.0f, 245.0f, 0, false));
+    CHECK_TRUE(session.MotionEditor().GetSummary().nodeCount == 3u);
+    const auto blankDraft = session.MotionEditor().GetVectorPoints(session.MotionEditor().SelectedNodeIndex());
+    CHECK_TRUE(blankDraft.size() == 3u && hasTangents(blankDraft.front()));
+    CHECK_TRUE(close(blankDraft.front().out_x, 33.0f, 1.0f) && close(blankDraft.front().out_y, -24.0f, 1.0f));
+    // Closed-path completion immediately edits the new shape, without A.
+    CHECK_TRUE(hover(365.0f,245.0f,false) && session.CurrentCursorShape() == StudioCursorShape::PathAnchor);
+    CHECK_TRUE(pointer(down, 455.0f, 252.0f, 0, false));
+    CHECK_TRUE(pointer(move, 471.0f, 266.0f, 0, false));
+    CHECK_TRUE(pointer(up, 471.0f, 266.0f, 0, false));
+    const auto editedClosed = session.MotionEditor().GetVectorPoints(session.MotionEditor().SelectedNodeIndex());
+    CHECK_TRUE(editedClosed.size() == 3u &&
+        (!close(editedClosed[1].x, blankDraft[1].x) || !close(editedClosed[1].y, blankDraft[1].y)));
+    CHECK_TRUE(session.ExecuteCommand("undo") && session.MotionEditor().GetSummary().nodeCount == 3u);
+    CHECK_TRUE(points().size() == 4u && close(points()[2].x, 115.0f));
+    CHECK_TRUE(session.ExecuteCommand("undo") && session.MotionEditor().GetSummary().nodeCount == 2u);
+
+    // Shift can force a new open contour directly atop an existing anchor.
+    CHECK_TRUE(setTool("select") && tap(60.0f, 65.0f));
+    CHECK_TRUE(session.MotionEditor().SelectedNodeIndex() == 1u && setTool("pen"));
+    const auto oldAnchor = points().front();
+    CHECK_TRUE(tap(oldAnchor.x, oldAnchor.y, aero::KeyMod_Shift));
+    CHECK_TRUE(tap(391.0f, 271.0f, 0, false));
+    CHECK_TRUE(host.InputRouter().SetFocus(viewportId));
+    (void)host.InputRouter().DispatchKey(aero::KeyCode::Enter, true);
+    (void)host.InputRouter().DispatchKey(aero::KeyCode::Enter, false);
+    session.StepFrame(1.0f/60.0f);
+    CHECK_TRUE(session.MotionEditor().GetSummary().nodeCount == 3u);
+    const auto openIdx = session.MotionEditor().SelectedNodeIndex();
+    CHECK_TRUE(openIdx != 1u && session.MotionEditor().GetVectorPoints(openIdx).size() == 2u);
+    CHECK_TRUE(hover(391.0f,271.0f,false) && session.CurrentCursorShape() == StudioCursorShape::PathAnchor);
+    // Plain click on the open path midpoint must not insert (Points tool, not Smart Pen).
+    const float openStartX = m.m00*oldAnchor.x + m.m01*oldAnchor.y + m.tx;
+    const float openStartY = m.m10*oldAnchor.x + m.m11*oldAnchor.y + m.ty;
+    CHECK_TRUE(tap((openStartX + 391.0f)*0.5f, (openStartY + 271.0f)*0.5f, 0, false));
+    CHECK_TRUE(session.MotionEditor().GetVectorPoints(openIdx).size() == 2u);
+    CHECK_TRUE(points().size() == 4u && close(points().front().x, oldAnchor.x));
+    CHECK_TRUE(session.ExecuteCommand("undo") && session.MotionEditor().GetSummary().nodeCount == 2u);
+
+    // With no selected path P starts a new contour. Closing on the first
+    // anchor creates exactly one shape without changing the original asset.
+    CHECK_TRUE(setTool("select"));
+    CHECK_TRUE(tap(365.0f, 245.0f, 0, false));
+    CHECK_TRUE(session.MotionEditor().SelectedNodeIndex() == MOTION_EDITOR_INVALID_INDEX);
+    CHECK_TRUE(setTool("pen"));
+    CHECK_TRUE(tap(365.0f, 245.0f, 0, false) && tap(455.0f, 252.0f, 0, false) && tap(405.0f, 328.0f, 0, false));
+    CHECK_TRUE(session.MotionEditor().GetSummary().nodeCount == 2u);
+    CHECK_TRUE(tap(365.0f, 245.0f, 0, false));
+    CHECK_TRUE(session.MotionEditor().GetSummary().nodeCount == 3u);
+    CHECK_TRUE(session.ExecuteCommand("undo") && session.MotionEditor().GetSummary().nodeCount == 2u);
+    CHECK_TRUE(session.ExecuteCommand("redo") && session.MotionEditor().GetSummary().nodeCount == 3u);
+
+    CHECK_TRUE(session.ExecuteCommand("motion_save"));
+    MotionDocumentOwner saved;
+    CHECK_TRUE(DecodeAmobFromFile(scene, saved, &error));
+    const auto& savedDoc = saved.View();
+    CHECK_TRUE(savedDoc.nodes.size() == 3u && savedDoc.paths.size() == 2u);
+    CHECK_TRUE(savedDoc.nodes[1].kind == MotionNodeKind::Shape &&
+               savedDoc.ResolveString(savedDoc.nodes[1].name) == "Original Vector");
+    CHECK_TRUE(close(savedDoc.nodes[1].x, shape.x) && close(savedDoc.nodes[1].y, shape.y) &&
+               close(savedDoc.nodes[1].rotationRad, shape.rotationRad) &&
+               close(savedDoc.nodes[1].scaleX, shape.scaleX) && close(savedDoc.nodes[1].scaleY, shape.scaleY));
+    CHECK_TRUE(savedDoc.paints[savedDoc.nodes[1].paintsRange.offset].solidArgb == paint.solidArgb);
+    CHECK_TRUE(savedDoc.paths[0].closed == 1u && savedDoc.paths[0].verticesRange.count == 4u &&
+               savedDoc.paths[1].closed == 1u && savedDoc.paths[1].verticesRange.count == 3u);
+
+    EditorCommandPayload animate{}, scrub{};
+    animate.textPayload = "animate";
+    CHECK_TRUE(session.ExecuteCommand("motion_set_stage_mode",animate));
+    CHECK_TRUE(session.ExecuteCommand("motion_select_node",select));
+    scrub.SetExtraDouble("timeSec",1.0);
+    CHECK_TRUE(session.ExecuteCommand("motion_scrub",scrub) && setTool("points"));
+    const auto& editor = session.MotionEditor();
+    const auto base = points();
+    CHECK_TRUE(base.size() == 4u && hasTangents(base[0]));
+    const auto fillPixels = [&] {
+        const auto& rgba = session.LastMotionTearOffRgba();
+        std::size_t count = 0u;
+        for (std::size_t i=0u; i+3u<rgba.size(); i+=4u)
+            count += rgba[i]==0x4bu && rgba[i+1u]==0x89u && rgba[i+2u]==0xcdu;
+        return count;
+    };
+    const float nextX = base[0].x+18.0f, nextY = base[0].y+12.0f;
+    CHECK_TRUE(pointer(down,base[0].x,base[0].y,0,true));
+    const auto restFill = fillPixels();
+    CHECK_TRUE(restFill > 200u);
+    std::vector<std::uint8_t> beforeDrag, duringDrag, afterCancel;
+    CHECK_TRUE(editor.ExportAmobBytes(beforeDrag, nullptr));
+    CHECK_TRUE(pointer(move,nextX,nextY,0,true));
+    const auto movedFill = fillPixels();
+    const auto difference = [](std::size_t a, std::size_t b) { return a > b ? a-b : b-a; };
+    CHECK_TRUE(difference(restFill,movedFill) > 40u); // Artwork changes before mouse-up, not only the handles.
+    CHECK_TRUE(editor.ExportAmobBytes(duringDrag, nullptr) && duringDrag == beforeDrag);
+    CHECK_TRUE(session.ExecuteCommand("motion_point_cancel") && pointer(up,nextX,nextY,0,true));
+    CHECK_TRUE(editor.ExportAmobBytes(afterCancel, nullptr) && afterCancel == beforeDrag);
+    CHECK_TRUE(difference(restFill,fillPixels()) < difference(restFill,movedFill)/2u);
+    CHECK_TRUE(drag(base[0].x,base[0].y,nextX,nextY));
+    CHECK_TRUE(difference(fillPixels(),movedFill) < difference(restFill,movedFill)/2u);
+    const auto first = editor.SampleVectorPoints(1u);
+    CHECK_TRUE(first.size() == 4u && close(first[0].x,base[0].x+18.0f) && close(points()[0].x,base[0].x));
+    CHECK_TRUE(session.ExecuteCommand("undo") && close(editor.SampleVectorPoints(1u)[0].x,base[0].x));
+    CHECK_TRUE(session.ExecuteCommand("redo") && close(editor.SampleVectorPoints(1u)[0].x,base[0].x+18.0f));
+    CHECK_TRUE(tap(first[0].x,first[0].y)); // Undo/redo clears the point selection; reveal its handles again.
+    CHECK_TRUE(drag(first[0].x+first[0].out_x,first[0].y+first[0].out_y,
+        first[0].x+first[0].out_x+14.0f,first[0].y+first[0].out_y+10.0f));
+    CHECK_TRUE(drag(base[1].x,base[1].y,base[1].x+12.0f,base[1].y-10.0f));
+    const auto endpoint = editor.SampleVectorPoints(1u);
+    CHECK_TRUE(close(endpoint[0].out_x,base[0].out_x+14.0f) &&
+        close(endpoint[0].x,base[0].x+18.0f) && close(endpoint[1].x,base[1].x+12.0f));
+    CHECK_TRUE(!session.ExecuteCommand("motion_point_delete"));
+    CHECK_TRUE(close(points()[0].out_x,base[0].out_x) && close(points()[1].x,base[1].x));
+    scrub.SetExtraDouble("timeSec",0.5);
+    CHECK_TRUE(session.ExecuteCommand("motion_scrub",scrub));
+    const auto half = editor.SampleVectorPoints(1u);
+    CHECK_TRUE(close(half[0].x,base[0].x+9.0f) && close(half[1].x,base[1].x+6.0f) &&
+        close(half[0].out_x,base[0].out_x+7.0f));
+    CHECK_TRUE(session.ExecuteCommand("motion_save"));
+    auto keyed = std::make_shared<MotionDocumentOwner>();
+    CHECK_TRUE(DecodeAmobFromFile(scene,*keyed,&error));
+    CHECK_TRUE(keyed->View().tracks.size() == 6u && keyed->View().keyFrames.size() == 12u);
+    CHECK_TRUE(close(keyed->View().pathVertices[0].x,base[0].x));
+    CHECK_TRUE(close(keyed->View().pathVertices[1].x,base[1].x));
+
+    // Standalone runtime MotionScene must display the deformed saved asset, not a viewport overlay.
+    aero::VisualWorld world;
+    const auto sceneNode = world.CreateNode(aero::VisualKind::MotionScene);
+    world.SetRoot(sceneNode);
+    world.SetSize(sceneNode,540.0f,380.0f);
+    CHECK_TRUE(world.SetMotionDocument(sceneNode,keyed));
+    world.UpdateLayout(540.0f,380.0f);
+    aero::VisualRenderAdapter adapter;
+    aero::PagedRenderTree tree;
+    const auto render = [&](float time, std::vector<std::uint8_t>& rgba) {
+        if (!world.PlayMotionClip(sceneNode,0u,time)) return false;
+        auto* rt = world.MotionRuntimeIfCreated();
+        if (!rt) return false;
+        (void)rt->StepDeterministic(0.0f);
+        tree.SetUseGpuVectorStencil(true);
+        (void)adapter.BuildPagedRenderTree(world,nullptr,tree);
+        aero::SoftwareRasterizer::RasterizeTreeToRgba8(tree,540u,380u,rgba,aero::Color{0,0,0,0});
+        return rgba.size() == 540u*380u*4u;
+    };
+    std::vector<std::uint8_t> startPixels, midPixels, endPixels;
+    CHECK_TRUE(render(0.0f,startPixels) && render(0.5f,midPixels) && render(1.0f,endPixels));
+    CHECK_TRUE(startPixels != midPixels && midPixels != endPixels);
+    return 0;
+}
+
+int TestMotionVectorAppearanceKeys() {
+    using namespace aero;
+    using namespace aero::motion;
+    using namespace aero_studio;
+    const ScopedTempDir project("motion_vector_appearance");
+    const auto path = project.path / "ColorSample.amob";
+    MotionDocumentBuilder b;
+    MotionArtboardDef ab{};
+    ab.name = b.InternString("Board");
+    ab.width = ab.height = 64;
+    ab.nodesRange = {0u, 2u};
+    ab.clipsRange = {0u, 1u};
+    b.artboards.push_back(ab);
+    b.nodes.resize(2u);
+    b.nodes[0].name = b.InternString("Root");
+    b.nodes[0].childrenRange = {0u,1u};
+    b.u32Indices = {1u};
+    auto& shape = b.nodes[1];
+    shape.name = b.InternString("Shape");
+    shape.kind = MotionNodeKind::Shape;
+    shape.parentNodeIdx = 0u;
+    shape.x = shape.y = 32.0f;
+    shape.pathsRange = {0u,1u};
+    shape.paintsRange = {0u,2u};
+    MotionPathDef rectangle{};
+    rectangle.kind = MotionPathKind::Rectangle;
+    rectangle.width = rectangle.height = 24.0f;
+    b.paths.push_back(rectangle);
+    MotionPaintDef p{};
+    p.style = MotionPaintStyle::Solid;
+    p.solidArgb = 0xff00ff00u;
+    b.paints.push_back(p);
+    p.isStroke = 1u;
+    p.solidArgb = 0xffffffffu;
+    p.strokeThickness = 2.0f;
+    b.paints.push_back(p);
+    MotionClipDef clip{};
+    clip.name = b.InternString("Appearance");
+    b.clips.push_back(clip);
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+    CHECK_TRUE(b.BuildAmobBytes(bytes, &error));
+    {
+        std::ofstream out(path,std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        CHECK_TRUE(out.good());
+    }
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.autoSpawnEngineDaemon = false;
+#if defined(_WIN32)
+    cfg.uiBackend = RequestedBackend::D3D11;
+#else
+    cfg.uiBackend = RequestedBackend::Software;
+#endif
+    cfg.preferencesPathOverride = project.path / "PaintPrefs";
+    StudioWorkbenchSession session(cfg);
+    CHECK_TRUE(session.InitializeUI(&error) && session.OpenProject(project.path,&error));
+    EditorCommandPayload open{}, select{}, mode{};
+    open.assetPath = "ColorSample.amob";
+    select.SetExtraInt("nodeIndex",1);
+    CHECK_TRUE(session.ExecuteCommand("motion_open",open) && session.ExecuteCommand("motion_select_node",select));
+    mode.textPayload = "design";
+    CHECK_TRUE(session.ExecuteCommand("motion_set_stage_mode",mode));
+    const auto color = [&](const char* prop, double r, double g, double blue) {
+        EditorCommandPayload q{};
+        q.propPath = prop;
+        q.SetExtraDouble("colorR",r); q.SetExtraDouble("colorG",g);
+        q.SetExtraDouble("colorB",blue); q.SetExtraDouble("colorA",1.0);
+        return session.ExecuteCommand("commit_prop",q);
+    };
+    const auto seek = [&](double t) {
+        EditorCommandPayload q{}; q.SetExtraDouble("timeSec",t);
+        return session.ExecuteCommand("motion_scrub",q);
+    };
+    auto& editor = session.MotionEditor();
+    CHECK_TRUE(color("MotionPaint/FillColor",1,0,0));
+    CHECK_TRUE(editor.GetVectorAppearance(1u,false).fillArgb == 0xffff0000u && editor.GetClipTracks(0).empty());
+    CHECK_TRUE(session.ExecuteCommand("undo") && editor.GetVectorAppearance(1u,false).fillArgb == 0xff00ff00u);
+    CHECK_TRUE(session.ExecuteCommand("redo") && editor.GetVectorAppearance(1u,false).fillArgb == 0xffff0000u);
+    mode.textPayload = "animate";
+    CHECK_TRUE(session.ExecuteCommand("motion_set_stage_mode",mode) && seek(1));
+    CHECK_TRUE(color("MotionPaint/FillColor",0,0,1));
+    CHECK_TRUE(session.ExecuteCommand("undo") && editor.GetClipTracks(0).empty());
+    CHECK_TRUE(session.ExecuteCommand("redo") && editor.GetClipTracks(0).size() == 1u);
+    CHECK_TRUE(seek(1) && color("MotionPaint/StrokeColor",1,1,0));
+    EditorCommandPayload width{};
+    width.propPath = "MotionPaint/StrokeWidth";
+    width.floatVal = 10.0f;
+    CHECK_TRUE(session.ExecuteCommand("commit_prop",width));
+    width.floatVal = 14.0f;
+    CHECK_TRUE(session.ExecuteCommand("commit_prop",width));
+    const auto tracks = editor.GetClipTracks(0u);
+    CHECK_TRUE(tracks.size() == 3u);
+    for (const auto& track : tracks) CHECK_TRUE(editor.GetTrackKeyframes(track.globalIndex).size() == 2u);
+    CHECK_TRUE(seek(0.5));
+    const auto midway = editor.GetVectorAppearance(1u,true);
+    CHECK_TRUE(midway.fillArgb == UnifiedMotionRuntime::LerpColorRgba(0xffff0000u,0xff0000ffu,0.5f));
+    CHECK_TRUE(midway.strokeArgb == UnifiedMotionRuntime::LerpColorRgba(0xffffffffu,0xffffff00u,0.5f));
+    CHECK_TRUE(std::fabs(midway.strokeWidth-8.0f) < 1e-3f);
+    CHECK_TRUE(session.ExecuteCommand("motion_save"));
+    auto saved = std::make_shared<MotionDocumentOwner>();
+    CHECK_TRUE(DecodeAmobFromFile(path,*saved,&error) && saved->View().tracks.size() == 3u);
+    VisualWorld world;
+    const auto id = world.CreateNode(VisualKind::MotionScene);
+    world.SetRoot(id);
+    world.SetSize(id,64.0f,64.0f);
+    CHECK_TRUE(world.SetMotionDocument(id,saved));
+    world.UpdateLayout(64.0f,64.0f);
+    PagedRenderTree tree;
+    VisualRenderAdapter adapter;
+    std::vector<std::uint8_t> rgba;
+    const auto render = [&](float seconds) {
+        if (!world.PlayMotionClip(id,0u,seconds)) return false;
+        if (auto* rt = world.MotionRuntimeIfCreated()) (void)rt->StepDeterministic(0.0f);
+        tree.SetUseGpuVectorStencil(true);
+        (void)adapter.BuildPagedRenderTree(world,nullptr,tree);
+        SoftwareRasterizer::RasterizeTreeToRgba8(tree,64u,64u,rgba,Color{0,0,0,0});
+        return rgba.size() == 64u*64u*4u;
+    };
+    const auto px = [&](std::size_t x, std::size_t channel) { return rgba[(32u*64u+x)*4u+channel]; };
+    CHECK_TRUE(render(0.0f) && px(32,0) > 240u && px(32,2) < 10u && px(15,3) < 20u);
+    CHECK_TRUE(render(1.0f) && px(32,2) > 240u && px(32,0) < 10u);
+    CHECK_TRUE(px(15,0) > 200u && px(15,1) > 200u && px(15,2) < 20u);
+    // Use the visible Curve button and pointer routing, not a second animation data model.
+    auto& host = session.AppHost();
+    const auto rootObj = host.RootScriptObject();
+    const auto getNode = [&](const char* field) {
+        UnifiedValue value{}, native{};
+        NativeHandle handle{};
+        if (!host.ReadScriptMember(rootObj, field, value)) return VisualNodeId{};
+        const auto* object = std::get_if<ObjectRef>(&value);
+        if (!object || !object->valid() ||
+            !host.ReadScriptMember(*object, "__nativeHandle", native) || !native.tryGetNativeHandle(handle)) return VisualNodeId{};
+        return host.World().ResolveHandle(handle);
+    };
+    const auto box = [&](VisualNodeId node, VisualLayoutRectQuery q) { return host.World().GetLayoutRectScalar(node,q); };
+    for (int i = 0; i < 3; ++i) session.StepFrame(1.0f/60.0f);
+    const auto button = getNode("_btnAnimDopeCurve");
+    CHECK_TRUE(button.IsValid() && box(button,VisualLayoutRectQuery::ViewportWidth) > 4.0f);
+    host.InjectClick(box(button,VisualLayoutRectQuery::ViewportX) + box(button,VisualLayoutRectQuery::ViewportWidth)*0.5f,
+        box(button,VisualLayoutRectQuery::ViewportY) + box(button,VisualLayoutRectQuery::ViewportHeight)*0.5f, PointerButton::Left);
+    session.StepFrame(1.0f/60.0f);
+    UnifiedValue graphMode{};
+    bool isCurve = false;
+    CHECK_TRUE(host.ReadScriptMember(rootObj,"_animCurveView",graphMode) && graphMode.tryGetBool(isCurve) && isCurve);
+    const auto graph = getNode("_a2CurveCanvas");
+    CHECK_TRUE(graph.IsValid());
+    const float plotW = box(graph,VisualLayoutRectQuery::ViewportWidth)-60.0f;
+    const float plotH = box(graph,VisualLayoutRectQuery::ViewportHeight)-36.0f;
+    CHECK_TRUE(plotW > 30.0f && plotH > 16.0f);
+    const auto graphPoint = [&](float x, float y) {
+        return Point{box(graph,VisualLayoutRectQuery::ViewportX)+44.0f+x*plotW,
+                     box(graph,VisualLayoutRectQuery::ViewportY)+14.0f+y*plotH};
+    };
+    const auto widthTrack = [&]() {
+        for (const auto& t : editor.GetClipTracks(0u)) {
+            if (t.propTarget == static_cast<std::uint16_t>(MotionPropTarget::StrokeWidth)) return t;
+        }
+        return MotionTrackView{};
+    };
+    const auto curveKeys = [&]() { return editor.GetTrackKeyframes(widthTrack().globalIndex); };
+    auto& router = host.InputRouter();
+    const Point start = graphPoint(0.5f, 0.5f);
+    (void)router.DispatchPointerMove(start, KeyMod_Shift);
+    (void)router.DispatchPointerDown(start, PointerButton::Left, KeyMod_Shift);
+    (void)router.DispatchPointerUp(start, PointerButton::Left, KeyMod_Shift);
+    session.StepFrame(1.0f/60.0f);
+    CHECK_TRUE(curveKeys().size() == 3u && std::fabs(curveKeys()[1].timeSec-0.5f) < 0.03f);
+    (void)router.DispatchPointerDown(start, PointerButton::Left);
+    const Point drag = graphPoint(0.625f, 0.38f);
+    (void)router.DispatchPointerMove(drag);
+    (void)router.DispatchPointerUp(drag, PointerButton::Left);
+    session.StepFrame(1.0f/60.0f);
+    CHECK_TRUE(curveKeys().size() == 3u && std::fabs(curveKeys()[1].timeSec-0.625f) < 0.03f && curveKeys()[1].scalarValue > 9.0f);
+    CHECK_TRUE(session.ExecuteCommand("undo") && std::fabs(curveKeys()[1].timeSec-0.5f) < 0.03f);
+    CHECK_TRUE(session.ExecuteCommand("redo") && std::fabs(curveKeys()[1].timeSec-0.625f) < 0.03f);
+    EditorCommandPayload curve{};
+    curve.SetExtraInt("clipIndex", 0);
+    curve.SetExtraInt("trackIndex", widthTrack().localIndex);
+    curve.SetExtraInt("keyIndex", 0);
+    curve.SetExtraDouble("time", 0);
+    curve.SetExtraDouble("value", 2);
+    curve.SetExtraString("interp", "Bezier");
+    curve.SetExtraDouble("outTx", 0.22);
+    curve.SetExtraDouble("outTy", 0.75);
+    CHECK_TRUE(session.ExecuteCommand("motion_edit_value_curve",curve));
+    CHECK_TRUE(curveKeys()[0].interpKind == 2u && std::fabs(curveKeys()[0].p1-0.75f) < 1e-3f);
+    curve.SetExtraDouble("time", 1.0);
+    CHECK_TRUE(!session.ExecuteCommand("motion_edit_value_curve",curve));
+    curve.SetExtraBool("remove", true);
+    curve.SetExtraInt("keyIndex", 1);
+    CHECK_TRUE(session.ExecuteCommand("motion_edit_value_curve",curve) && curveKeys().size() == 2u);
+    CHECK_TRUE(session.ExecuteCommand("undo") && curveKeys().size() == 3u);
+    CHECK_TRUE(session.ExecuteCommand("motion_save"));
+    MotionDocumentOwner savedCurves;
+    CHECK_TRUE(DecodeAmobFromFile(path,savedCurves,&error) && savedCurves.View().keyFrames.size() == 7u);
+
+    return 0;
+}
+
+int TestMotionVectorEvaluatedPicking() {
+    using namespace aero::motion;
+    using namespace aero_studio;
+    MotionDocumentBuilder doc;
+    MotionArtboardDef board{};
+    board.name = doc.InternString("Animated vector picking");
+    board.width = board.height = 100.0f;
+    board.nodesRange = {0u, 2u};
+    board.clipsRange = {0u, 1u};
+    doc.artboards.push_back(board);
+
+    MotionNodeDef root{};
+    root.name = doc.InternString("Root");
+    root.childrenRange = {0u, 1u};
+    doc.nodes.push_back(root);
+    doc.u32Indices.push_back(1u);
+
+    MotionNodeDef shape{};
+    shape.name = doc.InternString("Animated shape");
+    shape.kind = MotionNodeKind::Shape;
+    shape.parentNodeIdx = 0u;
+    shape.pathsRange = {0u, 1u};
+    shape.paintsRange = {0u, 1u};
+    doc.nodes.push_back(shape);
+    MotionPathDef path{};
+    path.kind = MotionPathKind::Points;
+    path.closed = 1u;
+    path.verticesRange = {0u, 4u};
+    doc.paths.push_back(path);
+    MotionPaintDef fill{};
+    fill.style = MotionPaintStyle::Solid;
+    fill.solidArgb = 0xff4488ccu;
+    doc.paints.push_back(fill);
+    MotionClipDef clip{};
+    clip.name = doc.InternString("Shift all four vertices");
+    clip.durationSec = 1.0f;
+    clip.tracksRange = {0u, 4u};
+    doc.clips.push_back(clip);
+
+    for (std::uint32_t i = 0; i < 4u; ++i) {
+        MotionPathVertexDef point{};
+        point.x = (i == 0u || i == 3u) ? 10.0f : 30.0f;
+        point.y = i < 2u ? 10.0f : 30.0f;
+        doc.pathVertices.push_back(point);
+        MotionTrackDef track{};
+        track.targetNodeIdx = 1u;
+        track.propTarget = MotionPropTarget::VertexX;
+        track.flags = PackVertexAnimationAddress(0u, i, 0u);
+        track.keyFramesRange = {i * 2u, 2u};
+        doc.tracks.push_back(track);
+        MotionKeyFrameDef frame{};
+        doc.keyFrames.push_back(frame);
+        frame.timeSec = 1.0f;
+        frame.scalarValue = 25.0f;
+        doc.keyFrames.push_back(frame);
+    }
+
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+    CHECK_TRUE(doc.BuildAmobBytes(bytes, &error));
+    EditorTransactionBus transactions;
+    MotionAuthoringController editor(transactions);
+    CHECK_TRUE(editor.LoadAmobBytes(bytes.data(), bytes.size(), 0u, 0u, &error));
+    MotionAuthoringController::MotionVectorCanvasBounds bounds{};
+    const auto close = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+    CHECK_TRUE(editor.ScrubActiveClip(0.0f));
+    CHECK_TRUE(editor.GetVectorCanvasBounds(1u, bounds));
+    CHECK_TRUE(close(bounds.left, 10.0f) && close(bounds.right, 30.0f));
+    CHECK_TRUE(editor.PickVectorNodeAtArtboardPoint(20.0f, 20.0f, 0.0f) == 1u);
+    CHECK_TRUE(editor.PickVectorNodeAtArtboardPoint(45.0f, 20.0f, 0.0f) == kMotionInvalidIndex);
+    CHECK_TRUE(editor.ScrubActiveClip(1.0f));
+    CHECK_TRUE(editor.GetVectorCanvasBounds(1u, bounds));
+    CHECK_TRUE(close(bounds.left, 35.0f) && close(bounds.right, 55.0f));
+    CHECK_TRUE(editor.PickVectorNodeAtArtboardPoint(20.0f, 20.0f, 0.0f) == kMotionInvalidIndex);
+    CHECK_TRUE(editor.PickVectorNodeAtArtboardPoint(45.0f, 20.0f, 0.0f) == 1u);
+    return 0;
+}
+
+#include "MotionShapeListenerE2E.inl"
+#include "MotionVectorPickingParityTest.inl"
+#include "MotionAdvancedAuthoringTest.inl"
+#include "MotionNestedMasksRemapTest.inl"
+#include "MotionStudioDeliveryFixture.inl"
+#include "MotionSolidMaskTest.inl"
+#include "MotionSvgPaintedMasksTest.inl"
+#include "MotionEditableTextTest.inl"
+#include "MotionMultiTrackCurveTest.inl"
+#include "MotionAdvancedImportTest.inl"
+
+int TestMotionVectorMask() {
+    using namespace aero;
+    using namespace aero::motion;
+    using namespace aero_studio;
+    MotionDocumentBuilder b;
+    MotionArtboardDef ab{};
+    ab.name = b.InternString("Vector mask");
+    ab.width = ab.height = 64.0f;
+    ab.nodesRange = {0u, 3u};
+    ab.clipsRange = {0u, 1u};
+    b.artboards.push_back(ab);
+    MotionNodeDef root{};
+    root.name = b.InternString("Root");
+    b.nodes.push_back(root);
+    MotionNodeDef source{};
+    source.kind = MotionNodeKind::Shape;
+    source.name = b.InternString("Window");
+    source.parentNodeIdx = 0u;
+    source.sourceObjectId = 1u;
+    source.x = 20.0f;
+    source.y = 32.0f;
+    source.opacity = 0.0f; // Do not draw its own artwork; its closed geometry still clips.
+    source.pathsRange = {0u, 1u};
+    b.nodes.push_back(source);
+    MotionNodeDef target{};
+    target.kind = MotionNodeKind::Shape;
+    target.name = b.InternString("Fill");
+    target.parentNodeIdx = 0u;
+    target.sourceObjectId = 2u;
+    target.x = target.y = 32.0f;
+    target.pathsRange = {1u, 1u};
+    target.paintsRange = {0u, 1u};
+    b.nodes.push_back(target);
+    MotionPathDef path{};
+    path.kind = MotionPathKind::Rectangle;
+    path.width = path.height = 20.0f;
+    b.paths.push_back(path);
+    path.width = path.height = 60.0f;
+    b.paths.push_back(path);
+    MotionPaintDef paint{};
+    paint.style = MotionPaintStyle::Solid;
+    paint.solidArgb = 0xffff2222u;
+    b.paints.push_back(paint);
+    MotionClipDef clip{};
+    clip.name = b.InternString("Slide Mask");
+    clip.tracksRange = {0u, 1u};
+    b.clips.push_back(clip);
+    MotionTrackDef track{};
+    track.targetNodeIdx = 1u;
+    track.propTarget = MotionPropTarget::X;
+    track.keyFramesRange = {0u, 2u};
+    b.tracks.push_back(track);
+    MotionKeyFrameDef frame{};
+    frame.scalarValue = 20.0f;
+    b.keyFrames.push_back(frame);
+    frame.timeSec = 1.0f;
+    frame.scalarValue = 44.0f;
+    b.keyFrames.push_back(frame);
+
+    std::vector<std::uint8_t> bytes;
+    std::string err;
+    CHECK_TRUE(b.BuildAmobBytes(bytes, &err));
+    EditorTransactionBus bus;
+    MotionAuthoringController editor(bus);
+    CHECK_TRUE(editor.LoadAmobBytes(bytes.data(), bytes.size(), 0u, 0u, &err));
+    CHECK_TRUE(editor.CanUseAsVectorMask(1));
+    CHECK_TRUE(!editor.SetVectorMask(1, 1));
+    CHECK_TRUE(editor.SetVectorMask(2, 1));
+    CHECK_TRUE(editor.HasVectorMasks());
+    CHECK_TRUE(editor.ExportAmobBytes(bytes, &err));
+    auto readDoc = std::make_shared<MotionDocumentOwner>();
+    CHECK_TRUE(DecodeAmobOwned(bytes.data(), bytes.size(), *readDoc, &err));
+    CHECK_TRUE(readDoc->View().nodes[2].clipsRange.count == 1);
+    CHECK_TRUE(readDoc->View().clipRefs[0].sourceNodeIdx == 1);
+
+    // Render the same command stream used by editor preview.
+    VisualWorld world;
+    const auto id = world.CreateNode(VisualKind::MotionScene);
+    world.SetRoot(id);
+    world.SetSize(id, 64.0f, 64.0f);
+    CHECK_TRUE(world.SetMotionDocument(id, readDoc));
+    world.UpdateLayout(64.0f, 64.0f);
+    PagedRenderTree tree;
+    VisualRenderAdapter adapter;
+    std::vector<std::uint8_t> rgba;
+    const auto sample = [&](float seconds) {
+        if (!world.PlayMotionClip(id, 0u, seconds)) return false;
+        if (auto* rt = world.MotionRuntimeIfCreated()) (void)rt->StepDeterministic(0.0f);
+        tree.SetUseGpuVectorStencil(true);
+        (void)adapter.BuildPagedRenderTree(world, nullptr, tree);
+        SoftwareRasterizer::RasterizeTreeToRgba8(tree, 64u, 64u, rgba, Color{0, 0, 0, 0});
+        return rgba.size() == 64u * 64u * 4u;
+    };
+    const auto red = [&](std::uint32_t x) { return rgba[(32u * 64u + x) * 4u]; };
+    CHECK_TRUE(sample(0.0f));
+    CHECK_TRUE(red(20) > 200u && red(44) < 20u);
+    CHECK_TRUE(sample(1.0f));
+    CHECK_TRUE(red(20) < 20u && red(44) > 200u);
+    // The viewport picker must use the same animated clipping geometry as rendering.
+    CHECK_TRUE(editor.ScrubActiveClip(0.0f));
+    CHECK_TRUE(editor.PickVectorNodeAtArtboardPoint(20.0f, 32.0f, 0.0f) == 2u);
+    CHECK_TRUE(editor.PickVectorNodeAtArtboardPoint(44.0f, 32.0f, 0.0f) == kMotionInvalidIndex);
+    CHECK_TRUE(editor.ScrubActiveClip(1.0f));
+    CHECK_TRUE(editor.PickVectorNodeAtArtboardPoint(20.0f, 32.0f, 0.0f) == kMotionInvalidIndex);
+    CHECK_TRUE(editor.PickVectorNodeAtArtboardPoint(44.0f, 32.0f, 0.0f) == 2u);
+    CHECK_TRUE(editor.SetVectorMask(2, kMotionInvalidIndex));
+    CHECK_TRUE(!editor.HasVectorMasks());
+    return 0;
+}
+
+int TestProjectSwitchOverlay() {
+    using namespace aero_studio;
+    const ScopedTempDir first("project_switch_first");
+    const ScopedTempDir second("project_switch_second");
+    const ScopedTempDir invalid("project_switch_invalid");
+    ProjectHubService hub;
+    std::filesystem::path manifest;
+    std::string error;
+    CHECK_TRUE(hub.CreateProjectFromTemplate(first.path, "Before Switch", TemplateKind::Platformer2D, &manifest, &error));
+    CHECK_TRUE(hub.CreateProjectFromTemplate(second.path, "After Switch", TemplateKind::Platformer2D, &manifest, &error));
+
+    WorkbenchConfig cfg{};
+    cfg.headless = true;
+    cfg.uiBackend = aero::RequestedBackend::Software;
+    cfg.autoSpawnEngineDaemon = false;
+    StudioWorkbenchSession session(cfg);
+    CHECK_TRUE(session.InitializeUI(&error));
+    CHECK_TRUE(session.OpenProject(first.path, &error));
+    auto& app = session.AppHost();
+    const auto root = app.RootScriptObject();
+    const auto visible = [&] (std::string_view method) {
+        aero::UnifiedValue value{};
+        bool result = false;
+        return app.InvokeScriptMethod(root, method, {}, &value) && value.tryGetBool(result) && result;
+    };
+    CHECK_TRUE(session.ExecuteCommand("open_project_hub"));
+    EditorCommandPayload open{};
+    open.projectDir = invalid.path.generic_string();
+    CHECK_TRUE(session.ExecuteCommand("hub_open_folder", open));
+    CHECK_TRUE(visible("IsProjectSwitchOverlayVisible"));
+    CHECK_TRUE(std::filesystem::equivalent(session.ProjectSettingsFilePath().parent_path(), first.path));
+    CHECK_TRUE(!session.ExecuteCommand("open_project_hub"));
+    session.StepFrame(0.016f);
+    CHECK_TRUE(!visible("IsProjectSwitchOverlayVisible"));
+    CHECK_TRUE(visible("IsProjectHubVisible"));
+    CHECK_TRUE(std::filesystem::equivalent(session.ProjectSettingsFilePath().parent_path(), first.path));
+
+    open.projectDir = manifest.generic_string();
+    CHECK_TRUE(session.ExecuteCommand("hub_open_recent", open));
+    CHECK_TRUE(visible("IsProjectSwitchOverlayVisible"));
+    CHECK_TRUE(std::filesystem::equivalent(session.ProjectSettingsFilePath().parent_path(), first.path));
+    session.StepFrame(0.016f);
+    CHECK_TRUE(std::filesystem::equivalent(session.ProjectSettingsFilePath(), manifest));
+    CHECK_TRUE(!session.ActiveScenePath().empty());
+    CHECK_TRUE(!visible("IsProjectSwitchOverlayVisible"));
+    CHECK_TRUE(!visible("IsProjectHubVisible"));
+    return 0;
+}
+
 int main(int argc, char** argv) {
     const std::string filter = (argc > 1 && argv[1]) ? argv[1] : "";
+    if (filter == "InspectorIncremental") {
+        return TestInspectorIncremental(argc > 2 ? std::filesystem::path(argv[2]) : std::filesystem::path{});
+    }
     if (filter == "PlaySceneLatencyD3D11" || filter == "PlaySceneLatencySoftware") {
         return BenchmarkFullScenePlay(90, filter == "PlaySceneLatencySoftware"
             ? aero::RequestedBackend::Software : aero::RequestedBackend::D3D11,
             argc > 2 && std::string_view{argv[2]} == "split",
             argc > 3 ? std::filesystem::path(argv[3])
-                     : std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "examples/2d_cyber_knight");
+                     : std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/actor_binding");
     }
     if (filter == "UiLatency" || filter == "UiLatencyD3D11" || filter == "TilemapLatencyD3D11") {
         int warmSamples = 24;
@@ -5900,22 +8937,69 @@ int main(int argc, char** argv) {
             ? aero::RequestedBackend::D3D11 : aero::RequestedBackend::Software;
         return BenchmarkUiLatency(backend, warmSamples, filter == "TilemapLatencyD3D11");
     }
-    if (filter.empty() || filter == "AssetBrowser") {
-        if (int rc = TestAssetBrowserRetainsControlsAcrossSelectionAndDrawerToggle(); rc != 0) return rc;
+    struct Check {
+        std::string_view name;
+        int (*run)();
+    };
+    const Check checks[] = {
+        {"Anim2DAssetMove", TestAnim2DAssetMove},
+        {"OutlinerSelection", TestOutlinerSelectionRetainsControlsAndInlineEditor},
+        {"VisibleThumbnails", TestVisibleAssetThumbnailBudgetAndLifetime},
+        {"AssetBrowser", [] {
+            if (const int rc = TestAssetBrowserRetainsControlsAcrossSelectionAndDrawerToggle(); rc != 0) return rc;
+            return TestInspectorIncremental({});
+        }},
+        {"DesignerDragBinding", TestDesignerDragBinding},
+        {"DesignerDocuments", TestDesignerDocumentCommands},
+        {"ScriptInspectorVisibility", TestScriptInspectorVisibility},
+        {"DesignerSequencer", TestDesignerSequencerPreviewAndSaveAll},
+        {"M0", TestSelfHostedWorkbenchHeadlessSession},
+        {"M1", TestM1UnifiedWorkbenchPhase1},
+        {"M2", TestM2UnifiedAnimationAndAmobDecoupling},
+        {"M3", TestM3CompositionLiveBackdropAndBindingLoop},
+        {"M4", TestM4CapabilityPruningAndPlayDebug},
+        {"M5", TestM5WorkbenchErgonomicsAndGizmoRayParity},
+        {"MotionPlayback", TestMotionPreviewPlaybackEvents},
+        {"Anim2DPhase4", TestAnim2DPhase4ScenePreviewAndProgressiveDrop},
+        {"Anim2DKeyframes", TestAnim2DKeyframesMarkersAndTrackManagement},
+        {"MotionDesigner", TestMotionDesignerStateTimelineAndSpriteFrames},
+        {"TM", TestTilemapGridAndLayersArchitecture},
+        {"SceneOpenCamera", TestSceneOpenFrames2DViewport},
+        {"MotionVectorTransforms", TestMotionVectorTransforms},
+        {"MotionVectorSkinning", TestMotionVectorSkinning},
+        {"ProjectSwitchOverlay", TestProjectSwitchOverlay},
+        {"MotionVectorPointEdit", TestMotionVectorPointEdit},
+        {"MotionVectorPenEdit", TestMotionVectorPenEdit},
+        {"MotionVectorAppearance", TestMotionVectorAppearanceKeys},
+        {"MotionVectorMask", TestMotionVectorMask},
+        {"MotionShapeListeners", TestMotionShapeListeners},
+        {"StudioShapeListenerPreview", TestStudioShapeListenerPreview},
+        {"MotionVectorPickingParity", TestMotionVectorPickingParity},
+        {"MotionArtboardAndPaintStack", TestMotionArtboardAndPaintStack},
+        {"MotionSvgImportAndTimeline", TestMotionSvgImportAndTimeline},
+          {"MotionNestedMasksRemap", TestMotionNestedMasksRemap},
+          {"MotionStudioDeliveryFixture", TestMotionStudioDeliveryFixture},
+          {"MotionPublishedBundle", TestMotionPublishedBundle},
+          {"MotionSolidMask", TestMotionSolidMask},
+          {"MotionSvgPaintedMasks", TestMotionSvgPaintedMasks},
+          {"MotionEditableTextPersistence", TestMotionEditableTextPersistence},
+          {"MotionMultiTrackCurveKeys", TestMotionMultiTrackCurveKeys},
+          {"MotionAdvancedImport", TestMotionAdvancedImport},
+        {"MotionVectorEvaluatedPicking", TestMotionVectorEvaluatedPicking},
+        {"TilemapPolygonDrag", TestTilemapPolygonDrag},
+        {"CLI", TestAeroStudioCliModes},
+    };
+    bool matched = false;
+    for (const auto& check : checks) {
+        if (!filter.empty() && check.name != std::string_view{filter}) continue;
+        matched = true;
+        std::cout << "[RUN] " << check.name << '\n' << std::flush;
+        if (const int rc = check.run(); rc != 0) return rc;
     }
-    if (filter.empty() || filter == "M0") { if (int rc = TestSelfHostedWorkbenchHeadlessSession(); rc != 0) return rc; }
-    if (filter.empty() || filter == "M1") { if (int rc = TestM1UnifiedWorkbenchPhase1(); rc != 0) return rc; }
-    if (filter.empty() || filter == "M2") { if (int rc = TestM2UnifiedAnimationAndAmobDecoupling(); rc != 0) return rc; }
-    if (filter.empty() || filter == "M3") { if (int rc = TestM3CompositionLiveBackdropAndBindingLoop(); rc != 0) return rc; }
-    if (filter.empty() || filter == "M4") { if (int rc = TestM4CapabilityPruningAndPlayDebug(); rc != 0) return rc; }
-    if (filter.empty() || filter == "M5") { if (int rc = TestM5WorkbenchErgonomicsAndGizmoRayParity(); rc != 0) return rc; }
-    if (filter.empty() || filter == "MotionPlayback") { if (int rc = TestMotionPreviewPlaybackEvents(); rc != 0) return rc; }
-    if (filter.empty() || filter == "Anim2DPhase4") { if (int rc = TestAnim2DPhase4ScenePreviewAndProgressiveDrop(); rc != 0) return rc; }
-    if (filter.empty() || filter == "Anim2DKeyframes") { if (int rc = TestAnim2DKeyframesMarkersAndTrackManagement(); rc != 0) return rc; }
-    if (filter.empty() || filter == "MotionDesigner") { if (int rc = TestMotionDesignerStateTimelineAndSpriteFrames(); rc != 0) return rc; }
-    if (filter.empty() || filter == "TM") { if (int rc = TestTilemapGridAndLayersArchitecture(); rc != 0) return rc; }
-    if (filter.empty() || filter == "TilemapPolygonDrag") { if (int rc = TestTilemapPolygonDrag(); rc != 0) return rc; }
-    if (filter.empty() || filter == "CLI") { if (int rc = TestAeroStudioCliModes(); rc != 0) return rc; }
+    if (!matched) {
+        std::cerr << "Unknown workbench test filter: " << filter << '\n';
+        return 2;
+    }
     std::cout << "[PASS] studio_workbench_e2e_tests passed all checks.\n";
     return 0;
 }

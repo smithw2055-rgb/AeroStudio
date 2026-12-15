@@ -46,6 +46,10 @@ public partial class StudioShell {
         return host;
     }
 
+    public bool HostIsUndoHistoryOpen() {
+        return this.UndoHistoryPopup != null && this.UndoHistoryPopup.IsOpen;
+    }
+
     public void HostBeginUndoHistory(int currentUndoCount, int totalCount, bool isDirty) {
         this._histCurrentUndoCount = currentUndoCount;
         this._histTotalCount = totalCount;
@@ -68,7 +72,11 @@ public partial class StudioShell {
     }
 
     public void HostCommitUndoHistory() {
-        this.RebuildHistoryRows();
+        // The host keeps the history data current even while the popup is
+        // closed. Build its visual rows on open, never on every brush stroke.
+        if (this.UndoHistoryPopup != null && this.UndoHistoryPopup.IsOpen) {
+            this.RebuildHistoryRows();
+        }
     }
 
     public void RebuildHistoryRows() {

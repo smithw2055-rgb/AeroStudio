@@ -40,6 +40,7 @@ enum class ShmOpCode : std::uint16_t {
     PreviewGizmoTrs  = 11,
     AssetDragUpdate  = 12,
     TransportControl = 13,
+    GameCursorPixels = 14, // runtime -> editor; additive, does not change the shared layout
 };
 
 #pragma pack(push, 1)
@@ -92,6 +93,11 @@ struct ShmTransportControlPayload {
     std::uint8_t action = 0u; // 1=Play, 2=Pause, 3=Stop, 4=ToggleEjectCamera
     std::uint8_t keepChanges = 0u;
     std::uint8_t pad[2]{0, 0};
+};
+struct ShmGameCursorPixels {
+    std::uint32_t width = 0u, height = 0u;
+    std::uint32_t hotspotX = 0u, hotspotY = 0u;
+    // Followed by top-left straight RGBA8; width/height zero resets to default.
 };
 #pragma pack(pop)
 
@@ -149,13 +155,20 @@ inline bool RingTryPush(
     ShmOpCode op,
     const void* payload,
     std::uint32_t payloadBytes) noexcept {
-    const std::uint32_t totalBytes = static_cast<std::uint32_t>(sizeof(ShmPacketHeader)) + payloadBytes;
-    if (totalBytes + 8u >= capacity) return false;
+    if (!ringBuf || capacity <= sizeof(ShmPacketHeader) + 8u) return false;
+    if (payloadBytes > 0u && payload == nullptr) return false;
+    const std::uint64_t totalBytes64 =
+        static_cast<std::uint64_t>(sizeof(ShmPacketHeader)) + static_cast<std::uint64_t>(payloadBytes);
+    if (totalBytes64 + 8u >= static_cast<std::uint64_t>(capacity)) return false;
+    const std::uint32_t totalBytes = static_cast<std::uint32_t>(totalBytes64);
 
     const std::uint32_t w = writePos.load(std::memory_order_relaxed);
     const std::uint32_t r = readPos.load(std::memory_order_acquire);
     const std::uint32_t used = w - r;
-    if (used + totalBytes > capacity) return false;
+    if (used > capacity ||
+        static_cast<std::uint64_t>(used) + totalBytes64 > static_cast<std::uint64_t>(capacity)) {
+        return false;
+    }
 
     auto writeContigOrWrap = [&](std::uint32_t logicalPos, const std::uint8_t* src, std::uint32_t len) noexcept {
         const std::uint32_t off = logicalPos % capacity;
@@ -186,7 +199,9 @@ inline bool RingTryPop(
     std::vector<std::uint8_t>& outPayload) {
     const std::uint32_t r = readPos.load(std::memory_order_relaxed);
     const std::uint32_t w = writePos.load(std::memory_order_acquire);
-    if (w == r || (w - r) < sizeof(ShmPacketHeader)) {
+    const std::uint32_t avail = w - r;
+    if (!ringBuf || capacity < sizeof(ShmPacketHeader) || avail > capacity ||
+        w == r || avail < sizeof(ShmPacketHeader)) {
         return false;
     }
 
@@ -201,11 +216,14 @@ inline bool RingTryPop(
 
     ShmPacketHeader hdr{};
     readContigOrWrap(r, reinterpret_cast<std::uint8_t*>(&hdr), sizeof(hdr));
-    const std::uint32_t totalBytes = static_cast<std::uint32_t>(sizeof(ShmPacketHeader)) + hdr.payloadBytes;
-    if ((w - r) < totalBytes || hdr.payloadBytes > capacity) {
+    const std::uint64_t totalBytes64 =
+        static_cast<std::uint64_t>(sizeof(ShmPacketHeader)) + static_cast<std::uint64_t>(hdr.payloadBytes);
+    if (hdr.payloadBytes > capacity - sizeof(ShmPacketHeader) ||
+        static_cast<std::uint64_t>(avail) < totalBytes64) {
         readPos.store(w, std::memory_order_release);
         return false;
     }
+    const std::uint32_t totalBytes = static_cast<std::uint32_t>(totalBytes64);
 
     outOp = static_cast<ShmOpCode>(hdr.opCode);
     outPayload.resize(hdr.payloadBytes);
@@ -246,6 +264,9 @@ public:
         if (!alreadyExisted) {
             std::memset(view_, 0, sizeof(ShmMemoryLayout));
             new (&view_->header) ShmSharedHeader();
+        } else if (view_->header.magic != kShmMagic || view_->header.version != kShmProtocolVersion) {
+            Close();
+            return false;
         }
         hWakeEvent_ = CreateEventA(nullptr, FALSE, FALSE, evtName.c_str());
         return true;
@@ -263,7 +284,7 @@ public:
         hMap_ = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, mapName.c_str());
         if (!hMap_) return false;
         view_ = static_cast<ShmMemoryLayout*>(MapViewOfFile(hMap_, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ShmMemoryLayout)));
-        if (!view_ || view_->header.magic != kShmMagic) {
+        if (!view_ || view_->header.magic != kShmMagic || view_->header.version != kShmProtocolVersion) {
             Close();
             return false;
         }
@@ -324,6 +345,15 @@ public:
             kCmdRingCapacity,
             outOp,
             outPayload);
+    }
+
+    bool PushTelemetry(ShmOpCode op, const void* payload, std::uint32_t bytes) noexcept {
+        return view_ && RingTryPush(view_->header.telWritePos, view_->header.telReadPos,
+            view_->telRing, kTelRingCapacity, op, payload, bytes);
+    }
+    bool PopTelemetry(ShmOpCode& op, std::vector<std::uint8_t>& bytes) {
+        return view_ && RingTryPop(view_->header.telWritePos, view_->header.telReadPos,
+            view_->telRing, kTelRingCapacity, op, bytes);
     }
 
     void WaitForWakeOrTimeout(std::uint32_t timeoutMs) const noexcept {

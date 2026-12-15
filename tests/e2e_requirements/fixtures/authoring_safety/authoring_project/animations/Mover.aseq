@@ -1,9 +1,0 @@
-@aero-seq guid=44444444-2222-4000-8000-000000000020 name="Mover" duration=2.0000 loop=true
-
-[float_track entity=3 path="Transform/Position.X"]
-key t=0.0000 v=0.0000 in=0.0000 out=1.5000 mode=2
-key t=1.0000 v=2.0000 in=0.0000 out=0.0000 mode=2
-key t=2.0000 v=0.0000 in=-1.5000 out=0.0000 mode=2
-
-[event_track]
-event t=1.0000 entity=3 type="Authoring::MoverScript" method="OnSequenceEvent" arg="Apex"

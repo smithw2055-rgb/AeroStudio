@@ -59,7 +59,7 @@
     {
       "type": "file_not_modified_in_repo",
       "paths": [
-        "examples/3d_physics_playground",
+        "tests/fixtures/inspector_session",
         "src",
         "include",
         "ui"

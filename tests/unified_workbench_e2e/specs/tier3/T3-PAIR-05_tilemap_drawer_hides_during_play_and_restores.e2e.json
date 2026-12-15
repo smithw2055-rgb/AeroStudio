@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "T3-PAIR-05",
-  "title": "F6xF17: Floating Tilemap Brushes drawer hides during in-place Play and restores cleanly on Stop",
+  "title": "F6xF17: Inspector Tilemap Brushes are disabled during in-place Play and re-enabled on Stop",
   "tier": 3,
   "milestone": "M1",
   "feature": "PAIR",
@@ -13,7 +13,7 @@
   },
   "steps": [
     {
-      "name": "tilemap_drawer_play_stop_cycle",
+      "name": "tilemap_inspector_play_stop_cycle",
       "type": "driver_session",
       "lang": "en",
       "theme": "DarkSlate",
@@ -39,16 +39,28 @@
       "assert_stdout_contains": ["[unified_e2e_driver] OK"],
       "assertions": [
         { "type": "state_equals", "json_path": "ok", "expected": true },
-        { "type": "state_equals", "json_path": "variables.pre_play.slots.tilemap_palette.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.pre_play.chrome.TilemapPaletteCanvas.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.pre_play.chrome.TilemapPaletteCanvas.enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.pre_play.chrome._btnTmPalBrush.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.pre_play.chrome._btnTmPalBrush.enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.pre_play.slots.tilemap_palette.in_dock_spec", "expected": false },
         { "type": "state_equals", "json_path": "variables.ps_play.is_running", "expected": true },
-        { "type": "state_equals", "json_path": "variables.during_play.slots.tilemap_palette.visible", "expected": false },
-        { "type": "state_equals", "json_path": "variables.post_stop.slots.tilemap_palette.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.during_play.chrome.TilemapPaletteCanvas.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.during_play.chrome.TilemapPaletteCanvas.enabled", "expected": false },
+        { "type": "state_equals", "json_path": "variables.during_play.chrome._btnTmPalBrush.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.during_play.chrome._btnTmPalBrush.enabled", "expected": false },
+        { "type": "state_equals", "json_path": "variables.during_play.slots.tilemap_palette.in_dock_spec", "expected": false },
+        { "type": "state_equals", "json_path": "variables.post_stop.chrome.TilemapPaletteCanvas.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.post_stop.chrome.TilemapPaletteCanvas.enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.post_stop.chrome._btnTmPalBrush.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.post_stop.chrome._btnTmPalBrush.enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.post_stop.slots.tilemap_palette.in_dock_spec", "expected": false },
         { "type": "state_equals", "json_path": "variables.during_play.legacy_panes.game_viewport.in_dock_spec", "expected": false },
         { "type": "bmp_diff", "path_a": "tile_edit.bmp", "path_b": "tile_play.bmp", "min_changed_ratio": 0.002 }
       ]
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/fixtures/inspector_session", "src", "include", "ui"] }
   ]
 }

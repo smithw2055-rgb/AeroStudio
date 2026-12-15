@@ -1,3 +1,5 @@
+#include "aero/motion/MotionHostBinding.hpp"
+#include "aero/visual/MotionVectorHitTest.hpp"
 #include "aero_studio/editors/MotionAuthoringController.hpp"
 
 #include "aero_studio/motion/MotionLiveEditSession.hpp"
@@ -8,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <utility>
 
 namespace aero_studio {
@@ -178,6 +181,12 @@ void CloneMotionViewToBuilder(
     for (auto& f : out.vmFields) f.name = reIntern(f.name);
 
     out.bindings.assign(v.bindings.begin(), v.bindings.end());
+    out.texts.assign(v.texts.begin(), v.texts.end());
+    out.textPaths.assign(v.textPaths.begin(), v.textPaths.end());
+    for (auto& text : out.texts) {
+        text.text = reIntern(text.text);
+        text.fontFamily = reIntern(text.fontFamily);
+    }
 
     out.spriteFrames.assign(v.spriteFrames.begin(), v.spriteFrames.end());
     for (auto& sf : out.spriteFrames) {
@@ -447,7 +456,7 @@ bool MotionAuthoringController::RestoreAmobSnapshot(const std::vector<std::uint8
     motion_editor_result_t rc = MotionEditor_SwapAmobBytes(session_, bytes.data(), bytes.size());
     if (rc != MOTION_EDITOR_OK) {
         if (!beforeSum.isAttachedLive) {
-            rc = MotionEditor_LoadAmobBytes(session_, bytes.data(), bytes.size(), 0u, 0u);
+            rc = MotionEditor_LoadAmobBytes(session_, bytes.data(), bytes.size(), ActiveArtboardIndex(), ActiveStateMachineIndex());
         }
         if (rc != MOTION_EDITOR_OK) return false;
     }
@@ -457,7 +466,7 @@ bool MotionAuthoringController::RestoreAmobSnapshot(const std::vector<std::uint8
     if (!afterSum.isAttachedLive &&
         beforeSum.stateMachineCount == 0u &&
         afterSum.stateMachineCount > 0u) {
-        (void)MotionEditor_LoadAmobBytes(session_, bytes.data(), bytes.size(), 0u, 0u);
+        (void)MotionEditor_SelectScope(session_, ActiveArtboardIndex(), MOTION_EDITOR_INVALID_INDEX);
         InvalidateCachedDocView();
     }
     ClampSelectionAndIndices();
@@ -853,6 +862,87 @@ void MotionAuthoringController::Unload() noexcept {
     InvalidateCachedDocView();
 }
 
+
+namespace {
+template <typename T>
+std::uint32_t ScopedMotionLayer(const T& document,std::uint32_t machine,std::uint32_t local) {
+    if (machine>=document.stateMachines.size()) return MOTION_EDITOR_INVALID_INDEX;
+    const auto range=document.stateMachines[machine].layersRange;
+    return local<range.count && range.offset+local<document.smLayers.size()
+        ? range.offset+local : MOTION_EDITOR_INVALID_INDEX;
+}
+std::uint32_t LocalMotionClip(const aero::motion::MotionDocumentView& doc,std::uint32_t artboard,std::uint32_t global) {
+    if (artboard>=doc.artboards.size()) return MOTION_EDITOR_INVALID_INDEX;
+    const auto r=doc.artboards[artboard].clipsRange;
+    return global>=r.offset && global-r.offset<r.count ? global-r.offset : MOTION_EDITOR_INVALID_INDEX;
+}
+std::string ScopedMotionInputName(const aero::motion::MotionDocumentView& doc,std::uint32_t machine,std::uint32_t local) {
+    if (machine>=doc.stateMachines.size()) return {};
+    const auto range=doc.stateMachines[machine].inputsRange;
+    return local<range.count && range.offset+local<doc.smInputs.size()
+        ? std::string(doc.ResolveString(doc.smInputs[range.offset+local].name)) : std::string{};
+}
+}
+std::uint32_t MotionAuthoringController::ActiveArtboardIndex() const {
+    std::uint32_t index=0u;
+    if (!IsAnim2d() && session_) (void)MotionEditor_GetActiveScope(session_,&index,nullptr);
+    return index;
+}
+std::uint32_t MotionAuthoringController::ActiveStateMachineIndex() const {
+    std::uint32_t index=MOTION_EDITOR_INVALID_INDEX;
+    if (!IsAnim2d() && session_) (void)MotionEditor_GetActiveScope(session_,nullptr,&index);
+    return index;
+}
+std::vector<MotionArtboardView> MotionAuthoringController::GetArtboards() const {
+    std::vector<MotionArtboardView> out;
+    if (IsAnim2d() || !EnsureCachedDocView()) return out;
+    const auto& doc=cachedDocOwner_.View();
+    for (std::uint32_t i=0u;i<doc.artboards.size();++i) out.push_back({i,std::string(doc.ResolveString(doc.artboards[i].name))});
+    return out;
+}
+std::vector<MotionStateMachineView> MotionAuthoringController::GetStateMachines() const {
+    std::vector<MotionStateMachineView> out;
+    if (IsAnim2d() || !EnsureCachedDocView()) return out;
+    const auto& doc=cachedDocOwner_.View();
+    const auto artboard=ActiveArtboardIndex();
+    if (artboard>=doc.artboards.size()) return out;
+    const auto range=doc.artboards[artboard].stateMachinesRange;
+    for (std::uint32_t i=range.offset;i<doc.stateMachines.size() && i-range.offset<range.count;++i)
+        out.push_back({i,std::string(doc.ResolveString(doc.stateMachines[i].name))});
+    return out;
+}
+bool MotionAuthoringController::SelectArtboard(std::uint32_t artboardIndex) {
+    if (!loaded_ || IsAnim2d() || liveDragActive_ || !session_) return false;
+    if (artboardIndex==ActiveArtboardIndex()) return true;
+    if (MotionEditor_SelectScope(session_,artboardIndex,MOTION_EDITOR_INVALID_INDEX)!=MOTION_EDITOR_OK) return false;
+    playing_=false;
+    ClearScrubPose();
+    activeIkOverrideNodes_.clear();
+    stateGraphNodePositions_.clear();
+    currentTimeSec_=0.0f;
+    activeClipIdx_=activeLocalTrackIdx_=activeLayerIdx_=0u;
+    selectedNodeIdx_=selectedStateIdx_=MOTION_EDITOR_INVALID_INDEX;
+    InvalidateCachedDocView();
+    AutoSelectInitialNode();
+    ClampSelectionAndIndices();
+    return true;
+}
+bool MotionAuthoringController::SelectStateMachine(std::uint32_t machineGlobalIndex) {
+    if (!loaded_ || IsAnim2d() || liveDragActive_ || !session_) return false;
+    if (machineGlobalIndex==ActiveStateMachineIndex()) return true;
+    if (MotionEditor_SelectScope(session_,ActiveArtboardIndex(),machineGlobalIndex)!=MOTION_EDITOR_OK) return false;
+    playing_=false;
+    ClearScrubPose();
+    currentTimeSec_=0.0f;
+    activeLayerIdx_=0u;
+    selectedStateIdx_=MOTION_EDITOR_INVALID_INDEX;
+    activeIkOverrideNodes_.clear();
+    stateGraphNodePositions_.clear();
+    InvalidateCachedDocView();
+    ClampSelectionAndIndices();
+    return true;
+}
+
 bool MotionAuthoringController::SelectClip(std::uint32_t clipIdx) {
     if (IsAnim2d()) return Anim2dSelectClip(clipIdx);
     if (!loaded_ || !session_) return false;
@@ -904,6 +994,10 @@ bool MotionAuthoringController::SelectLayer(std::uint32_t layerIdx) {
 
 bool MotionAuthoringController::SelectNode(std::uint32_t nodeLocalIdx) {
     if (!loaded_ || (!session_ && !IsAnim2d())) return false;
+    if (nodeLocalIdx == MOTION_EDITOR_INVALID_INDEX) {
+        selectedNodeIdx_ = MOTION_EDITOR_INVALID_INDEX;
+        return true;
+    }
     const auto nodes = GetNodes();
     if (nodeLocalIdx >= nodes.size()) return false;
     selectedNodeIdx_ = nodeLocalIdx;
@@ -933,16 +1027,13 @@ std::uint32_t MotionAuthoringController::ResolveStatePreviewClipIndex(
     }
     if (!EnsureCachedDocView()) return MOTION_EDITOR_INVALID_INDEX;
     const auto& doc = cachedDocOwner_.View();
-    if (layerIdx >= doc.smLayers.size()) return MOTION_EDITOR_INVALID_INDEX;
-    const auto& layer = doc.smLayers[layerIdx];
+    if (ScopedMotionLayer(doc,ActiveStateMachineIndex(),layerIdx)==MOTION_EDITOR_INVALID_INDEX) return MOTION_EDITOR_INVALID_INDEX;
+    const auto& layer = doc.smLayers[ScopedMotionLayer(doc,ActiveStateMachineIndex(),layerIdx)];
     const auto states = doc.smStates.subspan(layer.statesRange.offset, layer.statesRange.count);
     if (stateLocalIdx >= states.size()) return MOTION_EDITOR_INVALID_INDEX;
     const auto& st = states[stateLocalIdx];
-    const std::uint32_t clipCount = doc.artboards.empty()
-        ? static_cast<std::uint32_t>(doc.clips.size())
-        : doc.artboards[0].clipsRange.count;
-    if (st.kind == aero::motion::MotionSmStateKind::Clip) {
-        return (st.clipIdx < clipCount) ? st.clipIdx : MOTION_EDITOR_INVALID_INDEX;
+        if (st.kind == aero::motion::MotionSmStateKind::Clip) {
+        return LocalMotionClip(doc,ActiveArtboardIndex(),st.clipIdx);
     }
     if (st.kind == aero::motion::MotionSmStateKind::Blend1D ||
         st.kind == aero::motion::MotionSmStateKind::BlendDirect ||
@@ -951,16 +1042,18 @@ std::uint32_t MotionAuthoringController::ResolveStatePreviewClipIndex(
         const std::string_view stName = doc.ResolveString(st.name);
         std::uint32_t fallbackIdx = MOTION_EDITOR_INVALID_INDEX;
         for (const auto& be : entries) {
-            if (be.clipIdx >= clipCount) continue;
-            if (fallbackIdx == MOTION_EDITOR_INVALID_INDEX) fallbackIdx = be.clipIdx;
-            const std::uint32_t gClip = (doc.artboards.empty() ? 0u : doc.artboards[0].clipsRange.offset) + be.clipIdx;
+            const auto local=LocalMotionClip(doc,ActiveArtboardIndex(),be.clipIdx);
+            if (local==MOTION_EDITOR_INVALID_INDEX) continue;
+            if (fallbackIdx==MOTION_EDITOR_INVALID_INDEX) fallbackIdx=local;
+            const auto gClip=be.clipIdx;
             if (gClip < doc.clips.size() && !stName.empty() && doc.ResolveString(doc.clips[gClip].name) == stName) {
-                return be.clipIdx;
+                return local;
             }
         }
         for (std::size_t idx = entries.size(); idx > 0u; --idx) {
             const auto& be = entries[idx - 1u];
-            if (be.clipIdx < clipCount) return be.clipIdx;
+            const auto local=LocalMotionClip(doc,ActiveArtboardIndex(),be.clipIdx);
+            if (local!=MOTION_EDITOR_INVALID_INDEX) return local;
         }
         return fallbackIdx;
     }
@@ -1096,13 +1189,19 @@ bool MotionAuthoringController::ScrubClip(
     std::uint32_t clipIdx,
     float timeSec,
     std::vector<motion_editor_node_pose_t>* outPoses) {
+    if (!std::isfinite(timeSec)) return false;
     if (IsAnim2d()) {
         const bool ok = Anim2dScrubClip(clipIdx, timeSec);
         if (ok && outPoses) *outPoses = Anim2dGetEvaluatedNodes();
         return ok;
     }
     if (!loaded_ || !session_) return false;
-    const float clampedT = std::max(0.0f, timeSec);
+    float clampedT = std::max(0.0f, timeSec);
+    motion_editor_clip_info_t clip{};
+    if (MotionEditor_GetClipInfo(session_, clipIdx, &clip) == MOTION_EDITOR_OK &&
+        std::isfinite(clip.duration_sec) && clip.duration_sec >= 0.0f) {
+        clampedT = std::min(clampedT, clip.duration_sec);
+    }
     std::uint32_t count = 0u;
     if (outPoses) {
         const auto sum = GetSummary();
@@ -1500,6 +1599,13 @@ bool MotionAuthoringController::RemoveCollider(std::uint32_t colliderIdx) {
         std::move(afterBytes));
 }
 
+#include "MotionVectorKeyframes.inl"
+#include "MotionValueCurveBatch.inl"
+#include "MotionVectorAppearance.inl"
+#include "MotionVectorPaintStack.inl"
+#include "MotionVectorPenAuthoring.inl"
+#include "MotionVectorTopologyAuthoring.inl"
+
 bool MotionAuthoringController::AddNode(
     std::uint32_t parentLocalIdx,
     std::uint8_t kind,
@@ -1567,7 +1673,7 @@ bool MotionAuthoringController::RenameNode(std::uint32_t nodeLocalIdx, std::stri
     aero::motion::MotionDocumentBuilder b;
     CloneMotionViewToBuilder(cachedDocOwner_.View(), b);
     if (b.artboards.empty()) return false;
-    const auto& ab = b.artboards[0];
+    const auto& ab = b.artboards[ActiveArtboardIndex()];
     if (nodeLocalIdx >= ab.nodesRange.count) return false;
     const std::uint32_t gIdx = ab.nodesRange.offset + nodeLocalIdx;
     if (gIdx >= b.nodes.size()) return false;
@@ -1596,7 +1702,7 @@ bool MotionAuthoringController::ReparentNode(std::uint32_t nodeLocalIdx, std::ui
     aero::motion::MotionDocumentBuilder b;
     CloneMotionViewToBuilder(cachedDocOwner_.View(), b);
     if (b.artboards.empty()) return false;
-    const auto& ab = b.artboards[0];
+    const auto& ab = b.artboards[ActiveArtboardIndex()];
     if (nodeLocalIdx >= ab.nodesRange.count || newParentLocalIdx >= ab.nodesRange.count) return false;
     const std::uint32_t abOff = ab.nodesRange.offset;
     const std::uint32_t nodeCnt = ab.nodesRange.count;
@@ -1653,6 +1759,15 @@ bool MotionAuthoringController::ReparentNode(std::uint32_t nodeLocalIdx, std::ui
     }
     return CommitAmobSnapshotChange("Reparent Motion Node", std::move(beforeBytes), std::move(afterBytes));
 }
+
+#include "MotionVectorSkinning.inl"
+#include "MotionImageMeshAuthoring.inl"
+
+#include "MotionMaskAuthoring.inl"
+#include "MotionListenerAuthoring.inl"
+#include "MotionTextAuthoring.inl"
+#include "MotionNestedArtboardAuthoring.inl"
+#include "MotionHostBindingAuthoring.inl"
 
 bool MotionAuthoringController::AddIkConstraint(
     std::uint32_t upperNodeLocalIdx,
@@ -1874,8 +1989,9 @@ bool MotionAuthoringController::AddClip(
     std::string_view name,
     float durationSec,
     std::uint8_t loopMode,
-    std::uint32_t* outClipIdx) {
-    if (IsAnim2d()) return Anim2dAddClip(name, durationSec, loopMode, outClipIdx);
+    std::uint32_t* outClipIdx,
+    bool startEmptyVisualTrack) {
+    if (IsAnim2d()) return Anim2dAddClip(name, durationSec, loopMode, outClipIdx, startEmptyVisualTrack);
     if (!loaded_ || !session_ || !std::isfinite(durationSec) || durationSec <= 0.0f) return false;
     if (!EnsureCachedDocView()) return false;
 
@@ -1886,7 +2002,7 @@ bool MotionAuthoringController::AddClip(
     CloneMotionViewToBuilder(cachedDocOwner_.View(), b);
     if (b.artboards.empty()) return false;
 
-    auto& ab = b.artboards[0];
+    auto& ab = b.artboards[ActiveArtboardIndex()];
     const std::uint32_t localIdx = ab.clipsRange.count;
     const std::uint32_t insertGlobal = (ab.clipsRange.count > 0u)
         ? (ab.clipsRange.offset + ab.clipsRange.count)
@@ -1913,12 +2029,16 @@ bool MotionAuthoringController::AddClip(
     b.clips.insert(b.clips.begin() + static_cast<std::ptrdiff_t>(insertGlobal), clip);
     ab.clipsRange.count += 1u;
     if (ab.defaultClipIdx == aero::motion::kMotionInvalidIndex) {
-        ab.defaultClipIdx = 0u;
+        ab.defaultClipIdx = insertGlobal;
     }
-    for (std::size_t ai = 1u; ai < b.artboards.size(); ++ai) {
+    for (auto& st:b.smStates) if (st.clipIdx!=MOTION_EDITOR_INVALID_INDEX && st.clipIdx>=insertGlobal) ++st.clipIdx;
+    for (auto& be:b.smBlendEntries) if (be.clipIdx!=MOTION_EDITOR_INVALID_INDEX && be.clipIdx>=insertGlobal) ++be.clipIdx;
+    for (std::size_t ai = 0u; ai < b.artboards.size(); ++ai) {
+        if (ai==ActiveArtboardIndex()) continue;
         if (b.artboards[ai].clipsRange.count > 0u &&
             b.artboards[ai].clipsRange.offset >= insertGlobal) {
             b.artboards[ai].clipsRange.offset += 1u;
+            if (b.artboards[ai].defaultClipIdx!=MOTION_EDITOR_INVALID_INDEX) ++b.artboards[ai].defaultClipIdx;
         }
     }
 
@@ -1941,8 +2061,8 @@ bool MotionAuthoringController::SetClipGroupAndFps(
     if (!loaded_ || !session_ || !EnsureCachedDocView()) return false;
     aero::motion::MotionDocumentBuilder b;
     CloneMotionViewToBuilder(cachedDocOwner_.View(), b);
-    if (b.artboards.empty() || clipIdx >= b.artboards[0].clipsRange.count) return false;
-    const std::uint32_t globalClipIdx = b.artboards[0].clipsRange.offset + clipIdx;
+    if (b.artboards.empty() || clipIdx >= b.artboards[ActiveArtboardIndex()].clipsRange.count) return false;
+    const std::uint32_t globalClipIdx = b.artboards[ActiveArtboardIndex()].clipsRange.offset + clipIdx;
     if (globalClipIdx >= b.clips.size()) return false;
 
     std::vector<std::uint8_t> beforeBytes;
@@ -1990,8 +2110,8 @@ bool MotionAuthoringController::PatchClip(
     if (!loaded_ || !session_ || !EnsureCachedDocView()) return false;
     aero::motion::MotionDocumentBuilder b;
     CloneMotionViewToBuilder(cachedDocOwner_.View(), b);
-    if (b.artboards.empty() || clipIdx >= b.artboards[0].clipsRange.count) return false;
-    const std::uint32_t globalClipIdx = b.artboards[0].clipsRange.offset + clipIdx;
+    if (b.artboards.empty() || clipIdx >= b.artboards[ActiveArtboardIndex()].clipsRange.count) return false;
+    const std::uint32_t globalClipIdx = b.artboards[ActiveArtboardIndex()].clipsRange.offset + clipIdx;
     if (globalClipIdx >= b.clips.size()) return false;
 
     std::vector<std::uint8_t> beforeBytes;
@@ -2064,7 +2184,7 @@ bool MotionAuthoringController::AppendSpriteFramesToClip(
     aero::motion::MotionDocumentBuilder b;
     CloneMotionViewToBuilder(cachedDocOwner_.View(), b);
     if (b.artboards.empty()) return false;
-    auto& ab = b.artboards[0];
+    auto& ab = b.artboards[ActiveArtboardIndex()];
 
     // 1. Find or create Slot node in artboard 0
     const std::string effSlotName = slotNodeName.empty() ? std::string("BodySprite") : std::string(slotNodeName);
@@ -2288,7 +2408,7 @@ bool MotionAuthoringController::RemoveClip(std::uint32_t clipIdx) {
     aero::motion::MotionDocumentBuilder b;
     CloneMotionViewToBuilder(cachedDocOwner_.View(), b);
     if (b.artboards.empty()) return false;
-    auto& ab = b.artboards[0];
+    auto& ab = b.artboards[ActiveArtboardIndex()];
     if (clipIdx >= ab.clipsRange.count) return false;
 
     std::vector<std::uint8_t> beforeBytes;
@@ -2344,32 +2464,34 @@ bool MotionAuthoringController::RemoveClip(std::uint32_t clipIdx) {
 
     b.clips.erase(b.clips.begin() + static_cast<std::ptrdiff_t>(removeGlobal));
     ab.clipsRange.count -= 1u;
-    for (std::size_t ai = 1u; ai < b.artboards.size(); ++ai) {
+    for (std::size_t ai = 0u; ai < b.artboards.size(); ++ai) {
+        if (ai==ActiveArtboardIndex()) continue;
         if (b.artboards[ai].clipsRange.count > 0u &&
             b.artboards[ai].clipsRange.offset > removeGlobal) {
             b.artboards[ai].clipsRange.offset -= 1u;
+            if (b.artboards[ai].defaultClipIdx!=MOTION_EDITOR_INVALID_INDEX) --b.artboards[ai].defaultClipIdx;
         }
     }
 
     if (ab.clipsRange.count == 0u) {
         ab.defaultClipIdx = aero::motion::kMotionInvalidIndex;
-    } else if (ab.defaultClipIdx == clipIdx) {
-        ab.defaultClipIdx = 0u;
-    } else if (ab.defaultClipIdx != aero::motion::kMotionInvalidIndex && ab.defaultClipIdx > clipIdx) {
+    } else if (ab.defaultClipIdx == removeGlobal) {
+        ab.defaultClipIdx = ab.clipsRange.offset;
+    } else if (ab.defaultClipIdx != aero::motion::kMotionInvalidIndex && ab.defaultClipIdx > removeGlobal) {
         ab.defaultClipIdx -= 1u;
     }
 
     for (auto& st : b.smStates) {
-        if (st.clipIdx == clipIdx) {
-            st.clipIdx = (ab.clipsRange.count > 0u) ? 0u : aero::motion::kMotionInvalidIndex;
-        } else if (st.clipIdx != aero::motion::kMotionInvalidIndex && st.clipIdx > clipIdx) {
+        if (st.clipIdx == removeGlobal) {
+            st.clipIdx = (ab.clipsRange.count > 0u) ? ab.clipsRange.offset : aero::motion::kMotionInvalidIndex;
+        } else if (st.clipIdx != aero::motion::kMotionInvalidIndex && st.clipIdx > removeGlobal) {
             st.clipIdx -= 1u;
         }
     }
     for (auto& be : b.smBlendEntries) {
-        if (be.clipIdx == clipIdx) {
-            be.clipIdx = (ab.clipsRange.count > 0u) ? 0u : aero::motion::kMotionInvalidIndex;
-        } else if (be.clipIdx != aero::motion::kMotionInvalidIndex && be.clipIdx > clipIdx) {
+        if (be.clipIdx == removeGlobal) {
+            be.clipIdx = (ab.clipsRange.count > 0u) ? ab.clipsRange.offset : aero::motion::kMotionInvalidIndex;
+        } else if (be.clipIdx != aero::motion::kMotionInvalidIndex && be.clipIdx > removeGlobal) {
             be.clipIdx -= 1u;
         }
     }
@@ -2395,7 +2517,7 @@ bool MotionAuthoringController::AddStateMachine(
     CloneMotionViewToBuilder(cachedDocOwner_.View(), b);
     if (b.artboards.empty()) return false;
 
-    auto& ab = b.artboards[0];
+    auto& ab = b.artboards[ActiveArtboardIndex()];
     const std::uint32_t localSmIdx = ab.stateMachinesRange.count;
     const std::uint32_t insertSmGlobal = (ab.stateMachinesRange.count > 0u)
         ? (ab.stateMachinesRange.offset + ab.stateMachinesRange.count)
@@ -2425,7 +2547,7 @@ bool MotionAuthoringController::AddStateMachine(
     aero::motion::MotionSmStateDef stIdle{};
     stIdle.name = b.InternString("Idle");
     stIdle.kind = aero::motion::MotionSmStateKind::Clip;
-    stIdle.clipIdx = !b.clips.empty() ? 0u : aero::motion::kMotionInvalidIndex;
+    stIdle.clipIdx = ab.clipsRange.count!=0u ? ab.clipsRange.offset : aero::motion::kMotionInvalidIndex;
     stIdle.transitionsRange = {static_cast<std::uint32_t>(b.smTransitions.size()), 0u};
     b.smStates.push_back(stIdle);
 
@@ -2445,12 +2567,20 @@ bool MotionAuthoringController::AddStateMachine(
     b.stateMachines.insert(b.stateMachines.begin() + static_cast<std::ptrdiff_t>(insertSmGlobal), sm);
     ab.stateMachinesRange.count += 1u;
     if (ab.defaultStateMachineIdx == aero::motion::kMotionInvalidIndex) {
-        ab.defaultStateMachineIdx = 0u;
+        ab.defaultStateMachineIdx = insertSmGlobal;
     }
-    for (std::size_t ai = 1u; ai < b.artboards.size(); ++ai) {
+    for (auto& listener:b.listeners) if (listener.stateMachineIdx!=MOTION_EDITOR_INVALID_INDEX && listener.stateMachineIdx>=insertSmGlobal) ++listener.stateMachineIdx;
+    for (auto& binding : b.bindings) {
+        if (binding.targetDomain == aero::motion::kMotionHostStateMachineDomain &&
+            binding.targetNodeOrSmIdx != MOTION_EDITOR_INVALID_INDEX && binding.targetNodeOrSmIdx >= insertSmGlobal)
+            ++binding.targetNodeOrSmIdx;
+    }
+    for (std::size_t ai = 0u; ai < b.artboards.size(); ++ai) {
+        if (ai==ActiveArtboardIndex()) continue;
         if (b.artboards[ai].stateMachinesRange.count > 0u &&
             b.artboards[ai].stateMachinesRange.offset >= insertSmGlobal) {
             b.artboards[ai].stateMachinesRange.offset += 1u;
+            if (b.artboards[ai].defaultStateMachineIdx!=MOTION_EDITOR_INVALID_INDEX) ++b.artboards[ai].defaultStateMachineIdx;
         }
     }
 
@@ -2459,8 +2589,8 @@ bool MotionAuthoringController::AddStateMachine(
         (void)RestoreAmobSnapshot(beforeBytes);
         return false;
     }
-    activeLayerIdx_ = layerOffset;
-    if (outSmIdx) *outSmIdx = localSmIdx;
+    (void)SelectStateMachine(insertSmGlobal);
+    if (outSmIdx) *outSmIdx = insertSmGlobal;
     return CommitAmobSnapshotChange("Add Motion State Machine " + effName, std::move(beforeBytes), std::move(afterBytes));
 }
 
@@ -2480,9 +2610,10 @@ bool MotionAuthoringController::AddState(
     CloneMotionViewToBuilder(cachedDocOwner_.View(), b);
     if (b.artboards.empty()) return false;
 
+    auto machineForEdit=ActiveStateMachineIndex();
     // Auto-bootstrap a default StateMachine + Base Layer if none exists yet when adding to layer 0
     if (b.smLayers.empty() && layerIdx == 0u) {
-        auto& ab = b.artboards[0];
+        auto& ab = b.artboards[ActiveArtboardIndex()];
         const std::uint32_t stOffset = static_cast<std::uint32_t>(b.smStates.size());
         aero::motion::MotionSmStateDef stEntry{};
         stEntry.name = b.InternString("Entry");
@@ -2505,13 +2636,16 @@ bool MotionAuthoringController::AddState(
             b.stateMachines.push_back(sm);
             ab.stateMachinesRange = {0u, 1u};
             ab.defaultStateMachineIdx = 0u;
-        } else {
-            b.stateMachines[0].layersRange = {0u, 1u};
+            machineForEdit=0u;
+        } else if (machineForEdit<b.stateMachines.size()) {
+            b.stateMachines[machineForEdit].layersRange = {0u, 1u};
         }
     }
 
-    if (layerIdx >= b.smLayers.size()) return false;
-    auto& layer = b.smLayers[layerIdx];
+
+    const auto globalLayer=ScopedMotionLayer(b,machineForEdit,layerIdx);
+    if (globalLayer==MOTION_EDITOR_INVALID_INDEX) return false;
+    auto& layer = b.smLayers[globalLayer];
     const std::uint32_t stateLocalIdx = layer.statesRange.count;
     const std::uint32_t insertGlobal = (layer.statesRange.count > 0u)
         ? (layer.statesRange.offset + layer.statesRange.count)
@@ -2528,18 +2662,18 @@ bool MotionAuthoringController::AddState(
     st.name = b.InternString(effName);
     st.kind = static_cast<aero::motion::MotionSmStateKind>(std::min<std::uint8_t>(kind, 6u));
     if (st.kind == aero::motion::MotionSmStateKind::Clip) {
-        st.clipIdx = (clipIdx != MOTION_EDITOR_INVALID_INDEX && clipIdx < b.clips.size())
-            ? clipIdx
+        st.clipIdx = (clipIdx != MOTION_EDITOR_INVALID_INDEX && clipIdx < b.artboards[ActiveArtboardIndex()].clipsRange.count)
+            ? b.artboards[ActiveArtboardIndex()].clipsRange.offset+clipIdx
             : (!b.clips.empty() ? 0u : aero::motion::kMotionInvalidIndex);
     } else {
-        st.clipIdx = clipIdx;
+        st.clipIdx = b.artboards[ActiveArtboardIndex()].clipsRange.offset+clipIdx;
     }
     st.transitionsRange = {static_cast<std::uint32_t>(b.smTransitions.size()), 0u};
 
     b.smStates.insert(b.smStates.begin() + static_cast<std::ptrdiff_t>(insertGlobal), st);
     layer.statesRange.count += 1u;
     for (std::size_t li = 0u; li < b.smLayers.size(); ++li) {
-        if (li == layerIdx) continue;
+        if (li == globalLayer) continue;
         if (b.smLayers[li].statesRange.count > 0u &&
             b.smLayers[li].statesRange.offset >= insertGlobal) {
             b.smLayers[li].statesRange.offset += 1u;
@@ -2584,8 +2718,10 @@ bool MotionAuthoringController::PatchState(
     if (!loaded_ || !session_ || !EnsureCachedDocView()) return false;
     aero::motion::MotionDocumentBuilder b;
     CloneMotionViewToBuilder(cachedDocOwner_.View(), b);
-    if (b.artboards.empty() || layerIdx >= b.smLayers.size()) return false;
-    auto& layer = b.smLayers[layerIdx];
+    if (b.artboards.empty()) return false;
+    const auto globalLayer=ScopedMotionLayer(b,ActiveStateMachineIndex(),layerIdx);
+    if (globalLayer==MOTION_EDITOR_INVALID_INDEX) return false;
+    auto& layer = b.smLayers[globalLayer];
     if (stateLocalIdx >= layer.statesRange.count) return false;
     const std::uint32_t stGlobal = layer.statesRange.offset + stateLocalIdx;
     if (stGlobal >= b.smStates.size()) return false;
@@ -2609,17 +2745,19 @@ bool MotionAuthoringController::PatchState(
             targetKind == aero::motion::MotionSmStateKind::Joystick2D) {
             st.kind = targetKind;
         }
-        const std::uint32_t clipCount = b.artboards[0].clipsRange.count;
+        const std::uint32_t clipCount = b.artboards[ActiveArtboardIndex()].clipsRange.count;
         if (st.kind == aero::motion::MotionSmStateKind::Clip) {
             if (clipIdx != MOTION_EDITOR_INVALID_INDEX && clipIdx < clipCount) {
-                st.clipIdx = clipIdx;
+                st.clipIdx = b.artboards[ActiveArtboardIndex()].clipsRange.offset+clipIdx;
             } else if (clipIdx == MOTION_EDITOR_INVALID_INDEX) {
                 st.clipIdx = aero::motion::kMotionInvalidIndex;
             }
         } else if (st.kind == aero::motion::MotionSmStateKind::Blend1D &&
                    st.blendEntriesRange.count == 0u &&
                    clipCount > 0u) {
-            const std::uint32_t seedClip = (clipIdx < clipCount) ? clipIdx : ((st.clipIdx < clipCount) ? st.clipIdx : 0u);
+            const auto clipRange=b.artboards[ActiveArtboardIndex()].clipsRange;
+                const std::uint32_t seedClip = (clipIdx < clipCount) ? clipRange.offset+clipIdx :
+                    ((st.clipIdx>=clipRange.offset && st.clipIdx-clipRange.offset<clipRange.count) ? st.clipIdx : clipRange.offset);
             st.blendEntriesRange = {static_cast<std::uint32_t>(b.smBlendEntries.size()), 1u};
             b.smBlendEntries.push_back({seedClip, aero::motion::kMotionInvalidIndex, 0.0f, 0.0f});
             if (st.blendInputIdx == aero::motion::kMotionInvalidIndex && !b.smInputs.empty()) {
@@ -2671,8 +2809,10 @@ bool MotionAuthoringController::RemoveState(std::uint32_t layerIdx, std::uint32_
 
     aero::motion::MotionDocumentBuilder b;
     CloneMotionViewToBuilder(cachedDocOwner_.View(), b);
-    if (layerIdx >= b.smLayers.size()) return false;
-    auto& layer = b.smLayers[layerIdx];
+
+    const auto globalLayer=ScopedMotionLayer(b,ActiveStateMachineIndex(),layerIdx);
+    if (globalLayer==MOTION_EDITOR_INVALID_INDEX) return false;
+    auto& layer = b.smLayers[globalLayer];
     if (stateLocalIdx >= layer.statesRange.count || layer.statesRange.count <= 1u) return false;
 
     const std::uint32_t removeGlobal = layer.statesRange.offset + stateLocalIdx;
@@ -2714,7 +2854,7 @@ bool MotionAuthoringController::RemoveState(std::uint32_t layerIdx, std::uint32_
         layer.anyStateIdx -= 1u;
     }
     for (std::size_t li = 0u; li < b.smLayers.size(); ++li) {
-        if (li == layerIdx) continue;
+        if (li == globalLayer) continue;
         if (b.smLayers[li].statesRange.count > 0u &&
             b.smLayers[li].statesRange.offset > removeGlobal) {
             b.smLayers[li].statesRange.offset -= 1u;
@@ -2776,6 +2916,8 @@ bool MotionAuthoringController::AddInput(
     float defaultValue,
     std::uint32_t* outInputIdx) {
     if (IsAnim2d()) return Anim2dAddInput(name, kind, defaultValue, outInputIdx);
+    for (const auto& binding : GetHostBindings())
+        if (binding.name == name) return false;
     if (!loaded_ || !session_ || name.empty()) return false;
     std::vector<std::uint8_t> beforeBytes;
     if (!CaptureAmobSnapshot(beforeBytes)) return false;
@@ -2922,7 +3064,7 @@ std::vector<std::uint32_t> MotionAuthoringController::GetIkTargetNodeIndices() c
     if (!EnsureCachedDocView()) return out;
     const auto& doc = cachedDocOwner_.View();
     if (doc.artboards.empty() || doc.constraints.empty()) return out;
-    const auto& ab = doc.artboards[0];
+    const auto& ab = doc.artboards[ActiveArtboardIndex()];
     const std::uint32_t abOff = ab.nodesRange.offset;
     const std::uint32_t nodeCnt = ab.nodesRange.count;
     for (const auto& c : doc.constraints) {
@@ -2953,7 +3095,7 @@ bool MotionAuthoringController::IsIkConstrainedOrTarget(std::uint32_t nodeLocalI
     if (!EnsureCachedDocView() || nodeLocalIdx == MOTION_EDITOR_INVALID_INDEX) return false;
     const auto& doc = cachedDocOwner_.View();
     if (doc.artboards.empty() || doc.constraints.empty()) return false;
-    const auto& ab = doc.artboards[0];
+    const auto& ab = doc.artboards[ActiveArtboardIndex()];
     const std::uint32_t abOff = ab.nodesRange.offset;
     const std::uint32_t nodeCnt = ab.nodesRange.count;
     auto toLocal = [&](std::uint32_t raw) -> std::uint32_t {
@@ -3079,7 +3221,7 @@ std::vector<MotionClipView> MotionAuthoringController::GetClips() const {
     if (!loaded_ || !session_) return out;
     const auto sum = GetSummary();
     (void)EnsureCachedDocView();
-    const bool hasDoc = cachedDocOwner_.Valid();
+    const bool hasDoc = cachedDocOwner_.Valid() && ActiveArtboardIndex()<cachedDocOwner_.View().artboards.size();
     const auto& doc = cachedDocOwner_.View();
     out.reserve(sum.clipCount);
     for (std::uint32_t i = 0u; i < sum.clipCount; ++i) {
@@ -3095,9 +3237,10 @@ std::vector<MotionClipView> MotionAuthoringController::GetClips() const {
         v.eventCount = ci.event_count;
         v.name = FixedCStr(ci.name, sizeof(ci.name));
         if (v.name.empty()) v.name = "Clip#" + std::to_string(i);
-        if (hasDoc && i < doc.clips.size()) {
-            v.fps = doc.clips[i].fps > 0.5f ? doc.clips[i].fps : 60.0f;
-            v.groupName = std::string(doc.ResolveClipGroup(i));
+        if (hasDoc && i<doc.artboards[ActiveArtboardIndex()].clipsRange.count) {
+            const auto clipGlobal=doc.artboards[ActiveArtboardIndex()].clipsRange.offset+i;
+            v.fps = doc.clips[clipGlobal].fps > 0.5f ? doc.clips[clipGlobal].fps : 60.0f;
+            v.groupName = std::string(doc.ResolveClipGroup(clipGlobal));
         }
         out.push_back(std::move(v));
     }
@@ -3151,6 +3294,21 @@ std::vector<MotionTrackView> MotionAuthoringController::GetClipTracks(std::uint3
         }
         v.propTarget = ti.prop_target;
         v.propTargetName = PropTargetDisplayName(ti.prop_target);
+        using P = aero::motion::MotionPropTarget;
+        const auto prop = static_cast<P>(ti.prop_target);
+        if ((prop == P::VertexX || prop == P::VertexY) && EnsureCachedDocView()) {
+            const auto& document = cachedDocOwner_.View();
+            if (v.globalIndex < document.tracks.size()) {
+                const auto address = document.tracks[v.globalIndex].flags;
+                v.vertexAnimation = aero::motion::IsVertexAnimationChannel(prop, address);
+                if (v.vertexAnimation) {
+                    const auto part = aero::motion::VertexAnimationPart(address);
+                    v.propTargetName = "Path " + std::to_string(aero::motion::VertexAnimationPath(address) + 1u)
+                        + " / Point " + std::to_string(aero::motion::VertexAnimationPoint(address) + 1u)
+                        + (part == 1u ? " In" : part == 2u ? " Out" : "") + (prop == P::VertexX ? " X" : " Y");
+                }
+            }
+        }
         v.valueKind = ti.value_kind;
         v.keyframeOffset = ti.keyframe_offset;
         v.keyframeCount = ti.keyframe_count;
@@ -3197,8 +3355,10 @@ std::vector<MotionEventKeyView> MotionAuthoringController::GetClipEventKeys(std:
     std::vector<MotionEventKeyView> out;
     if (!EnsureCachedDocView()) return out;
     const auto& doc = cachedDocOwner_.View();
-    if (clipIdx >= doc.clips.size()) return out;
-    const auto& clip = doc.clips[clipIdx];
+    if (ActiveArtboardIndex()>=doc.artboards.size()) return out;
+    const auto clipRange=doc.artboards[ActiveArtboardIndex()].clipsRange;
+    if (clipIdx>=clipRange.count) return out;
+    const auto& clip = doc.clips[clipRange.offset+clipIdx];
     const auto evs = doc.eventKeys.subspan(clip.eventsRange.offset, clip.eventsRange.count);
     out.reserve(evs.size());
     for (std::size_t i = 0u; i < evs.size(); ++i) {
@@ -3348,8 +3508,8 @@ std::vector<MotionStateView> MotionAuthoringController::GetLayerStates(std::uint
     std::vector<MotionStateView> out;
     if (!EnsureCachedDocView()) return out;
     const auto& doc = cachedDocOwner_.View();
-    if (layerIdx >= doc.smLayers.size()) return out;
-    const auto& layer = doc.smLayers[layerIdx];
+    if (ScopedMotionLayer(doc,ActiveStateMachineIndex(),layerIdx)==MOTION_EDITOR_INVALID_INDEX) return out;
+    const auto& layer = doc.smLayers[ScopedMotionLayer(doc,ActiveStateMachineIndex(),layerIdx)];
     const auto states = doc.smStates.subspan(layer.statesRange.offset, layer.statesRange.count);
     out.reserve(states.size());
     for (std::size_t si = 0u; si < states.size(); ++si) {
@@ -3357,7 +3517,7 @@ std::vector<MotionStateView> MotionAuthoringController::GetLayerStates(std::uint
         MotionStateView v{};
         v.localIndex = static_cast<std::uint32_t>(si);
         v.kind = static_cast<std::uint8_t>(st.kind);
-        v.clipIndex = st.clipIdx;
+        v.clipIndex = LocalMotionClip(doc,ActiveArtboardIndex(),st.clipIdx);
         v.kindLabel = SmStateKindLabel(st.kind);
         v.name = std::string(doc.ResolveString(st.name));
         if (v.name.empty()) v.name = v.kindLabel + "_" + std::to_string(si);
@@ -3373,15 +3533,15 @@ std::vector<std::pair<std::uint32_t, float>> MotionAuthoringController::GetState
     std::vector<std::pair<std::uint32_t, float>> out;
     if (!EnsureCachedDocView()) return out;
     const auto& doc = cachedDocOwner_.View();
-    if (layerIdx >= doc.smLayers.size()) return out;
-    const auto& layer = doc.smLayers[layerIdx];
+    if (ScopedMotionLayer(doc,ActiveStateMachineIndex(),layerIdx)==MOTION_EDITOR_INVALID_INDEX) return out;
+    const auto& layer = doc.smLayers[ScopedMotionLayer(doc,ActiveStateMachineIndex(),layerIdx)];
     const auto states = doc.smStates.subspan(layer.statesRange.offset, layer.statesRange.count);
     if (stateLocalIdx >= states.size()) return out;
     const auto& st = states[stateLocalIdx];
     const auto entries = doc.smBlendEntries.subspan(st.blendEntriesRange.offset, st.blendEntriesRange.count);
     out.reserve(entries.size());
     for (const auto& be : entries) {
-        out.emplace_back(be.clipIdx, be.thresholdX);
+        out.emplace_back(LocalMotionClip(doc,ActiveArtboardIndex(),be.clipIdx), be.thresholdX);
     }
     return out;
 }
@@ -3391,8 +3551,8 @@ std::vector<MotionTransitionView> MotionAuthoringController::GetLayerTransitions
     std::vector<MotionTransitionView> out;
     if (!EnsureCachedDocView()) return out;
     const auto& doc = cachedDocOwner_.View();
-    if (layerIdx >= doc.smLayers.size()) return out;
-    const auto& layer = doc.smLayers[layerIdx];
+    if (ScopedMotionLayer(doc,ActiveStateMachineIndex(),layerIdx)==MOTION_EDITOR_INVALID_INDEX) return out;
+    const auto& layer = doc.smLayers[ScopedMotionLayer(doc,ActiveStateMachineIndex(),layerIdx)];
     const auto states = doc.smStates.subspan(layer.statesRange.offset, layer.statesRange.count);
     const auto stateViews = GetLayerStates(layerIdx);
 
@@ -3419,7 +3579,7 @@ std::vector<MotionTransitionView> MotionAuthoringController::GetLayerTransitions
                 const auto& c = conds[0];
                 std::string inName = "in#" + std::to_string(c.inputIdx);
                 if (c.inputIdx < doc.smInputs.size()) {
-                    const std::string_view sv = doc.ResolveString(doc.smInputs[c.inputIdx].name);
+                    const std::string sv = ScopedMotionInputName(doc,ActiveStateMachineIndex(),c.inputIdx);
                     if (!sv.empty()) inName = std::string(sv);
                 }
                 if (c.op == aero::motion::MotionSmCondOp::TriggerFired) {
@@ -3461,7 +3621,7 @@ std::vector<MotionConditionView> MotionAuthoringController::GetTransitionConditi
         v.threshold = c.threshold;
         v.opLabel = SmCondOpLabel(c.op);
         if (c.inputIdx < doc.smInputs.size()) {
-            v.inputName = std::string(doc.ResolveString(doc.smInputs[c.inputIdx].name));
+            v.inputName = std::string(ScopedMotionInputName(doc,ActiveStateMachineIndex(),c.inputIdx));
         }
         if (v.inputName.empty()) {
             v.inputName = "Input#" + std::to_string(c.inputIdx);
@@ -3540,15 +3700,15 @@ MotionGraphProjection MotionAuthoringController::BuildStateMachineGraphView(std:
 
     const auto& doc = cachedDocOwner_.View();
     if (doc.smLayers.empty()) return proj;
-    if (layerIdx >= doc.smLayers.size()) {
+    if (ScopedMotionLayer(doc,ActiveStateMachineIndex(),layerIdx)==MOTION_EDITOR_INVALID_INDEX) {
         layerIdx = 0u;
         proj.layerIndex = 0u;
     }
 
-    if (!doc.stateMachines.empty()) {
-        proj.stateMachineName = std::string(doc.ResolveString(doc.stateMachines[0].name));
+    if (ActiveStateMachineIndex()<doc.stateMachines.size()) {
+        proj.stateMachineName = std::string(doc.ResolveString(doc.stateMachines[ActiveStateMachineIndex()].name));
     }
-    const auto& layer = doc.smLayers[layerIdx];
+    const auto& layer = doc.smLayers[ScopedMotionLayer(doc,ActiveStateMachineIndex(),layerIdx)];
     proj.layerName = std::string(doc.ResolveString(layer.name));
     if (proj.layerName.empty()) proj.layerName = "Layer " + std::to_string(layerIdx);
 
@@ -3609,7 +3769,7 @@ MotionGraphProjection MotionAuthoringController::BuildStateMachineGraphView(std:
                 const auto& c = conds[0];
                 std::string inName = "in#" + std::to_string(c.inputIdx);
                 if (c.inputIdx < doc.smInputs.size()) {
-                    const std::string_view sv = doc.ResolveString(doc.smInputs[c.inputIdx].name);
+                    const std::string sv = ScopedMotionInputName(doc,ActiveStateMachineIndex(),c.inputIdx);
                     if (!sv.empty()) inName = std::string(sv);
                 }
                 if (c.op == aero::motion::MotionSmCondOp::TriggerFired) {
@@ -3638,8 +3798,8 @@ bool MotionAuthoringController::GetArtboardSize(float& outWidth, float& outHeigh
     if (!EnsureCachedDocView()) return false;
     const auto& doc = cachedDocOwner_.View();
     if (doc.artboards.empty()) return false;
-    outWidth = std::max(1.0f, doc.artboards[0].width);
-    outHeight = std::max(1.0f, doc.artboards[0].height);
+    outWidth = std::max(1.0f, doc.artboards[ActiveArtboardIndex()].width);
+    outHeight = std::max(1.0f, doc.artboards[ActiveArtboardIndex()].height);
     return true;
 }
 
@@ -3697,6 +3857,8 @@ bool MotionAuthoringController::ComputeNodeWorldMatrices(
     return true;
 }
 
+#include "MotionVectorSelection.inl"
+
 std::uint32_t MotionAuthoringController::PickNodeAtArtboardPoint(
     float artboardX,
     float artboardY,
@@ -3714,6 +3876,8 @@ std::uint32_t MotionAuthoringController::PickNodeAtArtboardPoint(
     for (std::size_t i = 0u; i < nodes.size(); ++i) {
         const auto& nd = nodes[i];
         if (nd.hidden) continue;
+        // Drawn vector ink is picked separately, not its unrelated node origin.
+        if (!IsAnim2d() && nd.kind == 2u) continue;
         // Skip artboard root (0) unless no other node exists
         if (i == 0u && nodes.size() > 1u) continue;
         const float dx = artboardX - worldMats[i].tx;
@@ -3937,7 +4101,7 @@ void MotionAuthoringController::BuildViewportGizmos(
     if (EnsureCachedDocView()) {
         const auto& doc = cachedDocOwner_.View();
         const auto ikTargets = GetIkTargetNodeIndices();
-        const std::uint32_t abOff = doc.artboards.empty() ? 0u : doc.artboards[0].nodesRange.offset;
+        const std::uint32_t abOff = doc.artboards.empty() ? 0u : doc.artboards[ActiveArtboardIndex()].nodesRange.offset;
         const std::uint32_t nodeCnt = static_cast<std::uint32_t>(worldMats.size());
         for (std::uint32_t tIdx : ikTargets) {
             if (tIdx >= worldMats.size()) continue;

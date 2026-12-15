@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "T1-F06-03",
-  "title": "Selecting a Tilemap entity opens Bottom-Deck TilemapPalette tab and hides it for non-Tilemap entities",
+  "title": "Inspector Tilemap Brushes mount for a Tilemap, disappear on a sprite, and remount on reselection",
   "tier": 1,
   "milestone": "M1",
   "feature": "F06",
@@ -13,7 +13,7 @@
   },
   "steps": [
     {
-      "name": "toggle_tilemap_selection_and_verify_floating_drawer",
+      "name": "toggle_tilemap_selection_and_verify_inspector_brushes",
       "type": "driver_session",
       "lang": "en",
       "theme": "DarkSlate",
@@ -34,16 +34,28 @@
       "assert_stdout_contains": ["[unified_e2e_driver] OK"],
       "assertions": [
         { "type": "state_equals", "json_path": "ok", "expected": true },
-        { "type": "state_equals", "json_path": "variables.tm_sel.slots.tilemap_palette.visible", "expected": true },
-        { "type": "state_equals", "json_path": "variables.tm_sel.slots.tilemap_palette.in_dock_spec", "expected": true },
-        { "type": "state_equals", "json_path": "variables.non_tm.slots.tilemap_palette.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.tm_sel.chrome.TilemapPaletteCanvas.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.tm_sel.chrome.TilemapPaletteCanvas.enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.tm_sel.chrome._btnTmPalBrush.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.tm_sel.chrome._btnTmPalBrush.enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.tm_sel.slots.tilemap_palette.in_dock_spec", "expected": false },
+        { "type": "state_equals", "json_path": "variables.non_tm.chrome.TilemapPaletteCanvas.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.non_tm.chrome.TilemapPaletteCanvas.enabled", "expected": false },
+        { "type": "state_equals", "json_path": "variables.non_tm.chrome._btnTmPalBrush.visible", "expected": false },
+        { "type": "state_equals", "json_path": "variables.non_tm.chrome._btnTmPalBrush.enabled", "expected": false },
         { "type": "state_equals", "json_path": "variables.non_tm.slots.tilemap_palette.in_dock_spec", "expected": false },
+        { "type": "state_equals", "json_path": "variables.non_tm.chrome.TilemapPaletteCanvas.found", "expected": false },
+        { "type": "state_equals", "json_path": "variables.tm_reselected.chrome.TilemapPaletteCanvas.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.tm_reselected.chrome.TilemapPaletteCanvas.enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.tm_reselected.chrome._btnTmPalBrush.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.tm_reselected.chrome._btnTmPalBrush.enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.tm_reselected.slots.tilemap_palette.in_dock_spec", "expected": false },
         { "type": "state_equals", "json_path": "variables.tm_sel.chrome.TilemapBrushesDrawer.visible", "expected": false },
-        { "type": "layout_bounds", "target": "tilemap_palette", "found": true, "visible": true, "min_y": 420, "within_window": true }
+        { "type": "layout_bounds", "target": "TilemapPaletteCanvas", "found": true, "visible": true, "min_width": 180, "min_height": 140, "within_window": true, "no_overlap_with": ["document_stage"] }
       ]
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/fixtures/inspector_session", "src", "include", "ui"] }
   ]
 }

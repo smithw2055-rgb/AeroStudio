@@ -99,7 +99,7 @@
                    BorderBrush="{DynamicResource Theme.Transparent}"
                    BorderThickness="0"
                    Padding="0">
-            <Button x:Name="BtnSave" ToolTip="{aero:Loc ResourceKey=TipSave}" Width="26" Height="24" Padding="0" CornerRadius="3" BorderThickness="0" BorderBrush="{DynamicResource Theme.Transparent}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.Transparent}" Foreground="{DynamicResource Theme.Success}"/>
+            <Button x:Name="BtnSave" ToolTip="{aero:Loc ResourceKey=TipSaveDocument}" Width="26" Height="24" Padding="0" CornerRadius="3" BorderThickness="0" BorderBrush="{DynamicResource Theme.Transparent}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.Transparent}" Foreground="{DynamicResource Theme.Success}"/>
             <Button x:Name="BtnUndo" ToolTip="{aero:Loc ResourceKey=TipUndo}" Width="26" Height="24" Padding="0" CornerRadius="3" BorderThickness="0" BorderBrush="{DynamicResource Theme.Transparent}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.Transparent}" Foreground="{DynamicResource Theme.TextSecondary}"/>
             <Button x:Name="BtnRedo" ToolTip="{aero:Loc ResourceKey=TipRedo}" Width="26" Height="24" Padding="0" CornerRadius="3" BorderThickness="0" BorderBrush="{DynamicResource Theme.Transparent}" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Theme.Transparent}" Foreground="{DynamicResource Theme.TextSecondary}"/>
           </ToolBar>

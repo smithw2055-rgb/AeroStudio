@@ -30,6 +30,134 @@ public partial class StudioShell {
     internal string _motionActiveTool = "select";
     internal string _lastMotionStageChromeSig = "";
     internal string _lastMotionHierSig = "";
+    internal Button _motionArtboardSelector = null;
+    internal Button _motionMachineSelector = null;
+    internal Button _motionTraceSelector = null;
+    internal ContextMenu _motionScopeMenu = null;
+    internal int _motionScopeMenuType = 0;
+    internal string _motionScopeBoard = "";
+    internal string _motionScopeMachine = "";
+
+    public void HostSetMotionScopeSelectors(string board, string machine) {
+        this._motionScopeBoard = board != null ? board : "";
+        this._motionScopeMachine = machine != null ? machine : "";
+        this.RefreshMotionScopeSelectors();
+        this.RefreshMotionStructureButtons();
+    }
+
+    internal void RefreshMotionScopeSelectors() {
+        if (this._motionArtboardSelector == null || this._motionMachineSelector == null || this._motionTraceSelector == null) { return; }
+        string board = this._motionScopeBoard != null ? this._motionScopeBoard : "";
+        string machine = this._motionScopeMachine != null ? this._motionScopeMachine : "";
+        bool show = !this._motionAnim2dActive && board.Length > 0;
+        this._motionArtboardSelector.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        this._motionMachineSelector.Visibility = show && machine.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        this._motionTraceSelector.Visibility = show && this._motionInteractiveActive ? Visibility.Visible : Visibility.Collapsed;
+        this.SetDropdownButtonLabel(this._motionArtboardSelector, "Artboard: " + board, "Theme.TextSecondary");
+        this.SetDropdownButtonLabel(this._motionMachineSelector, "Machine: " + machine, "Theme.TextSecondary");
+    }
+
+    public void HostBeginMotionScopeMenu(int type) {
+        if (this._motionScopeMenu != null) {
+            this._motionScopeMenu.IsOpen = false;
+            this._motionScopeMenu.DisposeSubtree();
+        }
+        this._motionScopeMenuType = type;
+        this._motionScopeMenu = new ContextMenu();
+        this.PrepareCleanContextMenu(this._motionScopeMenu);
+    }
+
+    public void HostAddMotionScopeMenuLine(string label, int index, bool selected) {
+        if (this._motionScopeMenu == null) { return; }
+        var self = this;
+        int type = this._motionScopeMenuType;
+        var item = this.MakeStudioMenuItem(selected ? "check" : "", label, "", false, false, "Theme.TextPrimary");
+        item.IsEnabled = index >= 0;
+        if (index >= 0) {
+            item.Click += (object s, RoutedEventArgs e) => {
+                string key = type == 0 ? "extra.artboardIndex" : "extra.stateMachineIndex";
+                self.DispatchCommand(type == 0 ? "motion_select_artboard" : "motion_select_state_machine",
+                    self.EncodePayloadPair(key, EditorMath.IntToStr(index)));
+            };
+        }
+        this._motionScopeMenu.AddItem(item);
+    }
+
+    public void HostOpenMotionScopeMenu() {
+        if (this._motionScopeMenu == null) { return; }
+        this._motionScopeMenu.PlacementTarget = this._motionScopeMenuType == 0 ? this._motionArtboardSelector :
+            (this._motionScopeMenuType == 1 ? this._motionMachineSelector : this._motionTraceSelector);
+        this._motionScopeMenu.IsOpen = true;
+    }
+
+    internal Button _motionInteractiveBtn = null;
+    internal Button _motionInteractiveReset = null;
+    internal bool _motionInteractiveActive = false;
+    internal ContextMenu _motionListenerMenu = null;
+
+    public void HostSetMotionInteractivePreview(bool enabled, string status) {
+        this._motionInteractiveActive = enabled;
+        if (this._motionInteractiveBtn == null) { return; }
+        string label = status != null ? status : "Interactive";
+        this._motionInteractiveBtn.SetContent(enabled ? label + " · Stop" : "Interactive Preview");
+        if (this._motionInteractiveReset != null) { this._motionInteractiveReset.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed; }
+        this.RefreshMotionScopeSelectors();
+    }
+
+    public void HostBeginMotionListenerMenu() {
+        if (this._motionListenerMenu != null) {
+            this._motionListenerMenu.IsOpen = false;
+            this._motionListenerMenu.DisposeSubtree();
+        }
+        this._motionListenerMenu = new ContextMenu();
+        this.PrepareCleanContextMenu(this._motionListenerMenu);
+    }
+
+    public void HostAddMotionListenerChoice(string label, int node, int eventType, int input, int kind, int refIndex) {
+        if (this._motionListenerMenu == null) { return; }
+        var self = this;
+        string pack = this.EncodePayloadPair("extra.nodeIndex", EditorMath.IntToStr(node))
+                    + this.EncodePayloadPair("extra.eventType", EditorMath.IntToStr(eventType))
+                    + this.EncodePayloadPair("extra.inputIndex", EditorMath.IntToStr(input));
+        if (refIndex >= 0) {
+            var rm = this.MakeStudioMenuItem("trash", label, "", false, false, "Theme.Danger");
+            rm.Click += (object s, RoutedEventArgs e) => {
+                self.DispatchCommand("motion_listener_remove", pack + self.EncodePayloadPair("extra.listenerIndex", EditorMath.IntToStr(refIndex)));
+            };
+            this._motionListenerMenu.AddItem(rm);
+        } else if (kind == 2) {
+            var fire = this.MakeStudioMenuItem("check", "Fire " + label, "", false, false, "Theme.Info");
+            fire.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("motion_listener_upsert", pack); };
+            this._motionListenerMenu.AddItem(fire);
+        } else {
+            var on = this.MakeStudioMenuItem("check", label + (kind == 1 ? " = true" : " = 1"), "", false, false, "Theme.Info");
+            on.Click += (object s, RoutedEventArgs e) => {
+                self.DispatchCommand("motion_listener_upsert", pack + self.EncodePayloadPair("extra.value", "1"));
+            };
+            var off = this.MakeStudioMenuItem("check", label + (kind == 1 ? " = false" : " = 0"), "", false, false, "Theme.Info");
+            off.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("motion_listener_upsert", pack); };
+            this._motionListenerMenu.AddItem(on);
+            this._motionListenerMenu.AddItem(off);
+        }
+    }
+
+    public void HostOpenMotionListenerMenu(float x, float y) {
+        if (this._motionListenerMenu != null) { this._motionListenerMenu.Open(this, x, y); }
+    }
+
+    internal void AddMotionListenerEventMenu(ContextMenu menu, int node, int eventType, string title, float x, float y) {
+        var entry = this.MakeStudioMenuItem("cursor", title, "", false, false, "Theme.Info");
+        var self = this;
+        entry.Click += (object s, RoutedEventArgs e) => {
+            string pack = self.EncodePayloadPair("extra.nodeIndex", EditorMath.IntToStr(node))
+                        + self.EncodePayloadPair("extra.eventType", EditorMath.IntToStr(eventType))
+                        + self.EncodePayloadPair("extra.x", self.FloatToStr(x))
+                        + self.EncodePayloadPair("extra.y", self.FloatToStr(y));
+            self.DispatchCommand("motion_listener_menu", pack);
+        };
+        menu.AddItem(entry);
+    }
+
     internal ContextMenu _motionRigNodeContextMenu = null;
 
     internal Button _btnMotionModeDesign;
@@ -79,6 +207,9 @@ public partial class StudioShell {
     internal Button _btnAnim2dDirNext;
     internal Button _btnAnim2dTurntable;
     internal Border _motionRailCard;
+    internal bool _motionPenEditingExisting = false;
+    internal Border _motionPenHint;
+    internal TextBlock _motionPenHintText;
     internal Button[] _motionRailButtons = new Button[0];
     internal string[] _motionRailIds = new string[0];
 
@@ -644,6 +775,31 @@ public partial class StudioShell {
             if (self.MotionViewport != null) { self.MotionViewport.InvalidateGizmos(); }
         };
         leftRow.AddChild(this._btnMotionOnion);
+        this._motionInteractiveBtn = new Button();
+        this._motionInteractiveBtn.SetContent("Interactive Preview");
+        this._motionInteractiveBtn.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand(self._motionInteractiveActive ? "motion_preview_stop" : "motion_preview_start", "");
+        };
+        leftRow.AddChild(this._motionInteractiveBtn);
+        this._motionInteractiveReset = new Button();
+        this._motionInteractiveReset.SetContent("Reset");
+        this._motionInteractiveReset.Visibility = Visibility.Collapsed;
+        this._motionInteractiveReset.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("motion_preview_reset", "");
+        };
+        leftRow.AddChild(this._motionInteractiveReset);
+        this._motionArtboardSelector = this.MakeDropdownButton("Artboard", "Select motion artboard", "Theme.BgInput", "Theme.TextSecondary");
+        this._motionArtboardSelector.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("motion_open_artboard_selector", ""); };
+        leftRow.AddChild(this._motionArtboardSelector);
+        this._motionMachineSelector = this.MakeDropdownButton("Machine", "Select active state machine", "Theme.BgInput", "Theme.TextSecondary");
+        this._motionMachineSelector.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("motion_open_state_machine_selector", ""); };
+        leftRow.AddChild(this._motionMachineSelector);
+        this._motionTraceSelector = new Button();
+        this._motionTraceSelector.SetContent("Trace");
+        this._motionTraceSelector.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("motion_open_transition_trace", ""); };
+        leftRow.AddChild(this._motionTraceSelector);
+        this.BuildMotionStructureButtons(leftRow);
+        this.RefreshMotionScopeSelectors();
 
         this._btnAnim2dPreviewFlipX = new Button();
         this._btnAnim2dPreviewFlipX.Height = 22.0f;
@@ -741,6 +897,9 @@ public partial class StudioShell {
         this.MotionViewport.ViewportWheel += (object s, ViewportInputEventArgs e) => {
             self.OnMotionViewportWheel(e);
         };
+        this.MotionViewport.MouseLeave += (object s, MouseEventArgs e) => {
+            if (self._motionInteractiveActive) { self.DispatchCommand("motion_preview_pointer_leave", ""); }
+        };
         this.MotionViewport.MouseMiddleButtonDown += (object s, MouseButtonEventArgs e) => {
             self.OnMotionViewportMiddleDown(e);
         };
@@ -775,33 +934,34 @@ public partial class StudioShell {
         this._motionRailIds = new string[0];
         this._motionRailTipKeys = new string[0];
         this._motionRailTipFallbacks = new string[0];
-        string[] toolIds = new string[11];
+        string[] toolIds = new string[12];
         toolIds[0] = "select"; toolIds[1] = "move"; toolIds[2] = "rotate"; toolIds[3] = "scale";
-        toolIds[4] = "bone"; toolIds[5] = "ik"; toolIds[6] = "pen"; toolIds[7] = "mesh";
-        toolIds[8] = "weight"; toolIds[9] = "physics"; toolIds[10] = "hitbox";
-        string[] toolIcons = new string[11];
+        toolIds[4] = "bone"; toolIds[5] = "ik"; toolIds[6] = "pen"; toolIds[7] = "points";
+        toolIds[8] = "mesh"; toolIds[9] = "weight"; toolIds[10] = "physics"; toolIds[11] = "hitbox";
+        string[] toolIcons = new string[12];
         toolIcons[0] = "cursor"; toolIcons[1] = "move"; toolIcons[2] = "rotate"; toolIcons[3] = "scale";
-        toolIcons[4] = "bone"; toolIcons[5] = "ik"; toolIcons[6] = "pen"; toolIcons[7] = "mesh";
-        toolIcons[8] = "weight"; toolIcons[9] = "physics"; toolIcons[10] = "collider_2d";
-        string[] toolTipKeys = new string[11];
+        toolIcons[4] = "bone"; toolIcons[5] = "ik"; toolIcons[6] = "pen"; toolIcons[7] = "cursor";
+        toolIcons[8] = "mesh"; toolIcons[9] = "weight"; toolIcons[10] = "physics"; toolIcons[11] = "collider_2d";
+        string[] toolTipKeys = new string[12];
         toolTipKeys[0] = "TipMotionToolSelect"; toolTipKeys[1] = "TipMotionToolMove";
         toolTipKeys[2] = "TipMotionToolRotate"; toolTipKeys[3] = "TipMotionToolScale";
         toolTipKeys[4] = "TipMotionToolBone"; toolTipKeys[5] = "TipMotionToolIk";
-        toolTipKeys[6] = "TipMotionToolPen"; toolTipKeys[7] = "TipMotionToolMesh";
-        toolTipKeys[8] = "TipMotionToolWeight"; toolTipKeys[9] = "TipMotionToolPhysics";
-        toolTipKeys[10] = "TipMotionToolHitbox";
-        string[] toolTips = new string[11];
-        toolTips[0] = "Select & Pose Tool (V)";
-        toolTips[1] = "Move Pivot / Socket / FX (G)";
-        toolTips[2] = "Rotate Socket / FX (R)";
-        toolTips[3] = "Scale Overlay / Box (E)";
+        toolTipKeys[6] = "TipMotionToolPen"; toolTipKeys[7] = "TipMotionToolPoints";
+        toolTipKeys[8] = "TipMotionToolMesh"; toolTipKeys[9] = "TipMotionToolWeight";
+        toolTipKeys[10] = "TipMotionToolPhysics"; toolTipKeys[11] = "TipMotionToolHitbox";
+        string[] toolTips = new string[12];
+        toolTips[0] = "Select artwork; drag to move (V)";
+        toolTips[1] = "Drag artwork or a transform axis to move (G)";
+        toolTips[2] = "Drag the rotation handle (R)";
+        toolTips[3] = "Drag a corner to resize; Shift keeps proportions (E)";
         toolTips[4] = "Create / Translate Bone (B)";
         toolTips[5] = "IK Target & Constraint (I)";
-        toolTips[6] = "Vector Pen / Path (P)";
-        toolTips[7] = "Mesh Deform Cage (M)";
-        toolTips[8] = "Vertex Weight Paint (W)";
-        toolTips[9] = "Spring Physics Bone (S)";
-        toolTips[10] = "Hitbox / Hurtbox Collider (C)";
+        toolTips[6] = "Pen / Edit Selected Path (P)";
+        toolTips[7] = "Edit Path Points (A)";
+        toolTips[8] = "Mesh Deform Cage (M)";
+        toolTips[9] = "Vertex Weights (W): select an anchor, then Left/Right chooses a bone and Up/Down edits its weight";
+        toolTips[10] = "Spring Physics Bone (S)";
+        toolTips[11] = "Hitbox / Hurtbox Collider (C)";
 
         for (int ti = 0; ti < toolIds.Length; ti += 1) {
             string tid = toolIds[ti];
@@ -825,6 +985,22 @@ public partial class StudioShell {
         }
         railCard.Child = railStack;
         vpInner.AddChild(railCard);
+
+        this._motionPenHint = new Border();
+        this._motionPenHint.Name = "MotionPenHint";
+        this._motionPenHint.IsHitTestVisible = false;
+        this._motionPenHint.HorizontalAlignment = HorizontalAlignment.Center;
+        this._motionPenHint.VerticalAlignment = VerticalAlignment.Bottom;
+        this._motionPenHint.Margin = new Thickness(50.0f, 0.0f, 16.0f, 10.0f);
+        this._motionPenHint.Padding = new Thickness(9.0f, 5.0f, 9.0f, 5.0f);
+        this.StyleFloatingOverlaySurface(this._motionPenHint, 6.0f);
+        this._motionPenHint.Visibility = Visibility.Collapsed;
+        this._motionPenHintText = new TextBlock();
+        this._motionPenHintText.FontSize = 11.0f;
+        this._motionPenHintText.TextWrapping = TextWrapping.Wrap;
+        this.BindThemeForeground(this._motionPenHintText, "Theme.TextPrimary");
+        this._motionPenHint.Child = this._motionPenHintText;
+        vpInner.AddChild(this._motionPenHint);
 
         // v4 Anim2D Floating Stage Controls: Left Playback/Onion/Mirror Pill + Right Multi-Dir Compass/Turntable Pill
         this._anim2dStageFloatingBar = new Grid();
@@ -1130,7 +1306,7 @@ public partial class StudioShell {
     public void OnMotionViewportPointerDown(ViewportInputEventArgs e) {
         if (e == null) { return; }
         this._lastInteractedPaneId = "document_stage";
-        if (this.MotionViewport != null && !this.IsTextInputFocused()) {
+        if (this.MotionViewport != null) {
             this.MotionViewport.Focus();
         }
         int effBtn = (e.Button == 0 && this._motionSpaceHeld) ? 2 : e.Button;
@@ -1145,7 +1321,72 @@ public partial class StudioShell {
     }
 
     public void OnMotionViewportKeyDown(KeyEventArgs e) {
+        if (this._motionInteractiveActive && e != null) {
+            if (e.Key == KeyCode.Escape) { this.DispatchCommand("motion_preview_stop", ""); }
+            e.Handled = true;
+            return;
+        }
         if (e == null || e.Handled || this.IsTextInputFocused()) { return; }
+        if (!this._motionAnim2dActive && this._motionStageMode == "design" &&
+            this._motionActiveTool == "weight" && e.Modifiers == 0) {
+            string step = "";
+            if (e.Key == KeyCode.Left) { step = this.EncodePayloadPair("extra.paletteStep", "-1"); }
+            else if (e.Key == KeyCode.Right) { step = this.EncodePayloadPair("extra.paletteStep", "1"); }
+            else if (e.Key == KeyCode.Up) { step = this.EncodePayloadPair("extra.weightDelta", "0.05"); }
+            else if (e.Key == KeyCode.Down) { step = this.EncodePayloadPair("extra.weightDelta", "-0.05"); }
+            if (step.Length > 0) {
+                this.DispatchCommand("motion_weight_vertex", step);
+                e.Handled = true;
+                return;
+            }
+        }
+        bool keyPoints = !this._motionAnim2dActive && this._motionStageMode == "animate" && this._motionActiveTool == "points";
+        bool pointEditing = keyPoints || (!this._motionAnim2dActive && this._motionStageMode == "design" &&
+            (this._motionActiveTool == "points" || (this._motionActiveTool == "pen" && this._motionPenEditingExisting)));
+        if (pointEditing && e.Modifiers == 0) {
+            string pointCommand = "";
+            if (e.Key == KeyCode.Escape) { pointCommand = "motion_point_cancel"; }
+            else if (!keyPoints && (e.Key == KeyCode.Delete || e.Key == KeyCode.Backspace)) { pointCommand = "motion_point_delete"; }
+            else if (!keyPoints && e.Key == KeyCode.S) { pointCommand = "motion_point_smooth"; }
+            else if (!keyPoints && e.Key == KeyCode.C) { pointCommand = "motion_point_corner"; }
+            if (pointCommand.Length > 0) {
+                this.DispatchCommand(pointCommand, "");
+                if (e.Key == KeyCode.Escape && this._motionVpActiveButton == 0) {
+                    this._motionVpActiveButton = -1;
+                    if (this.MotionViewport != null) { this.MotionViewport.EndPointerCapture(); }
+                }
+                e.Handled = true;
+                return;
+            }
+        }
+        if (e.Key == KeyCode.Escape && this._motionVpActiveButton == 0 &&
+            !this._motionAnim2dActive && this._motionStageMode == "design" &&
+            (this._motionActiveTool == "select" || this._motionActiveTool == "move" ||
+             this._motionActiveTool == "scale" || this._motionActiveTool == "rotate")) {
+            this.DispatchCommand("motion_vector_cancel_transform", "");
+            this._motionVpActiveButton = -1;
+            if (this.MotionViewport != null) { this.MotionViewport.EndPointerCapture(); }
+            e.Handled = true;
+            return;
+        }
+        if (!pointEditing && !this._motionAnim2dActive && this._motionStageMode == "design" &&
+            this._motionActiveTool == "pen" && e.Modifiers == 0) {
+            if (e.Key == KeyCode.Enter) {
+                this.DispatchCommand("motion_pen_finish", "");
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == KeyCode.Escape) {
+                this.DispatchCommand("motion_pen_cancel", "");
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == KeyCode.Backspace) {
+                this.DispatchCommand("motion_pen_delete_anchor", "");
+                e.Handled = true;
+                return;
+            }
+        }
         if (e.Key == KeyCode.Space && !KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl())) {
             this._motionSpaceHeld = true;
             e.Handled = true;
@@ -1171,7 +1412,8 @@ public partial class StudioShell {
         else if (e.Key == KeyCode.E) { nextTool = "scale"; }
         else if (e.Key == KeyCode.B) { nextTool = "bone"; }
         else if (e.Key == KeyCode.I) { nextTool = "ik"; }
-        else if (e.Key == KeyCode.P) { nextTool = "pen"; }
+        else if (e.Key == KeyCode.P && !this._motionAnim2dActive && this._motionStageMode == "design") { nextTool = "pen"; }
+        else if (e.Key == KeyCode.A && !this._motionAnim2dActive && (this._motionStageMode == "design" || this._motionStageMode == "animate")) { nextTool = "points"; }
         else if (e.Key == KeyCode.M) { nextTool = "mesh"; }
         else if (e.Key == KeyCode.W) { nextTool = "weight"; }
         else if (e.Key == KeyCode.S) { nextTool = "physics"; }
@@ -1208,10 +1450,8 @@ public partial class StudioShell {
 
     public void OnMotionViewportPointerUp(ViewportInputEventArgs e) {
         if (e == null) { return; }
-        int btn = e.Button;
-        if (this._motionVpActiveButton == btn || btn == 0 || btn == 1 || btn == 2) {
-            this._motionVpActiveButton = -1;
-        }
+        int btn = this._motionVpActiveButton >= 0 ? this._motionVpActiveButton : e.Button;
+        this._motionVpActiveButton = -1;
         string payload = this.EncodePayloadPair("pointerX", this.FloatToStr(e.NormalizedX))
             + this.EncodePayloadPair("pointerY", this.FloatToStr(e.NormalizedY))
             + this.EncodePayloadPair("button", EditorMath.IntToStr(btn))
@@ -1252,7 +1492,8 @@ public partial class StudioShell {
         this.RefreshMotionStageChrome();
     }
 
-    public void HostSetMotionActiveTool(string toolId) {
+    public void HostSetMotionActiveTool(string toolId, bool penEditingExisting) {
+        this._motionPenEditingExisting = penEditingExisting;
         this._motionActiveTool = (toolId != null && toolId.Length > 0) ? toolId : "select";
         this.RefreshMotionStageChrome();
     }
@@ -1302,6 +1543,11 @@ public partial class StudioShell {
     }
 
     internal void RefreshMotionStageChrome() {
+        this.RefreshMotionStructureButtons();
+        if (this._motionInteractiveBtn != null) {
+            this._motionInteractiveBtn.Visibility = this._motionAnim2dActive ? Visibility.Collapsed : Visibility.Visible;
+            this.RefreshMotionScopeSelectors();
+        }
         bool isAnim = (this._motionStageMode == "animate");
         bool isSmStage = (this._motionStageMode == "statemachine");
         bool isDesign = !isAnim && !isSmStage;
@@ -1330,11 +1576,38 @@ public partial class StudioShell {
             + "|" + EditorMath.IntToStr(this._motionAnim2dDir32)
             + "|" + dirModeSafe + "|" + mirrorSafe
             + "|" + EditorMath.IntToStr(awInt) + "x" + EditorMath.IntToStr(ahInt)
-            + "|" + this._motionActiveTool + "|" + designLoc + "|" + smLoc;
+            + "|" + this._motionActiveTool + "|" + (this._motionPenEditingExisting ? "edit" : "draw") + "|" + designLoc + "|" + smLoc;
         if (this._lastMotionStageChromeSig == sig) {
             return;
         }
         this._lastMotionStageChromeSig = sig;
+        if (this._motionPenHint != null) {
+            bool showPen = isDesign && !this._motionAnim2dActive && this._motionActiveTool == "pen" && !this._motionPenEditingExisting;
+            bool showPoints = isDesign && !this._motionAnim2dActive &&
+                (this._motionActiveTool == "points" || (this._motionActiveTool == "pen" && this._motionPenEditingExisting));
+            bool showPointKeys = isAnim && !this._motionAnim2dActive && this._motionActiveTool == "points";
+            this._motionPenHint.Visibility = (showPen || showPoints || showPointKeys) ? Visibility.Visible : Visibility.Collapsed;
+            if (showPointKeys && this._motionPenHintText != null) {
+                this._motionPenHintText.Text = this.BpLoc("MotionPointKeyHint",
+                    "Drag anchors or handles to set keys | Change path topology in Design",
+                    "拖动锚点或手柄设置关键帧｜增删节点请切回设计模式");
+            }
+            if (showPen && this._motionPenHintText != null) {
+                this._motionPenHintText.Text = this.BpLoc("MotionPenCanvasHint",
+                    "Click anchors · Drag for curves · Click first to close · Enter: finish open · Esc: discard",
+                    "点击落点 · 拖动拉出曲线 · 点首锚点闭合 · Enter 完成开放路径 · Esc 取消");
+            }
+        }
+        if (isDesign && !this._motionAnim2dActive && this._motionPenHintText != null &&
+            (this._motionActiveTool == "points" || (this._motionActiveTool == "pen" && this._motionPenEditingExisting))) {
+            this._motionPenHintText.Text = this._motionActiveTool == "pen"
+                ? this.BpLoc("MotionSmartPenHint",
+                    "Click path: add/edit · Click blank: draw · Shift-click: draw anywhere · Del: remove point · Alt: change handles",
+                    "点路径：加点/编辑 · 点空白：起笔 · Shift+单击：任意处起笔 · Del 删点 · Alt 调整手柄")
+                : this.BpLoc("MotionPenEditHint",
+                    "Ctrl-click segment: add · Ctrl-click anchor or Del: remove · Alt-click: corner/smooth · Alt-drag: pull handles",
+                    "Ctrl+点曲线加点 · Ctrl+点锚点或 Del 删点 · Alt+点切换角点/平滑 · Alt+拖手柄");
+        }
         if (this._motionModeSegWrap != null) {
             this._motionModeSegWrap.Visibility = this._motionAnim2dActive ? Visibility.Collapsed : Visibility.Visible;
         }
@@ -1512,10 +1785,10 @@ public partial class StudioShell {
                 + " | " + EditorMath.IntToStr(EditorMath.RoundToInt(this._motionArtboardW))
                 + "x" + EditorMath.IntToStr(EditorMath.RoundToInt(this._motionArtboardH));
         }
-        string[] icons = new string[11];
+        string[] icons = new string[12];
         icons[0] = "cursor"; icons[1] = "move"; icons[2] = "rotate"; icons[3] = "scale";
-        icons[4] = "bone"; icons[5] = "ik"; icons[6] = "pen"; icons[7] = "mesh";
-        icons[8] = "weight"; icons[9] = "physics"; icons[10] = "collider_2d";
+        icons[4] = "bone"; icons[5] = "ik"; icons[6] = "pen"; icons[7] = "cursor";
+        icons[8] = "mesh"; icons[9] = "weight"; icons[10] = "physics"; icons[11] = "collider_2d";
         for (int i = 0; i < this._motionRailButtons.Length; i += 1) {
             Button tb = this._motionRailButtons[i];
             if (tb == null) { continue; }
@@ -1524,9 +1797,9 @@ public partial class StudioShell {
             if (this._motionAnim2dActive) {
                 visibleTool = (rid == "select" || rid == "move" || rid == "rotate" || rid == "scale" || rid == "hitbox");
             } else if (isAnim) {
-                visibleTool = (rid == "select" || rid == "move" || rid == "rotate" || rid == "scale" || rid == "bone" || rid == "ik" || rid == "hitbox");
-            } else {
-                visibleTool = (rid != "move" && rid != "rotate" && rid != "scale");
+                visibleTool = (rid == "select" || rid == "move" || rid == "rotate" || rid == "scale" || rid == "bone" || rid == "ik" || rid == "points" || rid == "hitbox");
+            } else if (!isDesign) {
+                visibleTool = (rid == "select" || rid == "bone" || rid == "ik" || rid == "hitbox");
             }
             tb.Visibility = visibleTool ? Visibility.Visible : Visibility.Collapsed;
             bool act = rid == this._motionActiveTool;
@@ -1725,7 +1998,7 @@ public partial class StudioShell {
         this._btnMHierAddIk = this.MakeCompactIconButton("ik", "Attach IK Constraint", "Theme.Transparent", "Theme.Purple", "");
         this._btnMHierAddIk.Click += (object s, RoutedEventArgs e) => {
             if (self._motionAnim2dActive) {
-                self.DispatchCommand("anim2d_add_overlay", self.EncodePayloadPair("textPayload", "fx_overlay"));
+                self.DispatchCommand("anim2d_add_visual_track", self.EncodePayloadPair("textPayload", "fx_overlay"));
                 return;
             }
             int selId = self.SelectedMotionHierarchyNodeId();
@@ -2008,8 +2281,88 @@ public partial class StudioShell {
             rowCm.AddItem(miBone);
             rowCm.AddItem(miVec);
             rowCm.AddItem(miIk);
+            for (int i = 0; i < this._mHierIds.Length && i < this._mHierKinds.Length; i += 1) {
+                if (this._mHierIds[i] != nodeId || this._mHierKinds[i] != "Shape") { continue; }
+                var bindVector = this.MakeStudioMenuItem("bone", this.BpLoc("MenuAutoBindVectorBones", "Auto Bind to Bones", "自动绑定骨骼"), "", false, false, "Theme.AccentHover");
+                bindVector.IsEnabled = !lck;
+                bindVector.Click += (object s, RoutedEventArgs e) => {
+                    self.DispatchCommand("motion_vector_auto_bind", self.EncodePayloadPair("extra.nodeIndex", EditorMath.IntToStr(capId)));
+                };
+                var unbindVector = this.MakeStudioMenuItem("unlink", this.BpLoc("MenuUnbindVectorBones", "Remove Bone Binding", "移除骨骼绑定"), "", false, false, "Theme.TextSecondary");
+                unbindVector.IsEnabled = !lck;
+                unbindVector.Click += (object s, RoutedEventArgs e) => {
+                    self.DispatchCommand("motion_vector_unbind", self.EncodePayloadPair("extra.nodeIndex", EditorMath.IntToStr(capId)));
+                };
+                rowCm.AddItem(bindVector);
+                rowCm.AddItem(unbindVector);
+                break;
+            }
         }
         rowCm.AddItem(miHit);
+        bool maskShape = false;
+        for (int i = 0; i < this._mHierIds.Length && i < this._mHierKinds.Length; i += 1) {
+            if (this._mHierIds[i] == nodeId) { maskShape = this._mHierKinds[i] == "Shape"; break; }
+        }
+        if (!this._motionAnim2dActive && !this._motionInteractiveActive && !lck) {
+            for (int i = 0; i < this._mHierIds.Length && i < this._mHierKinds.Length; i += 1) {
+                if (this._mHierIds[i] == nodeId && this._mHierKinds[i] == "ImageMesh" && this._motionStageMode == "design") {
+                    var editMeshPoints = this.MakeStudioMenuItem("cursor", this.LocText("MotionEditImageMeshPoints", "Edit Mesh Points (Alt-drag UV; Ctrl+Alt-click seam)"), "", false, false, "Theme.Info");
+                    editMeshPoints.Click += (object s, RoutedEventArgs e) => {
+                        self.DispatchCommand("motion_select_node", self.EncodePayloadPair("extra.nodeIndex", EditorMath.IntToStr(capId)));
+                        self.DispatchCommand("motion_set_tool", self.EncodePayloadPair("textPayload", "points"));
+                    };
+                    rowCm.AddItem(editMeshPoints);
+                    var optimizeMesh = this.MakeStudioMenuItem("pen", this.LocText("MotionOptimizeImageMesh", "Optimize Mesh Triangulation"), "", false, false, "Theme.Info");
+                    optimizeMesh.Click += (object s, RoutedEventArgs e) => {
+                        self.DispatchCommand("motion_optimize_image_mesh", self.EncodePayloadPair("extra.nodeIndex", EditorMath.IntToStr(capId)));
+                    };
+                    rowCm.AddItem(optimizeMesh);
+                    var unwrapMesh = this.MakeStudioMenuItem("pen", this.LocText("MotionPlanarUnwrapImageMesh", "Planar Unwrap and Pack UVs"), "", false, false, "Theme.Info");
+                    unwrapMesh.Click += (object s, RoutedEventArgs e) => {
+                        self.DispatchCommand("motion_unwrap_image_mesh", self.EncodePayloadPair("extra.nodeIndex", EditorMath.IntToStr(capId)));
+                    };
+                    rowCm.AddItem(unwrapMesh);
+                    break;
+                }
+                if (this._mHierIds[i] == nodeId && this._mHierKinds[i] == "NestedArtboard") {
+                    this.AddMotionNestedComponentMenu(rowCm, capId);
+                    break;
+                }
+            }
+        }
+        if (!this._motionAnim2dActive && maskShape) {
+            if (!lck && !this._motionInteractiveActive) {
+                this.AddMotionListenerEventMenu(rowCm, capId, 0, "Listener: Hover Enter…", screenX, screenY);
+                this.AddMotionListenerEventMenu(rowCm, capId, 1, "Listener: Hover Exit…", screenX, screenY);
+                this.AddMotionListenerEventMenu(rowCm, capId, 2, "Listener: Pointer Down", screenX, screenY);
+                this.AddMotionListenerEventMenu(rowCm, capId, 3, "Listener: Pointer Up", screenX, screenY);
+                this.AddMotionListenerEventMenu(rowCm, capId, 5, "Listener: Click…", screenX, screenY);
+                this.AddMotionPaintStackMenu(rowCm, capId, screenX, screenY);
+            }
+            if (this._motionStageMode == "design") {
+                var editPoints = this.MakeStudioMenuItem("cursor", this.LocText("TipMotionToolPoints", "Edit Path Points (A)"), "", false, false, "Theme.Info");
+                editPoints.Click += (object s, RoutedEventArgs e) => {
+                    self.DispatchCommand("motion_select_node", self.EncodePayloadPair("extra.nodeIndex", EditorMath.IntToStr(capId)));
+                    self.DispatchCommand("motion_set_tool", self.EncodePayloadPair("textPayload", "points"));
+                };
+                rowCm.AddItem(editPoints);
+            }
+            var pickMask = this.MakeStudioMenuItem("pen", this.BpLoc("MotionPickMask", "Pick as mask source", "选为蒙版源"), "", false, false, "Theme.Info");
+            pickMask.Click += (object s, RoutedEventArgs e) => {
+                self.DispatchCommand("motion_pick_mask_source", self.EncodePayloadPair("extra.nodeIndex", EditorMath.IntToStr(capId)));
+            };
+            rowCm.AddItem(pickMask);
+            var applyMask = this.MakeStudioMenuItem("check", this.BpLoc("MotionApplyMask", "Apply picked mask", "套用已选蒙版"), "", false, false, "Theme.Info");
+            applyMask.Click += (object s, RoutedEventArgs e) => {
+                self.DispatchCommand("motion_apply_vector_mask", self.EncodePayloadPair("extra.nodeIndex", EditorMath.IntToStr(capId)));
+            };
+            rowCm.AddItem(applyMask);
+            var clearMask = this.MakeStudioMenuItem("close", this.BpLoc("MotionClearMask", "Clear mask", "清除蒙版"), "", false, false, "Theme.TextSecondary");
+            clearMask.Click += (object s, RoutedEventArgs e) => {
+                self.DispatchCommand("motion_clear_vector_mask", self.EncodePayloadPair("extra.nodeIndex", EditorMath.IntToStr(capId)));
+            };
+            rowCm.AddItem(clearMask);
+        }
         rowCm.AddItem(this.MakeStudioMenuSeparator());
         rowCm.AddItem(miRename);
         rowCm.AddItem(miVis);
@@ -2138,7 +2491,7 @@ public partial class StudioShell {
             cm.AddItem(miSock2d);
             var miOv2d = this.MakeStudioMenuItem("eval", this.LocText("BtnAnim2dAddOverlay", "Add Overlay FX"), "", false, false, "Theme.Purple");
             miOv2d.Click += (object s, RoutedEventArgs e) => {
-                self.DispatchCommand("anim2d_add_overlay", self.EncodePayloadPair("textPayload", "fx_overlay"));
+                self.DispatchCommand("anim2d_add_visual_track", self.EncodePayloadPair("textPayload", "fx_overlay"));
             };
             cm.AddItem(miOv2d);
             cm.AddItem(this.MakeStudioMenuSeparator());
@@ -2185,6 +2538,14 @@ public partial class StudioShell {
             self.DispatchCommand("motion_add_node", enc);
         };
         cm.AddItem(miVec);
+        if (this._motionStageMode == "design") {
+            var miText = this.MakeStudioMenuItem("edit", this.LocText("MenuAddMotionText", "Add Editable Text"), "", false, false, "Theme.Info");
+            miText.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("motion_add_text", ""); };
+            cm.AddItem(miText);
+            var miImageMesh = this.MakeStudioMenuItem("sprite", this.LocText("MenuAddImageMesh", "Add Image Mesh from Project Texture..."), "", false, false, "Theme.Info");
+            miImageMesh.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("motion_add_image_mesh", ""); };
+            cm.AddItem(miImageMesh);
+        }
 
         var miSlot = this.MakeStudioMenuItem("sprite", this.LocText("MenuAddSpriteSlot", "Add Sprite Slot"), "", false, false, "Theme.Info");
         miSlot.Click += (object s, RoutedEventArgs e) => {
@@ -3072,6 +3433,8 @@ public partial class StudioShell {
         this._btnAnimAddTrack.Click += (object s, RoutedEventArgs e) => {
             if (self._animTimelineMode == "motion" && self._motionAnim2dActive) {
                 self.OpenAnim2dAddTrackMenu(self._btnAnimAddTrack);
+            } else if (self._animTimelineMode == "seq" && self._activeStageDocKind == "seq") {
+                self.DispatchCommand("seq_choose_track_for_entity", "");
             } else if (self._animTimelineMode == "seq" || self._animTimelineMode == "motion") {
                 self.DispatchCommand("seq_add_track", "");
             }
@@ -3093,7 +3456,11 @@ public partial class StudioShell {
                 self._animCurveView = true;
                 self.SyncMotionAndDeckLayout();
             }
-            self.DispatchCommand("seq_add_key", "");
+            if (self._animTimelineMode == "seq") {
+                self.DispatchCommand("seq_add_key", self.EncodePayloadPair("extra.useActiveTrack", "1"));
+            } else {
+                self.DispatchCommand("seq_add_key", "");
+            }
         };
 
         this._btnAnimDelKey = new Button();
@@ -3231,6 +3598,15 @@ public partial class StudioShell {
         this._a2TimelineCycleLabel.Visibility = Visibility.Collapsed;
         this.BindThemeForeground(this._a2TimelineCycleLabel, "Theme.TextPrimary");
 
+        this._btnAnimDopeCurve = new Button();
+        this._btnAnimDopeCurve.Height = 22.0f;
+        this._btnAnimDopeCurve.Padding = new Thickness(7.0f, 0.0f, 7.0f, 0.0f);
+        this._btnAnimDopeCurve.SetContent(this.LocText("BtnAnimDopeSheet", "Dope"));
+        this._btnAnimDopeCurve.Click += (object s, RoutedEventArgs e) => {
+            self.HostSetAnimCurveView(!self._animCurveView);
+        };
+
+        leftControls.AddChild(this._btnAnimDopeCurve);
         leftControls.AddChild(this._a2TimelineCycleLabel);
         leftControls.AddChild(this._btnAnimRec);
         leftControls.AddChild(this._btnAnim2dStepStart);
@@ -3275,15 +3651,6 @@ public partial class StudioShell {
             } else {
                 self.DispatchCommand("motion_cycle_clip", "");
             }
-        };
-
-        this._btnAnimDopeCurve = new Button();
-        this._btnAnimDopeCurve.Height = 22.0f;
-        this._btnAnimDopeCurve.Padding = new Thickness(7.0f, 0.0f, 7.0f, 0.0f);
-        this._btnAnimDopeCurve.SetContent(this.LocText("BtnAnimDopeSheet", "Dope"));
-        this._btnAnimDopeCurve.Click += (object s, RoutedEventArgs e) => {
-            self._animCurveView = !self._animCurveView;
-            self.RefreshAnimTimelineChrome();
         };
 
         var unitRow = new StackPanel();
@@ -3417,7 +3784,7 @@ public partial class StudioShell {
         this.BuildAnim2dV4TimelineButtons(rightControls);
         rightControls.AddChild(this._btnAnimAddClip);
         rightControls.AddChild(this._btnAnimClipSwitch);
-        rightControls.AddChild(this._btnAnimDopeCurve);
+
 
         this._anim2dAudioWaveWrap = new Border();
         this._anim2dAudioWaveWrap.Height = 20.0f;
@@ -3918,10 +4285,23 @@ public partial class StudioShell {
         if (this._animTimelineDopeCanvas != null) {
             this._animTimelineDopeCanvas.InvalidateDraw();
         }
+        if (this._animCurveView && this._animTimelineMode == "motion" && this._a2CurveCanvas != null) {
+            this._a2CurveCanvas.InvalidateDraw();
+        }
         this.RefreshAnim2dStageFloatingReadout();
     }
 
+    internal bool[] _amobCurveTrackEnabled = new bool[0];
+    internal int _amobCurveClip = -1;
+
+    public void HostSetMotionValueCurveClip(int clipIndex) { this._amobCurveClip = clipIndex; }
+    public void HostEnableMotionValueCurveTrack(int index) {
+        if (index >= 0 && index < this._amobCurveTrackEnabled.Length) { this._amobCurveTrackEnabled[index] = true; }
+    }
+
     public void HostClearAnimTimelineTracks() {
+        this._amobCurveTrackEnabled = new bool[0];
+        this._amobCurveClip = -1;
         this._aTrLocalIdx = new int[0];
         this._aTrGlobalIdx = new int[0];
         this._aTrLabels = new string[0];
@@ -3956,6 +4336,7 @@ public partial class StudioShell {
         this._aTrLabels.Push(label == null ? "Track" : label);
         this._aTrActive.Push(isActive);
         this._aTrIsSprite.Push(false);
+        this._amobCurveTrackEnabled.Push(false);
         this._aTrStiff.Push(stiff);
         this._aTrDamp.Push(damp);
         this._aTrMass.Push(mass);
@@ -4012,7 +4393,14 @@ public partial class StudioShell {
         if (this._animSpringMassBox != null) { this._animSpringMassBox.Text = this.FormatFixed2(this._aSpringMass); }
     }
 
+    public void HostSetAnimCurveView(bool enabled) {
+        this._animCurveView = enabled;
+        if (enabled && this.IsAmobCurveSource()) { this.SyncAmobValueCurves(); }
+        this.RefreshAnimTimelineChrome();
+    }
+
     public void HostCommitAnimTimeline() {
+        if (this._animCurveView && this.IsAmobCurveSource()) { this.SyncAmobValueCurves(); }
         this.RefreshAnimTimelineChrome();
         this.RefreshAnimEasingChrome();
         if (this._animTimelineDopeCanvas != null) { this._animTimelineDopeCanvas.InvalidateDraw(); }
@@ -4077,9 +4465,10 @@ public partial class StudioShell {
             this.StyleActionToggleButton(this._btnAnimRec, this._animRec);
             this._btnAnimRec.SetContent("● " + this.LocText("BtnRec", "REC"));
         }
-        bool isA2CurveMode = (this._animCurveView && this._animTimelineMode == "motion" && this._motionAnim2dActive && this._a2CurveGraphRoot != null);
+        bool canShowMotionCurve = this._motionAnim2dActive || this.IsAmobCurveSource();
+        bool isA2CurveMode = (this._animCurveView && this._animTimelineMode == "motion" && canShowMotionCurve && this._a2CurveGraphRoot != null);
         if (this._btnAnimDopeCurve != null) {
-            this._btnAnimDopeCurve.Visibility = (this._animTimelineMode == "motion" && !this._motionAnim2dActive) ? Visibility.Collapsed : Visibility.Visible;
+            this._btnAnimDopeCurve.Visibility = (this._animTimelineMode == "motion" && !canShowMotionCurve) ? Visibility.Collapsed : Visibility.Visible;
             this.StyleActionToggleButton(this._btnAnimDopeCurve, this._animCurveView);
             this._btnAnimDopeCurve.SetContent(this._animCurveView
                 ? this.LocText("BtnAnimCurve", "Curve")
@@ -4189,6 +4578,13 @@ public partial class StudioShell {
         if (this._btnAnimAddTrack != null) {
             this.StyleFlatButton(this._btnAnimAddTrack);
             this._btnAnimAddTrack.SetContent(this.LocText("BtnAnimAddTrack", "+Track"));
+            if (this._activeStageDocKind == "seq" && this._animTimelineMode == "seq") {
+                this._btnAnimAddTrack.SetToolTip(this.BpLoc("TipSeqTrackDrop",
+                    "Choose a property for the selection, or drag an entity from Hierarchy to the timeline",
+                    "为选中对象选择属性，或从层级树拖实体到时间轴"));
+            } else {
+                this._btnAnimAddTrack.SetToolTip(this.LocText("BtnAnimAddTrack", "+Track"));
+            }
             this._btnAnimAddTrack.Visibility = (this._animTimelineMode == "seq" || (this._animTimelineMode == "motion" && !isA2Motion))
                 ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -4590,7 +4986,7 @@ public partial class StudioShell {
             return;
         }
         if (e.Key == KeyCode.Left || e.Key == KeyCode.Right) {
-            float stepSec = shift ? 0.05f : (1.0f / 60.0f);
+            float stepSec = this.HostAnimTimelineFrameStepSeconds(shift);
             float dir = (e.Key == KeyCode.Right) ? 1.0f : -1.0f;
             float nextT = Math.Clampf(this._animCurTime + dir * stepSec, 0.0f, Math.Maxf(0.05f, this._animDuration));
             string cmd = (this._animTimelineMode == "motion") ? "motion_scrub" : "seq_seek";

@@ -245,7 +245,7 @@ public partial class StudioShell {
         this.BindThemeForeground(this._assetInspPathText, "Theme.TextPrimary");
         this._assetInspPathText.VerticalAlignment = VerticalAlignment.Center;
 
-        this._btnAssetInspBack = this.MakeTinyButton(
+        this._btnAssetInspBack = this.MakeInspectorActionButton("chevron_left", 
             this.GetInspectorBackButtonLabel(),
             this.LocText("TipBackToEntity", "Switch Inspector Back to Selected Entity"),
             "Theme.BgInput", "Theme.AccentHover", "show_entity_inspector");
@@ -259,19 +259,27 @@ public partial class StudioShell {
         this._assetInspHeader.Child = hdrRow;
         this._assetInspBody.AddChild(this._assetInspHeader);
 
-        // Build all 4 specialized sub-panels
-        this.BuildMaterialInspectorPanel();
-        this.BuildTextureInspectorPanel();
-        this.BuildAudioInspectorPanel();
-        this.BuildGltfInspectorPanel();
-
-        this._assetInspBody.AddChild(this._matInspPanel);
-        this._assetInspBody.AddChild(this._texInspPanel);
-        this._assetInspBody.AddChild(this._audioInspPanel);
-        this._assetInspBody.AddChild(this._gltfInspPanel);
-
         this.AssetInspectorHost.Content = this._assetInspBody;
         return this.AssetInspectorHost;
+    }
+
+    // Keep the shared header/dock entry available at startup. Mount only the
+    // requested specialized controls, once, before initial host data binds.
+    private void EnsureAssetInspectorPanel(string kind) {
+        if (this._assetInspBody == null) { return; }
+        if (kind == "Material" && this._matInspPanel == null) {
+            this.BuildMaterialInspectorPanel();
+            this._assetInspBody.AddChild(this._matInspPanel);
+        } else if (kind == "Texture" && this._texInspPanel == null) {
+            this.BuildTextureInspectorPanel();
+            this._assetInspBody.AddChild(this._texInspPanel);
+        } else if (kind == "Audio" && this._audioInspPanel == null) {
+            this.BuildAudioInspectorPanel();
+            this._assetInspBody.AddChild(this._audioInspPanel);
+        } else if (kind == "MeshGltf" && this._gltfInspPanel == null) {
+            this.BuildGltfInspectorPanel();
+            this._assetInspBody.AddChild(this._gltfInspPanel);
+        }
     }
 
     private Slider MakeUnitSlider(float minV, float maxV, float initV) {
@@ -364,18 +372,20 @@ public partial class StudioShell {
         this.BindThemeForeground(valTxt, "Theme.TextMuted");
         valClip.Child = valTxt;
 
-        var pickBtn = this.MakeTinyButton(this.LocText("BtnPickSlot", "Pick"), "Assign Asset from Project", "Theme.BgInput", "Theme.TextPrimary", "");
-        pickBtn.FontSize = 9.5f;
+        var pickBtn = this.MakeInspectorActionButton("asset_pick", "", this.LocText("TipInspectorPickAsset", "Pick Asset from Project"), "Theme.BgInput", "Theme.TextPrimary", "");
+        pickBtn.Width = 22.0f;
         pickBtn.Height = 20.0f;
-        pickBtn.Padding = new Thickness(4.5f, 0.0f, 4.5f, 0.0f);
+        pickBtn.Padding = new Thickness(0.0f);
+        pickBtn.SetResourceReference("ToolTip", "TipInspectorPickAsset");
         pickBtn.Click += (object s, RoutedEventArgs e) => {
             self.HostOpenQuickOpenForAssetSlot("material:" + capSlot);
         };
 
-        var clrBtn = this.MakeTinyButton(this.LocText("BtnClear", "Clear"), "Clear Texture Slot", "Theme.BgInput", "Theme.TextSecondary", "");
-        clrBtn.FontSize = 9.5f;
+        var clrBtn = this.MakeInspectorActionButton("close", "", this.LocText("TipInspectorClearMaterialSlot", "Clear Material Slot"), "Theme.BgInput", "Theme.TextSecondary", "");
+        clrBtn.Width = 22.0f;
         clrBtn.Height = 20.0f;
-        clrBtn.Padding = new Thickness(4.0f, 0.0f, 4.0f, 0.0f);
+        clrBtn.Padding = new Thickness(0.0f);
+        clrBtn.SetResourceReference("ToolTip", "TipInspectorClearMaterialSlot");
         clrBtn.Click += (object s, RoutedEventArgs e) => {
             string enc = self.EncodePayloadPair("propPath", capSlot) +
                          self.EncodePayloadPair("assetPath", "");
@@ -387,7 +397,7 @@ public partial class StudioShell {
         row.AddChild(pickBtn);
         row.AddChild(clrBtn);
         if (slotName == "custom_shader_graph") {
-            this._btnMatOpenGraph = this.MakeTinyButton(this.LocText("BtnOpenGraph", "Graph"), "Open Linked Shader Graph (.agraph)", "Theme.Accent", "Theme.TextOnAccent", "");
+            this._btnMatOpenGraph = this.MakeInspectorActionButton("graph", this.LocText("BtnOpenGraph", "Graph"), "Open Linked Shader Graph (.agraph)", "Theme.Accent", "Theme.TextOnAccent", "");
             this._btnMatOpenGraph.FontSize = 9.5f;
             this._btnMatOpenGraph.Height = 20.0f;
             this._btnMatOpenGraph.Padding = new Thickness(4.5f, 0.0f, 4.5f, 0.0f);
@@ -553,7 +563,7 @@ public partial class StudioShell {
         this._matShaderParamsPanel.Spacing = 3.0f;
         this._matInspPanel.AddChild(this._matShaderParamsPanel);
 
-        this._btnMatSave = this.MakeTinyButton(this.LocText("BtnSaveMaterial", "Save Material (.amat)"), this.LocText("TipSaveMaterial", "Save Material Asset to Disk"), "Theme.BgInput", "Theme.TextSecondary", "mat_save");
+        this._btnMatSave = this.MakeInspectorActionButton("save", this.LocText("BtnSaveMaterial", "Save Material (.amat)"), this.LocText("TipSaveMaterial", "Save Material Asset to Disk"), "Theme.BgInput", "Theme.TextSecondary", "mat_save");
         this.SetDualIconButtonContent(this._btnMatSave, "save", "BtnSaveMaterial", "Save Material (.amat)", "Theme.Success", "Theme.TextSecondary", 11.5f);
         this._matInspPanel.AddChild(this._btnMatSave);
     }
@@ -722,7 +732,7 @@ public partial class StudioShell {
         this._texPadBox = new TextBox(); this.StyleStudioTextBox(this._texPadBox); this._texPadBox.Text = "0"; this._texPadBox.Width = 26.0f; this._texPadBox.Height = 22.0f; this._texPadBox.SetToolTip("Padding (px)");
         var lblM = new TextBlock("M"); lblM.FontSize = 9.5f; lblM.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lblM, "Theme.TextMuted");
         this._texMarginBox = new TextBox(); this.StyleStudioTextBox(this._texMarginBox); this._texMarginBox.Text = "0"; this._texMarginBox.Width = 26.0f; this._texMarginBox.Height = 22.0f; this._texMarginBox.SetToolTip("Outer Margin (px)");
-        this._btnTexSliceGrid = this.MakeTinyButton(this.LocText("BtnSliceGrid", "Slice Grid"), this.LocText("TipSliceGrid", "Slice Sprite Sheet by Uniform Grid"), "Theme.Accent", "Theme.TextOnAccent", "");
+        this._btnTexSliceGrid = this.MakeInspectorActionButton("grid", this.LocText("BtnSliceGrid", "Slice Grid"), this.LocText("TipSliceGrid", "Slice Sprite Sheet by Uniform Grid"), "Theme.Accent", "Theme.TextOnAccent", "");
         this._btnTexSliceGrid.Click += (object s, RoutedEventArgs e) => {
             string spec = self._texColsBox.Text + "," + self._texRowsBox.Text + "," + self._texPadBox.Text + "," + self._texMarginBox.Text;
             self.DispatchCommand("tex_slice_grid", self.EncodePayloadPair("textPayload", spec));
@@ -746,7 +756,7 @@ public partial class StudioShell {
         this._texNineTBox = new TextBox(); this.StyleStudioTextBox(this._texNineTBox); this._texNineTBox.Text = "8"; this._texNineTBox.Width = 26.0f; this._texNineTBox.Height = 22.0f; this._texNineTBox.SetToolTip("Top Border (px)");
         var lbl9B = new TextBlock("B"); lbl9B.FontSize = 9.5f; lbl9B.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lbl9B, "Theme.TextMuted");
         this._texNineBBox = new TextBox(); this.StyleStudioTextBox(this._texNineBBox); this._texNineBBox.Text = "8"; this._texNineBBox.Width = 26.0f; this._texNineBBox.Height = 22.0f; this._texNineBBox.SetToolTip("Bottom Border (px)");
-        this._btnTexSliceNine = this.MakeTinyButton(this.LocText("BtnSliceNinePatch", "9-Patch"), this.LocText("TipSliceNinePatch", "Slice 9-Patch Borders (L/R/T/B)"), "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnTexSliceNine = this.MakeInspectorActionButton("layout_grid", this.LocText("BtnSliceNinePatch", "9-Patch"), this.LocText("TipSliceNinePatch", "Slice 9-Patch Borders (L/R/T/B)"), "Theme.BgInput", "Theme.TextSecondary", "");
         this._btnTexSliceNine.Click += (object s, RoutedEventArgs e) => {
             string spec = self._texNineLBox.Text + "," + self._texNineRBox.Text + "," + self._texNineTBox.Text + "," + self._texNineBBox.Text;
             self.DispatchCommand("tex_slice_ninepatch", self.EncodePayloadPair("textPayload", spec));
@@ -769,16 +779,16 @@ public partial class StudioShell {
         autoRow.Spacing = 2.5f;
         var lblAlpha = new TextBlock("A"); lblAlpha.FontSize = 9.5f; lblAlpha.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lblAlpha, "Theme.TextMuted");
         this._texAlphaThreshBox = new TextBox(); this.StyleStudioTextBox(this._texAlphaThreshBox); this._texAlphaThreshBox.Text = "10"; this._texAlphaThreshBox.Width = 28.0f; this._texAlphaThreshBox.Height = 22.0f; this._texAlphaThreshBox.SetToolTip("Alpha Threshold (0-254)");
-        this._btnTexAutoSlice = this.MakeTinyButton(this.LocText("BtnAutoSlice", "Auto Slice"), this.LocText("TipAutoSlice", "Automatically detect sprite islands by alpha channel"), "Theme.BgInput", "Theme.AccentHover", "");
+        this._btnTexAutoSlice = this.MakeInspectorActionButton("spark_slice", this.LocText("BtnAutoSlice", "Auto Slice"), this.LocText("TipAutoSlice", "Automatically detect sprite islands by alpha channel"), "Theme.BgInput", "Theme.AccentHover", "");
         this._btnTexAutoSlice.Click += (object s, RoutedEventArgs e) => {
             string ath = self._texAlphaThreshBox != null ? self._texAlphaThreshBox.Text : "10";
             self.DispatchCommand("tex_slice_auto", self.EncodePayloadPair("textPayload", ath + ",4,1"));
         };
-        this._btnTexAddSlice = this.MakeTinyButton("+", this.LocText("TipAddSlice", "Add New Sprite Slice"), "Theme.BgInput", "Theme.Success", "");
+        this._btnTexAddSlice = this.MakeInspectorActionButton("add", "", this.LocText("TipAddSlice", "Add New Sprite Slice"), "Theme.BgInput", "Theme.Success", "");
         this._btnTexAddSlice.Click += (object s, RoutedEventArgs e) => {
             self.DispatchCommand("tex_slice_add", "");
         };
-        this._btnTexClearSlices = this.MakeTinyButton(this.LocText("BtnClearSlices", "Clear"), this.LocText("TipClearSlices", "Clear All Slices"), "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnTexClearSlices = this.MakeInspectorActionButton("trash", "", this.LocText("TipClearSlices", "Clear All Slices"), "Theme.BgInput", "Theme.TextSecondary", "");
         this._btnTexClearSlices.Click += (object s, RoutedEventArgs e) => {
             self.DispatchCommand("tex_slice_clear", "");
         };
@@ -797,7 +807,7 @@ public partial class StudioShell {
         this._texCellWBox = new TextBox(); this.StyleStudioTextBox(this._texCellWBox); this._texCellWBox.Text = "64"; this._texCellWBox.Width = 40.0f; this._texCellWBox.Height = 22.0f; this._texCellWBox.SetToolTip("Cell Width (px)");
         var lblCH = new TextBlock("H"); lblCH.FontSize = 9.5f; lblCH.VerticalAlignment = VerticalAlignment.Center; this.BindThemeForeground(lblCH, "Theme.TextMuted");
         this._texCellHBox = new TextBox(); this.StyleStudioTextBox(this._texCellHBox); this._texCellHBox.Text = "64"; this._texCellHBox.Width = 40.0f; this._texCellHBox.Height = 22.0f; this._texCellHBox.SetToolTip("Cell Height (px)");
-        this._btnTexSliceCellSize = this.MakeTinyButton(this.LocText("BtnSliceBySize", "By Size"), this.LocText("TipSliceBySize", "Slice Sprite Sheet by Fixed Pixel Cell Size (skips empty cells)"), "Theme.BgInput", "Theme.TextPrimary", "");
+        this._btnTexSliceCellSize = this.MakeInspectorActionButton("ruler", this.LocText("BtnSliceBySize", "By Size"), this.LocText("TipSliceBySize", "Slice Sprite Sheet by Fixed Pixel Cell Size (skips empty cells)"), "Theme.BgInput", "Theme.TextPrimary", "");
         this._btnTexSliceCellSize.Click += (object s, RoutedEventArgs e) => {
             string pad = self._texPadBox != null ? self._texPadBox.Text : "0";
             string mrg = self._texMarginBox != null ? self._texMarginBox.Text : "0";
@@ -825,7 +835,7 @@ public partial class StudioShell {
         var selHdrRow = new WrapPanel();
         selHdrRow.Orientation = Orientation.Horizontal;
         selHdrRow.Spacing = 4.0f;
-        this._btnTexSelPrev = this.MakeTinyButton("<", "Previous Slice", "Theme.BgInput", "Theme.TextPrimary", "");
+        this._btnTexSelPrev = this.MakeInspectorActionButton("chevron_left", "", "Previous Slice", "Theme.BgInput", "Theme.TextPrimary", "");
         this._btnTexSelPrev.Click += (object s, RoutedEventArgs e) => {
             if (self._texSliceNames != null && self._texSliceNames.Length > 0) {
                 int nextIdx = self._texSelectedSliceIdx > 0 ? (self._texSelectedSliceIdx - 1) : (self._texSliceNames.Length - 1);
@@ -837,14 +847,14 @@ public partial class StudioShell {
         this._texSelHeaderText.FontWeight = "SemiBold";
         this._texSelHeaderText.VerticalAlignment = VerticalAlignment.Center;
         this.BindThemeForeground(this._texSelHeaderText, "Theme.AccentHover");
-        this._btnTexSelNext = this.MakeTinyButton(">", "Next Slice", "Theme.BgInput", "Theme.TextPrimary", "");
+        this._btnTexSelNext = this.MakeInspectorActionButton("chevron_right", "", "Next Slice", "Theme.BgInput", "Theme.TextPrimary", "");
         this._btnTexSelNext.Click += (object s, RoutedEventArgs e) => {
             if (self._texSliceNames != null && self._texSliceNames.Length > 0) {
                 int nextIdx = (self._texSelectedSliceIdx + 1) % self._texSliceNames.Length;
                 self.DispatchCommand("tex_slice_select", self.EncodePayloadPair("extra.index", EditorMath.IntToStr(nextIdx)));
             }
         };
-        this._btnTexSelDel = this.MakeTinyButton(this.LocText("BtnDelSlice", "Del"), this.LocText("TipDelSlice", "Delete Selected Slice"), "Theme.BgInput", "Theme.Danger", "");
+        this._btnTexSelDel = this.MakeInspectorActionButton("trash", this.LocText("BtnDelSlice", "Del"), this.LocText("TipDelSlice", "Delete Selected Slice"), "Theme.BgInput", "Theme.Danger", "");
         this._btnTexSelDel.Click += (object s, RoutedEventArgs e) => {
             self.DispatchCommand("tex_slice_delete", self.EncodePayloadPair("extra.index", EditorMath.IntToStr(self._texSelectedSliceIdx)));
         };
@@ -894,19 +904,19 @@ public partial class StudioShell {
         this._texSelPivYBox = new TextBox(); this.StyleStudioTextBox(this._texSelPivYBox); this._texSelPivYBox.Width = 38.0f; this._texSelPivYBox.Height = 21.0f;
         this.WireSliceEditBox(this._texSelPivXBox);
         this.WireSliceEditBox(this._texSelPivYBox);
-        this._btnTexPivCenter = this.MakeTinyButton("Ctr", "Set Pivot to Center (0.5, 0.5)", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnTexPivCenter = this.MakeInspectorActionButton("center", "Ctr", "Set Pivot to Center (0.5, 0.5)", "Theme.BgInput", "Theme.TextSecondary", "");
         this._btnTexPivCenter.Click += (object s, RoutedEventArgs e) => {
             if (self._texSelPivXBox != null) { self._texSelPivXBox.Text = "0.50"; }
             if (self._texSelPivYBox != null) { self._texSelPivYBox.Text = "0.50"; }
             self.DispatchSelectedSliceEdits();
         };
-        this._btnTexPivBottom = this.MakeTinyButton("Bot", "Set Pivot to Bottom-Center (0.5, 1.0)", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnTexPivBottom = this.MakeInspectorActionButton("align_bottom", "Bot", "Set Pivot to Bottom-Center (0.5, 1.0)", "Theme.BgInput", "Theme.TextSecondary", "");
         this._btnTexPivBottom.Click += (object s, RoutedEventArgs e) => {
             if (self._texSelPivXBox != null) { self._texSelPivXBox.Text = "0.50"; }
             if (self._texSelPivYBox != null) { self._texSelPivYBox.Text = "1.00"; }
             self.DispatchSelectedSliceEdits();
         };
-        this._btnTexPivApplyAll = this.MakeTinyButton("All", "Apply current Pivot to ALL slices", "Theme.BgInput", "Theme.AccentHover", "");
+        this._btnTexPivApplyAll = this.MakeInspectorActionButton("apply", "All", "Apply current Pivot to ALL slices", "Theme.BgInput", "Theme.AccentHover", "");
         this._btnTexPivApplyAll.Click += (object s, RoutedEventArgs e) => {
             float px = self._texSelPivXBox != null ? Math.Clampf(ParseUtil.ParseFloat(self._texSelPivXBox.Text, 0.5f), 0.0f, 1.0f) : 0.5f;
             float py = self._texSelPivYBox != null ? Math.Clampf(ParseUtil.ParseFloat(self._texSelPivYBox.Text, 0.5f), 0.0f, 1.0f) : 0.5f;
@@ -921,7 +931,7 @@ public partial class StudioShell {
         this._texSelSliceCard.Child = selCol;
         this._texInspPanel.AddChild(this._texSelSliceCard);
 
-        this._btnTexSaveImport = this.MakeTinyButton(this.LocText("BtnSaveImport", "Write .import"), this.LocText("TipSaveImport", "Save Texture Import Settings & Sprite Slices to .import"), "Theme.BgInput", "Theme.TextSecondary", "tex_save_import");
+        this._btnTexSaveImport = this.MakeInspectorActionButton("save", this.LocText("BtnSaveImport", "Write .import"), this.LocText("TipSaveImport", "Save Texture Import Settings & Sprite Slices to .import"), "Theme.BgInput", "Theme.TextSecondary", "tex_save_import");
         this.SetDualIconButtonContent(this._btnTexSaveImport, "save", "BtnSaveImport", "Write .import", "Theme.Success", "Theme.TextSecondary", 11.5f);
         this._texInspPanel.AddChild(this._btnTexSaveImport);
 
@@ -954,7 +964,7 @@ public partial class StudioShell {
         motRow.AddChild(this._texToMotionFpsBox);
         this._texInspPanel.AddChild(motRow);
 
-        this._btnTexToMotion = this.MakeTinyButton(this.LocText("BtnTexToMotion", "To .anim2d"), this.LocText("TipTexToMotion", "Generate Sprite Frame Animation Clip (.anim2d)"), "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnTexToMotion = this.MakeInspectorActionButton("autokey", this.LocText("BtnTexToMotion", "To .anim2d"), this.LocText("TipTexToMotion", "Generate Sprite Frame Animation Clip (.anim2d)"), "Theme.BgInput", "Theme.TextSecondary", "");
         this.SetDualIconButtonContent(this._btnTexToMotion, "autokey", "BtnTexToMotion", "To .anim2d", "Theme.AccentHover", "Theme.TextSecondary", 11.5f);
         this._btnTexToMotion.Click += (object s, RoutedEventArgs e) => {
             string pfx = self._texToMotionPrefixBox != null ? self._texToMotionPrefixBox.Text : "";
@@ -1036,9 +1046,9 @@ public partial class StudioShell {
         var btnRow = new StackPanel();
         btnRow.Orientation = Orientation.Horizontal;
         btnRow.Spacing = 6.0f;
-        this._btnAudioPlay = this.MakeTinyButton(this.LocText("BtnAudioPlay", "Play"), this.LocText("TipAudioPlay", "Audition Audio Clip"), "Theme.BgInput", "Theme.TextSecondary", "audio_preview_play");
+        this._btnAudioPlay = this.MakeInspectorActionButton("play", this.LocText("BtnAudioPlay", "Play"), this.LocText("TipAudioPlay", "Audition Audio Clip"), "Theme.BgInput", "Theme.TextSecondary", "audio_preview_play");
         this.SetDualIconButtonContent(this._btnAudioPlay, "play", "BtnAudioPlay", "Play", "Theme.Success", "Theme.TextSecondary", 11.5f);
-        this._btnAudioStop = this.MakeTinyButton(this.LocText("BtnAudioStop", "Stop"), this.LocText("TipAudioStop", "Stop Audio Audition"), "Theme.BgInput", "Theme.TextSecondary", "audio_preview_stop");
+        this._btnAudioStop = this.MakeInspectorActionButton("stop", this.LocText("BtnAudioStop", "Stop"), this.LocText("TipAudioStop", "Stop Audio Audition"), "Theme.BgInput", "Theme.TextSecondary", "audio_preview_stop");
         this.SetDualIconButtonContent(this._btnAudioStop, "stop", "BtnAudioStop", "Stop", "Theme.Danger", "Theme.TextSecondary", 11.5f);
         btnRow.AddChild(this._btnAudioPlay);
         btnRow.AddChild(this._btnAudioStop);
@@ -1141,7 +1151,7 @@ public partial class StudioShell {
         this.BindThemeForeground(this._gltfAnimHdrText, "Theme.AccentHover");
         UIElement.SetGridColumn(this._gltfAnimHdrText, 0);
 
-        this._btnGltfPlayClip = this.MakeTinyButton(
+        this._btnGltfPlayClip = this.MakeInspectorActionButton("play", 
             this.LocText("BtnGltfPlayClip", "Play"),
             this.LocText("TipGltfPlayClip", "Play / Pause 3D Clip Preview"),
             "Theme.BgInput", "Theme.TextSecondary", "gltf_preview_toggle_play");
@@ -1192,7 +1202,7 @@ public partial class StudioShell {
             }
         };
 
-        this._btnGltfSaveImport = this.MakeTinyButton(
+        this._btnGltfSaveImport = this.MakeInspectorActionButton("save", 
             this.LocText("BtnSaveImport", "Write .import"),
             this.LocText("TipGltfSaveImport", "Save glTF Import Scale to .import Sidecar"),
             "Theme.BgInput", "Theme.TextSecondary", "");
@@ -1477,6 +1487,7 @@ public partial class StudioShell {
     }
 
     public void HostShowAssetInspector(string kind) {
+        this.EnsureAssetInspectorPanel(kind);
         this._inspectedAssetKindUi = kind == null ? "None" : kind;
         this._rightContextModeUi = this._inspectedAssetKindUi;
         if (this.EntityInspectorPanel != null) { this.EntityInspectorPanel.Visibility = Visibility.Collapsed; }
@@ -1501,6 +1512,7 @@ public partial class StudioShell {
         bool doubleSided, bool alphaBlend, bool unlit,
         string baseTex, string normalTex, string mrTex, string emTex, string shaderGraph,
         int previewSubject, bool isDirty) {
+        this.EnsureAssetInspectorPanel("Material");
         this._suppressAssetInspEvents = true;
         this._inspectedAssetPathUi = relPath == null ? "" : relPath;
         if (this._assetInspKindBadge != null) { this._assetInspKindBadge.Text = isDirty ? "[MAT*]" : "[MAT]"; }
@@ -1630,6 +1642,7 @@ public partial class StudioShell {
     }
 
     public void HostSetTextureInspector(string relPath, int texW, int texH, string fmt, string filterMode, string wrapMode, bool srgb, float ppu) {
+        this.EnsureAssetInspectorPanel("Texture");
         this._suppressAssetInspEvents = true;
         this._inspectedAssetPathUi = relPath == null ? "" : relPath;
         this._texWVal = texW;
@@ -1756,6 +1769,7 @@ public partial class StudioShell {
     }
 
     public void HostSetAudioInspector(string relPath, int sampleRate, int channels, int frameCount, float durationSec, bool isPlaying) {
+        this.EnsureAssetInspectorPanel("Audio");
         this._inspectedAssetPathUi = relPath == null ? "" : relPath;
         this._audioPlayingUi = isPlaying;
         if (this._assetInspKindBadge != null) { this._assetInspKindBadge.Text = "[AUDIO]"; }
@@ -1897,6 +1911,7 @@ public partial class StudioShell {
         string relPath,
         int meshCount, int nodeCount, int matCount, int texCount, int vertCount, int triCount,
         string boundsStr, string meshNamesStr) {
+        this.EnsureAssetInspectorPanel("MeshGltf");
         this._inspectedAssetPathUi = relPath == null ? "" : relPath;
         this._gltfMeshCountUi = meshCount;
         this._gltfNodeCountUi = nodeCount;
@@ -1922,6 +1937,7 @@ public partial class StudioShell {
         int meshCount, int nodeCount, int matCount, int texCount, int vertCount, int triCount,
         string boundsStr, string meshNamesCsv, string animNamesCsv, string jointNamesCsv,
         string activeClip, bool isPlaying, float importScale) {
+        this.EnsureAssetInspectorPanel("MeshGltf");
         this._suppressAssetInspEvents = true;
         this._gltfHasExtendedUi = true;
         this._inspectedAssetPathUi = relPath == null ? "" : relPath;
@@ -1957,7 +1973,7 @@ public partial class StudioShell {
         string target = (this._inspectorBackTargetLabel != null && this._inspectorBackTargetLabel.Length > 0)
             ? this._inspectorBackTargetLabel
             : this.LocText("BtnBackToEntity", "Entity");
-        return "← " + target;
+        return target;
     }
 
     public void HostSetInspectorBackTarget(string backLabel) {
@@ -1967,18 +1983,18 @@ public partial class StudioShell {
         string target = clean.Length > 0 ? clean : this.LocText("BtnBackToEntity", "Entity");
         string tip = this.LocText("TipBackToTarget", "Return Inspector to ") + target;
         if (this._btnAssetInspBack != null) {
-            this._btnAssetInspBack.SetContent(fullLabel);
+            this.SetInspectorActionLabel(this._btnAssetInspBack, "chevron_left", fullLabel, "Theme.AccentHover");
             this._btnAssetInspBack.SetToolTip(tip);
         }
         if (this._btnCtxInspBack != null) {
-            this._btnCtxInspBack.SetContent(fullLabel);
+            this.SetInspectorActionLabel(this._btnCtxInspBack, "chevron_left", fullLabel, "Theme.AccentHover");
             this._btnCtxInspBack.SetToolTip(tip);
         }
     }
 
     private void ApplyLocalizedAssetInspectorUi() {
         if (this._btnAssetInspBack != null) {
-            this._btnAssetInspBack.SetContent(this.GetInspectorBackButtonLabel());
+            this.SetInspectorActionLabel(this._btnAssetInspBack, "chevron_left", this.GetInspectorBackButtonLabel(), "Theme.AccentHover");
             string target = (this._inspectorBackTargetLabel != null && this._inspectorBackTargetLabel.Length > 0)
                 ? this._inspectorBackTargetLabel
                 : this.LocText("BtnBackToEntity", "Entity");
@@ -1990,12 +2006,12 @@ public partial class StudioShell {
         if (this._btnMatDoubleSided != null) { this._btnMatDoubleSided.SetContent(this.LocText("FlagDoubleSided", "2-Sided")); }
         if (this._btnMatAlphaBlend != null) { this._btnMatAlphaBlend.SetContent(this.LocText("FlagAlphaBlend", "Alpha")); }
         if (this._btnMatUnlit != null) { this._btnMatUnlit.SetContent(this.LocText("FlagUnlit", "Unlit")); }
-        if (this._btnMatOpenGraph != null) { this._btnMatOpenGraph.SetContent(this.LocText("BtnOpenGraph", "Graph")); }
+        if (this._btnMatOpenGraph != null) { this.SetInspectorActionLabel(this._btnMatOpenGraph, "graph", this.LocText("BtnOpenGraph", "Graph"), "Theme.TextOnAccent"); }
         if (this._btnMatSave != null) {
             this.SetDualIconButtonContent(this._btnMatSave, "save", "BtnSaveMaterial", "Save Material (.amat)", "Theme.Success", "Theme.TextSecondary", 11.5f);
         }
-        if (this._btnTexSliceGrid != null) { this._btnTexSliceGrid.SetContent(this.LocText("BtnSliceGrid", "Slice Grid")); }
-        if (this._btnTexSliceNine != null) { this._btnTexSliceNine.SetContent(this.LocText("BtnSliceNinePatch", "9-Patch")); }
+        if (this._btnTexSliceGrid != null) { this.SetInspectorActionLabel(this._btnTexSliceGrid, "grid", this.LocText("BtnSliceGrid", "Slice Grid"), "Theme.TextOnAccent"); }
+        if (this._btnTexSliceNine != null) { this.SetInspectorActionLabel(this._btnTexSliceNine, "layout_grid", this.LocText("BtnSliceNinePatch", "9-Patch"), "Theme.TextSecondary"); }
         if (this._btnTexSaveImport != null) {
             this.SetDualIconButtonContent(this._btnTexSaveImport, "save", "BtnSaveImport", "Write .import", "Theme.Success", "Theme.TextSecondary", 11.5f);
         }
@@ -2003,10 +2019,10 @@ public partial class StudioShell {
             this.SetDualIconButtonContent(this._btnTexToMotion, "autokey", "BtnTexToMotion", "To .anim2d", "Theme.AccentHover", "Theme.TextSecondary", 11.5f);
             this._btnTexToMotion.SetToolTip(this.LocText("TipTexToMotion", "Generate Sprite Frame Animation Clip (.anim2d)"));
         }
-        if (this._btnTexAutoSlice != null) { this._btnTexAutoSlice.SetContent(this.LocText("BtnAutoSlice", "Auto Slice")); }
-        if (this._btnTexClearSlices != null) { this._btnTexClearSlices.SetContent(this.LocText("BtnClearSlices", "Clear")); }
-        if (this._btnTexSliceCellSize != null) { this._btnTexSliceCellSize.SetContent(this.LocText("BtnSliceBySize", "By Size")); }
-        if (this._btnTexSelDel != null) { this._btnTexSelDel.SetContent(this.LocText("BtnDelSlice", "Del")); }
+        if (this._btnTexAutoSlice != null) { this.SetInspectorActionLabel(this._btnTexAutoSlice, "spark_slice", this.LocText("BtnAutoSlice", "Auto Slice"), "Theme.AccentHover"); }
+        if (this._btnTexClearSlices != null) { this._btnTexClearSlices.SetToolTip(this.LocText("TipClearSlices", "Clear All Slices")); }
+        if (this._btnTexSliceCellSize != null) { this.SetInspectorActionLabel(this._btnTexSliceCellSize, "ruler", this.LocText("BtnSliceBySize", "By Size"), "Theme.TextPrimary"); }
+        if (this._btnTexSelDel != null) { this.SetInspectorActionLabel(this._btnTexSelDel, "trash", this.LocText("BtnDelSlice", "Del"), "Theme.Danger"); }
         if (this._btnAudioPlay != null) {
             this.SetDualIconButtonContent(this._btnAudioPlay, "play", "BtnAudioPlay", "Play", "Theme.Success", "Theme.TextSecondary", 11.5f);
         }

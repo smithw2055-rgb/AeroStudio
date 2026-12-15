@@ -7,11 +7,11 @@
   "feature": "UXP",
   "timeout_sec": 120,
   "workspace": {
-    "clone_from": "examples/3d_sentinel_outpost",
+    "clone_from": "tests/unified_workbench_e2e/fixtures/game_3d_composition",
     "overlay_dir": null,
     "extra_files": {},
     "watch_repo_paths": [
-      "examples/3d_sentinel_outpost"
+      "tests/unified_workbench_e2e/fixtures/game_3d_composition"
     ]
   },
   "steps": [
@@ -25,8 +25,8 @@
       "height": 860,
       "actions": [
         { "action": "step_frames", "count": 2, "dt": 0.016 },
-        { "action": "open_asset", "path": "scenes/SentinelOutpost.ascene" },
-        { "action": "select_entity", "name": "VanguardHero" },
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
+        { "action": "select_entity", "name": "Terrain_Floor" },
         { "action": "step_frames", "count": 3, "dt": 0.016 },
         { "action": "query_ui_layout", "save_as": "lay_1440_en" },
         { "action": "read_member", "member": "StatusText.Text", "save_as": "status_en" },
@@ -70,6 +70,6 @@
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_sentinel_outpost", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/unified_workbench_e2e/fixtures/game_3d_composition", "src", "include", "ui"] }
   ]
 }

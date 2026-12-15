@@ -1,0 +1,7 @@
+Motion Delivery CJK Fixture
+
+The original geometric test glyphs and generated MotionDeliveryCjk.ttf are
+dedicated to the public domain under CC0 1.0 Universal:
+https://creativecommons.org/publicdomain/zero/1.0/
+
+This two-glyph fixture is for automated testing, not a general-purpose font.

@@ -137,13 +137,14 @@ struct WorkshopModExportReport {
 struct ShipBuildOptions {
     std::filesystem::path aeroStudioSourceDir;
     std::filesystem::path aeroStudioBuildDir;
-    std::filesystem::path aeroEngineBuildDir = "C:/Projects/AeroEngine/build";
-    std::filesystem::path realScriptBuildDir = "C:/Projects/RealScript/build";
-    std::filesystem::path realScriptGamePackBuildDir = "C:/Projects/RealScript-GamePack/build";
-    std::filesystem::path aeroGui2BuildDir = "C:/Projects/AeroGUI2/build";
+    std::filesystem::path aeroEngineBuildDir;
+    std::filesystem::path realScriptBuildDir;
+    std::filesystem::path realScriptGamePackBuildDir;
+    std::filesystem::path aeroGui2BuildDir;
     std::filesystem::path cmakeExecutable;
     std::string buildConfig = "Release";
     bool runSmokeAfterBuild = true;
+    bool runWindowedSmoke = false;
     int smokeFrames = 2;
 };
 
@@ -152,8 +153,11 @@ struct PrebuiltPlayerExportOptions {
     std::filesystem::path stdlibDllPath;     // Auto-discovered alongside prebuiltPlayerExe or AeroGUI2/build if empty
     std::string executableName = "AeroGame";
     bool singleFileExecutable = false;       // When true, embeds game.aeropak as trailer inside <executableName>.exe
-    bool runSmokeAfterExport = false;
+    bool runSmokeAfterExport = true;
+    bool runWindowedSmoke = false;
     int smokeFrames = 2;
+    // Optional project-relative PNG key. Require an exact, opaque sibling DDS.
+    std::string d3d11Bc1Terrain;
 };
 
 struct PrebuiltPlayerExportReport {
@@ -188,7 +192,8 @@ public:
     // Traverses asset dependency graph from entrySceneGuid, pruning unreferenced scenes/meshes/textures
     [[nodiscard]] std::vector<AssetRecord> ComputeReachableAssets(
         realscript::text::AssetGuid entrySceneGuid,
-        std::size_t* outPrunedCount = nullptr) const;
+        std::size_t* outPrunedCount = nullptr,
+        std::vector<std::string>* diagnostics = nullptr) const;
 
     // Mode A (Instant <2s Export, Zero C++ Compiler Required):
     // Cooks reachable assets + precompiled RealScript bytecode (.rslb) into game.aeropak
@@ -205,7 +210,8 @@ public:
         realscript::text::AssetGuid entrySceneGuid,
         const std::filesystem::path& outputDir,
         std::string_view programName = "AeroShippableGame",
-        AotExportPreset preset = AotExportPreset::ReleaseAot);
+        AotExportPreset preset = AotExportPreset::ReleaseAot,
+        std::string_view d3d11Bc1Terrain = {});
 
     // Invokes CMake to configure, compile (/GR-), link, and optionally smoke-run an exported standalone AOT package
     static ShipBuildReport BuildShippableExecutable(

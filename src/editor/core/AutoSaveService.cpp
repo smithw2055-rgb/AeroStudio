@@ -351,7 +351,8 @@ bool AutoSaveService::Tick(
     std::uint64_t topCommandId,
     bool allowWrite,
     std::filesystem::path* outWrittenPath,
-    std::string* outError) {
+    std::string* outError,
+    AutoSaveFramePolicy framePolicy) {
     if (!config_.enabled || !allowWrite || projectRoot_.empty() || !sessionActive_ || !serializeDocFn) {
         return false;
     }
@@ -362,7 +363,10 @@ bool AutoSaveService::Tick(
     if (dtSeconds > 0.0) {
         elapsedSinceSaveSec_ += dtSeconds;
     }
-    if (elapsedSinceSaveSec_ < config_.intervalSeconds) {
+    const double interval = framePolicy.maxIntervalSeconds > 0.0
+        ? std::min(config_.intervalSeconds, framePolicy.maxIntervalSeconds)
+        : config_.intervalSeconds;
+    if (elapsedSinceSaveSec_ < interval || framePolicy.transactionInProgress) {
         return false;
     }
     return SaveSnapshotNow(serializeDocFn(), currentRevision, outWrittenPath, outError);

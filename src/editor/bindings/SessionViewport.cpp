@@ -1,7 +1,15 @@
 #include "SessionInternal.hpp"
+#include "TilemapReplayUiScope.hpp"
+#include "NativeGameCursor.hpp"
+#include "aero_engine/navigation/MinitilePath2D.hpp"
+#include <charconv>
+#include <map>
+#include <cstring>
 
 #include "aero/render/PagedRenderTree.hpp"
 #include "aero/render/SoftwareRasterizer.hpp"
+#include "aero/render/UIResourceStore.hpp"
+#include "aero/render/ImageAtlas.hpp"
 #include "aero/visual/UnifiedMotionRuntime.hpp"
 #include "aero/visual/VisualRenderAdapter.hpp"
 
@@ -17,6 +25,75 @@ namespace aero_studio {
 using namespace detail;
 
 namespace {
+
+using TerrainNavMasks = std::map<std::pair<int, int>, std::uint16_t>;
+
+TerrainNavMasks ReadTerrainNavMasks(const bridge::SchemaDocumentModel& doc, std::uint64_t layer) {
+    TerrainNavMasks masks;
+    const std::string text = doc.GetPropertyValue(layer, "TilemapLayer", "NavigationMasks");
+    auto readInt = [](std::string_view s, int& n) {
+        const auto result = std::from_chars(s.data(), s.data() + s.size(), n);
+        return result.ec == std::errc{} && result.ptr == s.data() + s.size();
+    };
+    for (std::string_view tail(text); !tail.empty();) {
+        const auto semi = tail.find(';');
+        const auto token = tail.substr(0, semi);
+        const auto comma = token.find(',');
+        const auto bar = token.find('|');
+        int x = 0, y = 0, bits = 0;
+        if (comma != std::string_view::npos && bar != std::string_view::npos && comma < bar &&
+            readInt(token.substr(0, comma), x) && readInt(token.substr(comma + 1, bar - comma - 1), y) &&
+            readInt(token.substr(bar + 1), bits) && bits >= 0 && bits <= 65535) {
+            masks[{x, y}] = static_cast<std::uint16_t>(bits);
+        }
+        if (semi == std::string_view::npos) break;
+        tail.remove_prefix(semi + 1);
+    }
+    return masks;
+}
+
+std::string FormatTerrainNavMasks(const TerrainNavMasks& masks) {
+    std::string text;
+    for (const auto& entry : masks) {
+        if (!text.empty()) text += ';';
+        text += std::to_string(entry.first.first) + "," + std::to_string(entry.first.second)
+            + "|" + std::to_string(entry.second);
+    }
+    return text;
+}
+
+std::uint16_t TerrainNavMaskAt(const bridge::SchemaDocumentModel& doc, std::uint64_t layer,
+                              const TilemapDocInfo& info, const TerrainNavMasks& masks, int x, int y) {
+    const auto found = masks.find({x, y});
+    if (found != masks.end()) return found->second;
+    int id = 0;
+    std::uint32_t flags = 0u;
+    ReadTilemapLayerCellAndFlags(doc, layer, 0, info.width, info.height, x, y, id, flags);
+    if (!aero_engine::IsTerrainPermissionCell(id)) return 0;
+    bool invert = false;
+    const auto poly = ReadCellEffectiveNavPolygon(doc, layer, x, y, flags, invert);
+    unsigned mask = 0;
+    for (int sy = 0; sy < 4; ++sy) for (int sx = 0; sx < 4; ++sx) {
+        const float u = (static_cast<float>(sx) + 0.5f) * 0.25f;
+        const float v = (static_cast<float>(sy) + 0.5f) * 0.25f;
+        bool inside = false;
+        for (std::size_t i = 0, j = poly.size() - (poly.empty() ? 0u : 1u); i < poly.size(); j = i++) {
+            const auto& a = poly[i]; const auto& b = poly[j];
+            if ((a.y > v) != (b.y > v) && u < (b.x - a.x) * (v - a.y) / (b.y - a.y) + a.x) inside = !inside;
+        }
+        if (inside != invert) mask |= 1u << (sy * 4 + sx);
+    }
+    return static_cast<std::uint16_t>(mask);
+}
+
+bool IsTilemapCellOnlyDelta(const std::vector<StudioWorkbenchSession::TilemapPropDeltaEntry>& items) {
+    return !items.empty() && std::all_of(items.begin(), items.end(), [](const auto& item) {
+        const auto key = std::string_view(item.propKey);
+        return (item.cardId == "TilemapLayer" || item.cardId == "Tilemap2D") &&
+            (key == "Cells" || key == "CellFlags" || key == "CellElevations" ||
+             key.compare(0, 6, "Chunk.") == 0);
+    });
+}
 
 class TilemapChunkDeltaCommand final : public IEditorCommand {
 public:
@@ -895,7 +972,13 @@ void DrawRgbaArrow(
     DrawRgbaLine(rgba, vpW, vpH, x1, y1, x1 - ux * head - px * 4.0f, y1 - uy * head - py * 4.0f, col, thickness);
 }
 
+#include "MotionPenOverlay.inl"
+#include "MotionViewportRaster.inl"
+
 } // namespace
+
+#include "MotionPenViewport.inl"
+#include "MotionVectorPointViewport.inl"
 
 bool StudioWorkbenchSession::MotionViewportNormToArtboard(
     float normX,
@@ -1383,7 +1466,129 @@ void StudioWorkbenchSession::ResolveMotionCompanionSpriteIfNeeded() {
     }
 }
 
+void StudioWorkbenchSession::SyncMotionStructureEditorsToUi(int mode, std::uint32_t nodeIndex, bool open) {
+    const auto root = appHost_.RootScriptObject();
+    if (!root.valid() || !motionEditor_.IsLoaded() || motionEditor_.IsAnim2d()) return;
+    const auto line = [&](std::string_view label) {
+        (void)appHost_.InvokeScriptMethod(root, "HostAddMotionStructureEditorText",
+            {aero::UnifiedValue{aero::StringValue{label}}});
+    };
+    const auto action = [&](std::string_view label, std::string_view cmd, std::string_view payload) {
+        (void)appHost_.InvokeScriptMethod(root, "HostAddMotionStructureEditorAction",
+            {aero::UnifiedValue{aero::StringValue{label}}, aero::UnifiedValue{aero::StringValue{cmd}},
+             aero::UnifiedValue{aero::StringValue{payload}}});
+    };
+    const auto field = [](std::string_view key, auto value) {
+        return "extra." + std::string(key) + "=" + std::to_string(value) + "\n";
+    };
+    const auto typeName = [](std::uint8_t t) -> std::string_view {
+        return t == 0 ? "Number" : (t == 1 ? "Boolean" : "Trigger");
+    };
+    (void)appHost_.InvokeScriptMethod(root, "HostBeginMotionStructureEditor",
+        {aero::UnifiedValue{static_cast<std::int64_t>(mode)}});
+    if (mode == 1) {
+        const auto inputs = motionEditor_.GetInputs();
+        if (inputs.empty()) line("No inputs in the selected state machine.");
+        for (const auto& i : inputs) {
+            if (i.kind > 2) continue;
+            action("Map to " + i.name + " (" + std::string(typeName(i.kind)) + ")",
+                "motion_set_host_binding", field("inputIndex", i.index));
+        }
+        const auto bindings = motionEditor_.GetHostBindings();
+        if (!bindings.empty()) line("Saved aliases (click to remove)");
+        for (const auto& b : bindings) {
+            action(b.name + " -> " + b.input + " (" + std::string(typeName(b.kind)) + ")",
+                "motion_remove_host_binding", "extra.name=" + b.name + "\n");
+        }
+    } else {
+        MotionAuthoringController::MotionNestedArtboardView nested{};
+        const bool editing = motionEditor_.GetNestedArtboard(nodeIndex, nested);
+        const auto boards = motionEditor_.GetArtboards();
+        if (!editing) {
+            line("Select a source artboard to create a component instance.");
+            for (const auto& a : boards) {
+                if (a.index == motionEditor_.ActiveArtboardIndex()) continue;
+                action(a.name.empty() ? "[Unnamed Artboard]" : a.name, "motion_add_nested_component", field("artboardIndex", a.index));
+            }
+            if (boards.size() <= 1) line("This document needs another artboard before you can add an instance.");
+        } else {
+            const auto it = std::find_if(boards.begin(), boards.end(), [&](const auto& a) { return a.index == nested.artboardIndex; });
+            if (it != boards.end()) line("Source: " + it->name);
+            const auto target = field("nodeIndex", nodeIndex);
+            if (nested.driverKind > 2u) {
+                line("This imported time-remap driver is read-only. Choose a supported driver to replace it.");
+            } else {
+                action(nested.playing ? "Pause Component" : "Play Component", "motion_set_nested_component",
+                    target + field("playing", nested.playing ? 0 : 1));
+                for (const float rate : {0.5f, 1.0f, 2.0f}) {
+                    if (std::fabs(nested.speed - rate) < 1e-4f) continue;
+                    action(rate == 0.5f ? "Speed: 0.5x" : (rate == 1.0f ? "Speed: 1x" : "Speed: 2x"),
+                        "motion_set_nested_component", target + field("speed", rate));
+                }
+            }
+            for (const auto& a : boards) {
+                if (a.index == nested.artboardIndex || a.index == motionEditor_.ActiveArtboardIndex()) continue;
+                action("Change source to " + (a.name.empty() ? std::string("[Unnamed]") : a.name),
+                    "motion_set_nested_component", target + field("artboardIndex", a.index));
+            }
+            line("Playback driver");
+            action(nested.driverKind == 0u ? "[Current] Source default" : "Source default",
+                "motion_set_nested_component", target + field("driverKind", 0));
+            const aero::motion::MotionDocumentView* doc = nullptr;
+            if (motionPreviewWorld_) {
+                auto* rt = motionPreviewWorld_->MotionRuntimeIfCreated();
+                const auto* n = motionPreviewWorld_->GetNode(motionPreviewNodeId_);
+                if (rt && n && n->motionInstanceIndex != 0xFFFFFFFFu)
+                    doc = rt->GetDocumentView({n->motionInstanceIndex, n->motionInstanceGen});
+            }
+            if (doc && nested.artboardIndex < doc->artboards.size()) {
+                const auto& a = doc->artboards[nested.artboardIndex];
+                const auto addDrivers = [&](const auto& entries, auto range, std::uint8_t kind, std::string_view type) {
+                    for (std::uint32_t j = 0; j < range.count && range.offset + j < entries.size(); ++j) {
+                        std::string label = nested.driverKind == kind && nested.driverIndex == j ? "[Current] " : "";
+                        label += type;
+                        label += ": ";
+                        label += doc->ResolveString(entries[range.offset + j].name);
+                        action(label, "motion_set_nested_component", target + field("driverKind", kind) + field("driverIndex", j));
+                    }
+                };
+                addDrivers(doc->stateMachines, a.stateMachinesRange, 1, "State Machine");
+                addDrivers(doc->clips, a.clipsRange, 2, "Clip");
+            }
+        }
+    }
+    (void)appHost_.InvokeScriptMethod(root, "HostShowMotionStructureEditor", {aero::UnifiedValue{open}});
+}
+
+void StudioWorkbenchSession::SyncMotionScopeSelectorsToUi() {
+    const auto root = appHost_.RootScriptObject();
+    if (!root.valid()) return;
+    std::string board, machine;
+    if (motionEditor_.IsLoaded() && !motionEditor_.IsAnim2d()) {
+        for (const auto& a : motionEditor_.GetArtboards())
+            if (a.index == motionEditor_.ActiveArtboardIndex()) board = a.name.empty() ? "[Unnamed]" : a.name;
+        for (const auto& m : motionEditor_.GetStateMachines())
+            if (m.index == motionEditor_.ActiveStateMachineIndex()) machine = m.name.empty() ? "[Unnamed]" : m.name;
+    }
+    (void)appHost_.InvokeScriptMethod(root, "HostSetMotionScopeSelectors",
+        {aero::UnifiedValue{aero::StringValue{std::string_view{board}}},
+         aero::UnifiedValue{aero::StringValue{std::string_view{machine}}}});
+}
+
+bool StudioWorkbenchSession::SetMotionScopeDocument(aero::VisualNodeId node,
+    const std::shared_ptr<aero::motion::MotionDocumentOwner>& doc) {
+    if (!motionPreviewWorld_ || !doc) return false;
+    return motionPreviewWorld_->SetMotionDocumentByIndex(node, doc,
+        motionEditor_.ActiveArtboardIndex(), motionEditor_.ActiveStateMachineIndex());
+}
+
 void StudioWorkbenchSession::AttachMotionPreviewWorld() {
+    SyncMotionScopeSelectorsToUi();
+    if (motionInteractivePreview_) (void)SetMotionInteractivePreview(false);
+    motionPenDraft_.Clear();
+    motionPenEditing_ = false;
+    motionPointPointer_ = {};
+    motionPointCursor_ = StudioCursorShape::Arrow;
     if (!motionEditor_.IsLoaded()) return;
     motionEditor_.DetachLive();
     if (motionEditor_.IsAnim2d()) {
@@ -1412,12 +1617,19 @@ void StudioWorkbenchSession::AttachMotionPreviewWorld() {
         motionScrubNodeId_ = motionPreviewWorld_->CreateNode(aero::VisualKind::MotionScene);
         motionPreviewWorld_->AddChild(motionPreviewRootId_, motionScrubNodeId_);
     }
-    if (motionPreviewWorld_->SetMotionDocument(motionPreviewNodeId_, doc)) {
+    // The fit already supplies exact size plus top/left offsets. Stretch
+    // alignment would centre that explicit size again, shifting the rendered
+    // path away from the pointer, draft overlay, artboard guide and gizmos.
+    if (SetMotionScopeDocument(motionPreviewNodeId_, doc)) {
+        (void)motionPreviewWorld_->SetAlignment(
+            motionPreviewNodeId_, aero::HorizontalAlignment::Left, aero::VerticalAlignment::Top);
         (void)motionPreviewWorld_->SetMotionStretch(
             motionPreviewNodeId_, aero::Stretch::Uniform, aero::StretchDirection::Both);
         (void)motionEditor_.AttachToVisualNode(motionPreviewWorld_.get(), motionPreviewNodeId_);
     }
-    if (motionScrubNodeId_.IsValid() && motionPreviewWorld_->SetMotionDocument(motionScrubNodeId_, doc)) {
+    if (motionScrubNodeId_.IsValid() && SetMotionScopeDocument(motionScrubNodeId_, doc)) {
+        (void)motionPreviewWorld_->SetAlignment(
+            motionScrubNodeId_, aero::HorizontalAlignment::Left, aero::VerticalAlignment::Top);
         (void)motionPreviewWorld_->SetMotionStretch(
             motionScrubNodeId_, aero::Stretch::Uniform, aero::StretchDirection::Both);
         motionPreviewWorld_->SetVisibility(motionScrubNodeId_, aero::Visibility::Collapsed);
@@ -1431,6 +1643,149 @@ void StudioWorkbenchSession::AttachMotionPreviewWorld() {
     ResolveMotionCompanionSpriteIfNeeded();
 }
 
+bool StudioWorkbenchSession::SetMotionInteractivePreview(bool enabled) {
+    using namespace aero::motion;
+    if (!enabled) {
+        motionInteractivePreview_ = false;
+        motionInteractiveHover_ = motionInteractiveDown_ = MOTION_EDITOR_INVALID_INDEX;
+        motionInteractiveStatus_.clear();
+        lastMotionScrubDocPatchRev_ = UINT64_MAX;
+        motionScrubForceSeek_ = true;
+        if (const auto root = appHost_.RootScriptObject(); root.valid())
+            (void)appHost_.InvokeScriptMethod(root, "HostSetMotionInteractivePreview",
+                {aero::UnifiedValue{false}, aero::UnifiedValue{aero::StringValue{std::string_view{}}}});
+        return true;
+    }
+    if (!motionEditor_.IsLoaded() || motionEditor_.IsAnim2d()) return false;
+    if (!motionPreviewWorld_ || !motionScrubNodeId_.IsValid()) AttachMotionPreviewWorld();
+    if (!motionPreviewWorld_ || !motionScrubNodeId_.IsValid()) return false;
+    if (motionPointPointer_.pressed) EndMotionPointPointer(true);
+    motionEditor_.Pause();
+    std::vector<std::uint8_t> bytes;
+    auto doc = std::make_shared<MotionDocumentOwner>();
+    if (!motionEditor_.ExportAmobBytes(bytes, nullptr) ||
+        !DecodeAmobOwned(bytes.data(), bytes.size(), *doc, nullptr) ||
+        !SetMotionScopeDocument(motionScrubNodeId_, doc)) return false;
+    if (auto* rt = motionPreviewWorld_->MotionRuntimeIfCreated()) rt->FlushDeferredDestroys();
+    (void)motionPreviewWorld_->SetMotionStretch(motionScrubNodeId_, aero::Stretch::Uniform, aero::StretchDirection::Both);
+    motionPreviewWorld_->SetVisibility(motionPreviewNodeId_, aero::Visibility::Collapsed);
+    motionPreviewWorld_->SetVisibility(motionScrubNodeId_, aero::Visibility::Visible);
+    (void)motionPreviewWorld_->SetMotionPaused(motionPreviewNodeId_, true);
+    (void)motionPreviewWorld_->SetMotionPaused(motionScrubNodeId_, false);
+    motionInteractiveHover_ = motionInteractiveDown_ = MOTION_EDITOR_INVALID_INDEX;
+    motionInteractiveStatus_.clear();
+    motionInteractiveTraceLayers_.clear();
+    motionInteractiveTrace_.clear();
+    motionInteractivePreview_ = true;
+    TickMotionInteractivePreview(0.0f);
+    return true;
+}
+
+void StudioWorkbenchSession::TickMotionInteractivePreview(float dt) {
+    using namespace aero::motion;
+    if (!motionPreviewWorld_ || !motionInteractivePreview_) return;
+    auto* rt = motionPreviewWorld_->MotionRuntimeIfCreated();
+    const auto* node = motionPreviewWorld_->GetNode(motionScrubNodeId_);
+    if (!rt || !node || node->motionInstanceIndex == 0xFFFFFFFFu) return;
+    const MotionInstanceHandle h{node->motionInstanceIndex, node->motionInstanceGen};
+    (void)rt->StepDeterministic(dt);
+    rt->ClearEvents();
+    std::string status = "Interactive";
+    const auto* doc = rt->GetDocumentView(h);
+    if (doc && !doc->smLayers.empty()) {
+        std::vector<MotionLayerRuntimeState> states(doc->smLayers.size());
+        const auto count = std::min(states.size(), rt->QueryLayerStates(h, states.data(), states.size()));
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& state = states[i];
+            if (state.layerIdx >= doc->smLayers.size()) continue;
+            const auto& layer = doc->smLayers[state.layerIdx];
+            const auto range = layer.statesRange;
+            const auto name = [&](std::uint32_t id) -> std::string_view {
+                return (id < range.count && range.offset + id < doc->smStates.size())
+                    ? doc->ResolveString(doc->smStates[range.offset + id].name) : std::string_view{};
+            };
+            if (i == 0 && !name(state.currentStateIdx).empty()) {
+                status += ": ";
+                status += name(state.currentStateIdx);
+            }
+            auto found = std::find_if(motionInteractiveTraceLayers_.begin(), motionInteractiveTraceLayers_.end(),
+                [&](const auto& prev) { return prev.layer == state.layerIdx; });
+            if (found != motionInteractiveTraceLayers_.end() &&
+                found->state == state.currentStateIdx && found->transition == state.activeTransitionIdx) continue;
+            std::string line = std::string(doc->ResolveString(layer.name));
+            if (line.empty()) line = "Layer " + std::to_string(state.layerIdx + 1u);
+            line += ": ";
+            const bool transitionStarted = state.activeTransitionIdx != kMotionInvalidIndex &&
+                (found == motionInteractiveTraceLayers_.end() || found->transition != state.activeTransitionIdx ||
+                    found->state != state.currentStateIdx);
+            if (transitionStarted && !name(state.previousStateIdx).empty()) {
+                line += name(state.previousStateIdx);
+                line += " -> ";
+            }
+            line += name(state.currentStateIdx);
+            if (transitionStarted) line += " (transition " + std::to_string(state.activeTransitionIdx) + ")";
+            if (found == motionInteractiveTraceLayers_.end()) {
+                motionInteractiveTraceLayers_.push_back({state.layerIdx, state.currentStateIdx, state.activeTransitionIdx});
+            } else {
+                *found = {state.layerIdx, state.currentStateIdx, state.activeTransitionIdx};
+            }
+            if (motionInteractiveTrace_.size() >= 32u) motionInteractiveTrace_.erase(motionInteractiveTrace_.begin());
+            motionInteractiveTrace_.push_back(std::move(line));
+        }
+    }
+    if (status != motionInteractiveStatus_) {
+        motionInteractiveStatus_ = std::move(status);
+        if (const auto root = appHost_.RootScriptObject(); root.valid())
+            (void)appHost_.InvokeScriptMethod(root, "HostSetMotionInteractivePreview",
+                {aero::UnifiedValue{true}, aero::UnifiedValue{aero::StringValue{std::string_view{motionInteractiveStatus_}}}});
+    }
+    (void)RenderMotionViewportAndPublishTexture();
+}
+
+void StudioWorkbenchSession::RouteMotionInteractivePointer(float x, float y, int phase) {
+    using namespace aero::motion;
+    if (!motionInteractivePreview_ || !motionPreviewWorld_) return;
+    auto* rt = motionPreviewWorld_->MotionRuntimeIfCreated();
+    const auto* node = motionPreviewWorld_->GetNode(motionScrubNodeId_);
+    const auto* surface = motionPreviewWorld_->GetNode(motionPreviewRootId_);
+    if (!rt || !node || !surface || node->motionInstanceIndex==0xFFFFFFFFu) return;
+    const MotionInstanceHandle h{node->motionInstanceIndex,node->motionInstanceGen};
+    std::uint32_t hit=MOTION_EDITOR_INVALID_INDEX;
+    if (phase!=3 && x>=0.0f && x<=1.0f && y>=0.0f && y<=1.0f) {
+        // The preview surface is laid out at actual raster dimensions, including
+        // supersampling. Convert normalized input through that same surface.
+        const auto& rect=surface->layout.layoutRect;
+        if (rect.width>0.0f && rect.height>0.0f) {
+            const auto pt=surface->layout.worldTransform.TransformPoint(
+                {rect.x+x*rect.width,rect.y+y*rect.height});
+            hit=motionPreviewWorld_->PickMotionListenerTarget(motionScrubNodeId_,pt);
+        }
+    }
+    bool applied=false;
+    const auto dispatch=[&](std::uint32_t target,std::uint8_t event) {
+        if (target!=MOTION_EDITOR_INVALID_INDEX)
+            applied |= rt->DispatchPointerTarget(h,target,event)!=0u;
+    };
+    if (hit!=motionInteractiveHover_) {
+        dispatch(motionInteractiveHover_,1u);
+        motionInteractiveHover_=hit;
+        dispatch(hit,0u);
+    }
+    if (phase==0) dispatch(hit,4u);
+    if (phase==1) {
+        dispatch(motionInteractiveDown_,3u);
+        motionInteractiveDown_=hit;
+        dispatch(hit,2u);
+    }
+    if (phase==2 || phase==3) {
+        const auto pressed=motionInteractiveDown_;
+        motionInteractiveDown_=MOTION_EDITOR_INVALID_INDEX;
+        dispatch(pressed,3u);
+        if (phase==2 && pressed==hit) dispatch(pressed,5u);
+    }
+    if (applied) TickMotionInteractivePreview(0.0f);
+}
+
 void StudioWorkbenchSession::SyncMotionScrubNodePlayback(bool forceSeek) {
     if (!motionEditor_.IsLoaded() || motionEditor_.IsAnim2d()) return;
     if (!motionPreviewWorld_ || !motionEditor_.GetSummary().isAttachedLive) {
@@ -1440,6 +1795,7 @@ void StudioWorkbenchSession::SyncMotionScrubNodePlayback(bool forceSeek) {
         return;
     }
 
+    if (motionInteractivePreview_) return;
     const std::uint64_t patchRev = motionEditor_.GetSummary().patchRevision;
     const bool useScrubNode = motionEditor_.IsScrubPoseActive();
     motionPreviewWorld_->SetVisibility(
@@ -1462,7 +1818,7 @@ void StudioWorkbenchSession::SyncMotionScrubNodePlayback(bool forceSeek) {
         if (motionEditor_.ExportAmobBytes(amobBytes, nullptr) && !amobBytes.empty()) {
             auto doc = std::make_shared<aero::motion::MotionDocumentOwner>();
             if (aero::motion::DecodeAmobOwned(amobBytes.data(), amobBytes.size(), *doc, nullptr) &&
-                motionPreviewWorld_->SetMotionDocument(motionScrubNodeId_, doc)) {
+                SetMotionScopeDocument(motionScrubNodeId_, doc)) {
                 (void)motionPreviewWorld_->SetMotionStretch(
                     motionScrubNodeId_, aero::Stretch::Uniform, aero::StretchDirection::Both);
                 lastMotionScrubDocPatchRev_ = patchRev;
@@ -1482,7 +1838,19 @@ void StudioWorkbenchSession::SyncMotionScrubNodePlayback(bool forceSeek) {
 
     (void)motionPreviewWorld_->SetMotionPaused(motionPreviewNodeId_, true);
     if (needSeek) {
-        if (motionPreviewWorld_->PlayMotionClip(motionScrubNodeId_, scrubClip, scrubT)) {
+        std::uint32_t globalClip = aero::motion::kMotionInvalidIndex;
+        if (const auto* n = motionPreviewWorld_->GetNode(motionScrubNodeId_)) {
+            if (auto* rt = motionPreviewWorld_->MotionRuntimeIfCreated()) {
+                const aero::motion::MotionInstanceHandle h{n->motionInstanceIndex, n->motionInstanceGen};
+                if (const auto* doc = rt->GetDocumentView(h)) {
+                    const auto board = rt->GetArtboardIndex(h);
+                    if (board < doc->artboards.size() && scrubClip < doc->artboards[board].clipsRange.count)
+                        globalClip = doc->artboards[board].clipsRange.offset + scrubClip;
+                }
+            }
+        }
+        if (globalClip != aero::motion::kMotionInvalidIndex &&
+            motionPreviewWorld_->PlayMotionClip(motionScrubNodeId_, globalClip, scrubT)) {
             (void)motionPreviewWorld_->SetMotionPaused(motionScrubNodeId_, false);
             if (auto* rt = motionPreviewWorld_->MotionRuntimeIfCreated()) {
                 (void)rt->StepDeterministic(0.0f);
@@ -1523,7 +1891,7 @@ bool StudioWorkbenchSession::RenderMotionViewportAndPublishTexture() {
     ResolveMotionCompanionSpriteIfNeeded();
 
     const std::uint64_t patchRev = motionEditor_.GetSummary().patchRevision;
-    const bool useScrubNode = motionEditor_.IsScrubPoseActive() && motionScrubNodeId_.IsValid();
+    const bool useScrubNode = (motionInteractivePreview_ || motionEditor_.IsScrubPoseActive()) && motionScrubNodeId_.IsValid();
 
     // Evaluate live MotionScene OR Engine-Native .anim2d pose
     std::vector<aero::motion::MotionMat2D> activeWorldMats;
@@ -2192,33 +2560,106 @@ bool StudioWorkbenchSession::RenderMotionViewportAndPublishTexture() {
             }
         }
     } else if (motionPreviewWorld_ && motionPreviewRootId_.IsValid() && motionPreviewNodeId_.IsValid()) {
-        motionPreviewWorld_->SetSize(motionPreviewRootId_, static_cast<float>(vpW), static_cast<float>(vpH));
-        motionPreviewWorld_->SetMargin(motionPreviewNodeId_, fit.originX, fit.originY, 0.0f, 0.0f);
-        motionPreviewWorld_->SetSize(motionPreviewNodeId_, fit.abW * fit.scale, fit.abH * fit.scale);
-        if (motionScrubNodeId_.IsValid()) {
-            motionPreviewWorld_->SetMargin(motionScrubNodeId_, fit.originX, fit.originY, 0.0f, 0.0f);
-            motionPreviewWorld_->SetSize(motionScrubNodeId_, fit.abW * fit.scale, fit.abH * fit.scale);
-        }
-        motionPreviewWorld_->UpdateLayout(static_cast<float>(vpW), static_cast<float>(vpH));
+        const std::uint32_t rasterScale = MotionViewportRasterScale(vpW, vpH);
+        const float sampleFactor = static_cast<float>(rasterScale);
+        const float sampleW = static_cast<float>(vpW * rasterScale);
+        const float sampleH = static_cast<float>(vpH * rasterScale);
+        motionPreviewWorld_->SetSize(motionPreviewRootId_, sampleW, sampleH);
+        const auto placeArtboard = [&](aero::VisualNodeId node) {
+            motionPreviewWorld_->SetMargin(node, fit.originX * sampleFactor, fit.originY * sampleFactor, 0.0f, 0.0f);
+            motionPreviewWorld_->SetSize(node, fit.abW * fit.scale * sampleFactor, fit.abH * fit.scale * sampleFactor);
+        };
+        placeArtboard(motionPreviewNodeId_);
+        if (motionScrubNodeId_.IsValid()) placeArtboard(motionScrubNodeId_);
+        motionPreviewWorld_->UpdateLayout(sampleW, sampleH);
         aero::VisualRenderAdapter adapter;
         aero::PagedRenderTree tree;
-        tree.SetUseGpuVectorStencil(false);
-        (void)adapter.BuildPagedRenderTree(*motionPreviewWorld_, nullptr, tree);
+        // Even without a mask, winding coverage draws joined strokes once
+        // and preserves fill rules for artboards with compound shapes.
+        tree.SetUseGpuVectorStencil(true);
+        const auto& drag = motionPointPointer_;
+        using namespace aero::motion;
+        // Replace just the dragged vertex's sampled channels while building the
+        // stage draw list. The runtime owns a mutable evaluated pose; this
+        // exclusively owned preview world is not stepped during this call.
+        struct ScopedVertexPreview {
+            std::vector<MotionVertexDelta>* target = nullptr;
+            std::vector<MotionVertexDelta> saved;
+            ~ScopedVertexPreview() { if (target) target->swap(saved); }
+        };
+        {
+            ScopedVertexPreview preview;
+            if (!motionInteractivePreview_ && drag.animated && drag.pressed && drag.dragging && useScrubNode &&
+                drag.keyClip == motionEditor_.ActiveClipIndex() &&
+                std::fabs(motionEditor_.CurrentTime() - drag.keyTime) <= 1e-4f) {
+                auto* rt = motionPreviewWorld_->MotionRuntimeIfCreated();
+                const auto* node = motionPreviewWorld_->GetNode(motionScrubNodeId_);
+                if (rt && node && node->motionInstanceIndex != 0xFFFFFFFFu) {
+                    const MotionInstanceHandle handle{node->motionInstanceIndex, node->motionInstanceGen};
+                    const auto poses = rt->GetEvaluatedNodes(handle);
+                    const auto* doc = rt->GetDocumentView(handle);
+                    const auto artboard = rt->GetArtboardIndex(handle);
+                    if (doc && artboard < doc->artboards.size() && drag.node < poses.size()) {
+                        const auto range = doc->artboards[artboard].nodesRange;
+                        const auto nodes = doc->nodes.subspan(range.offset, range.count);
+                        if (drag.node < nodes.size()) {
+                            const auto pathRange = nodes[drag.node].pathsRange;
+                            const auto paths = doc->paths.subspan(pathRange.offset, pathRange.count);
+                            if (drag.path < paths.size()) {
+                                const auto verts = paths[drag.path].verticesRange;
+                                const auto vertices = doc->pathVertices.subspan(verts.offset, verts.count);
+                                if (drag.vertex < vertices.size()) {
+                                    const auto& rest = vertices[drag.vertex];
+                                    const bool restCubic = (rest.vertexFlags & 7u) != 0u;
+                                    const auto& p = drag.pending;
+                                    const bool cubic = (p.flags & 7u) != 0u;
+                                    const float base[] = {rest.x, rest.y, restCubic ? rest.inX : 0.0f,
+                                        restCubic ? rest.inY : 0.0f, restCubic ? rest.outX : 0.0f,
+                                        restCubic ? rest.outY : 0.0f};
+                                    const float next[] = {p.x, p.y, cubic ? p.in_x : 0.0f,
+                                        cubic ? p.in_y : 0.0f, cubic ? p.out_x : 0.0f, cubic ? p.out_y : 0.0f};
+                                    std::vector<MotionVertexDelta> pending;
+                                    auto& channels = const_cast<MotionEvaluatedNodePose&>(poses[drag.node]).vertexDeltas;
+                                    pending.reserve(channels.size() + 6u);
+                                    for (const auto& delta : channels) {
+                                        if (VertexAnimationPath(delta.address) != drag.path ||
+                                            VertexAnimationPoint(delta.address) != drag.vertex)
+                                            pending.push_back(delta);
+                                    }
+                                    for (unsigned i = 0; i < 6u; ++i) {
+                                        if (next[i] == base[i]) continue;
+                                        pending.push_back({PackVertexAnimationAddress(drag.path, drag.vertex, i/2u),
+                                            (i & 1u) ? MotionPropTarget::VertexY : MotionPropTarget::VertexX, next[i]-base[i]});
+                                    }
+                                    preview.saved.swap(channels);
+                                    pending.swap(channels);
+                                    preview.target = &channels;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            aero::UIResourceStore* meshResources=nullptr;
+            const auto* meshRuntime=motionPreviewWorld_->MotionRuntimeIfCreated();
+            const auto* meshNode=motionPreviewWorld_->GetNode(useScrubNode?motionScrubNodeId_:motionPreviewNodeId_);
+            if (meshRuntime && meshNode && meshNode->motionInstanceIndex!=0xFFFFFFFFu) {
+                const MotionInstanceHandle meshHandle{meshNode->motionInstanceIndex,meshNode->motionInstanceGen};
+                const auto* meshDoc=meshRuntime->GetDocumentView(meshHandle);
+                const bool hasPaintedMask = meshDoc && std::any_of(meshDoc->clipRefs.begin(),meshDoc->clipRefs.end(),
+                    [](const auto& ref) { return ref.enabled && ref.maskMode!=aero::motion::MotionMaskMode::Geometric; });
+                if (meshDoc && (!meshDoc->meshes.empty() || hasPaintedMask))
+                    meshResources=MotionMeshPreviewResources(assetDb_.ProjectRoot());
+            }
+            (void)adapter.BuildPagedRenderTree(*motionPreviewWorld_, nullptr, tree,meshResources);
+        }
         if (!useLiveBackdrop && !hasBitmapOverlay) {
-            aero::SoftwareRasterizer::RasterizeTreeToRgba8(
-                tree,
-                vpW,
-                vpH,
-                rgba,
-                aero::Color{0.11f, 0.12f, 0.145f, 1.0f});
+            RasterizeMotionViewport(
+                tree, vpW, vpH, rasterScale, rgba, aero::Color{0.11f, 0.12f, 0.145f, 1.0f});
         } else {
             std::vector<std::uint8_t> motionRgba;
-            aero::SoftwareRasterizer::RasterizeTreeToRgba8(
-                tree,
-                vpW,
-                vpH,
-                motionRgba,
-                aero::Color{0.0f, 0.0f, 0.0f, 0.0f});
+            RasterizeMotionViewport(
+                tree, vpW, vpH, rasterScale, motionRgba, aero::Color{0.0f, 0.0f, 0.0f, 0.0f});
 
             rgba.resize(static_cast<std::size_t>(vpW) * vpH * 4u);
             if (!useLiveBackdrop) {
@@ -2334,9 +2775,13 @@ bool StudioWorkbenchSession::RenderMotionViewportAndPublishTexture() {
                 };
 
                 if (hasEmbeddedSprites && activeDocView) {
-                    const std::uint32_t abOff = activeDocView->artboards.empty() ? 0u : activeDocView->artboards[0].nodesRange.offset;
+                    const auto boardIndex = motionEditor_.ActiveArtboardIndex();
+                    const auto abNodes = boardIndex < activeDocView->artboards.size()
+                        ? activeDocView->artboards[boardIndex].nodesRange : aero::motion::Range32{};
+                    const std::uint32_t abOff = abNodes.offset;
                     for (std::size_t si = 0u; si < activeDocView->spriteFrames.size(); ++si) {
                         const auto& sf = activeDocView->spriteFrames[si];
+                        if (sf.ownerNodeIdx < abOff || sf.ownerNodeIdx - abOff >= abNodes.count) continue;
                         const std::uint32_t localIdx = (sf.ownerNodeIdx >= abOff) ? (sf.ownerNodeIdx - abOff) : sf.ownerNodeIdx;
                         if (localIdx < activeEvalNodes.size()) {
                             if (activeEvalNodes[localIdx].hidden) continue;
@@ -2539,7 +2984,7 @@ bool StudioWorkbenchSession::RenderMotionViewportAndPublishTexture() {
     DrawRgbaLine(rgba, vpW, vpH, fx0, fy1, fx0, fy0, frameCol, 1);
 
     // Overlay Onion Skin ghost skeletons/shapes (previous & next clip time) when enabled
-    if (motionOnionSkinEnabled_ && !motionEditor_.IsAnim2d()) {
+    if (!motionInteractivePreview_ && motionOnionSkinEnabled_ && !motionEditor_.IsAnim2d()) {
         const auto clips = motionEditor_.GetClips();
         const std::uint32_t cIdx = motionEditor_.ActiveClipIndex();
         const float dur = (cIdx < clips.size() && clips[cIdx].durationSec > 0.05f) ? clips[cIdx].durationSec : 1.0f;
@@ -2575,8 +3020,13 @@ bool StudioWorkbenchSession::RenderMotionViewportAndPublishTexture() {
         (void)motionEditor_.ScrubActiveClip(savedT, nullptr);
     }
 
+    // Vector bounds replace the pivot-only transform axes in the Design tools.
+    MotionAuthoringController::MotionVectorCanvasBounds vectorBounds{};
+    const bool vectorTransform = !motionInteractivePreview_ && IsMotionVectorTransformMode() &&
+        motionEditor_.GetVectorCanvasBounds(motionEditor_.SelectedNodeIndex(),vectorBounds);
     // Overlay 2D Skeleton, Gizmo handles, and Collider wireframes
-    for (const auto& cmd : lastMotionGizmos_.commands) {
+    if (!motionInteractivePreview_) for (const auto& cmd : lastMotionGizmos_.commands) {
+        if (vectorTransform && cmd.pickId >= 0x1000u && cmd.pickId < 0x2000u) continue;
         if (cmd.kind != StudioGizmoCommandKind::Line2D) continue;
         const float sx0 = fit.originX + cmd.p0.x * fit.scale;
         const float sy0 = fit.originY + cmd.p0.y * fit.scale;
@@ -2584,6 +3034,12 @@ bool StudioWorkbenchSession::RenderMotionViewportAndPublishTexture() {
         const float sy1 = fit.originY + cmd.p1.y * fit.scale;
         const int thick = (cmd.pickId >= 0x1000u && cmd.pickId < 0x2000u) ? 2 : 1;
         DrawRgbaLine(rgba, vpW, vpH, sx0, sy0, sx1, sy1, cmd.color, thick);
+    }
+
+    if (vectorTransform) DrawMotionVectorTransformOverlay(rgba,vpW,vpH,fit.originX,fit.originY,fit.scale);
+    if (!motionInteractivePreview_ && IsMotionPenMode()) DrawMotionPenDraft(rgba, vpW, vpH, fit, motionPenDraft_);
+    if (!motionInteractivePreview_ && IsMotionPointEditMode()) {
+        DrawMotionPointOverlay(rgba, vpW, vpH, fit.originX, fit.originY, fit.scale, activeWorldMats);
     }
 
     if (config_.headless ||
@@ -2602,6 +3058,58 @@ bool StudioWorkbenchSession::RenderMotionViewportAndPublishTexture() {
 // ============================================================================
 // Viewport & Runtime Bridge Forwarding (100% engine-free SPI)
 // ============================================================================
+void StudioWorkbenchSession::FrameOpened2DScene() {
+    const auto centerOn = [this](float x, float y) {
+        cameraTarget_.x = cameraPos_.x = x;
+        cameraTarget_.y = cameraPos_.y = y;
+    };
+    cameraOrthoHalfHeight_ = 6.0f;
+    std::uint64_t cameraId = 0u;
+    for (const auto& node : schemaDoc_.Nodes()) {
+        if (std::find(node.cardOrder.begin(), node.cardOrder.end(), "CameraComponent") == node.cardOrder.end() ||
+            !IsNodeHierarchyActive(schemaDoc_, node.meta.nodeId)) continue;
+        if (cameraId == 0u) cameraId = node.meta.nodeId;
+        if (schemaDoc_.GetPropertyValue(node.meta.nodeId, "CameraComponent", "IsPrimary") == "true") {
+            cameraId = node.meta.nodeId;
+            break;
+        }
+    }
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    if (ComputeNodeWorldPos(schemaDoc_, cameraId, x, y, z) && std::isfinite(x) && std::isfinite(y)) {
+        centerOn(x, y);
+        const auto size = schemaDoc_.GetPropertyValue(cameraId, "CameraComponent", "OrthoHalfHeight");
+        const float halfHeight = std::strtof(size.c_str(), nullptr);
+        if (std::isfinite(halfHeight) && halfHeight >= 0.25f) {
+            cameraOrthoHalfHeight_ = std::clamp(halfHeight, 0.25f, 150.0f);
+        }
+        return;
+    }
+
+    // A camera-less map still needs a useful editing view, not the previous scene's pan.
+    for (const auto& node : schemaDoc_.Nodes()) {
+        const bool hasTilemap = std::find(node.cardOrder.begin(), node.cardOrder.end(), "TilemapGrid") != node.cardOrder.end() ||
+            std::find(node.cardOrder.begin(), node.cardOrder.end(), "Tilemap2D") != node.cardOrder.end();
+        if (!hasTilemap || !IsNodeHierarchyActive(schemaDoc_, node.meta.nodeId)) continue;
+        const auto grid = ReadTilemapDocInfo(schemaDoc_, node.meta.nodeId);
+        if (!grid.present || grid.width <= 0 || grid.height <= 0 ||
+            !ComputeNodeWorldPos(schemaDoc_, node.meta.nodeId, x, y, z)) continue;
+        float sx = 1.0f, sy = 1.0f;
+        ReadNodeWorldScaleXY(schemaDoc_, node.meta.nodeId, sx, sy);
+        const float cw = grid.EffectiveCellW() * sx;
+        const float ch = grid.EffectiveCellH() * sy;
+        float ax = 0.0f, ay = 0.0f, bx = 0.0f, by = 0.0f;
+        TileGridCellToLocalXY(grid.gridShape, cw, ch, 0, 0, ax, ay);
+        TileGridCellToLocalXY(grid.gridShape, cw, ch, grid.width - 1, grid.height - 1, bx, by);
+        const float cx = x + (ax + bx) * 0.5f;
+        const float cy = y + (ay + by) * 0.5f;
+        if (!std::isfinite(cx) || !std::isfinite(cy)) continue;
+        centerOn(cx, cy);
+        cameraOrthoHalfHeight_ = std::clamp(0.6f * std::max(grid.width * cw, grid.height * ch), 1.5f, 150.0f);
+        return;
+    }
+    centerOn(0.0f, 0.0f);
+}
+
 void StudioWorkbenchSession::SyncEditorCameraToExternalHost() {
     if (!HasExternalRuntimeConnected() || ActiveRuntimeBridge().IsRunning()) {
         return;
@@ -3190,9 +3698,25 @@ bool StudioWorkbenchSession::ViewportNormToWorld2D(float normX, float normY, flo
 
 void StudioWorkbenchSession::BeginTilemapChunkStroke() {
     tilemapStrokeDeltas_.clear();
+    tilemapStrokeDerivedTargets_.clear();
 }
 
 void StudioWorkbenchSession::CommitTilemapChunkStroke(std::string_view actionLabel, bool refreshInspector) {
+    if (!tilemapStrokeDerivedTargets_.empty()) {
+        // Record the derived rebuild as part of the same transaction, then send
+        // its result once rather than rebuilding/rendering the host for every chunk.
+        auto targets = std::move(tilemapStrokeDerivedTargets_);
+        tilemapStrokeDerivedTargets_.clear();
+        const auto before = tilemapStrokeDeltas_.size();
+        const bool wasPainting = tilemapViewportPainting_;
+        tilemapViewportPainting_ = true;
+        for (const auto target : targets) ReevaluateDerivedTilemapLayers(target, false);
+        tilemapViewportPainting_ = wasPainting;
+        if (tilemapStrokeDeltas_.size() != before && HasExternalRuntimeConnected() &&
+            !ActiveRuntimeBridge().IsRunning()) {
+            (void)externalRuntimeBridge_->SyncLoadScene(schemaDoc_.SerializeToText(), true);
+        }
+    }
     if (tilemapStrokeDeltas_.empty()) return;
     bool anyDiff = false;
     for (const auto& d : tilemapStrokeDeltas_) {
@@ -3204,6 +3728,7 @@ void StudioWorkbenchSession::CommitTilemapChunkStroke(std::string_view actionLab
     auto deltas = std::move(tilemapStrokeDeltas_);
     tilemapStrokeDeltas_.clear();
     if (!anyDiff) return;
+    const bool cellsOnly = IsTilemapCellOnlyDelta(deltas);
 
     (void)transactionBus_.Commit(std::make_unique<TilemapChunkDeltaCommand>(
         std::string(actionLabel),
@@ -3212,29 +3737,38 @@ void StudioWorkbenchSession::CommitTilemapChunkStroke(std::string_view actionLab
             if (forward) {
                 for (const auto& it : items) {
                     (void)schemaDoc_.SetPropertyDirectWithoutUndo(it.entityId, it.cardId, it.propKey, it.afterVal);
-                    if (externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected() && !ActiveRuntimeBridge().IsRunning()) {
-                        (void)externalRuntimeBridge_->SyncPatchProperty(it.entityId, it.cardId + "/" + it.propKey, it.afterVal);
-                    }
                 }
             } else {
                 for (auto it = items.rbegin(); it != items.rend(); ++it) {
                     (void)schemaDoc_.SetPropertyDirectWithoutUndo(it->entityId, it->cardId, it->propKey, it->beforeVal);
-                    if (externalRuntimeBridge_ && externalRuntimeBridge_->IsConnected() && !ActiveRuntimeBridge().IsRunning()) {
-                        (void)externalRuntimeBridge_->SyncPatchProperty(it->entityId, it->cardId + "/" + it->propKey, it->beforeVal);
-                    }
+                }
+            }
+            if (HasExternalRuntimeConnected() && !ActiveRuntimeBridge().IsRunning()) {
+                if (items.size() == 1u) {
+                    const auto& item = items.front();
+                    (void)externalRuntimeBridge_->SyncPatchProperty(
+                        item.entityId, item.cardId + "/" + item.propKey, forward ? item.afterVal : item.beforeVal);
+                } else {
+                    (void)externalRuntimeBridge_->SyncLoadScene(schemaDoc_.SerializeToText(), true);
                 }
             }
             lastSoftwareSceneHash_ = 0u;
             RenderSceneViewportAndPublishTexture();
+            if (IsTilemapCellOnlyDelta(items)) {
+                detail::TilemapReplayUiScope::NoteCellsOnly(this);
+            }
         }));
     transactionBus_.BreakCoalesceChain();
-    if (refreshInspector) SyncInspectorToUi();
+    // Packed cells and flags are not displayed as editable property rows.
+    // Rebuilding the whole inspector on each mouse-up creates thousands of
+    // temporary UI objects; method/schema changes still refresh the pane.
+    if (refreshInspector && !cellsOnly) SyncInspectorToUi();
     SyncUndoHistoryToUi();
     SyncAutoSaveToUi();
     SyncStatusBarToUi();
 }
 
-void StudioWorkbenchSession::ReevaluateDerivedTilemapLayers(std::uint64_t gridOrLayerEntityId) {
+void StudioWorkbenchSession::ReevaluateDerivedTilemapLayers(std::uint64_t gridOrLayerEntityId, bool synchronizeRuntime) {
     if (gridOrLayerEntityId == 0u) return;
     std::uint64_t gridId = 0u;
     const auto* seedTn = schemaDoc_.FindTreeNode(gridOrLayerEntityId);
@@ -3344,7 +3878,7 @@ void StudioWorkbenchSession::ReevaluateDerivedTilemapLayers(std::uint64_t gridOr
     const auto writeDerived = [&](std::uint64_t layerId, std::string_view key, std::string_view value) {
         if (schemaDoc_.GetPropertyValue(layerId, "TilemapLayer", key) == value) return;
         (void)RecordTilemapStrokeProp(
-            schemaDoc_, externalRuntimeBridge_.get(), ActiveRuntimeBridge().IsRunning(),
+            schemaDoc_, synchronizeRuntime ? externalRuntimeBridge_.get() : nullptr, ActiveRuntimeBridge().IsRunning(),
             deltaVec, layerId, "TilemapLayer", key, value);
     };
     for (const auto& dl : derivedLayers) {
@@ -3709,24 +4243,24 @@ bool StudioWorkbenchSession::PaintTilemapLineRegion(
     const bool prevPainting = tilemapViewportPainting_;
     tilemapViewportPainting_ = true;
 
-    int dx = std::abs(x1 - x0);
-    int sx = (x0 < x1) ? 1 : -1;
-    int dy = -std::abs(y1 - y0);
-    int sy = (y0 < y1) ? 1 : -1;
-    int err = dx + dy;
+    const auto dx = std::abs(static_cast<std::int64_t>(x1) - x0);
+    const int sx = (x0 < x1) ? 1 : -1;
+    const auto dy = -std::abs(static_cast<std::int64_t>(y1) - y0);
+    const int sy = (y0 < y1) ? 1 : -1;
+    auto err = dx + dy;
     int cx = x0, cy = y0;
-    bool anyPainted = false;
-    int guard = 0;
+    std::vector<TilemapBrushSample> samples;
+    samples.reserve(static_cast<std::size_t>(std::min<std::int64_t>(4096, std::max(dx, -dy) + 1)));
     const int useMode = erase ? 1 : ((tilemapBrushMode_ == 6 || tilemapBrushMode_ == 7 || tilemapBrushMode_ == 9) ? tilemapBrushMode_ : 0);
-    while (guard++ < 4096) {
-        if (PaintTilemapCellsAtGrid(entityId, layerIdx, cx, cy, useMode, false)) {
-            anyPainted = true;
-        }
+    while (samples.size() < 4096u) {
+        samples.push_back({cx, cy, 0});
         if (cx == x1 && cy == y1) break;
-        const int e2 = 2 * err;
+        const auto e2 = 2 * err;
         if (e2 >= dy) { err += dy; cx += sx; }
         if (e2 <= dx) { err += dx; cy += sy; }
     }
+    const bool anyPainted = PaintTilemapCellsAtGrid(entityId, layerIdx, x0, y0, useMode,
+        false, samples.data(), samples.size());
 
     tilemapViewportPainting_ = prevPainting;
     if (recordUndo) {
@@ -3757,7 +4291,6 @@ bool StudioWorkbenchSession::PaintTilemapScatterRegion(
     if (candidates.empty()) {
         candidates.emplace_back(std::max(1, tilemapActiveTileId_), 1.0f);
     }
-    const int savedActive = tilemapActiveTileId_;
     const int savedCols = tilemapStampCols_;
     const int savedRows = tilemapStampRows_;
     tilemapStampCols_ = 1;
@@ -3767,14 +4300,15 @@ bool StudioWorkbenchSession::PaintTilemapScatterRegion(
     const bool prevPainting = tilemapViewportPainting_;
     tilemapViewportPainting_ = true;
 
-    bool anyOk = false;
+    std::vector<TilemapBrushSample> samples;
+    samples.reserve(9);
     const int radius = 1;
     for (int oy = -radius; oy <= radius; ++oy) {
         for (int ox = -radius; ox <= radius; ++ox) {
             const int gx = tx + ox;
             const int gy = ty + oy;
-            const std::uint32_t h = static_cast<std::uint32_t>(gx * 73856093) ^
-                                    static_cast<std::uint32_t>(gy * 19349663) ^
+            const std::uint32_t h = static_cast<std::uint32_t>(gx) * 73856093u ^
+                                    static_cast<std::uint32_t>(gy) * 19349663u ^
                                     static_cast<std::uint32_t>(transactionBus_.Revision() * 2654435761u);
             if ((ox != 0 || oy != 0) && (h % 100u) < 42u) continue;
             float totalW = 0.0f;
@@ -3786,14 +4320,12 @@ bool StudioWorkbenchSession::PaintTilemapScatterRegion(
                 acc += c.second;
                 if (pick <= acc) { pickedTile = c.first; break; }
             }
-            tilemapActiveTileId_ = pickedTile;
-            if (PaintTilemapCellsAtGrid(entityId, layerIdx, gx, gy, 0, false)) {
-                anyOk = true;
-            }
+            samples.push_back({gx, gy, pickedTile});
         }
     }
 
-    tilemapActiveTileId_ = savedActive;
+    const bool anyOk = PaintTilemapCellsAtGrid(entityId, layerIdx, tx, ty, 0,
+        false, samples.data(), samples.size());
     tilemapStampCols_ = savedCols;
     tilemapStampRows_ = savedRows;
     tilemapViewportPainting_ = prevPainting;
@@ -3873,8 +4405,16 @@ bool StudioWorkbenchSession::PaintTilemapCellsAtGrid(
     int tx,
     int ty,
     int mode,
-    bool recordUndo) {
+    bool recordUndo,
+    const TilemapBrushSample* samples,
+    std::size_t sampleCount) {
     if (IsTilemapEditingLocked()) return false;
+    const TilemapBrushSample single{tx, ty, 0};
+    if (!samples) {
+        samples = &single;
+        sampleCount = 1;
+    }
+    if (sampleCount == 0u) return false;
     const std::uint64_t targetId = ResolveTilemapPaintTargetId(schemaDoc_, entityId);
     if (targetId == 0u) return false;
     const TilemapDocInfo info = ReadTilemapDocInfo(schemaDoc_, targetId);
@@ -3886,7 +4426,8 @@ bool StudioWorkbenchSession::PaintTilemapCellsAtGrid(
     }
 
     // Legacy Tilemap2D enforces strict bounded grid coordinates (preserved for T2-AUTH-011!)
-    if (!info.isLayerEntity && (tx < 0 || tx >= info.width || ty < 0 || ty >= info.height)) return false;
+    if (!info.isLayerEntity && samples == &single &&
+        (tx < 0 || tx >= info.width || ty < 0 || ty >= info.height)) return false;
 
     const int effLayer = info.isLayerEntity ? 0 : std::clamp(layerIdx, 0, std::max(0, info.layerCount - 1));
     const std::string compName = info.isLayerEntity ? "TilemapLayer" : "Tilemap2D";
@@ -3974,10 +4515,13 @@ bool StudioWorkbenchSession::PaintTilemapCellsAtGrid(
         const bool treatAsManual = (info.layerMode == 0 || info.layerMode == 1);
         const bool isNavLayer = (info.layerKind == 1 || info.layerKind == 2 || info.layerKind == 3 || info.layerKind == 5 || info.layerMode == 2);
         const int effNavShape = isNavLayer ? std::clamp(tilemapNavShape_, 0, 4) : 0;
-        const bool effNavInv = isNavLayer && (tilemapNavInvert_ || (treatAsManual && tilemapActiveTileId_ == 2 && effNavShape != 0));
-        const std::uint32_t activeFlags = TileCellFlagBits::PackWithNav(
-            tilemapPlaceFlipH_, tilemapPlaceFlipV_, static_cast<std::uint8_t>(tilemapPlaceRot90_ & 3),
-            tilemapPlaceElevation_, tilemapActiveSourceId_, effNavShape, effNavInv);
+        const auto flagsFor = [&](int activeTile) {
+            const bool inverse = isNavLayer && (tilemapNavInvert_ || (treatAsManual && activeTile == 2 && effNavShape != 0));
+            return TileCellFlagBits::PackWithNav(
+                tilemapPlaceFlipH_, tilemapPlaceFlipV_, static_cast<std::uint8_t>(tilemapPlaceRot90_ & 3),
+                tilemapPlaceElevation_, tilemapActiveSourceId_, effNavShape, inverse);
+        };
+        const std::uint32_t activeFlags = flagsFor(tilemapActiveTileId_);
 
         if (mode == 3) {
             // Bounded Flood Fill (capped at 4096 cells so sparse unbounded maps cannot hang)
@@ -4014,29 +4558,45 @@ bool StudioWorkbenchSession::PaintTilemapCellsAtGrid(
         } else if (mode == 1) {
             const int sCols = std::max(1, tilemapStampCols_);
             const int sRows = std::max(1, tilemapStampRows_);
-            for (int ry = 0; ry < sRows; ++ry) {
-                for (int rx = 0; rx < sCols; ++rx) {
-                    writeCell(tx + rx, ty + ry, 0, 0u);
-                    const std::string npKey = NavPolyPropKey(tx + rx, ty + ry);
-                    if (!schemaDoc_.GetPropertyValue(targetId, "TilemapLayer", npKey).empty()) {
-                        (void)RecordTilemapStrokeProp(
-                            schemaDoc_, externalRuntimeBridge_.get(), ActiveRuntimeBridge().IsRunning(),
-                            deltas, targetId, "TilemapLayer", npKey, "");
-                        changed = true;
+            auto masks = info.layerKind == 3 ? ReadTerrainNavMasks(schemaDoc_, targetId) : TerrainNavMasks{};
+            bool removedMask = false;
+            for (std::size_t n = 0; n < sampleCount; ++n) {
+                const auto& sample = samples[n];
+                for (int ry = 0; ry < sRows; ++ry) {
+                    for (int rx = 0; rx < sCols; ++rx) {
+                        const int x = sample.tx + rx, y = sample.ty + ry;
+                        writeCell(x, y, 0, 0u);
+                        removedMask = masks.erase({x, y}) != 0u || removedMask;
+                        const std::string npKey = NavPolyPropKey(x, y);
+                        if (!schemaDoc_.GetPropertyValue(targetId, "TilemapLayer", npKey).empty()) {
+                            (void)RecordTilemapStrokeProp(
+                                schemaDoc_, externalRuntimeBridge_.get(), ActiveRuntimeBridge().IsRunning(),
+                                deltas, targetId, "TilemapLayer", npKey, "");
+                            changed = true;
+                        }
                     }
                 }
             }
+            if (removedMask) {
+                (void)RecordTilemapStrokeProp(
+                    schemaDoc_, externalRuntimeBridge_.get(), ActiveRuntimeBridge().IsRunning(),
+                    deltas, targetId, "TilemapLayer", "NavigationMasks", FormatTerrainNavMasks(masks));
+                changed = true;
+            }
         } else if (mode == 9) {
             // Elevation Tier Brush (+1 or -1 if Shift)
-            std::uint32_t oldF = 0u;
-            const int curId = readCell(tx, ty, oldF);
-            if (curId > 0) {
+            for (std::size_t n = 0; n < sampleCount; ++n) {
+                const auto& sample = samples[n];
+                std::uint32_t oldF = 0u;
+                const int curId = readCell(sample.tx, sample.ty, oldF);
+                if (curId <= 0) continue;
                 const int curE = TileCellFlagBits::Elevation(oldF);
                 const int nextE = std::clamp(curE + (tilemapPlaceElevation_ < 0 ? -1 : 1), -32, 32);
-                const std::uint32_t nf = TileCellFlagBits::Pack(
+                const std::uint32_t nf = TileCellFlagBits::PackWithNav(
                     TileCellFlagBits::FlipH(oldF), TileCellFlagBits::FlipV(oldF),
-                    TileCellFlagBits::Rot90(oldF), nextE, TileCellFlagBits::SourceId(oldF));
-                writeCell(tx, ty, curId, nf);
+                    TileCellFlagBits::Rot90(oldF), nextE, TileCellFlagBits::SourceId(oldF),
+                    TileCellFlagBits::NavShape(oldF), TileCellFlagBits::NavInvert(oldF));
+                writeCell(sample.tx, sample.ty, curId, nf);
             }
         } else {
             // Brush (0) or Terrain Brush (6)
@@ -4044,8 +4604,7 @@ bool StudioWorkbenchSession::PaintTilemapCellsAtGrid(
             TileSetDocument tsDoc{};
             std::filesystem::path tsAbs;
             std::string tsRel;
-            const bool hasTs = ResolveActiveTileSetDocument(tsDoc, tsAbs, tsRel);
-            if (mode == 6 && hasTs) {
+            if (mode == 6 && ResolveActiveTileSetDocument(tsDoc, tsAbs, tsRel)) {
                 if (const auto* tset = tsDoc.FindTerrainSet(info.terrainSetId > 0 ? info.terrainSetId : tilemapActiveTerrainSetId_)) {
                     if (const auto* te = tset->FindTerrain(tilemapActiveTerrainId_)) {
                         if (te->baseTileId > 0) paintTile = te->baseTileId;
@@ -4058,14 +4617,20 @@ bool StudioWorkbenchSession::PaintTilemapCellsAtGrid(
             if (mode != 6) {
                 (void)DecodeTilemapCells(tilemapStampCsv_, sCols * sRows, stampIds);
             }
-            for (int ry = 0; ry < sRows; ++ry) {
-                for (int rx = 0; rx < sCols; ++rx) {
-                    const std::size_t sIdx = static_cast<std::size_t>(ry * sCols + rx);
-                    int tid = (mode != 6 && sIdx < stampIds.size() && stampIds[sIdx] > 0) ? stampIds[sIdx] : paintTile;
-                    if (isNavLayer && treatAsManual && tid == 2) {
-                        tid = (effNavShape != 0) ? 1 : 0;
+            for (std::size_t n = 0; n < sampleCount; ++n) {
+                const auto& sample = samples[n];
+                const int fallbackTile = sample.tileId > 0 ? sample.tileId : paintTile;
+                const auto sampleFlags = sample.tileId > 0 ? flagsFor(sample.tileId) : activeFlags;
+                for (int ry = 0; ry < sRows; ++ry) {
+                    for (int rx = 0; rx < sCols; ++rx) {
+                        const std::size_t sIdx = static_cast<std::size_t>(ry * sCols + rx);
+                        int tid = (mode != 6 && sIdx < stampIds.size() && stampIds[sIdx] > 0) ? stampIds[sIdx] : fallbackTile;
+                        if (isNavLayer && treatAsManual && tid == 2) {
+                            tid = (effNavShape != 0) ? 1 : 0;
+                        }
+                        writeCell(sample.tx + rx, (sRows == 1) ? sample.ty : (sample.ty - ry),
+                            tid, tid > 0 ? sampleFlags : 0u);
                     }
-                    writeCell(tx + rx, (sRows == 1) ? ty : (ty - ry), tid, tid > 0 ? activeFlags : 0u);
                 }
             }
         }
@@ -4114,7 +4679,10 @@ bool StudioWorkbenchSession::PaintTilemapCellsAtGrid(
             }
         }
 
-        ReevaluateDerivedTilemapLayers(targetId);
+        if (std::find(tilemapStrokeDerivedTargets_.begin(), tilemapStrokeDerivedTargets_.end(), targetId) ==
+            tilemapStrokeDerivedTargets_.end()) {
+            tilemapStrokeDerivedTargets_.push_back(targetId);
+        }
         if (recordUndo) {
             CommitTilemapChunkStroke(mode == 1 ? "Erase Tilemap Cell" : (mode == 3 ? "Flood Fill Tilemap" : "Paint Tilemap Cell"));
         } else if (convertedToManual) {
@@ -4125,88 +4693,67 @@ bool StudioWorkbenchSession::PaintTilemapCellsAtGrid(
         return true;
     }
 
-    // Legacy Tilemap2D path
+    // Legacy Tilemap2D stores one dense grid. Decode/encode it once per input event.
     std::vector<int> grid = ReadTilemapLayerCells(schemaDoc_, targetId, effLayer, info.width * info.height);
     if (recordUndo) BeginTilemapChunkStroke();
     bool changed = false;
-    int minModX = tx, maxModX = tx, minModY = ty, maxModY = ty;
-
-    if (mode == 3) {
-        const int targetVal = grid[static_cast<std::size_t>(ty * info.width + tx)];
-        const int fillVal = std::max(1, tilemapActiveTileId_);
-        if (targetVal == fillVal) {
-            if (recordUndo) tilemapStrokeDeltas_.clear();
-            return false;
-        }
-        std::vector<std::pair<int, int>> queue;
-        queue.emplace_back(tx, ty);
-        grid[static_cast<std::size_t>(ty * info.width + tx)] = fillVal;
+    int minModX = info.width, maxModX = -1, minModY = info.height, maxModY = -1;
+    const auto writeLegacy = [&](int x, int y, int tid, bool forceAutotile = false) {
+        if (x < 0 || x >= info.width || y < 0 || y >= info.height) return false;
+        int& cell = grid[static_cast<std::size_t>(y * info.width + x)];
+        if (cell == tid && !forceAutotile) return false;
+        cell = tid;
         changed = true;
-        std::size_t qHead = 0u;
-        while (qHead < queue.size()) {
-            const auto [cx, cy] = queue[qHead++];
-            minModX = std::min(minModX, cx); maxModX = std::max(maxModX, cx);
-            minModY = std::min(minModY, cy); maxModY = std::max(maxModY, cy);
-            static constexpr int kDirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-            for (const auto& d : kDirs) {
-                const int nx = cx + d[0];
-                const int ny = cy + d[1];
-                if (nx >= 0 && nx < info.width && ny >= 0 && ny < info.height) {
-                    const std::size_t nIdx = static_cast<std::size_t>(ny * info.width + nx);
-                    if (grid[nIdx] == targetVal) {
-                        grid[nIdx] = fillVal;
+        minModX = std::min(minModX, x); maxModX = std::max(maxModX, x);
+        minModY = std::min(minModY, y); maxModY = std::max(maxModY, y);
+        return true;
+    };
+    const int sCols = std::max(1, tilemapStampCols_);
+    const int sRows = std::max(1, tilemapStampRows_);
+    std::vector<int> stampIds;
+    if (mode != 1 && mode != 3) {
+        (void)DecodeTilemapCells(tilemapStampCsv_, sCols * sRows, stampIds);
+    }
+    for (std::size_t n = 0; n < sampleCount; ++n) {
+        const auto& sample = samples[n];
+        const int x = sample.tx, y = sample.ty;
+        if (x < 0 || x >= info.width || y < 0 || y >= info.height) continue;
+        if (mode == 3) {
+            const int targetVal = grid[static_cast<std::size_t>(y * info.width + x)];
+            const int fillVal = std::max(1, tilemapActiveTileId_);
+            if (!writeLegacy(x, y, fillVal)) continue;
+            std::vector<std::pair<int, int>> queue{{x, y}};
+            std::size_t qHead = 0u;
+            while (qHead < queue.size()) {
+                const auto [cx, cy] = queue[qHead++];
+                static constexpr int kDirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                for (const auto& d : kDirs) {
+                    const int nx = cx + d[0], ny = cy + d[1];
+                    if (nx >= 0 && nx < info.width && ny >= 0 && ny < info.height &&
+                        grid[static_cast<std::size_t>(ny * info.width + nx)] == targetVal &&
+                        writeLegacy(nx, ny, fillVal)) {
                         queue.emplace_back(nx, ny);
                     }
                 }
             }
-        }
-    } else if (mode == 1) {
-        const int sCols = std::max(1, tilemapStampCols_);
-        const int sRows = std::max(1, tilemapStampRows_);
-        for (int ry = 0; ry < sRows; ++ry) {
-            for (int rx = 0; rx < sCols; ++rx) {
-                const int gx = tx + rx;
-                const int gy = ty + ry;
-                if (gx >= 0 && gx < info.width && gy >= 0 && gy < info.height) {
-                    const std::size_t idx = static_cast<std::size_t>(gy * info.width + gx);
-                    if (grid[idx] != 0) {
-                        grid[idx] = 0;
-                        changed = true;
-                        maxModX = std::max(maxModX, gx);
-                        maxModY = std::max(maxModY, gy);
-                    }
+        } else if (mode == 1) {
+            for (int ry = 0; ry < sRows; ++ry) {
+                for (int rx = 0; rx < sCols; ++rx) {
+                    (void)writeLegacy(x + rx, y + ry, 0);
                 }
             }
-        }
-    } else {
-        const int sCols = std::max(1, tilemapStampCols_);
-        const int sRows = std::max(1, tilemapStampRows_);
-        std::vector<int> stampIds;
-        (void)DecodeTilemapCells(tilemapStampCsv_, sCols * sRows, stampIds);
-        for (int& sid : stampIds) {
-            if (sid <= 0) sid = std::max(1, tilemapActiveTileId_);
-        }
-        for (int ry = 0; ry < sRows; ++ry) {
-            for (int rx = 0; rx < sCols; ++rx) {
-                const int gx = tx + rx;
-                const int gy = ty - ry;
-                const int effGy = (sRows == 1) ? ty : std::clamp(gy, 0, info.height - 1);
-                if (gx >= 0 && gx < info.width && effGy >= 0 && effGy < info.height) {
-                    const std::size_t sIdx = static_cast<std::size_t>(ry * sCols + rx);
-                    const int tid = (sIdx < stampIds.size()) ? stampIds[sIdx] : std::max(1, tilemapActiveTileId_);
-                    const std::size_t gIdx = static_cast<std::size_t>(effGy * info.width + gx);
-                    if (grid[gIdx] != tid || info.autoTile) {
-                        grid[gIdx] = tid;
-                        changed = true;
-                        minModY = std::min(minModY, effGy);
-                        maxModX = std::max(maxModX, gx);
-                        maxModY = std::max(maxModY, effGy);
-                    }
+        } else {
+            const int fallbackTile = std::max(1, sample.tileId > 0 ? sample.tileId : tilemapActiveTileId_);
+            for (int ry = 0; ry < sRows; ++ry) {
+                for (int rx = 0; rx < sCols; ++rx) {
+                    const std::size_t si = static_cast<std::size_t>(ry * sCols + rx);
+                    const int tid = (si < stampIds.size() && stampIds[si] > 0) ? stampIds[si] : fallbackTile;
+                    const int ey = (sRows == 1) ? y : std::clamp(y - ry, 0, info.height - 1);
+                    (void)writeLegacy(x + rx, ey, tid, info.autoTile);
                 }
             }
         }
     }
-
     if (!changed) {
         if (recordUndo) tilemapStrokeDeltas_.clear();
         return false;
@@ -4220,7 +4767,7 @@ bool StudioWorkbenchSession::PaintTilemapCellsAtGrid(
     const std::string encoded = EncodeTilemapRle64(grid);
     const std::string propName = (effLayer <= 0) ? "Cells" : ("Layer" + std::to_string(effLayer) + "Cells");
     (void)RecordTilemapStrokeProp(
-        schemaDoc_, externalRuntimeBridge_.get(), ActiveRuntimeBridge().IsRunning(),
+        schemaDoc_, nullptr, ActiveRuntimeBridge().IsRunning(),
         &tilemapStrokeDeltas_, targetId, compName, propName, encoded);
     if (effLayer <= 0 && !schemaDoc_.GetPropertyValue(targetId, "Tilemap2D", "cells").empty()) {
         std::string csv;
@@ -4229,7 +4776,7 @@ bool StudioWorkbenchSession::PaintTilemapCellsAtGrid(
             csv += std::to_string(grid[i]);
         }
         (void)RecordTilemapStrokeProp(
-            schemaDoc_, externalRuntimeBridge_.get(), ActiveRuntimeBridge().IsRunning(),
+            schemaDoc_, nullptr, ActiveRuntimeBridge().IsRunning(),
             &tilemapStrokeDeltas_, targetId, "Tilemap2D", "cells", csv);
     }
 
@@ -4299,14 +4846,18 @@ std::uint64_t StudioWorkbenchSession::PickViewportEntityAtNorm(float normX, floa
     return 0u;
 }
 
+#include "MotionVectorTransformViewport.inl"
+
 void StudioWorkbenchSession::HandleMotionViewportPointerDown(float normX, float normY, int button, int modifiers) {
+    if (motionInteractivePreview_) { if (button == 0) RouteMotionInteractivePointer(normX, normY, 1); return; }
     lastPointerNormX_ = normX;
     lastPointerNormY_ = normY;
     if (!motionEditor_.IsLoaded()) {
         UpdateMouseCursor();
         return;
     }
-    if (button == 1 || button == 2 || (button == 0 && (motionToolId_ == "pan" || (modifiers & 4) != 0))) {
+    if (button == 1 || button == 2 ||
+        (button == 0 && (motionToolId_ == "pan" || ((modifiers & 4) != 0 && !IsMotionPointEditMode())))) {
         motionStagePanning_ = true;
         motionPanButton_ = button;
         UpdateMouseCursor();
@@ -4318,6 +4869,24 @@ void StudioWorkbenchSession::HandleMotionViewportPointerDown(float normX, float 
     }
     float artX = 0.0f, artY = 0.0f;
     if (MotionViewportNormToArtboard(normX, normY, artX, artY)) {
+        if (IsMotionPointEditMode()) {
+            BeginMotionPointPointer(artX, artY, modifiers);
+            RefreshMotionPointCursor(artX, artY);
+            UpdateMouseCursor();
+            return;
+        }
+        if (IsMotionPenMode()) {
+            float width = 0.0f, height = 0.0f;
+            if (motionEditor_.GetArtboardSize(width, height) &&
+                artX >= 0.0f && artY >= 0.0f && artX <= width && artY <= height) {
+                const float units = MotionPenUnitsPerPixel();
+                const auto press = motionPenDraft_.Down(artX, artY, 9.0f * units, 2.5f * units);
+                if (press == MotionPenDraft::Press::Close) (void)CommitMotionPenDraft(true);
+                else if (press == MotionPenDraft::Press::Place) (void)RenderMotionViewportAndPublishTexture();
+            }
+            UpdateMouseCursor();
+            return;
+        }
         // Anim2D Direct Canvas Manipulation: Mount move / corner resize / top knob rotate & VisualTrack frame drag
         if (motionEditor_.IsAnim2d()) {
             if (const auto* a2 = motionEditor_.GetAnim2DAsset(); a2 && motionEditor_.ActiveClipIndex() < a2->clips.size()) {
@@ -4643,7 +5212,11 @@ void StudioWorkbenchSession::HandleMotionViewportPointerDown(float normX, float 
         const float handleLenArt = std::max(20.0f, 56.0f / fit.scale);
         const float ikPickRadiusArt = std::max(14.0f, 22.0f / fit.scale);
 
-        // Priority 1: Live IK Target diamond handle picking/dragging
+        if (BeginMotionVectorViewportInteraction(artX,artY)) {
+            UpdateMouseCursor();
+            return;
+        }
+        // Priority 1 in rig tools: Live IK Target diamond handle picking/dragging
         const std::uint32_t hitIkIdx = motionEditor_.PickIkTargetAtArtboardPoint(artX, artY, ikPickRadiusArt);
         if (hitIkIdx != MOTION_EDITOR_INVALID_INDEX && !IsMotionNodeLocked(hitIkIdx)) {
             (void)motionEditor_.SelectNode(hitIkIdx);
@@ -4669,49 +5242,15 @@ void StudioWorkbenchSession::HandleMotionViewportPointerDown(float normX, float 
         if (hitAxis == StudioGizmoAxis::None && hitIkIdx != MOTION_EDITOR_INVALID_INDEX) {
             hitAxis = StudioGizmoAxis::XY;
         }
-        if (hitAxis != StudioGizmoAxis::None &&
-            motionEditor_.SelectedNodeIndex() != MOTION_EDITOR_INVALID_INDEX &&
-            !IsMotionNodeLocked(motionEditor_.SelectedNodeIndex())) {
-            const auto nodes = motionEditor_.GetNodes();
-            const std::uint32_t selIdx = motionEditor_.SelectedNodeIndex();
-            std::vector<aero::motion::MotionMat2D> worldMats;
-            if (selIdx < nodes.size() && motionEditor_.ComputeNodeWorldMatrices(worldMats) && selIdx < worldMats.size()) {
-                const auto& nd = nodes[selIdx];
-                activeGizmoAxis_ = hitAxis;
-                hoveredGizmoAxis_ = hitAxis;
-                motionGizmoDragging_ = true;
-                motionDragNodeIdx_ = selIdx;
-                motionDragStartArtX_ = artX;
-                motionDragStartArtY_ = artY;
-                motionDragPivotArtX_ = worldMats[selIdx].tx;
-                motionDragPivotArtY_ = worldMats[selIdx].ty;
-                motionDragNodeStartX_ = nd.x;
-                motionDragNodeStartY_ = nd.y;
-                motionDragNodeStartRot_ = nd.rotationRad;
-                motionDragNodeStartScaleX_ = nd.scaleX;
-                motionDragNodeStartScaleY_ = nd.scaleY;
-                motionDragNodeStartOpacity_ = nd.opacity;
-                motionDragNodeStartHidden_ = nd.hidden;
-                motionDragParentInv00_ = 1.0f;
-                motionDragParentInv01_ = 0.0f;
-                motionDragParentInv10_ = 0.0f;
-                motionDragParentInv11_ = 1.0f;
-                if (nd.parentIndex < worldMats.size()) {
-                    const auto& pm = worldMats[nd.parentIndex];
-                    const float det = pm.m00 * pm.m11 - pm.m01 * pm.m10;
-                    if (std::fabs(det) > 1e-5f) {
-                        const float invDet = 1.0f / det;
-                        motionDragParentInv00_ =  pm.m11 * invDet;
-                        motionDragParentInv01_ = -pm.m01 * invDet;
-                        motionDragParentInv10_ = -pm.m10 * invDet;
-                        motionDragParentInv11_ =  pm.m00 * invDet;
-                    }
-                }
-                (void)motionEditor_.BeginLiveDrag();
-                RenderMotionViewportAndPublishTexture();
-                UpdateMouseCursor();
-                return;
-            }
+        // Don't leave an invisible origin gizmo active for a selected vector in Design.
+        MotionAuthoringController::MotionVectorCanvasBounds vectorBounds{};
+        const bool handledByVectorBox = IsMotionVectorTransformMode() &&
+            motionEditor_.GetVectorCanvasBounds(motionEditor_.SelectedNodeIndex(),vectorBounds);
+        if (!handledByVectorBox && hitAxis != StudioGizmoAxis::None &&
+            BeginMotionNodeDrag(motionEditor_.SelectedNodeIndex(),hitAxis,artX,artY)) {
+            (void)RenderMotionViewportAndPublishTexture();
+            UpdateMouseCursor();
+            return;
         }
 
         const float pickRadiusArt = std::max(14.0f, 22.0f / fit.scale);
@@ -4739,7 +5278,8 @@ void StudioWorkbenchSession::HandleMotionViewportPointerDown(float normX, float 
     UpdateMouseCursor();
 }
 
-void StudioWorkbenchSession::HandleMotionViewportPointerMove(float normX, float normY, int /*modifiers*/) {
+void StudioWorkbenchSession::HandleMotionViewportPointerMove(float normX, float normY, int modifiers) {
+    if (motionInteractivePreview_) { RouteMotionInteractivePointer(normX, normY, 0); return; }
     const float dNormX = normX - lastPointerNormX_;
     const float dNormY = normY - lastPointerNormY_;
     lastPointerNormX_ = normX;
@@ -4757,6 +5297,18 @@ void StudioWorkbenchSession::HandleMotionViewportPointerMove(float normX, float 
 
     float artX = 0.0f, artY = 0.0f;
     if (MotionViewportNormToArtboard(normX, normY, artX, artY)) {
+        if (IsMotionPointEditMode()) {
+            MoveMotionPointPointer(artX, artY);
+            RefreshMotionPointCursor(artX, artY);
+            UpdateMouseCursor();
+            return;
+        }
+        if (IsMotionPenMode()) {
+            if (motionPenDraft_.Move(artX, artY, 3.0f * MotionPenUnitsPerPixel())) {
+                (void)RenderMotionViewportAndPublishTexture();
+            }
+            return;
+        }
         if (motionEditor_.IsAnim2d()) {
             if (anim2dCanvasDragMode_ == 0) {
                 return; // Prevent ghost .amob gizmo hover fallthrough on .anim2d
@@ -5007,6 +5559,10 @@ void StudioWorkbenchSession::HandleMotionViewportPointerMove(float normX, float 
             return;
         }
 
+        if (motionGizmoDragging_ && motionVectorDrag_.kind != MotionVectorDragKind::None) {
+            UpdateMotionVectorViewportDrag(artX,artY,modifiers);
+            return;
+        }
         if (motionGizmoDragging_ && motionDragNodeIdx_ != MOTION_EDITOR_INVALID_INDEX) {
             float nx = motionDragNodeStartX_;
             float ny = motionDragNodeStartY_;
@@ -5073,15 +5629,36 @@ void StudioWorkbenchSession::HandleMotionViewportPointerMove(float normX, float 
 }
 
 void StudioWorkbenchSession::HandleMotionViewportPointerUp(float normX, float normY, int button) {
+    if (motionInteractivePreview_) { if (button == 0) RouteMotionInteractivePointer(normX, normY, 2); return; }
     lastPointerNormX_ = normX;
     lastPointerNormY_ = normY;
     if (motionStagePanning_ && (button == motionPanButton_ || motionPanButton_ < 0)) {
         motionStagePanning_ = false;
         motionPanButton_ = -1;
+        float artX = 0.0f, artY = 0.0f;
+        if (IsMotionPointEditMode() && MotionViewportNormToArtboard(normX, normY, artX, artY))
+            RefreshMotionPointCursor(artX, artY);
         UpdateMouseCursor();
         return;
     }
     if (!motionEditor_.IsLoaded() || button != 0) {
+        UpdateMouseCursor();
+        return;
+    }
+    if (IsMotionPointEditMode()) {
+        float artX = 0.0f, artY = 0.0f;
+        if (MotionViewportNormToArtboard(normX, normY, artX, artY)) MoveMotionPointPointer(artX, artY);
+        EndMotionPointPointer(false);
+        if (MotionViewportNormToArtboard(normX, normY, artX, artY)) RefreshMotionPointCursor(artX, artY);
+        UpdateMouseCursor();
+        return;
+    }
+    if (IsMotionPenMode()) {
+        float artX = 0.0f, artY = 0.0f;
+        if (MotionViewportNormToArtboard(normX, normY, artX, artY) &&
+            motionPenDraft_.Up(artX, artY, 3.0f * MotionPenUnitsPerPixel())) {
+            (void)RenderMotionViewportAndPublishTexture();
+        }
         UpdateMouseCursor();
         return;
     }
@@ -5138,15 +5715,26 @@ void StudioWorkbenchSession::HandleMotionViewportPointerUp(float normX, float no
         return;
     }
     if (motionGizmoDragging_) {
+        const auto vectorKind = motionVectorDrag_.kind;
+        if (vectorKind != MotionVectorDragKind::None) {
+            float artX = 0.0f, artY = 0.0f;
+            if (MotionViewportNormToArtboard(normX,normY,artX,artY))
+                UpdateMotionVectorViewportDrag(artX,artY,motionVectorDrag_.modifiers);
+        }
+        const bool didVectorDrag = motionVectorDrag_.changed;
+        motionVectorDrag_ = {};
         const std::uint32_t draggedNodeIdx = motionDragNodeIdx_;
         motionGizmoDragging_ = false;
         activeGizmoAxis_ = StudioGizmoAxis::None;
         motionDragNodeIdx_ = MOTION_EDITOR_INVALID_INDEX;
-        const char* desc = (gizmoMode_ == StudioGizmoMode::Rotate)
-            ? "Gizmo Rotate Motion Node"
-            : (gizmoMode_ == StudioGizmoMode::Scale ? "Gizmo Scale Motion Node" : "Gizmo Move Motion Node");
+        const char* desc = vectorKind == MotionVectorDragKind::Move ? "Move Vector" :
+            (vectorKind == MotionVectorDragKind::Resize ? "Resize Vector" :
+             (vectorKind == MotionVectorDragKind::Rotate ? "Rotate Vector" :
+              (gizmoMode_ == StudioGizmoMode::Rotate ? "Gizmo Rotate Motion Node" :
+               (gizmoMode_ == StudioGizmoMode::Scale ? "Gizmo Scale Motion Node" : "Gizmo Move Motion Node"))));
         (void)motionEditor_.EndLiveDrag(desc);
-        if (motionEditor_.IsAutoKeyEnabled() && draggedNodeIdx != MOTION_EDITOR_INVALID_INDEX) {
+        if (motionEditor_.IsAutoKeyEnabled() && draggedNodeIdx != MOTION_EDITOR_INVALID_INDEX &&
+            (vectorKind == MotionVectorDragKind::None || didVectorDrag)) {
             (void)motionEditor_.AutoKeyNodeTransform(draggedNodeIdx, motionEditor_.CurrentTime());
             SyncMotionTimelineToUi();
         }
@@ -5199,6 +5787,11 @@ void StudioWorkbenchSession::HandleViewportPointerDown(float normX, float normY,
 }
 
 void StudioWorkbenchSession::HandleViewportPointerDownEx(float normX, float normY, int button, int modifiers, bool spacePan) {
+    if (button == 0 && tilemapBrushEnabled_ && activeEditorMode_ == EditorContextMode::Scene &&
+        !(normX >= 0.0f && normX < 1.0f && normY >= 0.0f && normY < 1.0f)) {
+        (void)FinishTilemapStroke(true);
+        return;
+    }
     lastPointerNormX_ = normX;
     lastPointerNormY_ = normY;
 
@@ -5291,7 +5884,7 @@ void StudioWorkbenchSession::HandleViewportPointerDownEx(float normX, float norm
                     return;
                 }
                 const bool nodeLocked = IsNodeOrAncestorLocked(schemaDoc_, paintTargetId);
-                if (nodeLocked && tilemapBrushMode_ != 11) {
+                if (nodeLocked && tilemapBrushMode_ != 11 && tilemapBrushMode_ != 13 && tilemapBrushMode_ != 14) {
                     const bool isZh = (activeLanguageCode_.rfind("zh", 0) == 0);
                     const std::string msg = isZh
                         ? ("\xE5\x9C\xB0\xE5\xBD\xA2\xE5\x9B\xBE\xE5\xB1\x82 '" + tmNode->name + "' \xE5\xB7\xB2\xE9\x94\x81\xE5\xAE\x9A\xEF\xBC\x8C\xE8\xAF\xB7\xE5\x85\x88\xE5\x9C\xA8 Inspector \xE7\x82\xB9\xE5\x87\xBB Unlock \xE6\x88\x96\xE5\x9C\xA8\xE5\xA4\xA7\xE7\xBA\xB2\xE8\xA7\xA3\xE9\x94\x81\xE5\x90\x8E\xE7\xBB\x98\xE5\x88\xB6")
@@ -5317,6 +5910,72 @@ void StudioWorkbenchSession::HandleViewportPointerDownEx(float normX, float norm
                     tilemapHoverTx_ = tx;
                     tilemapHoverTy_ = ty;
                     tilemapHoverValid_ = true;
+
+                    if (tilemapBrushMode_ >= 12) {
+                        const int mode = tilemapBrushMode_;
+                        if (tmInfo.gridShape != 0 || tmInfo.layerMode == 1 || !tmInfo.isLayerEntity ||
+                            tmInfo.layerKind != (mode == 14 ? 5 : 3) ||
+                            tx < 0 || tx >= tmInfo.width || ty < 0 || ty >= tmInfo.height) return;
+                        const int mx = std::clamp(static_cast<int>(std::floor(4.0f * (wx - tmWx) / effCellW)), tx * 4, tx * 4 + 3);
+                        const int my = std::clamp(static_cast<int>(std::floor(4.0f * (wy - tmWy) / effCellH)), ty * 4, ty * 4 + 3);
+                        if (terrainProbeLayer_ != paintTargetId) {
+                            terrainProbeLayer_ = paintTargetId;
+                            terrainProbeX_ = terrainProbeY_ = terrainProbeEndX_ = terrainProbeEndY_ = -1;
+                            terrainProbePath_.clear();
+                        }
+                        if (mode == 12) {
+                            auto masks = ReadTerrainNavMasks(schemaDoc_, paintTargetId);
+                            if (shiftHeld) {
+                                if (masks.erase({tx, ty}) == 0u) return;
+                            } else {
+                                const auto previous = TerrainNavMaskAt(schemaDoc_, paintTargetId, tmInfo, masks, tx, ty);
+                                masks[{tx, ty}] = static_cast<std::uint16_t>(previous ^ (1u << ((my % 4) * 4 + (mx % 4))));
+                            }
+                            transactionBus_.BreakCoalesceChain();
+                            if (!schemaDoc_.ApplyPropertyMutation(paintTargetId, "TilemapLayer", "NavigationMasks",
+                                    FormatTerrainNavMasks(masks))) return;
+                            transactionBus_.BreakCoalesceChain();
+                            terrainProbeX_ = mx;
+                            terrainProbeY_ = my;
+                            SyncUndoHistoryToUi();
+                            SyncAutoSaveToUi();
+                            SyncStatusBarToUi();
+                        } else if (mode == 13) {
+                            if (terrainProbeX_ < 0 || terrainProbeEndX_ >= 0) {
+                                terrainProbeX_ = mx; terrainProbeY_ = my;
+                                terrainProbeEndX_ = terrainProbeEndY_ = -1;
+                                terrainProbePath_.clear();
+                            } else {
+                                terrainProbeEndX_ = mx; terrainProbeEndY_ = my;
+                                auto masks = ReadTerrainNavMasks(schemaDoc_, paintTargetId);
+                                auto sampled = TerrainNavMasks{};
+                                const auto maskForCell = [&](int x, int y) {
+                                    const auto it = sampled.find({x, y});
+                                    if (it != sampled.end()) return it->second;
+                                    const auto mask = TerrainNavMaskAt(schemaDoc_, paintTargetId, tmInfo, masks, x, y);
+                                    sampled.emplace(std::make_pair(x, y), mask);
+                                    return mask;
+                                };
+                                std::vector<aero_engine::MinitilePoint2D> path;
+                                (void)aero_engine::FindMinitilePath4x4(tmInfo.width, tmInfo.height,
+                                    aero_engine::MinitilePoint2D{terrainProbeX_, terrainProbeY_},
+                                    aero_engine::MinitilePoint2D{mx, my}, maskForCell,
+                                    [](int, int) { return 1.0; }, path);
+                                for (const auto& point : path) terrainProbePath_.emplace_back(point.x, point.y);
+                            }
+                        } else {
+                            terrainProbeX_ = tx * 4; terrainProbeY_ = ty * 4;
+                            terrainProbeCanBuild_ = aero_engine::CanPlaceTileFootprint(tmInfo.width, tmInfo.height, tx, ty, 2, 2,
+                                [&](int x, int y) {
+                                    int id = 0; std::uint32_t flags = 0;
+                                    ReadTilemapLayerCellAndFlags(schemaDoc_, paintTargetId, 0, tmInfo.width, tmInfo.height, x, y, id, flags);
+                                    return aero_engine::IsTerrainPermissionCell(id);
+                                });
+                        }
+                        SyncHardwareGizmosToUi();
+                        UpdateMouseCursor();
+                        return;
+                    }
 
                     const bool allowPolyDragInPick = (tilemapBrushMode_ == 11 && tilemapHasEditCell_ && !nodeLocked &&
                         tmInfo.isLayerEntity && (tmInfo.layerKind != 0 || tmInfo.layerMode == 2) &&
@@ -5681,7 +6340,15 @@ bool StudioWorkbenchSession::HandleViewportDoubleClick(float normX, float normY)
     return true;
 }
 
-void StudioWorkbenchSession::HandleViewportPointerMove(float normX, float normY, int modifiers) {
+void StudioWorkbenchSession::HandleViewportPointerMove(float normX, float normY, int modifiers, bool leftHeld) {
+    const bool inside = normX >= 0.0f && normX < 1.0f && normY >= 0.0f && normY < 1.0f;
+    if (tilemapViewportPainting_ && (!inside || !leftHeld)) {
+        // Commit the last valid brush segment, not the synthetic leave/drag sample.
+        (void)FinishTilemapStroke(true);
+        return;
+    }
+    // The Scene sends an out-of-range sentinel for Tilemap mouse leave. It isn't a camera delta.
+    if (!inside && normX == -1.0f && normY == -1.0f && tilemapBrushEnabled_ && activeEditorMode_ == EditorContextMode::Scene) return;
     const float dx = normX - lastPointerNormX_;
     const float dy = normY - lastPointerNormY_;
     lastPointerNormX_ = normX;
@@ -6246,6 +6913,7 @@ bool StudioWorkbenchSession::FinishTilemapStroke(bool refreshViewport) {
         tilemapViewportPainting_ = false;
         tilemapPaintBeforeSceneText_.clear();
         tilemapStrokeDeltas_.clear();
+        tilemapStrokeDerivedTargets_.clear();
         return true;
     }
     if (wasPolyDrag) {
@@ -6330,6 +6998,10 @@ bool StudioWorkbenchSession::FinishTilemapStroke(bool refreshViewport) {
 }
 
 void StudioWorkbenchSession::HandleViewportPointerUp(float normX, float normY, int button) {
+    if (button == 0 && tilemapViewportPainting_ && !(normX >= 0.0f && normX < 1.0f && normY >= 0.0f && normY < 1.0f)) {
+        (void)FinishTilemapStroke(true);
+        return;
+    }
     lastPointerNormX_ = normX;
     lastPointerNormY_ = normY;
 
@@ -6398,7 +7070,7 @@ void StudioWorkbenchSession::HandleViewportPointerUp(float normX, float normY, i
                             }
                         }
                     }
-                    if (tilemapBrushMode_ == 11) {
+                    if (tilemapBrushMode_ >= 11) {
                         UpdateMouseCursor();
                         return;
                     }
@@ -6815,7 +7487,12 @@ bool StudioWorkbenchSession::SyncSceneViewportSizeToLayout() {
     const std::uint32_t physW = std::max(64u, static_cast<std::uint32_t>(std::lround(static_cast<float>(targetW) * dpi)));
     const std::uint32_t physH = std::max(64u, static_cast<std::uint32_t>(std::lround(static_cast<float>(targetH) * dpi)));
     const bool external = HasExternalRuntimeConnected();
-    const bool sceneOwnsExternalSize = sceneNodeVisible || xamlLiveBackdropEnabled_ || motionLiveBackdrop_;
+    const bool liveGameOwnsSize = external && ActiveRuntimeBridge().IsRunning() && !pieCameraEjected_ &&
+        (splitGameViewEnabled_ || IsVisualNodeTreeVisible(gameViewportNodeId_) || tearOff_.IsPaneTornOff("game_viewport"));
+    // The external bridge exposes one frame for both views. During Play the
+    // visible Game surface is the primary consumer, not a Scene/backdrop left open beside it.
+    const bool sceneOwnsExternalSize = !liveGameOwnsSize &&
+        (sceneNodeVisible || xamlLiveBackdropEnabled_ || motionLiveBackdrop_);
     const bool restoreSceneSize = external && sceneOwnsExternalSize && externalViewportUsesGameSize_;
     const bool layoutChanged = physW != sceneViewportW_ || physH != sceneViewportH_;
     if (!layoutChanged && !restoreSceneSize) return false;
@@ -6866,43 +7543,52 @@ bool StudioWorkbenchSession::SyncGameViewportSizeToLayout() {
     float fittedH = stageH;
     FitAspectInside(stageW, stageH, GamePresetTargetAspect(gameViewportPreset_), fittedW, fittedH);
 
+    const std::uint32_t targetW = std::max(64u, static_cast<std::uint32_t>(std::lround(fittedW)));
+    const std::uint32_t targetH = std::max(64u, static_cast<std::uint32_t>(std::lround(fittedH)));
+    const float dpi = std::max(1.0f, appHost_.WindowHost().DpiScale());
+    // Request the physical extent of the displayed pane, without rounding twice
+    // at fractional DPI. Explicit resolution presets intentionally render separately.
+    const float compositorDpi = appHost_.WindowHost().Mode() == aero::NativeWindowMode::Win32GdiSoftware
+        ? 1.0f : dpi;
+    const auto physicalPixels = [compositorDpi](float logical) {
+        return static_cast<std::uint32_t>(std::lround(std::clamp(logical * compositorDpi, 64.0f, 4096.0f)));
+    };
+    std::uint32_t physW = physicalPixels(fittedW);
+    std::uint32_t physH = physicalPixels(fittedH);
+    if (gameViewportPreset_ == GameViewportPreset::Res1920x1080) {
+        physW = 1920u;
+        physH = 1080u;
+    } else if (gameViewportPreset_ == GameViewportPreset::Res1280x720) {
+        physW = 1280u;
+        physH = 720u;
+    }
+
+    const bool layoutChanged = physW != gameViewportW_ || physH != gameViewportH_;
     if (const aero::ObjectRef rootObj = appHost_.RootScriptObject(); rootObj.valid()) {
-        if (isFree != lastGameUiFree_ ||
+        if (layoutChanged || isFree != lastGameUiFree_ ||
             std::fabs(fittedW - lastGameUiW_) > 0.5f ||
             std::fabs(fittedH - lastGameUiH_) > 0.5f) {
             lastGameUiFree_ = isFree;
             lastGameUiW_ = fittedW;
             lastGameUiH_ = fittedH;
-            std::string resLabel;
-            if (!isFree) {
-                resLabel = std::to_string(static_cast<int>(std::lround(fittedW))) + "x" +
-                           std::to_string(static_cast<int>(std::lround(fittedH)));
-            }
+            const std::string label = GamePresetLabel(gameViewportPreset_);
             (void)appHost_.InvokeScriptMethod(
-                rootObj, "HostSetGameViewportFittedSize",
-                {aero::UnifiedValue{isFree},
-                 aero::UnifiedValue{aero::FloatValue{fittedW}},
+                rootObj, "HostSetGameViewportFrame",
+                {aero::UnifiedValue{aero::FloatValue{fittedW}},
                  aero::UnifiedValue{aero::FloatValue{fittedH}},
-                 aero::UnifiedValue{aero::StringValue{std::string_view{resLabel}}}});
+                 aero::UnifiedValue{isFree},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{label}}},
+                 aero::UnifiedValue{static_cast<std::int64_t>(physW)},
+                 aero::UnifiedValue{static_cast<std::int64_t>(physH)}});
         }
     }
 
-    std::uint32_t targetW = std::max(64u, static_cast<std::uint32_t>(std::lround(fittedW)));
-    std::uint32_t targetH = std::max(64u, static_cast<std::uint32_t>(std::lround(fittedH)));
-    float effDpi = std::max(1.0f, appHost_.WindowHost().DpiScale());
-    if (gameViewportPreset_ == GameViewportPreset::Res1920x1080) {
-        targetW = 1920u; targetH = 1080u; effDpi = 1.0f;
-    } else if (gameViewportPreset_ == GameViewportPreset::Res1280x720) {
-        targetW = 1280u; targetH = 720u; effDpi = 1.0f;
-    }
-    const std::uint32_t physW = std::clamp(
-        static_cast<std::uint32_t>(std::lround(static_cast<float>(targetW) * effDpi)), 64u, 4096u);
-    const std::uint32_t physH = std::clamp(
-        static_cast<std::uint32_t>(std::lround(static_cast<float>(targetH) * effDpi)), 64u, 4096u);
     const bool external = HasExternalRuntimeConnected();
+    const bool liveGameOwnsSize = external && ActiveRuntimeBridge().IsRunning() && !pieCameraEjected_ &&
+        (splitGameViewEnabled_ || IsVisualNodeTreeVisible(gameViewportNodeId_) || tearOff_.IsPaneTornOff("game_viewport"));
     const bool externalGameOwnsSize = external && IsGameViewportVisible() &&
-        !IsVisualNodeTreeVisible(sceneViewportNodeId_) && !xamlLiveBackdropEnabled_ && !motionLiveBackdrop_;
-    const bool layoutChanged = physW != gameViewportW_ || physH != gameViewportH_;
+        (liveGameOwnsSize ||
+            (!IsVisualNodeTreeVisible(sceneViewportNodeId_) && !xamlLiveBackdropEnabled_ && !motionLiveBackdrop_));
     if (!layoutChanged && !(externalGameOwnsSize && !externalViewportUsesGameSize_)) return false;
     gameViewportW_ = physW;
     gameViewportH_ = physH;
@@ -6917,7 +7603,7 @@ bool StudioWorkbenchSession::SyncGameViewportSizeToLayout() {
             desc.logicalHeight = targetH;
             desc.physicalWidth = physW;
             desc.physicalHeight = physH;
-            desc.dpiScale = effDpi;
+            desc.dpiScale = dpi;
             if (const auto* renderer = appHost_.WindowHost().RenderContext()) {
                 desc.hostUiBackend = renderer->Kind();
             }
@@ -6965,6 +7651,8 @@ bool StudioWorkbenchSession::SyncXamlPreviewViewportSizeToLayout() {
     desc.physicalHeight = physH;
     desc.dpiScale = dpi;
     desc.hostNativeDevice = nativeDev;
+    if (nativeDev != nullptr) desc.hostUiBackend = aero::BackendKind::D3D11;
+    else if (HostSupportsOpenGlZeroCopy(appHost_)) desc.hostUiBackend = aero::BackendKind::OpenGL;
     uiPreviewRunner_->OnViewportResized(desc);
     return true;
 }
@@ -7070,6 +7758,14 @@ void StudioWorkbenchSession::RenderSceneViewportIfNeeded(bool forceRender) {
 
     if (!HasExternalRuntimeConnected() &&
         backdropSurface_.GetStyle() != bridge::StageBackdropSurface::Style::ReferenceImage) {
+        ClearTimelinePreviewOnContextChange();
+        // Only the software scene renderer sees the transient property layer.
+        struct RestorePreviewProperties {
+            bridge::SchemaDocumentModel& document;
+            const bridge::SchemaDocumentModel::PreviewProperties* previous;
+            ~RestorePreviewProperties() { document.SetRenderPreviewProperties(previous); }
+        } previewScope{schemaDoc_, schemaDoc_.SetRenderPreviewProperties(
+            timelinePreviewProperties_.empty() ? nullptr : &timelinePreviewProperties_)};
         const std::uint32_t vpW = std::clamp<std::uint32_t>(sceneViewportW_, 64u, 2048u);
         const std::uint32_t vpH = std::clamp<std::uint32_t>(sceneViewportH_, 64u, 2048u);
         std::uint64_t stateHash = 14695981039346656037ull;
@@ -7105,6 +7801,7 @@ void StudioWorkbenchSession::RenderSceneViewportIfNeeded(bool forceRender) {
         mix(selectedEntityId_);
         mix(bakedNavMeshCellCount_);
         mix(transactionBus_.Revision());
+        mix(timelinePreviewRevision_);
         for (const auto& [lk, lv] : tilemapLayerVisibleByIdx_) {
             mix(static_cast<std::uint64_t>(lk * 31 + (lv ? 1 : 0)));
         }
@@ -7387,7 +8084,7 @@ void StudioWorkbenchSession::RenderSceneViewportIfNeeded(bool forceRender) {
                 if (!IsNodeHierarchyActive(schemaDoc_, n.nodeId)) continue;
                 if (std::find(n.attachedCardIds.begin(), n.attachedCardIds.end(), "TilemapLayer") != n.attachedCardIds.end()) {
                     const TilemapDocInfo tmi = ReadTilemapDocInfo(schemaDoc_, n.nodeId);
-                    layerDraws.push_back({tmi.sortingOrder, ni, n.nodeId});
+                    if (tmi.layerKind == 0) layerDraws.push_back({tmi.sortingOrder, ni, n.nodeId});
                 }
             }
             std::stable_sort(layerDraws.begin(), layerDraws.end(), [](const SortedTileLayerDraw& a, const SortedTileLayerDraw& b) {
@@ -7403,12 +8100,7 @@ void StudioWorkbenchSession::RenderSceneViewportIfNeeded(bool forceRender) {
                 const float lsx = cx0 + (wx - cameraTarget_.x) * pxPerUnit;
                 const float lsy = cy0 - (wy - cameraTarget_.y) * pxPerUnit;
                 const std::vector<int> cells = ReadTilemapLayerCells(schemaDoc_, ld.nodeId, 0, tm.width * tm.height);
-                const auto* ltn = schemaDoc_.FindTreeNode(ld.nodeId);
-                const bool hasLocalTileset = !schemaDoc_.GetPropertyValue(ld.nodeId, "TilemapLayer", "TilesetPath").empty();
-                const bool isOv = tm.layerKind >= 3 || tm.layerMode != 0 ||
-                                  (tm.layerKind == 1 && !tm.autoTile && !hasLocalTileset) ||
-                                  (ltn && IsNavTilemapLayerName(ltn->name));
-                drawSingleTileGrid(ld.nodeId, tm, lsx, lsy, scX, scY, cells, isOv, tm.layerKind);
+                drawSingleTileGrid(ld.nodeId, tm, lsx, lsy, scX, scY, cells, false, 0);
             }
 
             float selX = cx0, selY = cy0;
@@ -7451,9 +8143,9 @@ void StudioWorkbenchSession::RenderSceneViewportIfNeeded(bool forceRender) {
                         if (!lVis) continue;
 
                         const std::string lName = schemaDoc_.GetPropertyValue(n.nodeId, "Tilemap2D", "Layer" + std::to_string(li) + "Name");
-                        const bool isNavLayer = IsNavTilemapLayerName(lName);
+                        if (IsNavTilemapLayerName(lName)) continue;
                         const std::vector<int> cells = ReadTilemapLayerCells(schemaDoc_, n.nodeId, li, tm.width * tm.height);
-                        drawSingleTileGrid(0u, tm, sx, sy, scX, scY, cells, isNavLayer, isNavLayer ? 3 : 0);
+                        drawSingleTileGrid(0u, tm, sx, sy, scX, scY, cells, false, 0);
                     }
                 } else if (hasCard("Sprite2D") || hasCard("SpriteRenderer2D")) {
                     const std::string spCard = hasCard("Sprite2D") ? "Sprite2D" : "SpriteRenderer2D";
@@ -7935,13 +8627,74 @@ void StudioWorkbenchSession::SyncGameViewportHudToUi() {
 
     const auto& rt = ActiveRuntimeBridge();
     const bool inPie = rt.IsRunning();
-    const std::string runnerKind = HasExternalRuntimeConnected() ? "External Engine" : "UI Sandbox";
+    const bool external = HasExternalRuntimeConnected();
+    const bool nativeHud = inPie && external && !pieCameraEjected_ &&
+        externalRuntimeBridge_->HasLoadedHudInPlayFrame();
+    const bool paused = inPie && rt.IsPaused();
+    const std::string runnerKind = external ? "External Engine" : "UI Sandbox";
     const std::string presetStr = GamePresetLabel(gameViewportPreset_);
-    std::string badge = runnerKind + " | " + presetStr + " | " +
-        (pendingExternalPlayStop_ ? "Stopping Preview" : (inPie ? "LIVE PLAY" : "Edit Preview"));
-    if (gameMuteAudio_) badge += " | Mute";
-    if (gameStatsHudEnabled_) badge += " | Stats";
-    if (inPie && gameMaximizeOnPlay_) badge += " | Maximized";
+#ifdef _WIN32
+    // The cursor stays native: it is never painted into the game frame and can
+    // follow Windows pointer movement between game ticks.
+    struct PreviewCursor {
+        HCURSOR value = nullptr;
+        std::uint32_t connectionPid = 0u;
+        ~PreviewCursor() { aero_bridge::ReleaseGameCursor(value); }
+        void Replace(HCURSOR next) { aero_bridge::ReleaseGameCursor(value); value = next; }
+    };
+    static thread_local PreviewCursor cursor;
+    if (!config_.headless) {
+        const std::uint32_t pid = external ? externalRuntimeBridge_->ChildProcessId() : 0u;
+        if (pid != cursor.connectionPid) { cursor.connectionPid = pid; cursor.Replace(nullptr); }
+        if (external) {
+            std::vector<std::uint8_t> packet;
+            while (externalRuntimeBridge_->PopCursorTelemetry(packet)) {
+                aero_bridge::shm::ShmGameCursorPixels meta{};
+                if (packet.size() < sizeof(meta)) continue;
+                std::memcpy(&meta, packet.data(), sizeof(meta));
+                if (meta.width > 128u || meta.height > 128u ||
+                    sizeof(meta) + static_cast<std::size_t>(meta.width)*meta.height*4u != packet.size()) continue;
+                cursor.Replace(aero_bridge::CreateGameCursorRGBA(
+                    packet.data()+sizeof(meta), meta.width, meta.height, meta.hotspotX, meta.hotspotY));
+            }
+        }
+        const HWND hwnd = GetForegroundWindow();
+        POINT pos{};
+        DWORD windowPid = 0u;
+        bool overGame = false;
+        if (cursor.value && inPie && !paused && !pendingExternalPlayStop_ && !pieCameraEjected_ &&
+            gameViewportNodeId_.IsValid() && IsVisualNodeTreeVisible(gameViewportNodeId_) && hwnd &&
+            GetWindowThreadProcessId(hwnd, &windowPid) == GetCurrentThreadId() && windowPid == GetCurrentProcessId() &&
+            GetCursorPos(&pos) && WindowFromPoint(pos) == hwnd) {
+            ScreenToClient(hwnd, &pos);
+            RECT client{};
+            GetClientRect(hwnd, &client);
+            if (PtInRect(&client, pos)) {
+                const auto& world = appHost_.World();
+                const float dpi = std::max(0.01f, appHost_.WindowHost().DpiScale());
+                const float x = pos.x / dpi, y = pos.y / dpi;
+                const float left = world.GetLayoutRectScalar(gameViewportNodeId_, aero::VisualLayoutRectQuery::ViewportX);
+                const float top = world.GetLayoutRectScalar(gameViewportNodeId_, aero::VisualLayoutRectQuery::ViewportY);
+                const float width = world.GetLayoutRectScalar(gameViewportNodeId_, aero::VisualLayoutRectQuery::ViewportWidth);
+                const float height = world.GetLayoutRectScalar(gameViewportNodeId_, aero::VisualLayoutRectQuery::ViewportHeight);
+                overGame = x >= left && y >= top && x < left+width && y < top+height;
+            }
+        }
+        if (overGame) SetCursor(cursor.value);
+        else if (cursor.value && GetCursor() == cursor.value) SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)));
+    }
+#endif
+    std::string badge;
+    // Give authored game UI both corners during normal play; keep transition
+    // and pause status visible. The opt-in stats overlay is separate.
+    if (!nativeHud || paused || pendingExternalPlayStop_) {
+        badge = runnerKind + " | " + presetStr + " | " +
+            (pendingExternalPlayStop_ ? "Stopping Preview"
+                : (paused ? "Paused" : (inPie ? "LIVE PLAY" : "Edit Preview")));
+        if (gameMuteAudio_) badge += " | Mute";
+        if (gameStatsHudEnabled_) badge += " | Stats";
+        if (inPie && gameMaximizeOnPlay_) badge += " | Maximized";
+    }
     if (!hasSyncedGameHudOnce_ || badge != lastSyncedGameBadge_ || inPie != lastSyncedGameInPie_) {
         lastSyncedGameBadge_ = badge;
         lastSyncedGameInPie_ = inPie;
@@ -7994,9 +8747,14 @@ void StudioWorkbenchSession::SyncGameViewportHudToUi() {
              aero::UnifiedValue{aero::StringValue{std::string_view{statsText}}}});
     }
 
-    // When StandaloneUiPreviewRunner is active, GameViewport already renders the sandbox UI texture directly;
-    // only overlayGameHudXaml when an external 3D engine host is mounted!
-    const bool showHudOverlay = inPie && HasExternalRuntimeConnected() && !xamlController_.SourceText().empty();
+    // Sandbox frames already contain their preview UI. For external hosts keep
+    // the legacy editor fallback only until the engine's authored HUD is available.
+    // The designer can retain its last document across a project switch. Only
+    // the startup HUD belonging to this project may be used as a fallback.
+    const bool currentStartupHud = !activeXamlPath_.empty() && !projectSettings_.startupXamlPath.empty() &&
+        RelativeProjectPath(activeXamlPath_) == projectSettings_.startupXamlPath;
+    const bool showHudOverlay = inPie && external && !nativeHud && currentStartupHud &&
+        !xamlController_.SourceText().empty();
     const std::string hudXaml = showHudOverlay ? xamlController_.SourceText() : std::string{};
     if (!hasSyncedGameHudOnce_ || showHudOverlay != lastSyncedGameHudVisible_ || hudXaml != lastSyncedGameHudXaml_) {
         lastSyncedGameHudXaml_ = hudXaml;
@@ -8217,8 +8975,12 @@ void StudioWorkbenchSession::SyncHardwareGizmosToUi() {
             const int minTy = std::max(0, static_cast<int>(std::floor((visMinY - tmPos.y) / cellH)));
             const int maxTy = std::min(tm.height - 1, static_cast<int>(std::ceil((visMaxY - tmPos.y) / cellH)) - 1);
 
-            // 1) Collision / Navigation / Fog / BuildGrid Layer intuitive colored overlay (exact 1:1 cells + perimeter boundaries, zero subsampling)
-            if (maxTx >= minTx && maxTy >= minTy) {
+            // Semantic layers are editor-only overlays, explicitly selected in Tilemap Brushes.
+            const int previewLayerKind = tilemapDebugOverlayMode_ == 5 ? 1 :
+                                         tilemapDebugOverlayMode_ == 6 ? 3 :
+                                         tilemapDebugOverlayMode_ == 7 ? 5 :
+                                         tilemapDebugOverlayMode_ == 8 ? 4 : 0;
+            if (previewLayerKind != 0) {
                 auto resolveOverlayStyle = [](int lKind, int tid,
                                               int& outFr, int& outFg, int& outFb, int& outFa,
                                               int& outBr, int& outBg, int& outBb, int& outBa) {
@@ -8230,7 +8992,7 @@ void StudioWorkbenchSession::SyncHardwareGizmosToUi() {
                         outFr = 245; outFg = 175; outFb = 42; outFa = 85;
                         outBr = 255; outBg = 205; outBb = 86; outBa = 220;
                     } else if (lKind == 4) {
-                        outFr = 30; outFg = 36; outFb = 64; outFa = 135;
+                        outFr = 30; outFg = 36; outFb = 64; outFa = tid == 0 ? 150 : 75;
                         outBr = 96; outBg = 112; outBb = 164; outBa = 185;
                     } else if (lKind == 5) {
                         outFr = 56; outFg = 189; outFb = 248; outFa = 82;
@@ -8250,10 +9012,11 @@ void StudioWorkbenchSession::SyncHardwareGizmosToUi() {
                     }
                 };
                 auto emitOverlayCells = [&](const std::vector<int>& cells, int lKind, float ox, float oy, float oz, float cw, float ch, int lw, int lh) {
-                    const int lMinTx = std::max(0, minTx);
-                    const int lMaxTx = std::min(lw - 1, maxTx);
-                    const int lMinTy = std::max(0, minTy);
-                    const int lMaxTy = std::min(lh - 1, maxTy);
+                    // Semantic grids may have another origin or cell size (e.g. RTS fog).
+                    const int lMinTx = std::max(0, static_cast<int>(std::floor((visMinX - ox) / cw)));
+                    const int lMaxTx = std::min(lw - 1, static_cast<int>(std::ceil((visMaxX - ox) / cw)) - 1);
+                    const int lMinTy = std::max(0, static_cast<int>(std::floor((visMinY - oy) / ch)));
+                    const int lMaxTy = std::min(lh - 1, static_cast<int>(std::ceil((visMaxY - oy) / ch)) - 1);
                     if (lMaxTx < lMinTx || lMaxTy < lMinTy) return;
                     const int spanW = lMaxTx - lMinTx + 1;
                     const int spanH = lMaxTy - lMinTy + 1;
@@ -8272,7 +9035,7 @@ void StudioWorkbenchSession::SyncHardwareGizmosToUi() {
                             if (visited[vIdx]) continue;
                             const int tx = lMinTx + rx;
                             const int tid = cellAt(tx, ty);
-                            if (tid <= 0) {
+                            if (lKind == 4 ? tid >= 2 : tid <= 0) {
                                 visited[vIdx] = 1u;
                                 continue;
                             }
@@ -8371,22 +9134,19 @@ void StudioWorkbenchSession::SyncHardwareGizmosToUi() {
                     }
                 };
                 if (tm.isLayerEntity) {
-                    const std::vector<std::uint64_t> sibs = (tm.gridEntityId != 0u)
-                        ? CollectGridTilemapLayerIds(schemaDoc_, tm.gridEntityId)
-                        : std::vector<std::uint64_t>{overlayTmId};
+                    std::vector<bridge::SchemaTreeNode> previewNodes;
+                    schemaDoc_.EnumerateTreeNodes(previewNodes);
                     struct OverlayLayerItem {
                         std::uint64_t lid = 0u;
                         TilemapDocInfo info{};
                     };
                     std::vector<OverlayLayerItem> ovLayers;
-                    ovLayers.reserve(sibs.size());
-                    for (const auto lid : sibs) {
-                        if (!IsNodeHierarchyActive(schemaDoc_, lid)) continue;
-                        const auto* ltn = schemaDoc_.FindTreeNode(lid);
-                        const TilemapDocInfo li = ReadTilemapDocInfo(schemaDoc_, lid);
-                        const bool isOv = li.layerKind == 1 || li.layerKind >= 3 || (ltn && IsNavTilemapLayerName(ltn->name));
-                        if (!isOv) continue;
-                        ovLayers.push_back(OverlayLayerItem{lid, li});
+                    for (const auto& node : previewNodes) {
+                        if (std::find(node.attachedCardIds.begin(), node.attachedCardIds.end(), "TilemapLayer") ==
+                                node.attachedCardIds.end() || !IsNodeHierarchyActive(schemaDoc_, node.nodeId)) continue;
+                        const TilemapDocInfo li = ReadTilemapDocInfo(schemaDoc_, node.nodeId);
+                        if (li.layerKind != previewLayerKind && !(previewLayerKind == 1 && li.layerKind == 2)) continue;
+                        ovLayers.push_back(OverlayLayerItem{node.nodeId, li});
                     }
                     std::stable_sort(ovLayers.begin(), ovLayers.end(), [](const OverlayLayerItem& a, const OverlayLayerItem& b) {
                         return a.info.sortingOrder < b.info.sortingOrder;
@@ -8397,9 +9157,9 @@ void StudioWorkbenchSession::SyncHardwareGizmosToUi() {
                         float lscX = 1.0f, lscY = 1.0f;
                         ReadNodeWorldScaleXY(schemaDoc_, item.lid, lscX, lscY);
                         const std::vector<int> cells = ReadTilemapLayerCells(schemaDoc_, item.lid, 0, item.info.width * item.info.height);
-                        emitOverlayCells(cells, item.info.layerKind, lx, ly, lz, std::max(0.05f, item.info.tileSize * lscX), std::max(0.05f, item.info.tileSize * lscY), item.info.width, item.info.height);
+                        emitOverlayCells(cells, item.info.layerKind, lx, ly, lz, std::max(0.05f, item.info.EffectiveCellW() * lscX), std::max(0.05f, item.info.EffectiveCellH() * lscY), item.info.width, item.info.height);
                     }
-                } else {
+                } else if (previewLayerKind == 3) {
                     for (int li = 0; li < tm.layerCount; ++li) {
                         const std::string lName = schemaDoc_.GetPropertyValue(overlayTmId, "Tilemap2D", "Layer" + std::to_string(li) + "Name");
                         if (!IsNavTilemapLayerName(lName)) continue;
@@ -8499,7 +9259,81 @@ void StudioWorkbenchSession::SyncHardwareGizmosToUi() {
                     }
                 }
             }
-            if (tilemapBrushEnabled_ && overlayTmActive) {
+            if (tilemapBrushEnabled_ && overlayTmActive && tilemapBrushMode_ >= 12 && tm.gridShape == 0 &&
+                terrainProbeLayer_ == overlayTmId) {
+                const float cellX = tm.EffectiveCellW() * scX, cellY = tm.EffectiveCellH() * scY;
+                const auto project = [&](float tx, float ty, float& nx, float& ny) {
+                    return projectWorldNorm({tmPos.x + tx * cellX, tmPos.y + ty * cellY, tmPos.z}, nx, ny);
+                };
+                const auto box = [&](float x, float y, float w, float h, bool good, bool edge) {
+                    float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+                    if (project(x, y + h, x0, y0) && project(x + w, y, x1, y1)) {
+                        pushPrim(5, x0, y0, x1, y1, edge ? 125 : 75, good ? 38 : 236,
+                                 good ? 232 : 62, good ? 150 : 76, edge ? 2.4f : 1.1f);
+                    }
+                };
+                const int mode = tilemapBrushMode_;
+                float wx = 0, wy = 0;
+                const bool hasPointer = ViewportNormToWorld2D(lastPointerNormX_, lastPointerNormY_, wx, wy);
+                const int hx = hasPointer ? static_cast<int>(std::floor((wx - tmPos.x) / cellX)) : -1;
+                const int hy = hasPointer ? static_cast<int>(std::floor((wy - tmPos.y) / cellY)) : -1;
+                if (mode == 12) {
+                    const auto masks = ReadTerrainNavMasks(schemaDoc_, overlayTmId);
+                    const auto drawMask = [&](int x, int y, std::uint16_t bits, bool edge) {
+                        for (int i = 0; i < 16; ++i) {
+                            box(static_cast<float>(x) + static_cast<float>(i % 4) * 0.25f,
+                                static_cast<float>(y) + static_cast<float>(i / 4) * 0.25f,
+                                0.25f, 0.25f, (bits & (1u << i)) != 0u, edge);
+                        }
+                    };
+                    unsigned shown = 0;
+                    for (const auto& entry : masks) {
+                        const auto [x, y] = entry.first;
+                        if (x >= minTx && x <= maxTx && y >= minTy && y <= maxTy && (x != hx || y != hy)) {
+                            drawMask(x, y, entry.second, false);
+                            if (++shown == 240u) break;
+                        }
+                    }
+                    if (hx >= 0 && hx < tm.width && hy >= 0 && hy < tm.height) {
+                        const auto bits = TerrainNavMaskAt(schemaDoc_, overlayTmId, tm, masks, hx, hy);
+                        drawMask(hx, hy, bits, true);
+                        char label[64]{};
+                        std::snprintf(label, sizeof(label), "4x4 (%d,%d) 0x%04X", hx, hy, static_cast<unsigned>(bits));
+                        tilemapReadout = label;
+                    } else {
+                        tilemapReadout = "4x4: click to toggle; Shift+click to restore";
+                    }
+                } else if (mode == 13) {
+                    const auto point = [&](int x, int y) {
+                        box(static_cast<float>(x) / 4.0f, static_cast<float>(y) / 4.0f, 0.25f, 0.25f, true, true);
+                    };
+                    if (terrainProbeX_ >= 0) point(terrainProbeX_, terrainProbeY_);
+                    if (terrainProbeEndX_ >= 0) point(terrainProbeEndX_, terrainProbeEndY_);
+                    for (std::size_t i = 1; i < terrainProbePath_.size(); ++i) {
+                        const auto [ax, ay] = terrainProbePath_[i - 1];
+                        const auto [bx, by] = terrainProbePath_[i];
+                        float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+                        if (project((ax + 0.5f) / 4.0f, (ay + 0.5f) / 4.0f, x0, y0) &&
+                            project((bx + 0.5f) / 4.0f, (by + 0.5f) / 4.0f, x1, y1)) {
+                            pushPrim(0, x0, y0, x1, y1, 255, 63, 238, 241, 2.8f);
+                        }
+                    }
+                    tilemapReadout = terrainProbeX_ < 0 ? "Test path: click start subcell" :
+                        terrainProbeEndX_ < 0 ? "Test path: click goal subcell" :
+                        terrainProbePath_.empty() ? "No static path (check endpoint and masks)" :
+                        "Static path: " + std::to_string(terrainProbePath_.size() - 1) + " subcell steps";
+                } else if (mode == 14) {
+                    if (terrainProbeX_ >= 0) {
+                        box(terrainProbeX_ / 4.0f, terrainProbeY_ / 4.0f, 2.0f, 2.0f, terrainProbeCanBuild_, true);
+                        tilemapReadout = terrainProbeCanBuild_ ? "2x2: buildable on terrain" : "2x2: blocked by terrain or map edge";
+                    } else {
+                        tilemapReadout = "Test 2x2: click bottom-left cell";
+                    }
+                }
+                tilemapReadoutNx = 0.30f;
+                tilemapReadoutNy = 0.09f;
+            }
+            if (tilemapBrushEnabled_ && overlayTmActive && tilemapBrushMode_ < 12) {
                 float pwx = 0.0f, pwy = 0.0f;
                 if (ViewportNormToWorld2D(lastPointerNormX_, lastPointerNormY_, pwx, pwy)) {
                     const float effCw = tm.EffectiveCellW() * scX;

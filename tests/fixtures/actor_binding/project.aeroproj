@@ -1,0 +1,12 @@
+{
+  "format": "aeroproj-v2",
+  "projectName": "ActorBindingTest",
+  "defaultRenderMode": "2D",
+  "startupScenePath": "scenes/ActorBinding.ascene",
+  "capabilities": [
+    "scene2d",
+    "ui",
+    "motion",
+    "script"
+  ]
+}

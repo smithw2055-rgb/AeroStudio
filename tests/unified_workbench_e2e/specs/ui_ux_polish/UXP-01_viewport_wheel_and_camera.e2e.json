@@ -7,11 +7,11 @@
   "feature": "UXP",
   "timeout_sec": 120,
   "workspace": {
-    "clone_from": "examples/2d_cyber_knight",
+    "clone_from": "tests/unified_workbench_e2e/fixtures/game_2d_platformer",
     "overlay_dir": null,
     "extra_files": {},
     "watch_repo_paths": [
-      "examples/2d_cyber_knight"
+      "tests/unified_workbench_e2e/fixtures/game_2d_platformer"
     ]
   },
   "steps": [
@@ -25,7 +25,7 @@
       "height": 860,
       "actions": [
         { "action": "step_frames", "count": 2, "dt": 0.016 },
-        { "action": "open_asset", "path": "scenes/NeonRuins.ascene" },
+        { "action": "open_asset", "path": "scenes/Level2D.ascene" },
         { "action": "step_frames", "count": 2, "dt": 0.016 },
         { "action": "query_ui_layout", "save_as": "lay_2d" },
         { "action": "query_authoring_state", "save_as": "cam_2d_init" },
@@ -115,6 +115,6 @@
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/2d_cyber_knight", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/unified_workbench_e2e/fixtures/game_2d_platformer", "src", "include", "ui"] }
   ]
 }

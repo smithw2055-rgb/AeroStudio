@@ -456,6 +456,7 @@ public partial class StudioShell : Window {
     private float[] _profSimMs;
     private float[] _profWorldMs;
     private float[] _profUiMs;
+    private float[] _profTailMs;
     private int _profSampleCount = 0;
     public int ProfilerChartDrawCount = 0;
 
@@ -870,6 +871,7 @@ public partial class StudioShell : Window {
         this._profSimMs = new float[0];
         this._profWorldMs = new float[0];
         this._profUiMs = new float[0];
+        this._profTailMs = new float[0];
         this._seqSampleTimes = new float[0];
         this._seqSampleValues = new float[0];
         this._seqKeyTimes = new float[0];
@@ -1134,6 +1136,7 @@ public partial class StudioShell : Window {
             BindingEngine.AddFrameTickHook((float dt) => {
                 self.TickViewportToastTimer(dt);
                 self.TickGlobalToastStack(dt);
+                self.TickDocumentTabReveal();
             });
         }
         this.RefreshLocalizedDynamicUi();
@@ -1188,7 +1191,6 @@ public partial class StudioShell : Window {
         MenuItem miWide = this.MakeStudioMenuItem("layout_dock", wideLbl, "", false, false, "Theme.TextSecondary");
         miWide.Click += (object s, RoutedEventArgs e) => {
             self.HostApplyLayoutPreset("wide_shelf");
-            self.DispatchCommand("layout_preset_wide_shelf", "");
         };
         presetSub.AddItem(miWide);
     }
@@ -1579,6 +1581,8 @@ public partial class StudioShell : Window {
         for (int i = 0; i < this._stagedKeys.Length; i += 1) {
             acc = acc + this._stagedKeys[i] + "=" + this.EscapePayloadValue(this._stagedValues[i]) + "\n";
         }
+        this._stagedKeys = new string[0];
+        this._stagedValues = new string[0];
         return acc;
     }
 
@@ -1586,6 +1590,7 @@ public partial class StudioShell : Window {
         if (cmd == null || cmd.Length == 0) { return; }
         if (cmd == "layout_preset_wide_shelf") {
             this.HostApplyLayoutPreset("wide_shelf");
+            return;
         }
         if (this._cmdQueueNames == null) {
             this._cmdQueueNames = new string[0];
@@ -1842,13 +1847,7 @@ public partial class StudioShell : Window {
         this.ApplyLocIconChipButton(this._btnPrefabApply, "apply", "Theme.Success", "BtnApplyAll", "Apply All", "Theme.TextSecondary", 11.5f, "TipApplyAll", "Apply All Prefab Instance Overrides Back to Source Prefab");
         this.ApplyLocIconChipButton(this._btnPrefabRevert, "reset", "Theme.Danger", "BtnRevertAll", "Revert All", "Theme.TextSecondary", 11.5f, "TipRevertAll", "Revert All Overrides on This Prefab Instance");
         this.ApplyLocIconChipButton(this._btnPrefabOpen, "open_external", "Theme.AccentHover", "BtnOpenPrefab", "Open Prefab", "Theme.TextSecondary", 11.5f, "TipOpenPrefab", "Open Source Prefab in Isolation Stage");
-        string cleanCompLbl = this.LocText("BtnAddComponent", "Component");
-        if (cleanCompLbl.StartsWith("+ ")) { cleanCompLbl = cleanCompLbl.Substring(2); }
-        else if (cleanCompLbl.StartsWith("+")) { cleanCompLbl = cleanCompLbl.Substring(1).Trim(); }
-        if (this._btnAddComponent != null) {
-            this.SetIconChipContent(this._btnAddComponent, "add", cleanCompLbl, "Theme.AccentHover", "Theme.TextSecondary", 11.0f);
-            this._btnAddComponent.SetToolTip(this.LocText("TipAddComponent", "Add or Remove Built-In Engine Components"));
-        }
+        this.RefreshInspectorAddButtonLabel();
         string cleanScrLbl = this.LocText("BtnAttachScript", "Script");
         if (cleanScrLbl.StartsWith("+ ")) { cleanScrLbl = cleanScrLbl.Substring(2); }
         else if (cleanScrLbl.StartsWith("+")) { cleanScrLbl = cleanScrLbl.Substring(1).Trim(); }
@@ -2389,8 +2388,8 @@ public partial class StudioShell : Window {
                 e.Handled = true;
                 return;
             }
-            if (this.ProjectHubPopup != null && this.ProjectHubPopup.IsOpen) {
-                this.HostCloseProjectHub();
+            if (this.IsProjectHubVisible()) {
+                this.DismissProjectHub();
                 e.Handled = true;
                 return;
             }
@@ -2507,7 +2506,7 @@ public partial class StudioShell : Window {
                 e.Handled = true;
                 return;
             } else if (this._activeStageDocKind == "graph") {
-                this.DispatchCommand("add_graph_node", "");
+                this.DispatchCommand("graph_add_node", "");
                 e.Handled = true;
                 return;
             }
@@ -3211,7 +3210,7 @@ public partial class StudioShell : Window {
     public void HostActivateDockPane(string paneId) {
         if (paneId == null || paneId.Length == 0) { return; }
         if (paneId == "history") {
-            this.HostOpenUndoHistoryDialog();
+            this.DispatchCommand("open_undo_history", "");
             return;
         }
         if (paneId == "tilemap_palette") {
@@ -3649,7 +3648,13 @@ public partial class StudioShell : Window {
         }
         if (this._dndStatusText != null) {
             if (allowed) {
-                this._dndStatusText.Text = "Drop onto " + (this._dndLastTargetPane.Length > 0 ? this._dndLastTargetPane : "target");
+                if (this._dndLastTargetKind == "SequencerTimeline") {
+                    this._dndStatusText.Text = this.BpLoc("DropBindSeqTrack", "Release to choose an animation property", "松开后选择动画属性");
+                } else if (this._dndLastTargetKind == "Viewport" && this.IsSpritePlacementDrag()) {
+                    this._dndStatusText.Text = this.BpLoc("DropPlaceSprite", "Release to place a new sprite", "松开以放置新精灵");
+                } else {
+                    this._dndStatusText.Text = "Drop onto " + (this._dndLastTargetPane.Length > 0 ? this._dndLastTargetPane : "target");
+                }
                 this.BindThemeForeground(this._dndStatusText, "Theme.AccentHover");
             } else {
                 this._dndStatusText.Text = this._dndFeedbackReason.Length > 0 ? this._dndFeedbackReason : "Invalid drop target";
@@ -3703,8 +3708,15 @@ public partial class StudioShell : Window {
         return false;
     }
 
+    private bool IsSpritePlacementDrag() {
+        if (!this._vpIs2DMode || this._dndKind != "asset" || this._dndAssetKind == null) { return false; }
+        string kind = this._dndAssetKind.ToLower();
+        return kind == "tex" || kind == "texture" || kind == "sprite" || kind == "spriteslice";
+    }
+
     private bool CheckLocalDropAllowed(string targetKind, int targetEntId, string targetPath) {
         if (this._dndKind == "entity") {
+            if (targetKind == "SequencerTimeline") { return this._dndEntityId != 0 && !this._isPlayMode; }
             if (targetKind == "OutlinerRoot") {
                 if (this._dndOutlinerZoneMode != 0 && this._dndOutlinerSiblingId != 0) {
                     return !this.IsOutlinerEntityOrDescendant(this._dndEntityId, this._dndOutlinerSiblingId);
@@ -3753,7 +3765,7 @@ public partial class StudioShell : Window {
                 }
                 if (targetPath == "tilemap:tileset") {
                     string lowTm = this._dndAssetPath != null ? this._dndAssetPath.ToLower() : "";
-                    return lowTm.EndsWith(".png") || lowTm.EndsWith(".jpg") || lowTm.EndsWith(".jpeg") || lowTm.EndsWith(".bmp") || lowTm.EndsWith(".tga");
+                    return lowTm.EndsWith(".atileset") || lowTm.EndsWith(".png") || lowTm.EndsWith(".jpg") || lowTm.EndsWith(".jpeg") || lowTm.EndsWith(".bmp") || lowTm.EndsWith(".tga");
                 }
                 if (targetPath == "anim2d:timeline" || targetPath == "anim2d:events" || targetPath == "anim2d:stage" || targetPath == "anim2d:outliner") {
                     string lowA2 = this._dndAssetPath != null ? this._dndAssetPath.ToLower() : "";
@@ -4090,6 +4102,18 @@ public partial class StudioShell : Window {
                 else if (lowDrop.EndsWith(".anim2d")) { customStatusLabel = "Drop -> Add Sub-Anim Track"; }
             }
         }
+        if (tk == "Unknown" && this._activeStageDocKind == "seq" && this._animTimelineMode == "seq") {
+            UIElement timeline = this._animTimelineDopeWrap;
+            if (this._animCurveView && this.PaneRootSequencer != null) { timeline = this.PaneRootSequencer; }
+            if (timeline != null && timeline.Visibility == Visibility.Visible && this.IsPointInElement(timeline, screenX, screenY)) {
+                tk = "SequencerTimeline";
+                tp = "sequencer";
+                highlightEl = timeline;
+                if (this._dndKind == "entity") {
+                    customStatusLabel = this.BpLoc("DropBindSeqTrack", "Release to choose an animation property", "松开后选择动画属性");
+                }
+            }
+        }
         if (tk == "Unknown" && this.IsPointInElement(this.SceneViewport, screenX, screenY)) {
             tk = "Viewport";
             tp = "viewport";
@@ -4101,6 +4125,9 @@ public partial class StudioShell : Window {
             normY = Math.Clampf(ly / vh, 0.0f, 1.0f);
             hasNorm = true;
             highlightEl = this.SceneViewport;
+            if (this.IsSpritePlacementDrag()) {
+                customStatusLabel = this.BpLoc("DropPlaceSprite", "Release to place a new sprite", "松开以放置新精灵");
+            }
         }
         if (tk == "Unknown" && this._folderItemHeaders != null) {
             for (int i = 0; i < this._folderItemHeaders.Length; i += 1) {
@@ -4164,6 +4191,15 @@ public partial class StudioShell : Window {
             this.PositionInsertionBarForElement(highlightEl, false, localAllowed);
         } else {
             this.PositionHighlightForElement(highlightEl, localAllowed);
+            if (tk == "Viewport" && this.IsSpritePlacementDrag() && this._dndDropHighlight != null &&
+                this._dndOverlayCanvas != null && ParseUtil.IsValidHandle(this._dndOverlayCanvas.__nativeHandle)) {
+                float px = Visual_ScreenToLocal(this._dndOverlayCanvas.__nativeHandle, screenX, screenY, 0);
+                float py = Visual_ScreenToLocal(this._dndOverlayCanvas.__nativeHandle, screenX, screenY, 1);
+                UIElement.SetCanvasLeft(this._dndDropHighlight, px - 9.0f);
+                UIElement.SetCanvasTop(this._dndDropHighlight, py - 9.0f);
+                this._dndDropHighlight.Width = 18.0f;
+                this._dndDropHighlight.Height = 18.0f;
+            }
         }
         if (this._dndStatusText != null) {
             if (customStatusLabel.Length > 0) {

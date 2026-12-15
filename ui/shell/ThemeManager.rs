@@ -1646,7 +1646,7 @@ public partial class StudioShell {
         if (this._quickOpenModalCard != null) { this._quickOpenModalCard.RefreshDynamicResourcesRecursive(); }
         if (this._buildPublishModalCard != null) { this._buildPublishModalCard.RefreshDynamicResourcesRecursive(); }
         this.SyncBuildPublishVisuals();
-        this.SyncProjectHubTemplateVisuals();
+        if (this._projectHubModalCard != null) { this._projectHubModalCard.RefreshDynamicResourcesRecursive(); }
         this.SyncProjectSettingsSelectorsVisual();
 
         this.ApplyThemeToBuiltInControls();

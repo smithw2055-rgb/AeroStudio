@@ -1,5 +1,7 @@
 #include "aero_studio/window/StudioCursorManager.hpp"
 
+#include <algorithm>
+#include <array>
 #include <mutex>
 #include <string_view>
 #include <unordered_map>
@@ -40,14 +42,93 @@ std::unordered_map<HWND, CursorWindowHookEntry> gCursorHooks;
         case StudioCursorShape::Crosshair:        return IDC_CROSS;
         case StudioCursorShape::Wait:             return IDC_WAIT;
         case StudioCursorShape::NotAllowed:       return IDC_NO;
+        case StudioCursorShape::PathAnchor:
+        case StudioCursorShape::PathSegment:      return IDC_ARROW;
     }
     return IDC_ARROW;
 }
 
-[[nodiscard]] HCURSOR LoadSystemCursorCached(StudioCursorShape shape) noexcept {
+// Direct-selection pointer with a square anchor or a curved-path badge.
+[[nodiscard]] HCURSOR CreatePathEditCursor(bool anchor) noexcept {
+    constexpr std::string_view pointer[] = {
+        "#",
+        "##",
+        "#.#",
+        "#..#",
+        "#...#",
+        "#....#",
+        "#.....#",
+        "#......#",
+        "#.......#",
+        "#.....####",
+        "#..#..#",
+        "#.# #..#",
+        "##  #..#",
+        "#    #..#",
+        "     ####",
+    };
+    constexpr std::string_view square[] = {
+        "######",
+        "#....#",
+        "#....#",
+        "#....#",
+        "#....#",
+        "######",
+    };
+    constexpr std::string_view curve[] = {
+        "    #####",
+        "  ###...#",
+        " ##...###",
+        "##..###",
+        "#..##",
+        "#.##",
+        "###",
+    };
+    const int width = std::clamp(GetSystemMetrics(SM_CXCURSOR), 16, 128);
+    const int height = std::clamp(GetSystemMetrics(SM_CYCURSOR), 16, 128);
+    // Monochrome Win32 cursor masks: transparent, black outline, white fill.
+    const int stride = ((width + 15) / 16) * 2;
+    std::array<BYTE, 16 * 128> andMask;
+    std::array<BYTE, 16 * 128> xorMask{};
+    andMask.fill(0xff);
+    const auto pixel = [&](int x, int y) {
+        const int px = x * 32 / width - 1;
+        const int py = y * 32 / height - 1;
+        const auto get = [](const auto& icon, int ix, int iy) {
+            if (iy < 0 || iy >= static_cast<int>(std::size(icon)) || ix < 0 ||
+                ix >= static_cast<int>(icon[iy].size())) return ' ';
+            return icon[iy][ix];
+        };
+        const char p = get(pointer, px, py);
+        if (p != ' ') return p;
+        return anchor ? get(square, px - 10, py - 10) : get(curve, px - 10, py - 10);
+    };
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const char color = pixel(x, y);
+            if (color == ' ') continue;
+            const auto i = static_cast<std::size_t>(y * stride + x / 8);
+            const auto bit = static_cast<BYTE>(0x80u >> (x % 8));
+            andMask[i] &= static_cast<BYTE>(~bit);
+            if (color == '.') xorMask[i] |= bit;
+        }
+    }
+    return CreateCursor(GetModuleHandleW(nullptr), (width + 31) / 32, (height + 31) / 32,
+                        width, height, andMask.data(), xorMask.data());
+}
+
+[[nodiscard]] HCURSOR LoadCursorCached(StudioCursorShape shape) noexcept {
+    if (shape == StudioCursorShape::PathAnchor) {
+        static const HCURSOR cursor = CreatePathEditCursor(true);
+        if (cursor) return cursor;
+    }
+    if (shape == StudioCursorShape::PathSegment) {
+        static const HCURSOR cursor = CreatePathEditCursor(false);
+        if (cursor) return cursor;
+    }
     const std::size_t idx = static_cast<std::size_t>(shape);
     static HCURSOR sCache[11] = {};
-    if (idx < 11u) {
+    if (idx < std::size(sCache)) {
         if (!sCache[idx]) {
             sCache[idx] = LoadCursorA(nullptr, Win32CursorResourceFor(shape));
         }
@@ -107,6 +188,8 @@ const char* CursorShapeName(StudioCursorShape shape) noexcept {
         case StudioCursorShape::Crosshair:        return "Crosshair";
         case StudioCursorShape::Wait:             return "Wait";
         case StudioCursorShape::NotAllowed:       return "NotAllowed";
+        case StudioCursorShape::PathAnchor:       return "PathAnchor";
+        case StudioCursorShape::PathSegment:      return "PathSegment";
     }
     return "Arrow";
 }
@@ -320,7 +403,7 @@ bool StudioCursorManager::AttachToWindowHandle(void* nativeHwnd) noexcept {
 
     std::lock_guard<std::mutex> lock(gCursorHookMutex);
     CursorWindowHookEntry entry{};
-    entry.activeCursor = LoadSystemCursorCached(lastApplied_);
+    entry.activeCursor = LoadCursorCached(lastApplied_);
     const auto curProc = reinterpret_cast<WNDPROC>(GetWindowLongPtrW(hwnd, GWLP_WNDPROC));
     if (curProc != StudioCursorSubclassProc) {
         entry.originalProc = reinterpret_cast<WNDPROC>(
@@ -388,7 +471,7 @@ void StudioCursorManager::ApplyCursor(StudioCursorShape shape) noexcept {
 #ifdef _WIN32
     if (!attachedHwnd_) return;
     HWND hwnd = static_cast<HWND>(attachedHwnd_);
-    HCURSOR target = LoadSystemCursorCached(shape);
+    HCURSOR target = LoadCursorCached(shape);
     bool changed = false;
     {
         std::lock_guard<std::mutex> lock(gCursorHookMutex);

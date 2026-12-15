@@ -731,7 +731,7 @@ std::string SdkAssets_ReadText(std::string relPath) {
 }
 
 bool SdkAssets_WriteText(std::string relPath, std::string content) {
-    if (!EnsureHostAndPermission("assets.write", "Assets.WriteText")) return false;
+    if (!EnsureHostAndPermission("assets.write", "Assets.WriteText", true)) return false;
     auto* ctx = gActivePluginHostCtx;
     const std::filesystem::path projRoot = ActiveProjectRootForCtx(*ctx);
     if (projRoot.empty()) {
@@ -774,7 +774,7 @@ bool SdkAssets_Refresh() {
 }
 
 bool SdkAssets_Reimport(std::string relPath) {
-    if (!EnsureHostAndPermission("assets.write", "Assets.Reimport")) return false;
+    if (!EnsureHostAndPermission("assets.write", "Assets.Reimport", true)) return false;
     auto* ctx = gActivePluginHostCtx;
     const std::filesystem::path projRoot = ActiveProjectRootForCtx(*ctx);
     if (!projRoot.empty()) {
@@ -1070,7 +1070,7 @@ std::string SdkPrefs_GetString(std::string key, std::string defVal) {
 }
 
 void SdkPrefs_SetString(std::string key, std::string val) {
-    if (!EnsureHostAndPermission("prefs.rw", "Prefs.SetString")) return;
+    if (!EnsureHostAndPermission("prefs.rw", "Prefs.SetString", true)) return;
     realscript::tooling::Json::Object obj;
     LoadPrefsMap(*gActivePluginHostCtx, obj);
     obj[std::move(key)] = realscript::tooling::Json(std::move(val));
@@ -1087,7 +1087,7 @@ std::int32_t SdkPrefs_GetInt(std::string key, std::int32_t defVal) {
 }
 
 void SdkPrefs_SetInt(std::string key, std::int32_t val) {
-    if (!EnsureHostAndPermission("prefs.rw", "Prefs.SetInt")) return;
+    if (!EnsureHostAndPermission("prefs.rw", "Prefs.SetInt", true)) return;
     realscript::tooling::Json::Object obj;
     LoadPrefsMap(*gActivePluginHostCtx, obj);
     obj[std::move(key)] = realscript::tooling::Json(static_cast<std::int64_t>(val));
@@ -1104,7 +1104,7 @@ bool SdkPrefs_GetBool(std::string key, bool defVal) {
 }
 
 void SdkPrefs_SetBool(std::string key, bool val) {
-    if (!EnsureHostAndPermission("prefs.rw", "Prefs.SetBool")) return;
+    if (!EnsureHostAndPermission("prefs.rw", "Prefs.SetBool", true)) return;
     realscript::tooling::Json::Object obj;
     LoadPrefsMap(*gActivePluginHostCtx, obj);
     obj[std::move(key)] = realscript::tooling::Json(val);
@@ -1119,7 +1119,7 @@ bool SdkPrefs_HasKey(std::string key) {
 }
 
 void SdkPrefs_DeleteKey(std::string key) {
-    if (!EnsureHostAndPermission("prefs.rw", "Prefs.DeleteKey")) return;
+    if (!EnsureHostAndPermission("prefs.rw", "Prefs.DeleteKey", true)) return;
     realscript::tooling::Json::Object obj;
     LoadPrefsMap(*gActivePluginHostCtx, obj);
     obj.erase(key);
@@ -1188,16 +1188,36 @@ bool EditorPluginRegistry::ResolveSandboxedPath(
 
     const std::filesystem::path p(normalizedRaw);
     for (const auto& part : p) {
+        const std::string partStr = part.u8string();
         if (part == "..") {
             outError = "Parent traversal '..' is forbidden in plugin sandbox: " + normalizedRaw;
+            return false;
+        }
+        // Reject Windows Alternate Data Streams (e.g. file:stream) in non-root segments
+        // and trailing dots/spaces (e.g. ".git." bypassing protected-subdir checks on Win32).
+        const bool isDriveRoot = (partStr.size() == 2u && std::isalpha(static_cast<unsigned char>(partStr[0])) && partStr[1] == ':');
+        if (!isDriveRoot && partStr.find(':') != std::string::npos) {
+            outError = "Alternate data stream / colon is forbidden in plugin sandbox: " + normalizedRaw;
+            return false;
+        }
+        if (partStr != "." && !partStr.empty() && (partStr.back() == '.' || partStr.back() == ' ')) {
+            outError = "Trailing dot or space path segment is forbidden in plugin sandbox: " + normalizedRaw;
             return false;
         }
     }
 
     std::error_code ec;
     const std::filesystem::path canonRoot = std::filesystem::weakly_canonical(allowedRoot, ec);
+    if (ec) {
+        outError = "Failed to canonicalize sandbox root: " + ec.message();
+        return false;
+    }
     const std::filesystem::path candidate = p.is_absolute() ? p : (canonRoot / p);
     const std::filesystem::path canonCandidate = std::filesystem::weakly_canonical(candidate, ec);
+    if (ec) {
+        outError = "Failed to canonicalize candidate path in plugin sandbox: " + ec.message();
+        return false;
+    }
 
     const std::string rootKey = NormalizePathCompareKey(canonRoot);
     const std::string candKey = NormalizePathCompareKey(canonCandidate);
@@ -1215,9 +1235,12 @@ bool EditorPluginRegistry::ResolveSandboxedPath(
     if (forbidProtectedSubdirs && candKey.size() > rootKey.size() + 1u) {
         const std::string relLower = ToLowerAscii(candKey.substr(rootKey.size() + 1u));
         if (relLower == ".git" || relLower.rfind(".git/", 0) == 0 ||
+            relLower == "project.aeroproj" ||
+            relLower == "plugins" || relLower.rfind("plugins/", 0) == 0 ||
+            relLower == ".aerocache/plugin_prefs" || relLower.rfind(".aerocache/plugin_prefs/", 0) == 0 ||
             relLower == ".aerocache/autosave" || relLower.rfind(".aerocache/autosave/", 0) == 0 ||
             relLower == ".aerocache/layout.cfg" || relLower == ".aerocache/keybindings.json") {
-            outError = "Write access to protected editor directory is forbidden: " + relLower;
+            outError = "Write access to protected editor file/directory is forbidden: " + relLower;
             return false;
         }
     }
@@ -1385,10 +1408,13 @@ bool EditorPluginRegistry::ValidatePluginSourcesStatic(
 
 void EditorPluginRegistry::Clear() {
     if (lifecycleDepth_ == 0) {
+        std::vector<std::string> pluginIds;
+        pluginIds.reserve(loadedPlugins_.size());
         for (const auto& p : loadedPlugins_) {
-            if (p) {
-                (void)DispatchLifecycleEvent(PluginLifecycleEvent::OnPluginUnload, {}, p->manifest.id);
-            }
+            if (p) pluginIds.push_back(p->manifest.id);
+        }
+        for (const auto& pid : pluginIds) {
+            (void)DispatchLifecycleEvent(PluginLifecycleEvent::OnPluginUnload, {}, pid);
         }
     }
     loadedPlugins_.clear();
@@ -2054,29 +2080,33 @@ bool EditorPluginRegistry::LoadPluginPackage(
     loadedPlugins_.push_back(std::move(pkg));
 
     // Layer 4: Execute OnPluginLoad under instruction budget & rollback entire plugin if OnPluginLoad traps/fails!
+    decltype(lifecycleListeners_) loadListeners;
     for (const auto& lr : lifecycleListeners_) {
         if (lr.pluginId == pid && lr.event == PluginLifecycleEvent::OnPluginLoad) {
-            LoadedPlugin* lp = FindLoadedPluginMutable(pid);
-            if (!lp) break;
-            const auto res = InvokePluginMethodSandboxed(
-                *lp,
-                lr.canonicalTypeName,
-                lr.methodName,
-                {},
-                lp->manifest.instructionBudget,
-                true,
-                false,
-                nullptr,
-                "Plugin Load: " + pid);
-            if (!res.succeeded) {
-                if (outDiagnostics) {
-                    outDiagnostics->push_back("OnPluginLoad trapped for '" + pid + "': " + res.error);
-                }
-                (void)UnloadPlugin(pid, false);
-                diags.push_back("OnPluginLoad failed: " + res.error);
-                UpsertSummary(PluginSummary{manifest, PluginStatus::LoadTrapped, "OnPluginLoad trapped / failed", diags});
-                return false;
+            loadListeners.push_back(lr);
+        }
+    }
+    for (const auto& lr : loadListeners) {
+        LoadedPlugin* lp = FindLoadedPluginMutable(pid);
+        if (!lp) break;
+        const auto res = InvokePluginMethodSandboxed(
+            *lp,
+            lr.canonicalTypeName,
+            lr.methodName,
+            {},
+            lp->manifest.instructionBudget,
+            true,
+            false,
+            nullptr,
+            "Plugin Load: " + pid);
+        if (!res.succeeded) {
+            if (outDiagnostics) {
+                outDiagnostics->push_back("OnPluginLoad trapped for '" + pid + "': " + res.error);
             }
+            (void)UnloadPlugin(pid, false);
+            diags.push_back("OnPluginLoad failed: " + res.error);
+            UpsertSummary(PluginSummary{manifest, PluginStatus::LoadTrapped, "OnPluginLoad trapped / failed", diags});
+            return false;
         }
     }
 
@@ -2189,12 +2219,17 @@ bool EditorPluginRegistry::ScanAndLoadPlugins(
         std::vector<realscript::compiler::SourceFile> pkgSources;
         std::error_code ec;
         if (m.scripts.empty()) {
-            // Auto-discover .rs files inside plugin root
+            // Auto-discover .rs files inside plugin root (rejecting symlinks & escapes)
             std::vector<std::filesystem::path> foundRs;
             for (std::filesystem::recursive_directory_iterator it(m.rootDir, ec), end; it != end; it.increment(ec)) {
                 if (ec) break;
+                if (it->is_symlink(ec)) continue;
                 if (it->is_regular_file(ec) && ToLowerAscii(it->path().extension().string()) == ".rs") {
-                    foundRs.push_back(it->path());
+                    std::filesystem::path safeAbs;
+                    std::string safeErr;
+                    if (ResolveSandboxedPath(m.rootDir, it->path().generic_u8string(), safeAbs, safeErr, false)) {
+                        foundRs.push_back(safeAbs);
+                    }
                 }
             }
             std::sort(foundRs.begin(), foundRs.end());
@@ -2298,8 +2333,13 @@ bool EditorPluginRegistry::ReloadPlugin(std::string_view pluginId, std::vector<s
         std::vector<std::filesystem::path> foundRs;
         for (std::filesystem::recursive_directory_iterator it(dir, ec), end; it != end; it.increment(ec)) {
             if (ec) break;
+            if (it->is_symlink(ec)) continue;
             if (it->is_regular_file(ec) && ToLowerAscii(it->path().extension().string()) == ".rs") {
-                foundRs.push_back(it->path());
+                std::filesystem::path safeAbs;
+                std::string safeErr;
+                if (ResolveSandboxedPath(dir, it->path().generic_u8string(), safeAbs, safeErr, false)) {
+                    foundRs.push_back(safeAbs);
+                }
             }
         }
         std::sort(foundRs.begin(), foundRs.end());

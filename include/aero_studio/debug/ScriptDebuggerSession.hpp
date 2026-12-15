@@ -77,6 +77,12 @@ public:
     // Runtime & Program attachment
     void AttachToScriptRuntime(realscript::game::ScriptRuntime& rt);
     void DetachFromScriptRuntime();
+    std::shared_ptr<realscript::debug::DebugController> AttachToUiProgram(
+        std::shared_ptr<const realscript::runtime::ProgramImage> program,
+        std::shared_ptr<realscript::runtime::ManagedHeap> heap,
+        std::function<std::optional<realscript::debug::ResumeMode>()> suspendAtStop);
+    void DetachFromUiProgram();
+    [[nodiscard]] realscript::debug::ResumeMode PendingUiResumeMode() const;
     void BindProgram(
         std::shared_ptr<const realscript::runtime::ProgramImage> program,
         std::shared_ptr<realscript::runtime::ManagedHeap> heap = {});
@@ -139,9 +145,14 @@ private:
         const realscript::runtime::ManagedHeap* heap);
     static std::string PrimitiveTypeName(realscript::semantic::PrimitiveType t) noexcept;
 
-    DebugStopSnapshot ConvertStop(const realscript::debug::DebugStop& stop) const;
-    void SyncBreakpointsToControllerLocked(realscript::debug::DebugController& ctrl);
-    realscript::debug::ResumeMode OnControllerStop(const realscript::debug::DebugStop& stop);
+    DebugStopSnapshot ConvertStop(
+        const realscript::debug::DebugStop& stop,
+        const realscript::runtime::ManagedHeap* heap) const;
+    void SyncBreakpointsToControllerLocked(
+        realscript::debug::DebugController& ctrl,
+        bool updateMetadata = true);
+    realscript::debug::ResumeMode OnControllerStop(
+        const realscript::debug::DebugStop& stop, bool fromUi = false);
     void ResumeWithMode(realscript::debug::ResumeMode mode);
 
     mutable std::mutex mutex_;
@@ -149,6 +160,10 @@ private:
     std::condition_variable resumeCv_;
 
     std::shared_ptr<realscript::debug::DebugController> controller_;
+    std::shared_ptr<realscript::debug::DebugController> uiController_;
+    std::shared_ptr<realscript::runtime::ManagedHeap> uiHeap_;
+    std::function<std::optional<realscript::debug::ResumeMode>()> suspendUiAtStop_;
+    bool lastStopFromUi_ = false;
     std::shared_ptr<realscript::debug::DebugSession> managedSession_;
     realscript::game::ScriptRuntime* attachedRuntime_ = nullptr;
     std::shared_ptr<const realscript::runtime::ProgramImage> boundProgram_;
@@ -164,6 +179,7 @@ private:
     std::optional<DebugStopSnapshot> currentStop_;
 
     std::unique_ptr<realscript::debug::EmbeddedDapServer> dapServer_;
+    mutable std::mutex lspMutex_;
     realscript::tooling::LspServer lspServer_;
 };
 

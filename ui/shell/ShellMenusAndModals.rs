@@ -203,6 +203,8 @@ public partial class StudioShell {
         if (capturedCmd != null && capturedCmd.Length > 0) {
             mi.Click += (object s, RoutedEventArgs e) => {
                 if (capturedCmd == "save_hotreload") { self.RequestSaveScript(); }
+                else if (capturedCmd == "save_active_document") { self.RequestSaveActiveDocument(); }
+                else if (capturedCmd == "new_scene") { self.OpenNewSceneModal(""); }
                 else if (capturedCmd == "save_xaml") { self.RequestSaveXaml(); }
                 else if (capturedCmd == "save_all") { self.RequestSaveAll(); }
                 else if (capturedCmd == "open_quick_open") { self.HostOpenQuickOpen(false); }
@@ -365,6 +367,7 @@ public partial class StudioShell {
         if (this._capMotion) {
             this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewAnim2D", "New 2D Sprite Animation (.anim2d)"), "", "new_anim2d"));
             this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewMotion", "New Vector & Rig Motion (.amob)"), "", "new_motion"));
+            this._miFile.AddItem(this.MakeMenuAction("Import Vector Asset (SVG, Rive, AMOB)...", "", "motion_import_vector_browse"));
         }
         if (this._capScript) {
             this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewScript", "New Script"), "", "new_script"));
@@ -377,13 +380,18 @@ public partial class StudioShell {
             this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuNewSequencer", "New Scene Sequencer (.aseq)"), "", "new_sequencer"));
         }
         this._miFile.AddItem(new Separator());
+        this._miFile.AddItem(this.MakeMenuAction(this.BpLoc("MenuSaveDocument", "Save Active Document", "保存当前文档"), "Ctrl+S", "save_active_document"));
         if (hasScene) {
-            this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveScene", "Save Scene"), "Ctrl+S", "save_scene"));
+            this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveScene", "Save Scene"), "", "save_scene"));
         }
         if (this._capUi) {
             this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveXaml", "Save XAML"), "", "save_xaml"));
         }
         this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveAll", "Save All"), "Ctrl+Shift+S", "save_all"));
+        this._miFile.AddItem(this.MakeMenuAction("Export Motion as Animated SVG", "", "motion_export_svg"));
+        this._miFile.AddItem(this.MakeMenuAction("Export Motion as Lottie JSON", "", "motion_export_lottie"));
+        this._miFile.AddItem(this.MakeMenuAction("Export Motion as Interactive AMOB Copy", "", "motion_export_interactive_copy"));
+        this._miFile.AddItem(this.MakeMenuAction("Publish Motion Runtime Bundle...", "", "motion_publish_runtime_bundle"));
         this._miFile.AddItem(new Separator());
         this._miFile.AddItem(this.MakeMenuAction(this.LocText("BuildPublishTitle", "Build & Publish..."), "", "open_build_publish_modal"));
         this._miFile.AddItem(new Separator());
@@ -684,10 +692,23 @@ public partial class StudioShell {
         this._quickOpenModalCard = card;
     }
 
+    private string _pendingProjectAssetPick = "";
+
+    public void OpenProjectAssetPicker(string field) {
+        this._pendingAssetPickPropPath = "";
+        this._pendingEntityPickPropPath = "";
+        this._pendingProjectAssetPick = field;
+        this.OpenQuickOpenInternal(false);
+    }
+
     private void OpenQuickOpenInternal(bool commandOnly) {
         this._quickOpenCommandOnly = commandOnly;
         if (this.QuickOpenHeaderText != null) {
-            if (!commandOnly && this._pendingAssetPickPropPath != null && this._pendingAssetPickPropPath.Length > 0) {
+            if (this._pendingProjectAssetPick == "scene") {
+                this.QuickOpenHeaderText.Text = this.LocText("LblProjStartupScene", "Select Startup Scene");
+            } else if (this._pendingProjectAssetPick == "xaml") {
+                this.QuickOpenHeaderText.Text = this.LocText("LblProjStartupXaml", "Select Startup XAML HUD");
+            } else if (!commandOnly && this._pendingAssetPickPropPath != null && this._pendingAssetPickPropPath.Length > 0) {
                 bool isTileset = this._pendingAssetPickPropPath.ToLower().Contains("tileset");
                 this.QuickOpenHeaderText.Text = isTileset
                     ? this.LocText("PickTilesetTitle", "Select Tileset")
@@ -706,6 +727,12 @@ public partial class StudioShell {
         this.RebuildQuickOpenResults();
         this.ShowStudioModal("quick_open", this._quickOpenModalCard, this.QuickOpenPopup, true);
         if (this.QuickOpenSearchBox != null) {
+            this.QuickOpenSearchBox.PlaceholderText =
+                (this._pendingProjectAssetPick != null && this._pendingProjectAssetPick.Length > 0) ||
+                (this._pendingAssetPickPropPath != null && this._pendingAssetPickPropPath.Length > 0) ||
+                (this._pendingEntityPickPropPath != null && this._pendingEntityPickPropPath.Length > 0)
+                ? this.BpLoc("ReferencePickSearch", "Search compatible references...", "搜索可用引用…")
+                : this.LocText("QuickOpenPlaceholder", "Type to search assets, entities, or >commands...");
             this.QuickOpenSearchBox.Focus();
         }
     }
@@ -729,9 +756,14 @@ public partial class StudioShell {
     }
 
     public void HostCloseQuickOpen() {
+        bool restoreSettings = this._pendingProjectAssetPick != null && this._pendingProjectAssetPick.Length > 0;
+        this._pendingProjectAssetPick = "";
         this._pendingAssetPickPropPath = "";
         this._pendingEntityPickPropPath = "";
         this.CloseStudioModal("quick_open");
+        if (restoreSettings) {
+            this.ShowStudioModal("project_settings", this._projectSettingsModalCard, this.ProjectSettingsPopup, true);
+        }
     }
 
     public bool IsQuickOpenVisible() {
@@ -758,7 +790,13 @@ public partial class StudioShell {
     public void ExecuteQuickOpenItem(string kind, string payload, int entityId) {
         string targetProp = this._pendingAssetPickPropPath == null ? "" : this._pendingAssetPickPropPath;
         string targetEntProp = this._pendingEntityPickPropPath == null ? "" : this._pendingEntityPickPropPath;
+        string projectTarget = this._pendingProjectAssetPick == null ? "" : this._pendingProjectAssetPick;
         this.HostCloseQuickOpen();
+        if (kind == "Asset" && projectTarget.Length > 0) {
+            if (projectTarget == "scene") { this.ProjSettingsStartupSceneBox.Text = payload; }
+            else { this.ProjSettingsStartupXamlBox.Text = payload; }
+            return;
+        }
         if (kind == "Entity" && targetEntProp.Length > 0) {
             string entNm = payload == null ? "" : payload;
             if (this.EntityInspector != null) {
@@ -801,6 +839,8 @@ public partial class StudioShell {
             this.SelectEntityFromOutliner(entityId);
         } else if (kind == "Cmd") {
             if (payload == "save_hotreload") { this.RequestSaveScript(); }
+            else if (payload == "save_active_document") { this.RequestSaveActiveDocument(); }
+            else if (payload == "new_scene") { this.OpenNewSceneModal(""); }
             else if (payload == "save_xaml") { this.RequestSaveXaml(); }
             else if (payload == "save_all") { this.RequestSaveAll(); }
             else if (payload == "code_format") { this.RequestCodeFormat(); }
@@ -835,6 +875,13 @@ public partial class StudioShell {
             }
         }
         return "";
+    }
+
+    private void ShowEmptyReferencePickResults() {
+        if (this._qoMatchKinds.Length != 0) { return; }
+        var empty = new TextBlock(this.BpLoc("NoCompatibleAssets", "No compatible references found.", "未找到匹配的引用。"));
+        this.BindThemeForeground(empty, "Theme.TextMuted");
+        this.QuickOpenResultsList.AddChild(empty);
     }
 
     private bool MatchesAssetFilterCsv(string path, string kind, string filterCsv) {
@@ -943,7 +990,11 @@ public partial class StudioShell {
 
         string raw = (this.QuickOpenSearchBox != null && this.QuickOpenSearchBox.Text != null) ? this.QuickOpenSearchBox.Text.Trim() : "";
         bool cmdOnly = this._quickOpenCommandOnly;
-        if (raw.StartsWith(">")) {
+        bool projectPick = this._pendingProjectAssetPick != null && this._pendingProjectAssetPick.Length > 0;
+        bool picking = projectPick ||
+            (this._pendingAssetPickPropPath != null && this._pendingAssetPickPropPath.Length > 0) ||
+            (this._pendingEntityPickPropPath != null && this._pendingEntityPickPropPath.Length > 0);
+        if (!picking && raw.StartsWith(">")) {
             cmdOnly = true;
             raw = raw.Substring(1).Trim();
         }
@@ -963,6 +1014,22 @@ public partial class StudioShell {
             }
             return;
         }
+        if (projectPick) {
+            bool scene = this._pendingProjectAssetPick == "scene";
+            for (int i = 0; i < this._assetPaths.Length; i += 1) {
+                string path = this._assetPaths[i];
+                string low = path.ToLower();
+                bool match = scene ? (low.EndsWith(".ascene") && !low.StartsWith("prefabs/")) : low.EndsWith(".xaml");
+                if (match && (q.Length == 0 || low.Contains(q))) {
+                    this.AddQuickOpenRow("Asset", path, path, 0, "Theme.AccentHover");
+                }
+            }
+            if (!scene && (q.Length == 0 || "none".Contains(q) || "clear".Contains(q))) {
+                this.AddQuickOpenRow("Asset", this.BpLoc("LblClearAssetRef", "None (Clear Asset)", "无（清除资源）"), "", 0, "Theme.TextMuted");
+            }
+            this.ShowEmptyReferencePickResults();
+            return;
+        }
         bool matPickMode = !cmdOnly && this._pendingAssetPickPropPath != null && this._pendingAssetPickPropPath.StartsWith("material:");
         bool tmPickMode = !cmdOnly && this._pendingAssetPickPropPath == "tilemap:tileset";
         bool inspAssetPickMode = !cmdOnly && !matPickMode && !tmPickMode && this._pendingAssetPickPropPath != null && this._pendingAssetPickPropPath.Length > 0;
@@ -976,7 +1043,9 @@ public partial class StudioShell {
             for (int i = 0; i < this._assetPaths.Length; i += 1) {
                 string p = this._assetPaths[i];
                 string k = this._assetKinds[i];
-                if ((matPickMode || tmPickMode) && !this.MatchesMaterialQuickOpenSlot(p, k, matPickSlot)) {
+                if ((matPickMode || tmPickMode) &&
+                    !(tmPickMode && p.ToLower().EndsWith(".atileset")) &&
+                    !this.MatchesMaterialQuickOpenSlot(p, k, matPickSlot)) {
                     continue;
                 }
                 if (inspAssetPickMode && inspAssetFilter.Length > 0 && !this.MatchesAssetFilterCsv(p, k, inspAssetFilter)) {
@@ -996,13 +1065,14 @@ public partial class StudioShell {
             }
         }
         if (matPickMode || tmPickMode || inspAssetPickMode) {
+            this.ShowEmptyReferencePickResults();
             return;
         }
 
         string[] cmdIds = new string[43];
         string[] cmdLabels = new string[43];
-        cmdIds[0] = "save_scene"; cmdLabels[0] = "File: Save Active Scene";
-        cmdIds[1] = "save_all"; cmdLabels[1] = "File: Save All (Scene + Script + XAML)";
+        cmdIds[0] = "save_active_document"; cmdLabels[0] = "File: Save Active Document";
+        cmdIds[1] = "save_all"; cmdLabels[1] = "File: Save All";
         cmdIds[2] = "save_xaml"; cmdLabels[2] = "File: Save Active XAML";
         cmdIds[3] = "save_hotreload"; cmdLabels[3] = "Build: Save & Hot-Reload Script";
         cmdIds[4] = "save_layout"; cmdLabels[4] = "View: Save Dock Layout";
@@ -1061,358 +1131,333 @@ public partial class StudioShell {
     }
 
     public TextBox HubOpenPathBox;
-    public StackPanel ProjectHubSampleList;
-    internal string _hubSelectedTemplate = "hub_create_platformer2d";
-    private TextBlock _hubTitleText;
-    private TextBlock _hubOpenHdrText;
-    private Button _btnHubOpenPath;
-    private Button _btnHubBrowseFolder;
+    private bool _hubStartup = false;
+    private int _hubCreatePage = 0; // 0 entry choices, 1 templates, 2 name/location
+    internal string _hubCreateKind = "";
+    private TextBlock _hubSubtitle;
+    private TextBlock _hubCreateHeader;
+    private TextBlock _hubOpenHeader;
+    private TextBlock _hubRecentHeader;
+    private TextBlock _hubCreateNameLabel;
+    private TextBlock _hubCreateFolderLabel;
+    private TextBlock _hubCreateFolderHelp;
     private Border _hubStatusBanner;
     private TextBlock _hubStatusText;
-    private TextBlock _hubSamplesHdrText;
-    private TextBlock _hubCreateHdrText;
-    private Button _btnHubTplBlank;
-    private Button _btnHubTpl2D;
-    private Button _btnHubTpl3D;
-    private Button _btnHubTplUi;
-    private Button _btnHubCreateNow;
-    private TextBlock _hubRecentsHdrText;
-    private string[] _sampleProjNames = new string[0];
-    private string[] _sampleProjDirs = new string[0];
-    private string[] _sampleProjBadges = new string[0];
+    private StackPanel _hubChoices;
+    private StackPanel _hubTemplates;
+    private StackPanel _hubCreateForm;
+    private Button _hubClose;
+    private Button _hubBack;
+    private Button _hubBlank2D;
+    private Button _hubBlank3D;
+    private Button _hubFromTemplate;
+    private Button _hubTemplate2D;
+    private Button _hubTemplate3D;
+    private Button _hubTemplateUi;
+    private Button _hubBrowseCreate;
+    private Button _hubCreateConfirm;
+    private Button _hubOpenTyped;
+    private Button _hubBrowseOpen;
+
+    private StackPanel HubColumn(float spacing) {
+        var panel = new StackPanel();
+        panel.Orientation = Orientation.Vertical;
+        panel.Spacing = spacing;
+        return panel;
+    }
+
+    private TextBlock HubText(string text, float size, string brush, string weight) {
+        var label = new TextBlock(text);
+        label.FontSize = size;
+        label.FontWeight = weight;
+        this.BindThemeForeground(label, brush);
+        return label;
+    }
+
+    private Button HubButton(float height, string bg, string fg) {
+        var btn = this.MakeMiniButton("", "", bg, fg, "");
+        btn.Height = height;
+        btn.Padding = new Thickness(10.0f, 4.0f, 10.0f, 4.0f);
+        btn.HorizontalAlignment = HorizontalAlignment.Stretch;
+        btn.HorizontalContentAlignment = HorizontalAlignment.Left;
+        return btn;
+    }
+
+    private void HubTile(Button btn, string icon, string title, string description) {
+        var row = new Grid();
+        row.SetColumnDefinitions("Auto,*");
+        row.ColumnSpacing = 10.0f;
+        row.IsHitTestVisible = false;
+        var iconBox = new Border();
+        iconBox.Width = 32.0f;
+        iconBox.Height = 32.0f;
+        iconBox.CornerRadius = new CornerRadius(6.0f);
+        this.BindThemeBackground(iconBox, "Theme.AccentSubtle");
+        var glyph = this.MakeVectorIcon(icon, 16.0f, "Theme.AccentHover");
+        glyph.HorizontalAlignment = HorizontalAlignment.Center;
+        glyph.VerticalAlignment = VerticalAlignment.Center;
+        iconBox.Child = glyph;
+        UIElement.SetGridColumn(iconBox, 0);
+        var labels = this.HubColumn(2.0f);
+        var titleText = this.HubText(title, 13.0f, "Theme.TextPrimary", "SemiBold");
+        var helpText = this.HubText(description, 11.0f, "Theme.TextSecondary", "Normal");
+        titleText.TextTrimming = TextTrimming.CharacterEllipsis;
+        helpText.TextTrimming = TextTrimming.CharacterEllipsis;
+        labels.AddChild(titleText);
+        labels.AddChild(helpText);
+        UIElement.SetGridColumn(labels, 1);
+        row.AddChild(iconBox);
+        row.AddChild(labels);
+        btn.SetContent(row);
+        btn.SetToolTip(title + " · " + description);
+    }
+
+    private Border HubPanel(StackPanel child) {
+        var box = new Border();
+        this.BindThemeBackground(box, "Theme.BgPanel");
+        this.BindThemeBorder(box, "Theme.Border");
+        box.BorderThickness = new Thickness(1.0f);
+        box.CornerRadius = new CornerRadius(9.0f);
+        box.Padding = new Thickness(14.0f);
+        box.Child = child;
+        return box;
+    }
 
     private void BuildProjectHubModal() {
         var self = this;
-        this._hubSelectedTemplate = "hub_create_platformer2d";
-        this._sampleProjNames = new string[0];
-        this._sampleProjDirs = new string[0];
-        this._sampleProjBadges = new string[0];
         this.ProjectHubPopup = this.MakeModalPopupCompatShim();
-
         var card = new Border();
         this.BindThemeBackground(card, "Theme.BgCard");
-        this.BindThemeBorder(card, "Theme.BorderFocus");
-        card.BorderThickness = new Thickness(1.5f);
-        card.CornerRadius = new CornerRadius(8.0f);
-        card.Padding = new Thickness(16.0f);
-        card.Width = 680.0f;
+        this.BindThemeBorder(card, "Theme.Border");
+        card.BorderThickness = new Thickness(1.0f);
+        card.CornerRadius = new CornerRadius(12.0f);
+        card.Padding = new Thickness(24.0f);
+        card.Width = 816.0f;
+        card.MaxWidth = 816.0f;
 
-        var layout = new StackPanel();
-        layout.Orientation = Orientation.Vertical;
-        layout.Spacing = 10.0f;
+        var layout = this.HubColumn(18.0f);
+        var header = new Grid();
+        header.SetColumnDefinitions("*,Auto");
+        var identity = this.HubColumn(5.0f);
+        identity.AddChild(this.HubText("AeroStudio", 28.0f, "Theme.TextPrimary", "Bold"));
+        this._hubSubtitle = this.HubText("", 12.0f, "Theme.TextSecondary", "Normal");
+        this._hubSubtitle.TextTrimming = TextTrimming.CharacterEllipsis;
+        identity.AddChild(this._hubSubtitle);
+        header.AddChild(identity);
+        this._hubClose = this.MakeIconCloseButton(this.LocText("BtnClose", "Close (Esc)"));
+        this._hubClose.VerticalAlignment = VerticalAlignment.Top;
+        this._hubClose.Click += (object s, RoutedEventArgs e) => { self.HostCloseProjectHub(); };
+        UIElement.SetGridColumn(this._hubClose, 1);
+        header.AddChild(this._hubClose);
+        layout.AddChild(header);
 
-        // 1. Header Row
-        var hdrRow = new Grid();
-        hdrRow.SetColumnDefinitions("Auto,*,Auto");
-        hdrRow.ColumnSpacing = 8.0f;
-        Path hubIcon = this.MakeVectorIcon("folder", 16.0f, "Theme.AccentHover");
-        UIElement.SetGridColumn(hubIcon, 0);
+        var columns = new Grid();
+        columns.SetColumnDefinitions("*,*");
+        columns.ColumnSpacing = 14.0f;
+        var create = this.HubColumn(10.0f);
+        this._hubCreateHeader = this.HubText("", 16.0f, "Theme.TextPrimary", "SemiBold");
+        this._hubCreateHeader.TextTrimming = TextTrimming.CharacterEllipsis;
+        create.AddChild(this._hubCreateHeader);
 
-        this._hubTitleText = new TextBlock(this.BpLoc("ProjectHubTitle", "Project Hub", "项目中心"));
-        this._hubTitleText.FontSize = 14.0f;
-        this._hubTitleText.FontWeight = "Bold";
-        this._hubTitleText.VerticalAlignment = VerticalAlignment.Center;
-        this.BindThemeForeground(this._hubTitleText, "Theme.TextPrimary");
-        UIElement.SetGridColumn(this._hubTitleText, 1);
+        this._hubChoices = this.HubColumn(8.0f);
+        this._hubBlank2D = this.HubButton(56.0f, "Theme.BgInput", "Theme.TextPrimary");
+        this._hubBlank3D = this.HubButton(56.0f, "Theme.BgInput", "Theme.TextPrimary");
+        this._hubFromTemplate = this.HubButton(56.0f, "Theme.BgInput", "Theme.TextPrimary");
+        this._hubBlank2D.Click += (object s, RoutedEventArgs e) => { self.ChooseHubCreate("hub_create_blank"); };
+        this._hubBlank3D.Click += (object s, RoutedEventArgs e) => { self.ChooseHubCreate("hub_create_blank3d"); };
+        this._hubFromTemplate.Click += (object s, RoutedEventArgs e) => { self.ShowHubCreatePage(1); };
+        this._hubChoices.AddChild(this._hubBlank2D);
+        this._hubChoices.AddChild(this._hubBlank3D);
+        this._hubChoices.AddChild(this._hubFromTemplate);
+        create.AddChild(this._hubChoices);
 
-        var closeBtn = this.MakeIconCloseButton(this.LocText("BtnClose", "Close (Esc)"));
-        closeBtn.Click += (object s, RoutedEventArgs e) => { self.HostCloseProjectHub(); };
-        UIElement.SetGridColumn(closeBtn, 2);
+        this._hubTemplates = this.HubColumn(8.0f);
+        this._hubTemplate2D = this.HubButton(48.0f, "Theme.BgInput", "Theme.TextPrimary");
+        this._hubTemplate3D = this.HubButton(48.0f, "Theme.BgInput", "Theme.TextPrimary");
+        this._hubTemplateUi = this.HubButton(48.0f, "Theme.BgInput", "Theme.TextPrimary");
+        this._hubTemplate2D.Click += (object s, RoutedEventArgs e) => { self.ChooseHubCreate("hub_create_platformer2d"); };
+        this._hubTemplate3D.Click += (object s, RoutedEventArgs e) => { self.ChooseHubCreate("hub_create_action3d"); };
+        this._hubTemplateUi.Click += (object s, RoutedEventArgs e) => { self.ChooseHubCreate("hub_create_uiapp"); };
+        this._hubTemplates.AddChild(this._hubTemplate2D);
+        this._hubTemplates.AddChild(this._hubTemplate3D);
+        this._hubTemplates.AddChild(this._hubTemplateUi);
+        create.AddChild(this._hubTemplates);
 
-        hdrRow.AddChild(hubIcon);
-        hdrRow.AddChild(this._hubTitleText);
-        hdrRow.AddChild(closeBtn);
-        layout.AddChild(hdrRow);
-
-        // 2. Open Existing Project Card (Path + Open + Native Browse...)
-        var openCard = new Border();
-        this.BindThemeBackground(openCard, "Theme.BgPanel");
-        this.BindThemeBorder(openCard, "Theme.Border");
-        openCard.BorderThickness = new Thickness(1.0f);
-        openCard.CornerRadius = new CornerRadius(6.0f);
-        openCard.Padding = new Thickness(10.0f, 8.0f, 10.0f, 8.0f);
-
-        var openStack = new StackPanel();
-        openStack.Orientation = Orientation.Vertical;
-        openStack.Spacing = 5.0f;
-
-        this._hubOpenHdrText = new TextBlock(this.BpLoc("HubOpenExistingHdr", "Open Existing Project", "打开已有项目"));
-        this._hubOpenHdrText.FontSize = 11.0f;
-        this._hubOpenHdrText.FontWeight = "SemiBold";
-        this.BindThemeForeground(this._hubOpenHdrText, "Theme.AccentHover");
-
-        var openRow = new Grid();
-        openRow.SetColumnDefinitions("*,Auto,Auto");
-        openRow.ColumnSpacing = 6.0f;
-
-        this.HubOpenPathBox = new TextBox();
-        this.StyleStudioTextBox(this.HubOpenPathBox);
-        this.HubOpenPathBox.FlowDirection = "LeftToRight";
-        this.HubOpenPathBox.PlaceholderText = this.BpLoc("HubOpenPathHint", "Enter project folder or project.aeroproj path...", "输入项目目录或 project.aeroproj 路径...");
-        this.HubOpenPathBox.Height = 25.0f;
-        this.HubOpenPathBox.FontSize = 11.5f;
-        this.HubOpenPathBox.KeyDown += (object s, KeyEventArgs ke) => {
-            if (ke.Key == KeyCode.Enter) {
-                string rawP = self.HubOpenPathBox.Text == null ? "" : self.HubOpenPathBox.Text.Trim();
-                if (rawP.Length > 0) {
-                    self.DispatchCommand("hub_open_folder", self.EncodePayloadPair("projectDir", rawP));
-                }
-                ke.Handled = true;
-            }
-        };
-        UIElement.SetGridColumn(this.HubOpenPathBox, 0);
-
-        this._btnHubOpenPath = this.MakeMiniButton(this.LocText("BtnOpen", "Open"), "Open Project at Typed Path", "Theme.BgInput", "Theme.TextSecondary", "");
-        this._btnHubOpenPath.Height = 25.0f;
-        this._btnHubOpenPath.Click += (object s, RoutedEventArgs e) => {
-            string rawP = (self.HubOpenPathBox != null && self.HubOpenPathBox.Text != null) ? self.HubOpenPathBox.Text.Trim() : "";
-            if (rawP.Length > 0) {
-                self.DispatchCommand("hub_open_folder", self.EncodePayloadPair("projectDir", rawP));
-            }
-        };
-        UIElement.SetGridColumn(this._btnHubOpenPath, 1);
-
-        this._btnHubBrowseFolder = this.MakeMiniButton("", "Browse Project Folder...", "Theme.Accent", "Theme.TextOnAccent", "");
-        this._btnHubBrowseFolder.Height = 25.0f;
-        this.SetIconChipContent(this._btnHubBrowseFolder, "folder", this.BpLoc("HubBtnBrowse", "Browse...", "浏览目录..."), "Theme.TextOnAccent", "Theme.TextOnAccent", 11.5f);
-        this._btnHubBrowseFolder.Click += (object s, RoutedEventArgs e) => {
-            self.DispatchCommand("hub_browse_folder", "");
-        };
-        UIElement.SetGridColumn(this._btnHubBrowseFolder, 2);
-
-        openRow.AddChild(this.HubOpenPathBox);
-        openRow.AddChild(this._btnHubOpenPath);
-        openRow.AddChild(this._btnHubBrowseFolder);
-
-        this._hubStatusBanner = new Border();
-        this._hubStatusBanner.CornerRadius = new CornerRadius(4.0f);
-        this._hubStatusBanner.BorderThickness = new Thickness(1.0f);
-        this._hubStatusBanner.Padding = new Thickness(8.0f, 3.0f, 8.0f, 3.0f);
-        this._hubStatusBanner.Visibility = Visibility.Collapsed;
-        this.BindThemeBackground(this._hubStatusBanner, "Theme.BgInput");
-        this.BindThemeBorder(this._hubStatusBanner, "Theme.Danger");
-        this._hubStatusText = new TextBlock("");
-        this._hubStatusText.FontSize = 10.5f;
-        this.BindThemeForeground(this._hubStatusText, "Theme.Danger");
-        this._hubStatusBanner.Child = this._hubStatusText;
-
-        openStack.AddChild(this._hubOpenHdrText);
-        openStack.AddChild(openRow);
-        openStack.AddChild(this._hubStatusBanner);
-        openCard.Child = openStack;
-        layout.AddChild(openCard);
-
-        // 3. Two-Column Projects Browser: Left = Showcase Samples | Right = Recent Projects
-        var browserGrid = new Grid();
-        browserGrid.SetColumnDefinitions("*,*");
-        browserGrid.ColumnSpacing = 10.0f;
-
-        // Left: Built-in Showcase & Sample Projects (2D Cyber Knight, 3D Sentinel Outpost, etc.)
-        var smpCard = new Border();
-        this.BindThemeBackground(smpCard, "Theme.BgPanel");
-        this.BindThemeBorder(smpCard, "Theme.Border");
-        smpCard.BorderThickness = new Thickness(1.0f);
-        smpCard.CornerRadius = new CornerRadius(6.0f);
-        smpCard.Padding = new Thickness(10.0f, 8.0f, 10.0f, 8.0f);
-        UIElement.SetGridColumn(smpCard, 0);
-
-        var smpGrid = new Grid();
-        smpGrid.SetRowDefinitions("Auto,152");
-        smpGrid.RowSpacing = 5.0f;
-        this._hubSamplesHdrText = new TextBlock(this.BpLoc("HubShowcaseHdr", "Showcase & Sample Projects", "内置样板工程 (2D / 3D / UI)"));
-        this._hubSamplesHdrText.FontSize = 11.0f;
-        this._hubSamplesHdrText.FontWeight = "SemiBold";
-        this.BindThemeForeground(this._hubSamplesHdrText, "Theme.TextPrimary");
-        UIElement.SetGridRow(this._hubSamplesHdrText, 0);
-
-        var smpScroll = new ScrollViewer();
-        UIElement.SetGridRow(smpScroll, 1);
-        this.ProjectHubSampleList = new StackPanel();
-        this.ProjectHubSampleList.Orientation = Orientation.Vertical;
-        this.ProjectHubSampleList.Spacing = 4.0f;
-        smpScroll.Content = this.ProjectHubSampleList;
-        smpGrid.AddChild(this._hubSamplesHdrText);
-        smpGrid.AddChild(smpScroll);
-        smpCard.Child = smpGrid;
-
-        // Right: Clean Recent Projects (with Remove ×)
-        var recCard = new Border();
-        this.BindThemeBackground(recCard, "Theme.BgPanel");
-        this.BindThemeBorder(recCard, "Theme.Border");
-        recCard.BorderThickness = new Thickness(1.0f);
-        recCard.CornerRadius = new CornerRadius(6.0f);
-        recCard.Padding = new Thickness(10.0f, 8.0f, 10.0f, 8.0f);
-        UIElement.SetGridColumn(recCard, 1);
-
-        var recGrid = new Grid();
-        recGrid.SetRowDefinitions("Auto,152");
-        recGrid.RowSpacing = 5.0f;
-        this._hubRecentsHdrText = new TextBlock(this.BpLoc("HubRecentsHdr", "Recent Projects", "最近打开的项目"));
-        this._hubRecentsHdrText.FontSize = 11.0f;
-        this._hubRecentsHdrText.FontWeight = "SemiBold";
-        this.BindThemeForeground(this._hubRecentsHdrText, "Theme.TextPrimary");
-        UIElement.SetGridRow(this._hubRecentsHdrText, 0);
-
-        var recScroll = new ScrollViewer();
-        UIElement.SetGridRow(recScroll, 1);
-        this.ProjectHubRecentList = new StackPanel();
-        this.ProjectHubRecentList.Orientation = Orientation.Vertical;
-        this.ProjectHubRecentList.Spacing = 4.0f;
-        recScroll.Content = this.ProjectHubRecentList;
-        recGrid.AddChild(this._hubRecentsHdrText);
-        recGrid.AddChild(recScroll);
-        recCard.Child = recGrid;
-
-        browserGrid.AddChild(smpCard);
-        browserGrid.AddChild(recCard);
-        layout.AddChild(browserGrid);
-
-        // 4. Create New Project Card
-        var createCard = new Border();
-        this.BindThemeBackground(createCard, "Theme.BgPanel");
-        this.BindThemeBorder(createCard, "Theme.Border");
-        createCard.BorderThickness = new Thickness(1.0f);
-        createCard.CornerRadius = new CornerRadius(6.0f);
-        createCard.Padding = new Thickness(10.0f, 8.0f, 10.0f, 8.0f);
-
-        var createStack = new StackPanel();
-        createStack.Orientation = Orientation.Vertical;
-        createStack.Spacing = 6.0f;
-
-        this._hubCreateHdrText = new TextBlock(this.BpLoc("HubCreateHdr", "Create New Project from Template", "从模板新建项目"));
-        this._hubCreateHdrText.FontSize = 11.0f;
-        this._hubCreateHdrText.FontWeight = "SemiBold";
-        this.BindThemeForeground(this._hubCreateHdrText, "Theme.TextPrimary");
-
-        var nameRow = new Grid();
-        nameRow.SetColumnDefinitions("210,*");
-        nameRow.ColumnSpacing = 6.0f;
+        this._hubCreateForm = this.HubColumn(7.0f);
+        this._hubCreateNameLabel = this.HubText("", 12.0f, "Theme.TextPrimary", "SemiBold");
         this.HubProjectNameBox = new TextBox();
         this.StyleStudioTextBox(this.HubProjectNameBox);
-        this.HubProjectNameBox.PlaceholderText = this.BpLoc("HubNameHint", "Project Name (e.g. MyAeroGame)", "项目名称 (如 MyAeroGame)");
-        this.HubProjectNameBox.Text = "MyAeroGame";
-        this.HubProjectNameBox.Height = 25.0f;
-        this.HubProjectNameBox.FontSize = 11.5f;
-        UIElement.SetGridColumn(this.HubProjectNameBox, 0);
+        this.HubProjectNameBox.Height = 30.0f;
+        this._hubCreateForm.AddChild(this._hubCreateNameLabel);
+        this._hubCreateForm.AddChild(this.HubProjectNameBox);
+        this._hubCreateFolderLabel = this.HubText("", 12.0f, "Theme.TextPrimary", "SemiBold");
+        this._hubCreateForm.AddChild(this._hubCreateFolderLabel);
 
+        var folderRow = new Grid();
+        folderRow.SetColumnDefinitions("*,Auto");
+        folderRow.ColumnSpacing = 6.0f;
         this.HubProjectDirBox = new TextBox();
         this.StyleStudioTextBox(this.HubProjectDirBox);
         this.HubProjectDirBox.FlowDirection = "LeftToRight";
-        this.HubProjectDirBox.PlaceholderText = this.BpLoc("HubDirHint", "Optional target folder path...", "可选目标文件夹路径...");
-        this.HubProjectDirBox.Height = 25.0f;
-        this.HubProjectDirBox.FontSize = 11.5f;
-        UIElement.SetGridColumn(this.HubProjectDirBox, 1);
+        this.HubProjectDirBox.Height = 30.0f;
+        folderRow.AddChild(this.HubProjectDirBox);
+        this._hubBrowseCreate = this.HubButton(30.0f, "Theme.BgInput", "Theme.TextPrimary");
+        this._hubBrowseCreate.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("hub_browse_create_folder", ""); };
+        UIElement.SetGridColumn(this._hubBrowseCreate, 1);
+        folderRow.AddChild(this._hubBrowseCreate);
+        this._hubCreateForm.AddChild(folderRow);
 
-        nameRow.AddChild(this.HubProjectNameBox);
-        nameRow.AddChild(this.HubProjectDirBox);
+        this._hubCreateFolderHelp = this.HubText("", 11.0f, "Theme.TextSecondary", "Normal");
+        this._hubCreateFolderHelp.TextWrapping = TextWrapping.Wrap;
+        this._hubCreateForm.AddChild(this._hubCreateFolderHelp);
+        this._hubCreateConfirm = this.HubButton(34.0f, "Theme.Accent", "Theme.TextOnAccent");
+        this._hubCreateConfirm.Click += (object s, RoutedEventArgs e) => { self.TriggerHubCreate(self._hubCreateKind); };
+        this._hubCreateForm.AddChild(this._hubCreateConfirm);
+        create.AddChild(this._hubCreateForm);
+        this._hubBack = this.HubButton(28.0f, "Theme.BgPanel", "Theme.TextSecondary");
+        this._hubBack.Click += (object s, RoutedEventArgs e) => { self.BackProjectHubCreate(); };
+        create.AddChild(this._hubBack);
 
-        var tplFooter = new Grid();
-        tplFooter.SetColumnDefinitions("*,Auto");
-        tplFooter.ColumnSpacing = 8.0f;
+        var open = this.HubColumn(10.0f);
+        this._hubOpenHeader = this.HubText("", 16.0f, "Theme.TextPrimary", "SemiBold");
+        open.AddChild(this._hubOpenHeader);
+        this._hubBrowseOpen = this.HubButton(38.0f, "Theme.Accent", "Theme.TextOnAccent");
+        this._hubBrowseOpen.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("hub_browse_folder", ""); };
+        open.AddChild(this._hubBrowseOpen);
 
-        var tplBtns = new StackPanel();
-        tplBtns.Orientation = Orientation.Horizontal;
-        tplBtns.Spacing = 5.0f;
-        UIElement.SetGridColumn(tplBtns, 0);
-
-        this._btnHubTpl2D = this.MakeTinyButton("Platformer 2D", "2D Orthographic Action Platformer Starter", "Theme.Accent", "Theme.TextOnAccent", "");
-        this._btnHubTpl2D.Height = 25.0f;
-        this._btnHubTpl2D.Click += (object s, RoutedEventArgs e) => { self._hubSelectedTemplate = "hub_create_platformer2d"; self.SyncProjectHubTemplateVisuals(); };
-
-        this._btnHubTpl3D = this.MakeTinyButton("Action 3D", "3D Perspective Action Adventure Starter", "Theme.BgInput", "Theme.TextSecondary", "");
-        this._btnHubTpl3D.Height = 25.0f;
-        this._btnHubTpl3D.Click += (object s, RoutedEventArgs e) => { self._hubSelectedTemplate = "hub_create_action3d"; self.SyncProjectHubTemplateVisuals(); };
-
-        this._btnHubTplUi = this.MakeTinyButton("UI App", "AeroGUI2 XAML + RealScript App Starter", "Theme.BgInput", "Theme.TextSecondary", "");
-        this._btnHubTplUi.Height = 25.0f;
-        this._btnHubTplUi.Click += (object s, RoutedEventArgs e) => { self._hubSelectedTemplate = "hub_create_uiapp"; self.SyncProjectHubTemplateVisuals(); };
-
-        this._btnHubTplBlank = this.MakeTinyButton("Blank", "Minimal Empty Project", "Theme.BgInput", "Theme.TextSecondary", "");
-        this._btnHubTplBlank.Height = 25.0f;
-        this._btnHubTplBlank.Click += (object s, RoutedEventArgs e) => { self._hubSelectedTemplate = "hub_create_blank"; self.SyncProjectHubTemplateVisuals(); };
-
-        tplBtns.AddChild(this._btnHubTpl2D);
-        tplBtns.AddChild(this._btnHubTpl3D);
-        tplBtns.AddChild(this._btnHubTplUi);
-        tplBtns.AddChild(this._btnHubTplBlank);
-
-        this._btnHubCreateNow = this.MakeMiniButton("", "Create & Open New Project", "Theme.Accent", "Theme.TextOnAccent", "");
-        this._btnHubCreateNow.Height = 26.0f;
-        this._btnHubCreateNow.Padding = new Thickness(12.0f, 2.0f, 12.0f, 2.0f);
-        this.SetIconChipContent(this._btnHubCreateNow, "add", this.BpLoc("HubBtnCreate", "Create Project", "创建项目"), "Theme.TextOnAccent", "Theme.TextOnAccent", 11.5f);
-        this._btnHubCreateNow.Click += (object s, RoutedEventArgs e) => {
-            self.TriggerHubCreate(self._hubSelectedTemplate);
+        var pathRow = new Grid();
+        pathRow.SetColumnDefinitions("*,Auto");
+        pathRow.ColumnSpacing = 6.0f;
+        this.HubOpenPathBox = new TextBox();
+        this.StyleStudioTextBox(this.HubOpenPathBox);
+        this.HubOpenPathBox.FlowDirection = "LeftToRight";
+        this.HubOpenPathBox.Height = 30.0f;
+        this.HubOpenPathBox.KeyDown += (object s, KeyEventArgs e) => {
+            if (e.Key == KeyCode.Enter) { self.OpenHubTypedPath(); e.Handled = true; }
         };
-        UIElement.SetGridColumn(this._btnHubCreateNow, 1);
+        pathRow.AddChild(this.HubOpenPathBox);
+        this._hubOpenTyped = this.HubButton(30.0f, "Theme.BgInput", "Theme.TextPrimary");
+        this._hubOpenTyped.Click += (object s, RoutedEventArgs e) => { self.OpenHubTypedPath(); };
+        UIElement.SetGridColumn(this._hubOpenTyped, 1);
+        pathRow.AddChild(this._hubOpenTyped);
+        open.AddChild(pathRow);
+        this._hubRecentHeader = this.HubText("", 12.0f, "Theme.TextSecondary", "SemiBold");
+        this._hubRecentHeader.Margin = new Thickness(0.0f, 5.0f, 0.0f, 0.0f);
+        open.AddChild(this._hubRecentHeader);
 
-        tplFooter.AddChild(tplBtns);
-        tplFooter.AddChild(this._btnHubCreateNow);
+        var recentScroll = new ScrollViewer();
+        recentScroll.MaxHeight = 174.0f;
+        this.ProjectHubRecentList = this.HubColumn(6.0f);
+        recentScroll.Content = this.ProjectHubRecentList;
+        open.AddChild(recentScroll);
 
-        createStack.AddChild(this._hubCreateHdrText);
-        createStack.AddChild(nameRow);
-        createStack.AddChild(tplFooter);
-        createCard.Child = createStack;
-        layout.AddChild(createCard);
+        var createCard = this.HubPanel(create);
+        var openCard = this.HubPanel(open);
+        UIElement.SetGridColumn(createCard, 0);
+        UIElement.SetGridColumn(openCard, 1);
+        columns.AddChild(createCard);
+        columns.AddChild(openCard);
+        layout.AddChild(columns);
 
-        card.Child = layout;
+        this._hubStatusBanner = new Border();
+        this._hubStatusBanner.CornerRadius = new CornerRadius(6.0f);
+        this._hubStatusBanner.BorderThickness = new Thickness(1.0f);
+        this._hubStatusBanner.Padding = new Thickness(10.0f, 6.0f, 10.0f, 6.0f);
+        this._hubStatusBanner.Visibility = Visibility.Collapsed;
+        this.BindThemeBackground(this._hubStatusBanner, "Theme.BgInput");
+        this._hubStatusText = this.HubText("", 12.0f, "Theme.TextSecondary", "Normal");
+        this._hubStatusText.TextWrapping = TextWrapping.Wrap;
+        this._hubStatusBanner.Child = this._hubStatusText;
+        layout.AddChild(this._hubStatusBanner);
+
+        var scroll = new ScrollViewer();
+        scroll.Content = layout;
+        card.Child = scroll;
         this._projectHubModalCard = card;
-        this.SyncProjectHubTemplateVisuals();
+        this.ShowHubCreatePage(0);
+        this.ApplyLocalizedProjectHubUi();
     }
 
-    internal void SyncProjectHubTemplateVisuals() {
-        string sel = this._hubSelectedTemplate == null ? "hub_create_platformer2d" : this._hubSelectedTemplate;
-        if (this._btnHubTpl2D != null) {
-            bool on = (sel == "hub_create_platformer2d");
-            this.BindThemeBackground(this._btnHubTpl2D, on ? "Theme.Accent" : "Theme.BgInput");
-            this.BindThemeForeground(this._btnHubTpl2D, on ? "Theme.TextOnAccent" : "Theme.TextSecondary");
-        }
-        if (this._btnHubTpl3D != null) {
-            bool on = (sel == "hub_create_action3d");
-            this.BindThemeBackground(this._btnHubTpl3D, on ? "Theme.Accent" : "Theme.BgInput");
-            this.BindThemeForeground(this._btnHubTpl3D, on ? "Theme.TextOnAccent" : "Theme.TextSecondary");
-        }
-        if (this._btnHubTplUi != null) {
-            bool on = (sel == "hub_create_uiapp");
-            this.BindThemeBackground(this._btnHubTplUi, on ? "Theme.Accent" : "Theme.BgInput");
-            this.BindThemeForeground(this._btnHubTplUi, on ? "Theme.TextOnAccent" : "Theme.TextSecondary");
-        }
-        if (this._btnHubTplBlank != null) {
-            bool on = (sel == "hub_create_blank");
-            this.BindThemeBackground(this._btnHubTplBlank, on ? "Theme.Accent" : "Theme.BgInput");
-            this.BindThemeForeground(this._btnHubTplBlank, on ? "Theme.TextOnAccent" : "Theme.TextSecondary");
-        }
+    private string HubCreateKindLabel() {
+        if (this._hubCreateKind == "hub_create_blank") { return this.LocText("HubBlank2D", "Blank 2D"); }
+        if (this._hubCreateKind == "hub_create_blank3d") { return this.LocText("HubBlank3D", "Blank 3D"); }
+        if (this._hubCreateKind == "hub_create_platformer2d") { return this.LocText("HubTpl2D", "Platformer 2D"); }
+        if (this._hubCreateKind == "hub_create_action3d") { return this.LocText("HubTpl3D", "Action 3D"); }
+        return this.LocText("HubTplUi", "UI App");
+    }
+
+    internal void ShowHubCreatePage(int page) {
+        this._hubCreatePage = page;
+        if (this._hubChoices == null || this._hubTemplates == null || this._hubCreateForm == null) { return; }
+        this._hubChoices.Visibility = page == 0 ? Visibility.Visible : Visibility.Collapsed;
+        this._hubTemplates.Visibility = page == 1 ? Visibility.Visible : Visibility.Collapsed;
+        this._hubCreateForm.Visibility = page == 2 ? Visibility.Visible : Visibility.Collapsed;
+        this._hubBack.Visibility = page == 0 ? Visibility.Collapsed : Visibility.Visible;
+        this._hubCreateHeader.Text = page == 0 ? this.LocText("HubNewAction", "Create")
+            : (page == 1 ? this.LocText("HubFromTemplate", "From template") : this.HubCreateKindLabel());
+        this.HostSetProjectHubStatus(true, "");
+    }
+
+    internal void ChooseHubCreate(string cmd) {
+        this._hubCreateKind = cmd;
+        this.ShowHubCreatePage(2);
+        this.HubProjectNameBox.Focus();
+    }
+
+    internal void BackProjectHubCreate() {
+        bool templateKind = this._hubCreateKind != "hub_create_blank" && this._hubCreateKind != "hub_create_blank3d";
+        this.ShowHubCreatePage(this._hubCreatePage == 2 && templateKind ? 1 : 0);
+        if (this._hubCreatePage == 1) { this._hubTemplate2D.Focus(); }
+        else { this._hubBlank2D.Focus(); }
+    }
+
+    internal void OpenHubTypedPath() {
+        string path = this.HubOpenPathBox.Text == null ? "" : this.HubOpenPathBox.Text.Trim();
+        if (path.Length > 0) { this.DispatchCommand("hub_open_folder", this.EncodePayloadPair("projectDir", path)); }
+        else { this.HubOpenPathBox.Focus(); }
     }
 
     internal void ApplyLocalizedProjectHubUi() {
-        if (this._hubTitleText != null) { this._hubTitleText.Text = this.BpLoc("ProjectHubTitle", "Project Hub", "项目中心"); }
-        if (this._hubOpenHdrText != null) { this._hubOpenHdrText.Text = this.BpLoc("HubOpenExistingHdr", "Open Existing Project", "打开已有项目"); }
-        if (this.HubOpenPathBox != null) { this.HubOpenPathBox.PlaceholderText = this.BpLoc("HubOpenPathHint", "Enter project folder or project.aeroproj path...", "输入项目目录或 project.aeroproj 路径..."); }
-        if (this._btnHubOpenPath != null) { this._btnHubOpenPath.SetContent(this.LocText("BtnOpen", "Open")); }
-        if (this._btnHubBrowseFolder != null) {
-            this.SetIconChipContent(this._btnHubBrowseFolder, "folder", this.BpLoc("HubBtnBrowse", "Browse...", "浏览目录..."), "Theme.TextOnAccent", "Theme.TextOnAccent", 11.5f);
-        }
-        if (this._hubSamplesHdrText != null) { this._hubSamplesHdrText.Text = this.BpLoc("HubShowcaseHdr", "Showcase & Sample Projects", "内置样板工程 (2D / 3D / UI)"); }
-        if (this._hubRecentsHdrText != null) { this._hubRecentsHdrText.Text = this.BpLoc("HubRecentsHdr", "Recent Projects", "最近打开的项目"); }
-        if (this._hubCreateHdrText != null) { this._hubCreateHdrText.Text = this.BpLoc("HubCreateHdr", "Create New Project from Template", "从模板新建项目"); }
-        if (this.HubProjectNameBox != null) { this.HubProjectNameBox.PlaceholderText = this.BpLoc("HubNameHint", "Project Name (e.g. MyAeroGame)", "项目名称 (如 MyAeroGame)"); }
-        if (this.HubProjectDirBox != null) { this.HubProjectDirBox.PlaceholderText = this.BpLoc("HubDirHint", "Optional target folder path...", "可选目标文件夹路径..."); }
-        if (this._btnHubTpl2D != null) { this._btnHubTpl2D.SetContent(this.BpLoc("HubTpl2D", "Platformer 2D", "2D 横版动作")); }
-        if (this._btnHubTpl3D != null) { this._btnHubTpl3D.SetContent(this.BpLoc("HubTpl3D", "Action 3D", "3D 动作冒险")); }
-        if (this._btnHubTplUi != null) { this._btnHubTplUi.SetContent(this.BpLoc("HubTplUi", "UI App", "UI 桌面应用")); }
-        if (this._btnHubTplBlank != null) { this._btnHubTplBlank.SetContent(this.BpLoc("HubTplBlank", "Blank", "空白工程")); }
-        if (this._btnHubCreateNow != null) {
-            this.SetIconChipContent(this._btnHubCreateNow, "add", this.BpLoc("HubBtnCreate", "Create Project", "创建项目"), "Theme.TextOnAccent", "Theme.TextOnAccent", 11.5f);
-        }
-        this.SyncProjectHubTemplateVisuals();
-        this.HostCommitSampleProjects();
+        if (this._hubSubtitle == null) { return; }
+        this._hubSubtitle.Text = this.LocText("HubIntro", "Create a project or open one to continue.");
+        this._hubOpenHeader.Text = this.LocText("HubOpenAction", "Open");
+        this._hubRecentHeader.Text = this.LocText("HubRecentsHdr", "Recent Projects");
+        this._hubCreateNameLabel.Text = this.LocText("HubFieldName", "Project name");
+        this._hubCreateFolderLabel.Text = this.LocText("HubFieldFolder", "Project folder");
+        this._hubCreateFolderHelp.Text = this.LocText("HubFolderHelp", "Choose an empty folder or enter a new folder path.");
+        this.HubOpenPathBox.PlaceholderText = this.LocText("HubPathCompact", "Project folder or .aeroproj");
+        this.HubProjectNameBox.PlaceholderText = "MyAeroGame";
+        this.HubProjectDirBox.PlaceholderText = this.LocText("HubFieldFolder", "Project folder");
+        this._hubOpenTyped.SetContent(this.LocText("BtnOpen", "Open"));
+        this._hubBrowseCreate.SetContent(this.LocText("HubBtnBrowse", "Browse..."));
+        this._hubBack.SetContent(this.LocText("HubBack", "Back"));
+        this.SetIconChipContent(this._hubBrowseOpen, "folder_open", this.LocText("HubOpenDirectory", "Open from folder"), "Theme.TextOnAccent", "Theme.TextOnAccent", 13.0f);
+        this.SetIconChipContent(this._hubCreateConfirm, "add", this.LocText("HubBtnCreate", "Create Project"), "Theme.TextOnAccent", "Theme.TextOnAccent", 12.0f);
+        this.HubTile(this._hubBlank2D, "sprite", this.LocText("HubBlank2D", "Blank 2D"), this.LocText("HubBlank2DHelp", "An empty 2D scene"));
+        this.HubTile(this._hubBlank3D, "cube", this.LocText("HubBlank3D", "Blank 3D"), this.LocText("HubBlank3DHelp", "An empty 3D scene"));
+        this.HubTile(this._hubFromTemplate, "template", this.LocText("HubFromTemplate", "From template"), this.LocText("HubTemplateHelp", "2D, 3D and UI starters"));
+        this.HubTile(this._hubTemplate2D, "sprite", this.LocText("HubTpl2D", "Platformer 2D"), "2D");
+        this.HubTile(this._hubTemplate3D, "cube", this.LocText("HubTpl3D", "Action 3D"), "3D");
+        this.HubTile(this._hubTemplateUi, "layout_grid", this.LocText("HubTplUi", "UI App"), "XAML");
+        this.ShowHubCreatePage(this._hubCreatePage);
         this.HostCommitRecentProjects();
     }
 
     public void TriggerHubCreate(string cmd) {
-        string pName = (this.HubProjectNameBox != null && this.HubProjectNameBox.Text != null) ? this.HubProjectNameBox.Text.Trim() : "MyAeroGame";
-        string pDir = (this.HubProjectDirBox != null && this.HubProjectDirBox.Text != null) ? this.HubProjectDirBox.Text.Trim() : "";
-        string payload = this.EncodePayloadPair("projectName", pName) + this.EncodePayloadPair("projectDir", pDir);
-        this.DispatchCommand(cmd, payload);
+        if (cmd == null || cmd.Length == 0 || this._hubCreatePage != 2) { return; }
+        string name = this.HubProjectNameBox.Text == null ? "" : this.HubProjectNameBox.Text.Trim();
+        string path = this.HubProjectDirBox.Text == null ? "" : this.HubProjectDirBox.Text.Trim();
+        if (name.Length == 0 || path.Length == 0) {
+            this.HostSetProjectHubStatus(false, this.LocText("HubMissingFields", "Enter the project name and folder."));
+            if (name.Length == 0) { this.HubProjectNameBox.Focus(); }
+            else { this.HubProjectDirBox.Focus(); }
+            return;
+        }
+        this.DispatchCommand(cmd, this.EncodePayloadPair("projectName", name) + this.EncodePayloadPair("projectDir", path));
+    }
+
+    public void HostSetNewProjectFolder(string dir) {
+        if (this.HubProjectDirBox != null) { this.HubProjectDirBox.Text = dir == null ? "" : dir; }
     }
 
     public TextBox ProjSettingsStartupXamlBox;
@@ -1517,11 +1562,14 @@ public partial class StudioShell {
         this._lblProjStartupScene.VerticalAlignment = VerticalAlignment.Center;
         this.ProjSettingsStartupSceneBox = new TextBox();
         this.StyleStudioTextBox(this.ProjSettingsStartupSceneBox);
-        this.ProjSettingsStartupSceneBox.Width = 320.0f;
+        this.ProjSettingsStartupSceneBox.Width = 256.0f;
         this.ProjSettingsStartupSceneBox.Height = 24.0f;
         this.ProjSettingsStartupSceneBox.FontSize = 11.5f;
         r2.AddChild(this._lblProjStartupScene);
         r2.AddChild(this.ProjSettingsStartupSceneBox);
+        var pickScene = this.MakeMiniButton(this.BpLoc("BtnPickReference", "Pick...", "选择…"), "", "Theme.BgInput", "Theme.TextSecondary", "");
+        pickScene.Click += (object sender, RoutedEventArgs e) => { self.OpenProjectAssetPicker("scene"); };
+        r2.AddChild(pickScene);
 
         var rXaml = new StackPanel();
         rXaml.Orientation = Orientation.Horizontal;
@@ -1534,11 +1582,14 @@ public partial class StudioShell {
         this.ProjSettingsStartupXamlBox = new TextBox();
         this.StyleStudioTextBox(this.ProjSettingsStartupXamlBox);
         this.ProjSettingsStartupXamlBox.PlaceholderText = "ui/MainHud.xaml";
-        this.ProjSettingsStartupXamlBox.Width = 320.0f;
+        this.ProjSettingsStartupXamlBox.Width = 256.0f;
         this.ProjSettingsStartupXamlBox.Height = 24.0f;
         this.ProjSettingsStartupXamlBox.FontSize = 11.5f;
         rXaml.AddChild(this._lblProjStartupXaml);
         rXaml.AddChild(this.ProjSettingsStartupXamlBox);
+        var pickHud = this.MakeMiniButton(this.BpLoc("BtnPickReference", "Pick...", "选择…"), "", "Theme.BgInput", "Theme.TextSecondary", "");
+        pickHud.Click += (object sender, RoutedEventArgs e) => { self.OpenProjectAssetPicker("xaml"); };
+        rXaml.AddChild(pickHud);
 
         var rMode = new StackPanel();
         rMode.Orientation = Orientation.Horizontal;
@@ -1810,17 +1861,84 @@ public partial class StudioShell {
         this.BindThemeForeground(this.ProjSettingsOfpaToggle, this._projSettingsOfpaEnabled ? "Theme.TextOnAccent" : "Theme.TextSecondary");
     }
 
-    public void HostOpenProjectHub() {
-        if (this._hubStatusBanner != null) {
-            this._hubStatusBanner.Visibility = Visibility.Collapsed;
+    public void HostOpenProjectHub(bool startup) {
+        this._hubStartup = startup;
+        this._hubClose.Visibility = startup ? Visibility.Collapsed : Visibility.Visible;
+        this.HubProjectNameBox.Text = "";
+        this.HubProjectDirBox.Text = "";
+        this.HubOpenPathBox.Text = "";
+        this.ShowHubCreatePage(0);
+        float width = this.LayoutRoot != null ? this.LayoutRoot.ActualWidth : this.ActualWidth;
+        float height = this.LayoutRoot != null ? this.LayoutRoot.ActualHeight : this.ActualHeight;
+        if (width > 160.0f) { this._projectHubModalCard.Width = width < 864.0f ? width - 48.0f : 816.0f; }
+        if (height > 180.0f) { this._projectHubModalCard.MaxHeight = height - 48.0f; }
+        this.ShowStudioModal("project_hub", this._projectHubModalCard, this.ProjectHubPopup, !startup);
+        if (this.ModalBackdropScrim != null) {
+            this.BindThemeBackground(this.ModalBackdropScrim, startup ? "Theme.BgCanvas" : "Theme.BgModalScrim");
         }
-        this.ShowStudioModal("project_hub", this._projectHubModalCard, this.ProjectHubPopup, true);
+        this._hubBlank2D.Focus();
+    }
+    public void DismissProjectHub() {
+        if (this._hubCreatePage != 0) { this.BackProjectHubCreate(); }
+        else if (!this._hubStartup) { this.HostCloseProjectHub(); }
     }
     public void HostCloseProjectHub() {
+        this._hubStartup = false;
+        if (this.ModalBackdropScrim != null) { this.BindThemeBackground(this.ModalBackdropScrim, "Theme.BgModalScrim"); }
         this.CloseStudioModal("project_hub");
     }
     public bool IsProjectHubVisible() {
-        return this.ProjectHubPopup != null && this.ProjectHubPopup.IsOpen;
+        return this._activeStudioModalId == "project_hub" && this.ModalScrimLayer != null &&
+            this.ModalScrimLayer.Visibility == Visibility.Visible;
+    }
+
+    private Border _projectSwitchCard;
+    private TextBlock _projectSwitchStatus;
+    private TextBlock _projectSwitchDetail;
+    private ProgressBar _projectSwitchProgress;
+
+    public bool IsProjectSwitchOverlayVisible() {
+        return this._activeStudioModalId == "project_switch_loading";
+    }
+
+    public void HostSetProjectSwitchOverlay(int phase, string detail) {
+        if (phase == 0) {
+            if (this._projectSwitchProgress != null) { this._projectSwitchProgress.IsIndeterminate = false; }
+            this.CloseStudioModal("project_switch_loading");
+            return;
+        }
+        if (this._projectSwitchCard == null) {
+            this._projectSwitchCard = new Border();
+            this._projectSwitchCard.Width = 370.0f;
+            this._projectSwitchCard.Padding = new Thickness(20.0f);
+            this._projectSwitchCard.CornerRadius = new CornerRadius(8.0f);
+            this._projectSwitchCard.BorderThickness = new Thickness(1.0f);
+            this.BindThemeBackground(this._projectSwitchCard, "Theme.BgCard");
+            this.BindThemeBorder(this._projectSwitchCard, "Theme.Border");
+            var body = this.HubColumn(9.0f);
+            body.AddChild(this.HubText(this.BpLoc("ProjectSwitchTitle", "Opening project", "正在打开项目"), 17.0f, "Theme.TextPrimary", "SemiBold"));
+            this._projectSwitchStatus = this.HubText("", 12.0f, "Theme.TextSecondary", "Normal");
+            this._projectSwitchDetail = this.HubText("", 11.0f, "Theme.TextMuted", "Normal");
+            this._projectSwitchDetail.TextTrimming = TextTrimming.CharacterEllipsis;
+            body.AddChild(this._projectSwitchStatus);
+            body.AddChild(this._projectSwitchDetail);
+            this._projectSwitchProgress = new ProgressBar();
+            this._projectSwitchProgress.Height = 4.0f;
+            this.BindThemeForeground(this._projectSwitchProgress, "Theme.Accent");
+            this.BindThemeBackground(this._projectSwitchProgress, "Theme.BgInput");
+            body.AddChild(this._projectSwitchProgress);
+            this._projectSwitchCard.Child = body;
+        }
+        string status = phase == 1 ? this.BpLoc("ProjectSwitchScan", "Reading project and assets...", "正在读取项目与资源…")
+            : phase == 2 ? this.BpLoc("ProjectSwitchMount", "Opening the startup scene...", "正在打开启动场景…")
+            : phase == 3 ? this.BpLoc("ProjectSwitchCompile", "Preparing project scripts...", "正在准备项目脚本…")
+            : this.BpLoc("ProjectSwitchFrame", "Preparing the editor viewport...", "正在准备编辑视口…");
+        this._projectSwitchStatus.Text = status;
+        this._projectSwitchDetail.Text = detail == null ? "" : detail;
+        this._projectSwitchProgress.IsIndeterminate = true;
+        if (!this.IsProjectSwitchOverlayVisible()) {
+            this.ShowStudioModal("project_switch_loading", this._projectSwitchCard, null, false);
+        }
     }
 
     public void HostSetProjectHubStatus(bool ok, string msg) {
@@ -1830,83 +1948,6 @@ public partial class StudioShell {
         this.BindThemeBorder(this._hubStatusBanner, ok ? "Theme.Success" : "Theme.Danger");
         this.BindThemeForeground(this._hubStatusText, ok ? "Theme.Success" : "Theme.Danger");
         this._hubStatusText.Text = txt;
-    }
-
-    public void HostClearSampleProjects() {
-        this._sampleProjNames = new string[0];
-        this._sampleProjDirs = new string[0];
-        this._sampleProjBadges = new string[0];
-    }
-
-    public void HostAddSampleProject(string name, string dirPath, string modeBadge) {
-        if (this._sampleProjNames == null) { this.HostClearSampleProjects(); }
-        this._sampleProjNames.Push(name == null ? "Sample" : name);
-        this._sampleProjDirs.Push(dirPath == null ? "" : dirPath);
-        this._sampleProjBadges.Push((modeBadge == null || modeBadge.Length == 0) ? "3D" : modeBadge);
-    }
-
-    public void HostCommitSampleProjects() {
-        if (this.ProjectHubSampleList == null) { return; }
-        this.ClearPanelChildrenSafely(this.ProjectHubSampleList);
-        var self = this;
-        if (this._sampleProjNames == null || this._sampleProjNames.Length == 0) {
-            var empty = new TextBlock(this.BpLoc("HubNoSamples", "No showcase projects found.", "未发现内置样板工程。"));
-            empty.FontSize = 10.5f;
-            this.BindThemeForeground(empty, "Theme.TextMuted");
-            this.ProjectHubSampleList.AddChild(empty);
-            return;
-        }
-        for (int i = 0; i < this._sampleProjNames.Length; i += 1) {
-            string sName = this._sampleProjNames[i];
-            string sDir = this._sampleProjDirs[i];
-            string sBadge = this._sampleProjBadges[i];
-            string capDir = sDir;
-
-            var btn = new Button();
-            btn.Height = 26.0f;
-            btn.Padding = new Thickness(8.0f, 2.0f, 8.0f, 2.0f);
-            btn.CornerRadius = new CornerRadius(4.0f);
-            btn.BorderThickness = new Thickness(1.0f);
-            btn.HorizontalAlignment = HorizontalAlignment.Stretch;
-            btn.HorizontalContentAlignment = HorizontalAlignment.Left;
-            this.BindThemeBackground(btn, "Theme.BgInput");
-            this.BindThemeBorder(btn, "Theme.BorderSubtle");
-            this.MarkButtonLocalChrome(btn);
-
-            var rGrid = new Grid();
-            rGrid.SetColumnDefinitions("Auto,*");
-            rGrid.ColumnSpacing = 6.0f;
-            rGrid.IsHitTestVisible = false;
-
-            var badgePill = new Border();
-            badgePill.CornerRadius = new CornerRadius(3.0f);
-            badgePill.Padding = new Thickness(5.0f, 1.0f, 5.0f, 1.0f);
-            badgePill.VerticalAlignment = VerticalAlignment.Center;
-            string bBg = sBadge == "2D" ? "Theme.BadgeScene" : (sBadge == "UI" ? "Theme.Purple" : "Theme.Accent");
-            this.BindThemeBackground(badgePill, bBg);
-            var badgeTb = new TextBlock(sBadge);
-            badgeTb.FontSize = 9.5f;
-            badgeTb.FontWeight = "Bold";
-            this.BindThemeForeground(badgeTb, "Theme.TextOnAccent");
-            badgePill.Child = badgeTb;
-            UIElement.SetGridColumn(badgePill, 0);
-
-            var nameTb = new TextBlock(sName);
-            nameTb.FontSize = 11.0f;
-            nameTb.FontWeight = "SemiBold";
-            nameTb.VerticalAlignment = VerticalAlignment.Center;
-            this.BindThemeForeground(nameTb, "Theme.TextPrimary");
-            UIElement.SetGridColumn(nameTb, 1);
-
-            rGrid.AddChild(badgePill);
-            rGrid.AddChild(nameTb);
-            btn.SetContent(rGrid);
-            btn.SetToolTip(sDir);
-            btn.Click += (object s, RoutedEventArgs e) => {
-                self.DispatchCommand("hub_open_recent", self.EncodePayloadPair("projectDir", capDir));
-            };
-            this.ProjectHubSampleList.AddChild(btn);
-        }
     }
 
     public void HostClearRecentProjects() {
@@ -1924,9 +1965,9 @@ public partial class StudioShell {
         this.ClearPanelChildrenSafely(this.ProjectHubRecentList);
         var self = this;
         if (this._recentProjNames == null || this._recentProjNames.Length == 0) {
-            var empty = new TextBlock(this.BpLoc("HubNoRecents", "No recent projects recorded yet.", "暂无最近打开的项目记录。"));
-            empty.FontSize = 10.5f;
-            this.BindThemeForeground(empty, "Theme.TextMuted");
+            var empty = this.HubText(this.LocText("HubEmptyRecent", "No recent projects. Open a project folder to get started."), 12.0f, "Theme.TextSecondary", "Normal");
+            empty.Margin = new Thickness(0.0f, 3.0f, 0.0f, 0.0f);
+            empty.TextWrapping = TextWrapping.Wrap;
             this.ProjectHubRecentList.AddChild(empty);
             return;
         }
@@ -1939,38 +1980,24 @@ public partial class StudioShell {
             rowGrid.SetColumnDefinitions("*,Auto");
             rowGrid.ColumnSpacing = 4.0f;
 
-            var btn = new Button();
-            btn.Height = 26.0f;
-            btn.Padding = new Thickness(7.0f, 2.0f, 7.0f, 2.0f);
-            btn.CornerRadius = new CornerRadius(4.0f);
-            btn.BorderThickness = new Thickness(1.0f);
-            btn.HorizontalAlignment = HorizontalAlignment.Stretch;
-            btn.HorizontalContentAlignment = HorizontalAlignment.Left;
-            this.BindThemeBackground(btn, "Theme.BgInput");
-            this.BindThemeBorder(btn, "Theme.BorderSubtle");
-            this.MarkButtonLocalChrome(btn);
-
-            string shortDir = pDir;
-            if (shortDir != null && shortDir.Length > 34) {
-                shortDir = "..." + shortDir.Substring(shortDir.Length - 31);
-            }
-            var innerRow = new StackPanel();
-            innerRow.Orientation = Orientation.Horizontal;
-            innerRow.Spacing = 6.0f;
-            innerRow.VerticalAlignment = VerticalAlignment.Center;
+            var btn = this.HubButton(44.0f, "Theme.BgInput", "Theme.TextPrimary");
+            var innerRow = new Grid();
+            innerRow.SetColumnDefinitions("Auto,*");
+            innerRow.ColumnSpacing = 8.0f;
             innerRow.IsHitTestVisible = false;
-            Path fIcon = this.MakeVectorIcon("folder", 12.0f, "Theme.AccentHover");
-            var nmTb = new TextBlock(pName);
-            nmTb.FontSize = 11.0f;
-            nmTb.FontWeight = "SemiBold";
-            this.BindThemeForeground(nmTb, "Theme.TextPrimary");
-            var dirTb = new TextBlock(shortDir);
-            dirTb.FontSize = 9.5f;
-            dirTb.VerticalAlignment = VerticalAlignment.Center;
-            this.BindThemeForeground(dirTb, "Theme.TextMuted");
+            Path fIcon = this.MakeVectorIcon("folder", 14.0f, "Theme.AccentHover");
+            fIcon.VerticalAlignment = VerticalAlignment.Center;
             innerRow.AddChild(fIcon);
-            innerRow.AddChild(nmTb);
-            innerRow.AddChild(dirTb);
+            var labels = this.HubColumn(1.0f);
+            var nmTb = this.HubText(pName, 12.0f, "Theme.TextPrimary", "SemiBold");
+            var dirTb = this.HubText(pDir, 10.5f, "Theme.TextSecondary", "Normal");
+            nmTb.TextTrimming = TextTrimming.CharacterEllipsis;
+            dirTb.TextTrimming = TextTrimming.CharacterEllipsis;
+            dirTb.FlowDirection = "LeftToRight";
+            labels.AddChild(nmTb);
+            labels.AddChild(dirTb);
+            UIElement.SetGridColumn(labels, 1);
+            innerRow.AddChild(labels);
             btn.SetContent(innerRow);
             btn.SetToolTip(pDir);
             btn.Click += (object s, RoutedEventArgs e) => {
@@ -1980,7 +2007,7 @@ public partial class StudioShell {
 
             var remBtn = this.MakeCompactIconButton("close", this.BpLoc("HubRemoveRecent", "Remove from Recent Projects", "从最近列表移除"), "Theme.Transparent", "Theme.TextMuted", "");
             remBtn.Width = 22.0f;
-            remBtn.Height = 26.0f;
+            remBtn.Height = 44.0f;
             remBtn.Click += (object s, RoutedEventArgs e) => {
                 self.DispatchCommand("hub_remove_recent", self.EncodePayloadPair("projectDir", capDir));
             };
@@ -2696,7 +2723,6 @@ public partial class StudioShell {
     }
 
     public void HostOpenUndoHistoryDialog() {
-        this.RebuildHistoryRows();
         this.ShowStudioModal("undo_history", this._undoHistoryModalCard, this.UndoHistoryPopup, true);
     }
 
@@ -3294,6 +3320,145 @@ public partial class StudioShell {
         this._customLayoutNames = next;
         this.BuildTopMenuBar();
         this.EnsureWideShelfLayoutMenuOption();
+    }
+
+    private Border _seqTrackPickerCard;
+
+    public void HostOpenSequencerTrackPicker(int entityId, string entityName, string clipPath, int channels) {
+        var self = this;
+        if (this._seqTrackPickerCard != null) {
+            this.CloseStudioModal("seq_track_picker");
+            this._seqTrackPickerCard.DisposeSubtree();
+        }
+        var card = new Border();
+        this._seqTrackPickerCard = card;
+        this.BindThemeBackground(card, "Theme.BgCard");
+        this.BindThemeBorder(card, "Theme.BorderFocus");
+        card.BorderThickness = new Thickness(1.0f);
+        card.CornerRadius = new CornerRadius(8.0f);
+        card.Padding = new Thickness(16.0f);
+        card.Width = 400.0f;
+        var layout = new StackPanel();
+        layout.Spacing = 8.0f;
+        var title = new TextBlock(this.BpLoc("BindSeqProperty", "Choose animation property", "选择动画属性"));
+        title.FontWeight = "Bold";
+        title.FontSize = 14.0f;
+        this.BindThemeForeground(title, "Theme.TextPrimary");
+        var target = new TextBlock(entityName + "  /  " + clipPath);
+        target.TextWrapping = TextWrapping.Wrap;
+        this.BindThemeForeground(target, "Theme.TextSecondary");
+        layout.AddChild(title);
+        layout.AddChild(target);
+
+        string[] groups = new string[3];
+        groups[0] = "Position"; groups[1] = "Rotation"; groups[2] = "Scale";
+        string[] names = new string[3];
+        names[0] = this.BpLoc("SeqBindPosition", "Position", "位置");
+        names[1] = this.BpLoc("SeqBindRotation", "Rotation", "旋转");
+        names[2] = this.BpLoc("SeqBindScale", "Scale", "缩放");
+        string[] axes = new string[3];
+        axes[0] = "X"; axes[1] = "Y"; axes[2] = "Z";
+        int bit = 1;
+        Button first = null;
+        for (int group = 0; group < 3; group += 1) {
+            var row = new StackPanel();
+            row.Orientation = Orientation.Horizontal;
+            row.Spacing = 8.0f;
+            for (int axis = 0; axis < 3; axis += 1) {
+                if ((channels / bit) % 2 == 1) {
+                    string prop = "Transform/" + groups[group] + "." + axes[axis];
+                    var choice = this.MakeMiniButton(names[group] + " " + axes[axis], prop,
+                        "Theme.BgInput", "Theme.TextPrimary", "");
+                    choice.Width = 100.0f;
+                    choice.Height = 24.0f;
+                    choice.Click += (object sender, RoutedEventArgs e) => {
+                        self.CloseStudioModal("seq_track_picker");
+                        self.DispatchCommand("seq_bind_track", self.EncodePayloadPair("entityId", EditorMath.IntToStr(entityId)) +
+                            self.EncodePayloadPair("assetPath", clipPath) + self.EncodePayloadPair("propPath", prop));
+                    };
+                    row.AddChild(choice);
+                    if (first == null) { first = choice; }
+                }
+                bit *= 2;
+            }
+            layout.AddChild(row);
+        }
+        var cancel = this.MakeMiniButton(this.LocText("BtnCancel", "Cancel"), "", "Theme.BgInput", "Theme.TextSecondary", "");
+        cancel.HorizontalAlignment = HorizontalAlignment.Right;
+        cancel.Click += (object sender, RoutedEventArgs e) => { self.CloseStudioModal("seq_track_picker"); };
+        layout.AddChild(cancel);
+        card.Child = layout;
+        this.ShowStudioModal("seq_track_picker", card, null, true);
+        if (first != null) { first.Focus(); }
+    }
+
+    private TextBox _newSceneName;
+    private TextBlock _newSceneError;
+    private string _newSceneFolder = "";
+
+    public void OpenNewSceneModal(string folder) {
+        var self = this;
+        this._newSceneFolder = folder == null ? "" : folder;
+        var card = new Border();
+        this.BindThemeBackground(card, "Theme.BgCard");
+        this.BindThemeBorder(card, "Theme.BorderFocus");
+        card.BorderThickness = new Thickness(1.0f);
+        card.CornerRadius = new CornerRadius(8.0f);
+        card.Padding = new Thickness(16.0f);
+        card.Width = 390.0f;
+        var layout = new StackPanel();
+        layout.Spacing = 10.0f;
+        var title = new TextBlock(this.LocText("MenuNewScene", "New Scene"));
+        title.FontSize = 14.0f;
+        title.FontWeight = "Bold";
+        this.BindThemeForeground(title, "Theme.TextPrimary");
+        layout.AddChild(title);
+        this._newSceneName = new TextBox();
+        this.StyleStudioTextBox(this._newSceneName);
+        this._newSceneName.Height = 26.0f;
+        this._newSceneName.PlaceholderText = this.BpLoc("NewScenePlaceholder",
+            "Scene name (optional)", "场景名称（可留空）");
+        this._newSceneName.KeyDown += (object sender, KeyEventArgs e) => {
+            if (e.Key == KeyCode.Enter) { self.CommitNewSceneModal(); e.Handled = true; }
+        };
+        layout.AddChild(this._newSceneName);
+        this._newSceneError = new TextBlock("");
+        this.BindThemeForeground(this._newSceneError, "Theme.Danger");
+        this._newSceneError.TextWrapping = TextWrapping.Wrap;
+        this._newSceneError.Visibility = Visibility.Collapsed;
+        layout.AddChild(this._newSceneError);
+        var actions = new StackPanel();
+        actions.Orientation = Orientation.Horizontal;
+        actions.HorizontalAlignment = HorizontalAlignment.Right;
+        actions.Spacing = 8.0f;
+        var cancel = this.MakeMiniButton(this.LocText("BtnCancel", "Cancel"), "", "Theme.BgInput", "Theme.TextSecondary", "");
+        cancel.Click += (object sender, RoutedEventArgs e) => { self.CloseStudioModal("new_scene"); };
+        var create = this.MakeMiniButton(this.BpLoc("BtnCreateScene", "Create", "创建"), "", "Theme.Accent", "Theme.TextOnAccent", "");
+        create.Click += (object sender, RoutedEventArgs e) => { self.CommitNewSceneModal(); };
+        actions.AddChild(cancel);
+        actions.AddChild(create);
+        layout.AddChild(actions);
+        card.Child = layout;
+        this.ShowStudioModal("new_scene", card, null, true);
+        this._newSceneName.Focus();
+    }
+
+    internal void CommitNewSceneModal() {
+        string name = this._newSceneName.Text == null ? "" : this._newSceneName.Text.Trim();
+        this.DispatchCommand("new_scene", this.EncodePayloadPair("assetPath", this._newSceneFolder) +
+            this.EncodePayloadPair("extra.sceneName", name));
+    }
+
+    public void HostNewSceneResult(string error) {
+        if (this._activeStudioModalId != "new_scene") { return; }
+        if (error == null || error.Length == 0) {
+            this.CloseStudioModal("new_scene");
+        } else {
+            this._newSceneError.Text = error;
+            this._newSceneError.Visibility = Visibility.Visible;
+            this._newSceneName.Focus();
+            this._newSceneName.SelectAll();
+        }
     }
 
     private void BuildSaveCustomLayoutModal() {

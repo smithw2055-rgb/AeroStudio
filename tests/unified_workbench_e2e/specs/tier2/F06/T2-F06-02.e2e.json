@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "T2-F06-02",
-  "title": "Tilemap entity with no tileset texture renders TilemapBrushesDrawer cleanly with zero console errors",
+  "title": "Tilemap with no tileset texture renders usable Inspector Tilemap Brushes with zero console errors",
   "tier": 2,
   "milestone": "M1",
   "feature": "F06",
@@ -13,7 +13,7 @@
   },
   "steps": [
     {
-      "name": "open_tilemap_drawer_with_no_tileset_texture",
+      "name": "open_inspector_brushes_with_no_tileset_texture",
       "type": "driver_session",
       "lang": "en",
       "theme": "DarkSlate",
@@ -26,30 +26,35 @@
         { "action": "select_entity", "entity_id": 2 },
         { "action": "execute_command", "command": "focus_pane_tilemap_palette" },
         { "action": "read_member", "target": "TilemapPaletteStatusText", "member": "Text", "save_as": "tm_status" },
+        { "action": "read_member", "member": "_tmTilesetPath", "save_as": "tm_tileset_path" },
         { "action": "query_ui_layout", "save_as": "layout" },
         { "action": "query_diagnostics", "save_as": "diag" },
-        { "action": "capture_bmp", "out_path": "empty_tileset_drawer.bmp", "width": 1440, "height": 860 }
+        { "action": "capture_bmp", "out_path": "empty_tileset_inspector.bmp", "width": 1440, "height": 860 }
       ],
       "expected_exit_code": 0,
       "assert_stdout_contains": ["[unified_e2e_driver] OK"],
       "assertions": [
         { "type": "state_equals", "json_path": "ok", "expected": true },
-        { "type": "state_equals", "json_path": "state.ui_layout.slots.tilemap_palette.visible", "expected": true },
-        { "type": "state_equals", "json_path": "state.ui_layout.slots.tilemap_palette.in_dock_spec", "expected": true },
-        { "type": "state_equals", "json_path": "variables.tm_status", "expected": "LevelTilemap" },
+        { "type": "state_equals", "json_path": "variables.layout.chrome.TilemapPaletteCanvas.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.layout.chrome.TilemapPaletteCanvas.enabled", "expected": true },
+        { "type": "state_equals", "json_path": "variables.layout.chrome._btnTmPalBrush.visible", "expected": true },
+        { "type": "state_equals", "json_path": "variables.layout.chrome._btnTmPalBrush.enabled", "expected": true },
+        { "type": "state_equals", "json_path": "state.ui_layout.slots.tilemap_palette.in_dock_spec", "expected": false },
+        { "type": "state_equals", "json_path": "variables.tm_tileset_path", "expected": "" },
+        { "type": "state_equals", "json_path": "variables.tm_status", "expected": "LevelTilemap \u00b7 Visual (Manual)" },
         { "type": "state_equals", "json_path": "variables.diag.console.error_count", "expected": 0 },
         {
           "type": "bmp_visual_check",
-          "path": "empty_tileset_drawer.bmp",
+          "path": "empty_tileset_inspector.bmp",
           "checks": [
             { "kind": "bmp_min_size", "min_bytes": 4953654, "min_width": 1440, "min_height": 860 },
-            { "kind": "bmp_non_blank", "region": { "x": 360, "y": 600, "width": 400, "height": 180 }, "min_non_black_ratio": 0.15, "min_unique_colors": 5 }
+            { "kind": "bmp_non_blank", "region": { "x": 1170, "y": 473, "width": 240, "height": 180 }, "min_non_black_ratio": 0.15, "min_unique_colors": 5 }
           ]
         }
       ]
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/fixtures/inspector_session", "src", "include", "ui"] }
   ]
 }

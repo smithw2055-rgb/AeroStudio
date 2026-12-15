@@ -12,15 +12,52 @@ void StudioWorkbenchSession::SyncProfilerToUi() {
     if (!rootObj.valid()) return;
 
     const ProfilerStatsSummary stats = profiler_.ComputeStatsSummary(60u);
-    char aggBuf[220]{};
+    char aggBuf[275]{};
     std::snprintf(
         aggBuf,
         sizeof(aggBuf),
-        " | Avg %.2fms | P95 %.2fms | Max %.2fms | Spikes(>16.6ms): %zu",
+        "\nLast 60 steps: avg %.2f ms | p95 %.2f | max %.2f | >16.6 ms: %zu | tail max %.2f",
         stats.avgTotalCpuMs,
         stats.p95TotalCpuMs,
         stats.maxTotalCpuMs,
-        stats.spikeCountOver16_6Ms);
+        stats.spikeCountOver16_6Ms,
+        stats.maxFrameRemainderMs);
+
+    const std::uint32_t hostPid = HasExternalRuntimeConnected() ? externalRuntimeBridge_->ChildProcessId() : 0u;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - lastProfilerMemorySampleAt_ >= std::chrono::seconds(1) || hostPid != profilerHostMemoryPid_) {
+        lastProfilerMemorySampleAt_ = now;
+        profilerHostMemoryPid_ = hostPid;
+        studioMemorySample_ = bridge::QueryCurrentProcessMemoryUsage();
+        hostMemorySample_ = hostPid != 0u ? externalRuntimeBridge_->QueryChildProcessMemoryUsage() : std::nullopt;
+    }
+    const auto formatMemory = [](const std::optional<bridge::ProcessMemoryUsage>& usage) {
+        if (!usage) return std::string("n/a");
+        constexpr double mib = 1024.0 * 1024.0;
+        char buf[96]{};
+        std::snprintf(buf, sizeof(buf), "%.1f / %.1f MiB",
+            static_cast<double>(usage->privateBytes) / mib, static_cast<double>(usage->workingSetBytes) / mib);
+        return std::string(buf);
+    };
+    std::string remoteLine = "\nPIE poll peaks (ms):";
+    if (stats.remoteHierarchyPollCount != 0u) {
+        char buf[224]{};
+        std::snprintf(buf, sizeof(buf), " hierarchy %.2f (%zu polls: %zu full, %zu unchanged, %zu B; RPC %.2f, parse %.2f, apply %.2f)",
+            stats.maxRemoteHierarchyMs, stats.remoteHierarchyPollCount, stats.remoteHierarchyFullCount,
+            stats.remoteHierarchyUnchangedCount, stats.remoteHierarchyResponseBytes,
+            stats.maxRemoteHierarchyRpcMs, stats.maxRemoteHierarchyParseMs, stats.maxRemoteHierarchyApplyMs);
+        remoteLine += buf;
+    } else {
+        remoteLine += " hierarchy n/a";
+    }
+    if (stats.remoteInspectorPollCount != 0u) {
+        char buf[96]{};
+        std::snprintf(buf, sizeof(buf), " | inspector %.2f (%zu polls)",
+            stats.maxRemoteInspectorMs, stats.remoteInspectorPollCount);
+        remoteLine += buf;
+    } else {
+        remoteLine += " | inspector n/a";
+    }
 
     const std::string rhiLabel = HasExternalRuntimeConnected()
         ? ("External:" + externalRuntimeBridge_->RemoteRhiBackend())
@@ -28,8 +65,10 @@ void StudioWorkbenchSession::SyncProfilerToUi() {
 
     const std::string summary =
         profiler_.FormatSummaryReport() +
-        std::string(aggBuf) +
-        " | Snapshots: " + std::to_string(profiler_.SnapshotCount()) +
+        std::string(aggBuf) + remoteLine +
+        "\nMemory (private / working set): Studio " + formatMemory(studioMemorySample_) +
+        " | Host " + formatMemory(hostMemorySample_) +
+        "\nSnapshots: " + std::to_string(profiler_.SnapshotCount()) +
         " | Index: " + std::to_string(currentRewindSnapshotIndex_) +
         " | Baseline A: #" + std::to_string(diffBaselineSnapshotIndex_) +
         " | RHI: " + rhiLabel;
@@ -46,7 +85,8 @@ void StudioWorkbenchSession::SyncProfilerToUi() {
             rootObj, "HostAddProfilerSample",
             {aero::UnifiedValue{aero::FloatValue{static_cast<float>(s.cpuSimMs)}},
              aero::UnifiedValue{aero::FloatValue{static_cast<float>(s.cpuWorldRenderMs)}},
-             aero::UnifiedValue{aero::FloatValue{static_cast<float>(s.cpuUiRenderMs)}}});
+             aero::UnifiedValue{aero::FloatValue{static_cast<float>(s.cpuUiRenderMs)}},
+             aero::UnifiedValue{aero::FloatValue{static_cast<float>(s.frameRemainderMs)}}});
     }
     (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitProfilerChart");
 }

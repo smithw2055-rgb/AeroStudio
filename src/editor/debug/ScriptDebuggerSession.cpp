@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <sstream>
 #include <utility>
 
@@ -19,6 +20,7 @@ ScriptDebuggerSession::ScriptDebuggerSession()
 ScriptDebuggerSession::~ScriptDebuggerSession() {
     StopDapServer();
     DetachFromScriptRuntime();
+    DetachFromUiProgram();
     if (managedSession_) {
         managedSession_->terminate();
         managedSession_->join();
@@ -90,14 +92,15 @@ std::string ScriptDebuggerSession::FormatRuntimeValue(
     return "<value>";
 }
 
-DebugStopSnapshot ScriptDebuggerSession::ConvertStop(const realscript::debug::DebugStop& stop) const {
+DebugStopSnapshot ScriptDebuggerSession::ConvertStop(
+    const realscript::debug::DebugStop& stop,
+    const realscript::runtime::ManagedHeap* heapPtr) const {
     DebugStopSnapshot snap{};
     snap.reason = stop.reason;
     snap.breakpointId = stop.breakpointId;
     snap.exceptionId = stop.exceptionId;
     snap.exceptionDescription = stop.exceptionDescription;
 
-    const realscript::runtime::ManagedHeap* heapPtr = boundHeap_.get();
     snap.callStack.reserve(stop.frames.size());
     for (const auto& f : stop.frames) {
         CallStackFrame frame{};
@@ -128,15 +131,19 @@ DebugStopSnapshot ScriptDebuggerSession::ConvertStop(const realscript::debug::De
     return snap;
 }
 
-void ScriptDebuggerSession::SyncBreakpointsToControllerLocked(realscript::debug::DebugController& ctrl) {
+void ScriptDebuggerSession::SyncBreakpointsToControllerLocked(
+    realscript::debug::DebugController& ctrl,
+    bool updateMetadata) {
     ctrl.clearBreakpoints();
     for (auto& [normPath, list] : breakpointsByFile_) {
         std::vector<realscript::debug::BreakpointSpec> specs;
         std::vector<std::size_t> enabledIndices;
         for (std::size_t i = 0; i < list.size(); ++i) {
             if (!list[i].enabled) {
-                list[i].verified = false;
-                list[i].controllerBreakpointId = 0;
+                if (updateMetadata) {
+                    list[i].verified = false;
+                    list[i].controllerBreakpointId = 0;
+                }
                 continue;
             }
             const std::size_t line0 = list[i].line1Based > 0u ? (list[i].line1Based - 1u) : 0u;
@@ -146,6 +153,7 @@ void ScriptDebuggerSession::SyncBreakpointsToControllerLocked(realscript::debug:
         if (specs.empty()) continue;
 
         const auto bound = ctrl.setConditionalBreakpoints(normPath, specs);
+        if (!updateMetadata) continue;
         for (const auto idx : enabledIndices) {
             list[idx].verified = false;
             list[idx].controllerBreakpointId = 0;
@@ -181,10 +189,11 @@ bool ScriptDebuggerSession::ToggleBreakpoint(const std::string& path, std::size_
         added = true;
     }
     if (controller_) {
-        SyncBreakpointsToControllerLocked(*controller_);
+        SyncBreakpointsToControllerLocked(*controller_, true);
     }
+    if (uiController_) SyncBreakpointsToControllerLocked(*uiController_, !controller_);
     if (dapServer_ && dapServer_->controller()) {
-        SyncBreakpointsToControllerLocked(*dapServer_->controller());
+        SyncBreakpointsToControllerLocked(*dapServer_->controller(), !controller_);
     }
     return added;
 }
@@ -210,10 +219,11 @@ void ScriptDebuggerSession::SetConditionalBreakpoint(
         });
     }
     if (controller_) {
-        SyncBreakpointsToControllerLocked(*controller_);
+        SyncBreakpointsToControllerLocked(*controller_, true);
     }
+    if (uiController_) SyncBreakpointsToControllerLocked(*uiController_, !controller_);
     if (dapServer_ && dapServer_->controller()) {
-        SyncBreakpointsToControllerLocked(*dapServer_->controller());
+        SyncBreakpointsToControllerLocked(*dapServer_->controller(), !controller_);
     }
 }
 
@@ -229,10 +239,11 @@ bool ScriptDebuggerSession::RemoveBreakpoint(const std::string& path, std::size_
     if (it == list.end()) return false;
     list.erase(it);
     if (controller_) {
-        SyncBreakpointsToControllerLocked(*controller_);
+        SyncBreakpointsToControllerLocked(*controller_, true);
     }
+    if (uiController_) SyncBreakpointsToControllerLocked(*uiController_, !controller_);
     if (dapServer_ && dapServer_->controller()) {
-        SyncBreakpointsToControllerLocked(*dapServer_->controller());
+        SyncBreakpointsToControllerLocked(*dapServer_->controller(), !controller_);
     }
     return true;
 }
@@ -243,6 +254,7 @@ void ScriptDebuggerSession::ClearAllBreakpoints() {
     if (controller_) {
         controller_->clearBreakpoints();
     }
+    if (uiController_) uiController_->clearBreakpoints();
     if (dapServer_ && dapServer_->controller()) {
         dapServer_->controller()->clearBreakpoints();
     }
@@ -304,10 +316,12 @@ void ScriptDebuggerSession::AttachToScriptRuntime(realscript::game::ScriptRuntim
 
 void ScriptDebuggerSession::DetachFromScriptRuntime() {
     realscript::game::ScriptRuntime* rt = nullptr;
+    std::shared_ptr<realscript::debug::DebugController> ctrl;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         rt = attachedRuntime_;
         attachedRuntime_ = nullptr;
+        ctrl = controller_;
         if (paused_) {
             pendingResumeMode_ = realscript::debug::ResumeMode::Continue;
             resumePending_ = true;
@@ -315,9 +329,51 @@ void ScriptDebuggerSession::DetachFromScriptRuntime() {
         }
     }
     resumeCv_.notify_all();
+    if (ctrl) {
+        ctrl->setStopHandler({});
+    }
     if (rt) {
         rt->setDebugger(nullptr);
     }
+}
+
+std::shared_ptr<realscript::debug::DebugController> ScriptDebuggerSession::AttachToUiProgram(
+    std::shared_ptr<const realscript::runtime::ProgramImage> program,
+    std::shared_ptr<realscript::runtime::ManagedHeap> heap,
+    std::function<std::optional<realscript::debug::ResumeMode>()> suspendAtStop) {
+    DetachFromUiProgram();
+    if (!program || !heap) return {};
+    auto ctrl = std::make_shared<realscript::debug::DebugController>();
+    ctrl->bindProgram(*program);
+    ctrl->setStopHandler([this](const realscript::debug::DebugStop& stop) {
+        return OnControllerStop(stop, true);
+    });
+    std::lock_guard<std::mutex> lock(mutex_);
+    uiHeap_ = std::move(heap);
+    suspendUiAtStop_ = std::move(suspendAtStop);
+    uiController_ = std::move(ctrl);
+    SyncBreakpointsToControllerLocked(*uiController_);
+    return uiController_;
+}
+
+void ScriptDebuggerSession::DetachFromUiProgram() {
+    std::shared_ptr<realscript::debug::DebugController> ctrl;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ctrl = std::move(uiController_);
+        uiHeap_.reset();
+        suspendUiAtStop_ = {};
+        if (lastStopFromUi_) {
+            lastStopFromUi_ = false;
+            currentStop_.reset();
+        }
+    }
+    if (ctrl) ctrl->setStopHandler({});
+}
+
+realscript::debug::ResumeMode ScriptDebuggerSession::PendingUiResumeMode() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return pendingResumeMode_;
 }
 
 void ScriptDebuggerSession::SetStopDecisionCallback(StopDecisionCallback callback) {
@@ -342,19 +398,24 @@ void ScriptDebuggerSession::SetStopOnEntry(bool enabled) {
     }
 }
 
-realscript::debug::ResumeMode ScriptDebuggerSession::OnControllerStop(const realscript::debug::DebugStop& stop) {
-    DebugStopSnapshot snap = ConvertStop(stop);
+realscript::debug::ResumeMode ScriptDebuggerSession::OnControllerStop(
+    const realscript::debug::DebugStop& stop, bool fromUi) {
+    DebugStopSnapshot snap;
     StopDecisionCallback decisionCb;
     StopObserverCallback observerCb;
+    std::function<std::optional<realscript::debug::ResumeMode>()> suspendUi;
     bool shouldBlock = false;
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        snap = ConvertStop(stop, fromUi ? uiHeap_.get() : boundHeap_.get());
         currentStop_ = snap;
+        lastStopFromUi_ = fromUi;
         decisionCb = stopDecisionCb_;
         observerCb = stopObserverCb_;
+        if (fromUi) suspendUi = suspendUiAtStop_;
         shouldBlock = blockOnStop_;
-        if (shouldBlock) {
+        if (shouldBlock && !decisionCb) {
             paused_ = true;
             resumePending_ = false;
         }
@@ -364,7 +425,15 @@ realscript::debug::ResumeMode ScriptDebuggerSession::OnControllerStop(const real
         observerCb(snap);
     }
     if (decisionCb) {
-        return decisionCb(snap, *this);
+        const auto decision = decisionCb(snap, *this);
+        if (suspendUi && decision == realscript::debug::ResumeMode::Continue) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                pendingResumeMode_ = realscript::debug::ResumeMode::Continue;
+            }
+            if (const auto resumed = suspendUi()) return *resumed;
+        }
+        return decision;
     }
     if (!shouldBlock) {
         return realscript::debug::ResumeMode::Continue;
@@ -447,7 +516,7 @@ std::optional<DebugStopSnapshot> ScriptDebuggerSession::CurrentStop() const {
     }
     if (managedSession_) {
         if (const auto s = managedSession_->currentStop()) {
-            return ConvertStop(*s);
+            return ConvertStop(*s, boundHeap_.get());
         }
     }
     return std::nullopt;
@@ -481,9 +550,9 @@ std::optional<std::string> ScriptDebuggerSession::EvaluateWatch(
     std::shared_ptr<realscript::runtime::ManagedHeap> heap;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        ctrl = controller_;
+        ctrl = lastStopFromUi_ ? uiController_ : controller_;
         sess = managedSession_;
-        heap = boundHeap_;
+        heap = lastStopFromUi_ ? uiHeap_ : boundHeap_;
     }
     if (sess && sess->paused()) {
         if (const auto val = sess->evaluate(expr, frameId, outError)) {
@@ -504,15 +573,21 @@ bool ScriptDebuggerSession::LaunchWithDebugSession(
     const std::string& qualifiedFunction,
     std::vector<realscript::runtime::Value> arguments,
     bool stopOnEntry) {
+    std::shared_ptr<realscript::debug::DebugSession> prevSession;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!boundProgram_) return false;
+        prevSession = std::move(managedSession_);
+    }
+    if (prevSession) {
+        prevSession->terminate();
+        prevSession->join();
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     if (!boundProgram_) return false;
-    if (managedSession_) {
-        managedSession_->terminate();
-        managedSession_->join();
-    }
     managedSession_ = std::make_shared<realscript::debug::DebugSession>(boundProgram_, boundHeap_);
     if (auto sessCtrl = managedSession_->controller()) {
-        SyncBreakpointsToControllerLocked(*sessCtrl);
+        SyncBreakpointsToControllerLocked(*sessCtrl, !controller_);
     }
     return managedSession_->launch(qualifiedFunction, std::move(arguments), stopOnEntry);
 }
@@ -531,6 +606,16 @@ bool ScriptDebuggerSession::StartDapServer(
     std::uint16_t port,
     const std::string& bindAddr,
     std::string* outError) {
+    const char* allowRemote = std::getenv("AEROSTUDIO_ALLOW_REMOTE_DAP");
+    const bool remoteAllowed = (allowRemote != nullptr && std::string_view(allowRemote) == "1");
+    const bool isLoopback = bindAddr.empty() || bindAddr == "127.0.0.1" || bindAddr == "localhost" || bindAddr == "::1";
+    if (!isLoopback && !remoteAllowed) {
+        if (outError) {
+            *outError = "Refusing to bind unauthenticated DAP server to non-loopback address '" + bindAddr +
+                "'. Set AEROSTUDIO_ALLOW_REMOTE_DAP=1 to override.";
+        }
+        return false;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     if (!boundProgram_) {
         if (outError) *outError = "Cannot start DAP server: no ProgramImage bound";
@@ -546,7 +631,7 @@ bool ScriptDebuggerSession::StartDapServer(
         return false;
     }
     if (auto dapCtrl = dapServer_->controller()) {
-        SyncBreakpointsToControllerLocked(*dapCtrl);
+        SyncBreakpointsToControllerLocked(*dapCtrl, !controller_);
         if (attachedRuntime_) {
             attachedRuntime_->setDebugger(dapCtrl);
         }
@@ -625,7 +710,11 @@ std::string ScriptDebuggerSession::HandleLspJsonRpc(
     normalizeRsUris(*parsed);
 
     std::ostringstream notifStream;
-    const realscript::tooling::Json resp = lspServer_.handle(*parsed, &notifStream);
+    realscript::tooling::Json resp;
+    {
+        std::lock_guard<std::mutex> lspLock(lspMutex_);
+        resp = lspServer_.handle(*parsed, &notifStream);
+    }
 
     if (outNotifications) {
         const std::string rawNotifs = notifStream.str();

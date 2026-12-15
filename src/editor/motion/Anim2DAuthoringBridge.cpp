@@ -1599,7 +1599,8 @@ bool MotionAuthoringController::AddOrPatchSlotAnim2D(
     bool packedSpriteMaps,
     bool lit2D,
     bool useMaskTint,
-    std::uint8_t blendMode) {
+    std::uint8_t blendMode,
+    bool baseIsSlicedAtlas) {
     if (!loaded_ || !anim2dAsset_ || name.empty()) return false;
     auto next = *anim2dAsset_;
     Anim2DSlotDef* dst = nullptr;
@@ -1613,6 +1614,27 @@ bool MotionAuthoringController::AddOrPatchSlotAnim2D(
         next.slots.emplace_back();
         dst = &next.slots.back();
         dst->name = std::string(name);
+    }
+    // A freshly created clip has a timing-only Body frame. Binding a sliced atlas
+    // would turn that placeholder into a full-atlas frame. Leave legacy or expressly
+    // textured/edited frames alone, and make the cleanup part of the slot transaction.
+    if (baseIsSlicedAtlas && !baseColorPath.empty() && dst->baseColorPath.empty()) {
+        for (auto& clip : next.clips) {
+            const auto& defaultSlot = clip.defaultSlot.empty() ? next.defaultSlot : clip.defaultSlot;
+            for (auto& track : clip.visualTracks) {
+                const auto& frameSlot = track.slotName.empty() ? defaultSlot : track.slotName;
+                if (frameSlot != name || track.name != "Body" || track.frames.size() != 1u ||
+                    !track.attachMountName.empty() || !track.slicePattern.empty() ||
+                    !track.dirOverrides.empty() || !track.keyframes.empty() || !track.curves.empty()) continue;
+                const auto& frame = track.frames.front();
+                if (frame.sliceName.empty() && frame.texturePath.empty() && frame.startTimeSec == 0.0f &&
+                    frame.x == 0.0f && frame.y == 0.0f && frame.rotationDeg == 0.0f &&
+                    frame.pivotX == 0.5f && frame.pivotY == 0.5f &&
+                    frame.worldWidth == 0.0f && frame.worldHeight == 0.0f && !frame.flipX && !frame.flipY) {
+                    track.frames.clear();
+                }
+            }
+        }
     }
     dst->baseColorPath = std::string(baseColorPath);
     dst->normalMapPath = std::string(normalMapPath);
@@ -1715,7 +1737,8 @@ bool MotionAuthoringController::Anim2dAddClip(
     std::string_view name,
     float durationSec,
     std::uint8_t loopMode,
-    std::uint32_t* outClipIdx) {
+    std::uint32_t* outClipIdx,
+    bool startEmptyVisualTrack) {
     if (!loaded_ || !anim2dAsset_) return false;
     auto next = *anim2dAsset_;
     std::string clipName = MakeUniqueClipName(
@@ -1731,10 +1754,12 @@ bool MotionAuthoringController::Anim2dAddClip(
     Anim2DVisualTrackDef body{};
     body.name = "Body";
     body.slotName = clip.defaultSlot;
-    Anim2DVisualFrameDef f0{};
-    f0.startTimeSec = 0.0f;
-    f0.durationSec = (durationSec > 0.01f) ? durationSec : (1.0f / clip.fps);
-    body.frames.push_back(std::move(f0));
+    if (!startEmptyVisualTrack) {
+        Anim2DVisualFrameDef f0{};
+        f0.startTimeSec = 0.0f;
+        f0.durationSec = (durationSec > 0.01f) ? durationSec : (1.0f / clip.fps);
+        body.frames.push_back(std::move(f0));
+    }
     clip.visualTracks.push_back(std::move(body));
 
     const std::uint32_t newIdx = static_cast<std::uint32_t>(next.clips.size());

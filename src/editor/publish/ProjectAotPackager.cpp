@@ -4,6 +4,7 @@
 #include "aero/compiler/MirReachabilityPruner.hpp"
 #include "aero_studio/lang/EngineScriptSdkManifest.hpp"
 #include "aero_studio/lang/LanguageWorkbenchBridge.hpp"
+#include "aero_studio/project/ProjectManager.hpp"
 #include "realscript/aot_cpp/AotCpp.h"
 #include "realscript/bytecode/Bytecode.h"
 #include "realscript/compiler/Compilation.h"
@@ -13,12 +14,16 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <iomanip>
 #include <queue>
 #include <set>
 #include <sstream>
 
 #ifdef _WIN32
 #include <windows.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+#include "aero_engine/assets/OpaqueBc1.hpp"
 #else
 #include <cstdio>
 #endif
@@ -37,6 +42,11 @@ constexpr std::uint64_t kFnvPrime = 1099511628211ULL;
         h *= kFnvPrime;
     }
     return h;
+}
+
+[[nodiscard]] std::string ToUtf8GenericStr(const std::filesystem::path& p) {
+    const auto u8 = p.generic_u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
 }
 
 [[nodiscard]] std::string NormalizePakPath(std::string_view path) {
@@ -111,6 +121,7 @@ bool WriteFileStr(const std::filesystem::path& p, std::string_view content) {
     std::ofstream out(p, std::ios::binary);
     if (!out.is_open()) return false;
     out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    out.close();
     return out.good();
 }
 
@@ -124,7 +135,220 @@ bool WriteFileBytes(const std::filesystem::path& p, const std::vector<std::uint8
     if (!bytes.empty()) {
         out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     }
+    out.close();
     return out.good();
+}
+
+#ifdef _WIN32
+// Require an exact RGBA match to the author's PNG, not just newer timestamps
+// or matching dimensions. Only the verified DDS snapshot goes to the archive.
+bool MatchesPng(const std::filesystem::path& png, const aero_engine::OpaqueBc1View& view) {
+    using Microsoft::WRL::ComPtr;
+    struct Apartment {
+        HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        ~Apartment() { if (SUCCEEDED(hr)) CoUninitialize(); }
+    } com;
+    if (FAILED(com.hr) && com.hr != RPC_E_CHANGED_MODE) return false;
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICFormatConverter> rgba;
+    GUID container{};
+    UINT w = 0, h = 0;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) ||
+        FAILED(factory->CreateDecoderFromFilename(png.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) ||
+        FAILED(decoder->GetContainerFormat(&container)) || !IsEqualGUID(container, GUID_ContainerFormatPng) ||
+        FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&w, &h)) || w != view.width || h != view.height ||
+        FAILED(factory->CreateFormatConverter(&rgba)) ||
+        FAILED(rgba->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone,
+                                nullptr, 0., WICBitmapPaletteTypeCustom))) return false;
+    std::vector<std::uint8_t> decoded;
+    if (!aero_engine::DecodeOpaqueBc1Rgba8(view, decoded)) return false;
+    if (w == 0u || h == 0u || w > 16384u || h > 16384u) return false;
+    constexpr UINT rows = 64;
+    const std::size_t stride = static_cast<std::size_t>(w) * 4u;
+    const std::size_t totalBytes = stride * static_cast<std::size_t>(h);
+    if (decoded.size() < totalBytes) return false;
+    std::vector<std::uint8_t> strip(stride * static_cast<std::size_t>(rows));
+    for (UINT y = 0; y < h; y += rows) {
+        const auto n = (std::min)(h - y, rows);
+        const std::size_t copyBytes = stride * static_cast<std::size_t>(n);
+        const std::size_t byteOffset = stride * static_cast<std::size_t>(y);
+        WICRect rect{0, static_cast<INT>(y), static_cast<INT>(w), static_cast<INT>(n)};
+        if (FAILED(rgba->CopyPixels(&rect, static_cast<UINT>(stride), static_cast<UINT>(copyBytes), strip.data())) ||
+            std::memcmp(strip.data(), decoded.data() + byteOffset, copyBytes) != 0) return false;
+    }
+    return true;
+}
+#endif
+
+// The compact target deliberately does not search for sidecars. One explicit
+// logical terrain key per build; never substitute arbitrary UI/sprite PNGs.
+bool PrepareTerrainBc1(const std::filesystem::path& root, const std::vector<AssetRecord>& reachable,
+                       std::string_view key, const std::filesystem::path& cooked, bool stageLoose,
+                       std::vector<std::uint8_t>& payload, std::vector<std::string>& diagnostics) {
+    if (key.empty()) return true;
+    auto fail = [&](std::string why) {
+        diagnostics.push_back("D3D11 BC1 " + std::string(key) + ": " + why);
+        return false;
+    };
+#ifndef _WIN32
+    (void)root; (void)reachable; (void)cooked; (void)stageLoose; (void)payload;
+    return fail("requires the Windows publisher");
+#else
+    const auto selected = std::find_if(reachable.begin(), reachable.end(), [&](const AssetRecord& a) {
+        return a.kind == AssetKind::Texture && a.relativePath == key;
+    });
+    auto lowerExt = [](const std::filesystem::path& p) {
+        std::string s = ToUtf8GenericStr(p.extension());
+        for (char& ch : s) {
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        }
+        return s;
+    };
+    if (selected == reachable.end() || key.rfind("textures/terrain/", 0) != 0 ||
+        lowerExt(selected->absolutePath) != ".png")
+        return fail("expected a reachable textures/terrain/*.png key");
+
+    const std::string reference = "prop.TilemapGrid.TilesetPath=\"" + std::string(key) + "\"";
+    bool used = false;
+    for (const auto& a : reachable) {
+        if (a.kind != AssetKind::Scene && a.kind != AssetKind::Xaml && a.kind != AssetKind::RealScript &&
+            a.kind != AssetKind::Material && a.kind != AssetKind::TileSet && a.kind != AssetKind::StateGraph &&
+            a.kind != AssetKind::Sequencer) continue;
+        std::istringstream lines(ReadFileStr(a.absolutePath));
+        std::string line;
+        while (std::getline(lines, line)) {
+            if (line.find(key) == std::string::npos) continue;
+            const auto first = line.find_first_not_of(" \t");
+            const auto last = line.find_last_not_of(" \t\r");
+            if (a.kind != AssetKind::Scene || line.substr(first, last - first + 1) != reference)
+                return fail("unsupported non-grid or shared reference in " + a.relativePath);
+            used = true;
+        }
+    }
+    if (!used) return fail("not directly referenced by a scene TilemapGrid");
+
+    std::error_code ec;
+    const auto canonicalRoot = std::filesystem::canonical(root, ec);
+    if (ec) return fail("invalid project root");
+    const auto relative = std::filesystem::u8path(key);
+    auto dds = relative;
+    dds.replace_extension(".dds");
+    for (const auto& rel : {relative, dds}) {
+        const auto path = std::filesystem::canonical(root / rel, ec);
+        if (ec || path.lexically_relative(canonicalRoot) != rel || !std::filesystem::is_regular_file(path, ec))
+            return fail("missing or redirected input " + ToUtf8GenericStr(rel));
+        // Never silently ship a stale loose copy in a reused Player folder.
+        const auto dst = cooked / rel;
+        if (std::filesystem::exists(dst, ec) && (!stageLoose || rel == dds))
+            return fail("stale loose texture; use a clean output folder");
+    }
+    const auto src = root / dds;
+    const auto bytes = std::filesystem::file_size(src, ec);
+    if (ec || bytes < 136u || bytes > 128u + 16384u * 16384u / 2u ||
+        !ReadFileBytes(src, payload) || payload.size() != bytes)
+        return fail("invalid DDS length or read failure");
+    aero_engine::OpaqueBc1View view{};
+    if (!aero_engine::ParseOpaqueBc1Dds(payload.data(), payload.size(), view))
+        return fail("expected a single-level opaque DXT1 DDS");
+    if (!MatchesPng(root / relative, view))
+        return fail("PNG dimensions or decoded pixels differ from DDS; regenerate both from the same source");
+    if (stageLoose) {
+        const auto dst = cooked / relative;
+        const auto folder = std::filesystem::canonical(cooked, ec);
+        if (ec || std::filesystem::weakly_canonical(dst, ec).lexically_relative(folder) != relative || ec ||
+            (std::filesystem::exists(dst, ec) && std::filesystem::hard_link_count(dst, ec) != 1u) ||
+            ec || !WriteFileBytes(dst, payload))
+            return fail("cannot stage verified texture");
+    }
+    return true;
+#endif
+}
+
+// Runtime font discovery is independent of AssetKind: only direct children of the
+// project's ui/fonts directory are eligible. Never follow a directory/link into
+// other content. Use identical validated bytes for the pak and loose staging.
+bool CookProjectFonts(const std::filesystem::path& root, const std::filesystem::path& cooked,
+                      AeroPakArchive& pak, std::vector<std::string>& diagnostics,
+                      std::string* manifest = nullptr) {
+    namespace fs = std::filesystem;
+    auto fail = [&](const std::string& s) { diagnostics.push_back("Font cook: " + s); return false; };
+    auto lower = [](std::string s) { for (auto& c : s) if (c >= 'A' && c <= 'Z') c += 'a' - 'A'; return s; };
+    auto link = [](const fs::path& p, std::error_code& ec) {
+#ifdef _WIN32
+        const auto attrs = GetFileAttributesW(p.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return true;
+#endif
+        return fs::is_symlink(fs::symlink_status(p, ec));
+    };
+    std::error_code ec;
+    const auto dir = root / "ui" / "fonts";
+    if (!fs::exists(dir, ec)) return !ec || fail("cannot inspect ui/fonts: " + ec.message());
+    if (link(dir.parent_path(), ec) || ec || link(dir, ec) || ec || !fs::is_directory(dir, ec) || ec)
+        return fail("ui/fonts must be a real project directory");
+    std::vector<fs::path> files;
+    size_t scanned = 0;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (++scanned > 512) return fail("ui/fonts contains more than 512 entries");
+        const auto name = lower(ToUtf8GenericStr(it->path().filename()));
+        const auto ext = lower(ToUtf8GenericStr(it->path().extension()));
+        const bool ofl = name == "ofl.txt" || (name.size() > 8 && name.compare(name.size()-8, 8, "-ofl.txt") == 0);
+        if (ext != ".ttf" && ext != ".otf" && !ofl) continue;
+        if (link(it->path(), ec) || ec || !it->is_regular_file(ec) || ec) return fail("not a regular file: " + name);
+        files.push_back(it->path());
+        if (files.size() > 64) return fail("at most 64 font and license files are supported");
+    }
+    if (ec) return fail("cannot enumerate ui/fonts: " + ec.message());
+    if (files.empty()) return true;
+    std::sort(files.begin(), files.end());
+    const auto dstDir = cooked / "ui" / "fonts";
+    for (const auto& p : {cooked, dstDir.parent_path(), dstDir}) {
+        const bool exists = fs::exists(p, ec);
+        if (ec || (exists && (link(p, ec) || ec))) return fail("linked or unreadable staging directory");
+        fs::create_directories(p, ec);
+        if (ec) return fail("cannot create staging directory: " + ec.message());
+    }
+    std::uintmax_t total = 0;
+    std::set<std::string> names;
+    for (const auto& file : files) {
+        const auto filename = ToUtf8GenericStr(file.filename());
+        const auto rel = "ui/fonts/" + filename;
+        const bool notice = lower(ToUtf8GenericStr(file.extension())) == ".txt";
+        const auto n = fs::file_size(file, ec);
+        if (ec || n == 0 || n > (notice ? 128u*1024u : 32u*1024u*1024u) ||
+            (total += n) > 128u*1024u*1024u || !names.insert(lower(filename)).second)
+            return fail("invalid size, budget, or case-ambiguous name: " + rel);
+        std::vector<std::uint8_t> b(static_cast<size_t>(n));
+        std::ifstream in(file, std::ios::binary);
+        if (!in.read(reinterpret_cast<char*>(b.data()), static_cast<std::streamsize>(n)) ||
+            in.peek() != std::char_traits<char>::eof()) return fail("cannot read stable bytes: " + rel);
+        if (notice) {
+            if (std::find(b.begin(), b.end(), 0) != b.end() ||
+                lower(std::string(b.begin(), b.end())).find("sil open font license") == std::string::npos)
+                return fail("expected an OFL notice: " + rel);
+        } else {
+            const bool otf = lower(ToUtf8GenericStr(file.extension())) == ".otf";
+            if (b.size() < 12 || (otf ? std::memcmp(b.data(), "OTTO", 4) != 0 :
+                (std::memcmp(b.data(), "\0\1\0\0", 4) != 0 && std::memcmp(b.data(), "true", 4) != 0)))
+                return fail("invalid sfnt header: " + rel);
+            const size_t count = (static_cast<size_t>(b[4]) << 8) | b[5];
+            if (!count || count > (b.size()-12)/16) return fail("invalid sfnt table directory: " + rel);
+            auto be32 = [&](size_t i) { return (std::uint32_t(b[i]) << 24) | (std::uint32_t(b[i+1]) << 16) |
+                                                (std::uint32_t(b[i+2]) << 8) | b[i+3]; };
+            for (size_t i=0; i<count; ++i) {
+                const auto off = be32(12+16*i+8), len = be32(12+16*i+12);
+                if (off > b.size() || len > b.size()-off) return fail("sfnt table outside file: " + rel);
+            }
+        }
+        const auto dst = dstDir / file.filename();
+        if (fs::exists(dst, ec) && (link(dst, ec) || ec)) return fail("linked staging file: " + rel);
+        if (ec || !WriteFileBytes(dst, b)) return fail("could not stage " + rel);
+        const auto guid = realscript::text::AssetGuid::fromAssetPath(rel);
+        pak.AddEntry(rel, guid, std::move(b));
+        if (manifest) *manifest += guid.toString() + " " + rel + "\n";
+    }
+    return true;
 }
 
 [[nodiscard]] const char* PresetName(AotExportPreset preset) noexcept {
@@ -191,10 +415,122 @@ realscript::compiler::SourceFile BuildShippableBehaviorSdkSource() {
     return {};
 }
 
+// A configured HUD is part of the game, not an optional editor preview.
+// Return its compiler diagnostics to both native and prebuilt publishers.
+bool CookStartupHud(const std::filesystem::path& root,
+                    const std::filesystem::path& manifest,
+                    const std::vector<AssetRecord>& reachable,
+                    AeroPakArchive& pak, std::vector<std::string>& diagnostics) {
+    if (manifest.empty()) return true;
+    ProjectSettings settings{};
+    std::string error;
+    if (!settings.LoadFromFile(manifest, &error)) {
+        diagnostics.insert(diagnostics.begin(), "Cannot read project manifest: " + error);
+        return false;
+    }
+    if (settings.startupXamlPath.empty()) return true;
+    const auto rel = std::filesystem::u8path(settings.startupXamlPath);
+    bool hasParentTraversal = false;
+    for (const auto& part : rel) {
+        if (part == "..") {
+            hasParentTraversal = true;
+            break;
+        }
+    }
+    std::error_code ec;
+    const auto candidate = root / rel;
+    bool insideRoot = false;
+    if (!rel.has_root_path() && !hasParentTraversal && std::filesystem::is_regular_file(candidate, ec)) {
+        const auto canonRoot = std::filesystem::weakly_canonical(root, ec);
+        const auto canonFile = ec ? std::filesystem::path{} : std::filesystem::weakly_canonical(candidate, ec);
+        if (!ec && !canonRoot.empty() && !canonFile.empty()) {
+            const auto relCanon = canonFile.lexically_relative(canonRoot);
+            insideRoot = !relCanon.empty() && !relCanon.has_root_path() && *relCanon.begin() != "..";
+        }
+    }
+    if (!insideRoot) {
+        diagnostics.insert(diagnostics.begin(), "Configured startup HUD not found: " + settings.startupXamlPath);
+        return false;
+    }
+    aero::AeroV3CompileInput in{};
+    in.includeStdlib = true;
+    in.xamlPath = NormalizePakPath(ToUtf8GenericStr(rel.lexically_normal()));
+    in.xamlContent = ReadFileStr(candidate);
+    in.resourceSearchRoot = ToUtf8GenericStr(root);
+    // Use the same game/UI classification as the script cook. Code-behind
+    // may live under scripts/ as well as ui/ (e.g. the HUD Workbench sample).
+    for (const auto& asset : reachable) {
+        if (asset.kind != AssetKind::RealScript) continue;
+        auto code = ReadFileStr(asset.absolutePath);
+        if (code.find("import Aero.UI") != std::string::npos)
+            in.scriptSources.push_back({asset.relativePath, std::move(code)});
+    }
+    aero::AeroCompilerV3 compiler;
+    const auto result = compiler.Compile(in);
+    if (!result.succeeded || result.programImageBytes.empty()) {
+        diagnostics.insert(diagnostics.begin(), "Could not compile startup HUD: " + settings.startupXamlPath +
+            (result.diagnostics.empty() ? std::string{} : ": " + result.diagnostics.front()));
+        if (result.diagnostics.size() > 1u) {
+            diagnostics.insert(diagnostics.end(), result.diagnostics.begin() + 1, result.diagnostics.end());
+        }
+        return false;
+    }
+    pak.AddEntry("ui/hud.arbc", realscript::text::AssetGuid::fromAssetPath("ui/hud.arbc"), result.programImageBytes);
+    return true;
+}
+
+[[nodiscard]] std::string EscapeJsonAndCppString(std::string_view input) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(input.size() + 8u);
+    for (unsigned char c : input) {
+        switch (c) {
+            case '\\': out += "\\\\"; break;
+            case '"':  out += "\\\""; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20u) {
+                    out += "\\u00";
+                    out.push_back(kHex[(c >> 4u) & 0xFu]);
+                    out.push_back(kHex[c & 0xFu]);
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+[[nodiscard]] bool IsSafeRelativeSubpath(std::string_view raw) {
+    if (raw.empty() || raw.find('\0') != std::string_view::npos || raw.find(':') != std::string_view::npos) {
+        return false;
+    }
+    const std::filesystem::path p = std::filesystem::u8path(raw.begin(), raw.end());
+    if (p.is_absolute() || p.has_root_path()) return false;
+    for (const auto& part : p) {
+        if (part == "..") return false;
+    }
+    return true;
+}
+
+[[nodiscard]] bool IsSameNormalizedPath(const std::filesystem::path& candidate, const std::filesystem::path& root) {
+    if (candidate.empty() || root.empty()) return false;
+    std::error_code ec;
+    const auto cCand = std::filesystem::weakly_canonical(candidate, ec);
+    if (ec) return false;
+    const auto cRoot = std::filesystem::weakly_canonical(root, ec);
+    if (ec) return false;
+    return cCand == cRoot;
+}
+
 [[nodiscard]] std::string GenerateShipMainCpp(
     const std::string& safeProgramName,
     const std::string& entrySceneRelPath,
     AotExportPreset preset) {
+    const std::string escapedScene = EscapeJsonAndCppString(entrySceneRelPath);
     std::ostringstream s;
     s << "// Auto-generated Zero-RTTI (/GR-) Shippable Game + RealScript AOT Entrypoint\n"
       << "// Export Preset: " << PresetName(preset) << "\n"
@@ -202,101 +538,15 @@ realscript::compiler::SourceFile BuildShippableBehaviorSdkSource() {
       << "#error \"Shippable AeroStudio AOT binary MUST be compiled with /GR- or -fno-rtti!\"\n"
       << "#endif\n\n"
       << "#include \"aot/" << safeProgramName << ".hpp\"\n"
-      << "#if defined(AERO_SHIP_HAS_PLAYER_MAIN)\n"
       << "#include \"aero_engine/runtime/PlayerMain.hpp\"\n\n"
       << "int main(int argc, char** argv) {\n"
       << "    aero_engine::AeroPlayerConfig cfg{};\n"
       << "    cfg.title = \"" << safeProgramName << "\";\n"
       << "    cfg.presetName = \"" << PresetName(preset) << "\";\n"
-      << "    cfg.startupSceneOverride = \"" << entrySceneRelPath << "\";\n"
+      << "    cfg.startupSceneOverride = \"" << escapedScene << "\";\n"
       << "    cfg.aotDescriptor = &aero_aot_ship::" << safeProgramName << "Program();\n"
       << "    return aero_engine::AeroPlayerRun(argc, argv, cfg, nullptr);\n"
-      << "}\n"
-      << "#else\n"
-      << "#include \"realscript/aot_cpp/AotRuntime.h\"\n"
-      << "#include \"realscript/game/GameBindings.h\"\n"
-      << "#include \"realscript/runtime/Runtime.h\"\n"
-      << "#include \"realscript/text/AssetGuid.h\"\n\n"
-      << "#include <cstdint>\n#include <cstdio>\n#include <cstdlib>\n#include <filesystem>\n"
-      << "#include <fstream>\n#include <string>\n#include <string_view>\n#include <vector>\n\n"
-      << "namespace {\n"
-      << "constexpr std::uint64_t kShipFnvOffset = 1469598103934665603ULL;\n"
-      << "constexpr std::uint64_t kShipFnvPrime = 1099511628211ULL;\n"
-      << "std::uint64_t ComputeFnv1a(const std::uint8_t* data, std::size_t size) noexcept {\n"
-      << "    std::uint64_t h = kShipFnvOffset;\n"
-      << "    for (std::size_t i = 0; i < size; ++i) { h ^= data[i]; h *= kShipFnvPrime; }\n"
-      << "    return h;\n"
-      << "}\n"
-      << "bool ReadU32(const std::vector<std::uint8_t>& b, std::size_t& o, std::uint32_t& v) noexcept {\n"
-      << "    if (o + 4u > b.size()) return false;\n"
-      << "    v = static_cast<std::uint32_t>(b[o]) | (static_cast<std::uint32_t>(b[o + 1u]) << 8u) |\n"
-      << "        (static_cast<std::uint32_t>(b[o + 2u]) << 16u) | (static_cast<std::uint32_t>(b[o + 3u]) << 24u);\n"
-      << "    o += 4u; return true;\n"
-      << "}\n"
-      << "bool ReadU64(const std::vector<std::uint8_t>& b, std::size_t& o, std::uint64_t& v) noexcept {\n"
-      << "    std::uint32_t lo = 0, hi = 0;\n"
-      << "    if (!ReadU32(b, o, lo) || !ReadU32(b, o, hi)) return false;\n"
-      << "    v = static_cast<std::uint64_t>(lo) | (static_cast<std::uint64_t>(hi) << 32u); return true;\n"
-      << "}\n"
-      << "std::size_t VerifyAeroPak(const std::filesystem::path& pakPath, bool& outOk) {\n"
-      << "    outOk = false;\n"
-      << "    std::ifstream in(pakPath, std::ios::binary | std::ios::ate);\n"
-      << "    if (!in.is_open()) return 0;\n"
-      << "    const auto sz = in.tellg();\n"
-      << "    if (sz < 32) return 0;\n"
-      << "    std::vector<std::uint8_t> buf(static_cast<std::size_t>(sz));\n"
-      << "    in.seekg(0, std::ios::beg);\n"
-      << "    in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));\n"
-      << "    std::size_t off = 0;\n"
-      << "    std::uint32_t magic = 0, ver = 0, count = 0, flags = 0;\n"
-      << "    std::uint64_t indexOff = 0, totalSz = 0;\n"
-      << "    if (!ReadU32(buf, off, magic) || !ReadU32(buf, off, ver) || !ReadU32(buf, off, count) ||\n"
-      << "        !ReadU32(buf, off, flags) || !ReadU64(buf, off, indexOff) || !ReadU64(buf, off, totalSz)) return 0;\n"
-      << "    if (magic != 0x4B415041u || ver != 1u || indexOff > buf.size() || totalSz > buf.size()) return 0;\n"
-      << "    off = static_cast<std::size_t>(indexOff);\n"
-      << "    for (std::uint32_t i = 0; i < count; ++i) {\n"
-      << "        std::uint64_t gh = 0, gl = 0, dOff = 0, dSz = 0, cHash = 0; std::uint32_t pLen = 0;\n"
-      << "        if (!ReadU64(buf, off, gh) || !ReadU64(buf, off, gl) || !ReadU64(buf, off, dOff) ||\n"
-      << "            !ReadU64(buf, off, dSz) || !ReadU64(buf, off, cHash) || !ReadU32(buf, off, pLen)) return 0;\n"
-      << "        if (off + pLen > buf.size() || dOff > buf.size() || dSz > buf.size() - dOff) return 0;\n"
-      << "        off += pLen;\n"
-      << "        if (ComputeFnv1a(buf.data() + dOff, static_cast<std::size_t>(dSz)) != cHash) return 0;\n"
-      << "    }\n"
-      << "    outOk = true;\n"
-      << "    return count;\n"
-      << "}\n"
-      << "} // namespace\n\n"
-      << "int main(int argc, char** argv) {\n"
-      << "    int frameLimit = 2;\n"
-      << "    std::filesystem::path explicitPak;\n"
-      << "    for (int i = 1; i + 1 < argc; ++i) {\n"
-      << "        const std::string_view arg(argv[i]);\n"
-      << "        if (arg == \"--frames\") { frameLimit = std::atoi(argv[++i]); if (frameLimit < 1) frameLimit = 1; }\n"
-      << "        else if (arg == \"--pak\") { explicitPak = argv[++i]; }\n"
-      << "    }\n"
-      << "    const auto& descriptor = aero_aot_ship::" << safeProgramName << "Program();\n"
-      << "    if (descriptor.abiMajor != realscript::aot::RuntimeAbiMajor) return 2;\n"
-      << "    realscript::game::GameApi api = realscript::game::createIsolatedGameApi();\n"
-      << "    realscript::aot::Program aotProgram(descriptor);\n"
-      << "    aotProgram.setBindings(api.bindings());\n"
-      << "    aotProgram.setHeap(api.heap());\n"
-      << "    std::filesystem::path pakPath = !explicitPak.empty() ? explicitPak : (std::filesystem::path(\"cooked_assets\") / \"game.aeropak\");\n"
-      << "    if (!std::filesystem::exists(pakPath) && argc > 0 && argv[0]) {\n"
-      << "        const auto exeDir = std::filesystem::path(argv[0]).parent_path();\n"
-      << "        if (std::filesystem::exists(exeDir / \"cooked_assets\" / \"game.aeropak\")) pakPath = exeDir / \"cooked_assets\" / \"game.aeropak\";\n"
-      << "        else if (std::filesystem::exists(exeDir.parent_path() / \"cooked_assets\" / \"game.aeropak\")) pakPath = exeDir.parent_path() / \"cooked_assets\" / \"game.aeropak\";\n"
-      << "    }\n"
-      << "    bool pakOk = false;\n"
-      << "    const std::size_t pakEntries = VerifyAeroPak(pakPath, pakOk);\n"
-      << "    if (!pakOk) { std::fprintf(stderr, \"[AeroShip] Invalid .aeropak\\n\"); return 3; }\n"
-      << "    (void)\"" << entrySceneRelPath << "\";\n"
-      << "    std::printf(\"[AeroShip] Booted %s (ABI %u.%u, %u AOT functions, pak_entries=%zu, frames=%d, preset=%s)\\n\",\n"
-      << "        descriptor.name ? descriptor.name : \"" << safeProgramName << "\",\n"
-      << "        descriptor.abiMajor, descriptor.abiMinor, descriptor.functionCount,\n"
-      << "        pakEntries, frameLimit, \"" << PresetName(preset) << "\");\n"
-      << "    return 0;\n"
-      << "}\n"
-      << "#endif\n";
+      << "}\n";
     return s.str();
 }
 
@@ -313,14 +563,18 @@ realscript::compiler::SourceFile BuildShippableBehaviorSdkSource() {
        << "if(MSVC)\n"
        << "    add_link_options(/STACK:8388608)\n"
        << "endif()\n\n"
-       << "set(AEROENGINE_BUILD_DIR \"C:/Projects/AeroEngine/build\" CACHE PATH \"Path to AeroEngine build directory\")\n"
-       << "set(REALSCRIPT_BUILD_DIR \"C:/Projects/RealScript/build\" CACHE PATH \"Path to RealScript build directory\")\n"
-       << "set(REALSCRIPT_GAMEPACK_BUILD_DIR \"C:/Projects/RealScript-GamePack/build\" CACHE PATH \"Path to RealScript-GamePack build directory\")\n"
-       << "set(AEROGUI2_BUILD_DIR \"C:/Projects/AeroGUI2/build\" CACHE PATH \"Path to AeroGUI2 build directory\")\n\n"
-       << "find_package(RealScript CONFIG REQUIRED HINTS \"${REALSCRIPT_BUILD_DIR}\")\n"
-       << "find_package(RealScriptGamePack CONFIG REQUIRED HINTS \"${REALSCRIPT_GAMEPACK_BUILD_DIR}\")\n"
-       << "find_package(AeroGUI2 CONFIG REQUIRED HINTS \"${AEROGUI2_BUILD_DIR}\")\n"
-       << "find_package(AeroEngine QUIET CONFIG HINTS \"${AEROENGINE_BUILD_DIR}\")\n\n"
+       << "set(AEROENGINE_BUILD_DIR \"" << AEROSTUDIO_ENGINE_PACKAGE_DIR << "\" CACHE PATH \"Path to AeroEngine build directory\")\n"
+       << "set(REALSCRIPT_BUILD_DIR \"" << AEROSTUDIO_RS_PACKAGE_DIR << "\" CACHE PATH \"Path to RealScript build directory\")\n"
+       << "set(REALSCRIPT_GAMEPACK_BUILD_DIR \"" << AEROSTUDIO_GP_PACKAGE_DIR << "\" CACHE PATH \"Path to RealScript-GamePack build directory\")\n"
+       << "set(AEROGUI2_BUILD_DIR \"" << AEROSTUDIO_GUI_PACKAGE_DIR << "\" CACHE PATH \"Path to AeroGUI2 build directory\")\n\n"
+       << "set(RealScript_DIR \"${REALSCRIPT_BUILD_DIR}\")\n"
+       << "set(RealScriptGamePack_DIR \"${REALSCRIPT_GAMEPACK_BUILD_DIR}\")\n"
+       << "set(AeroGUI2_DIR \"${AEROGUI2_BUILD_DIR}\")\n"
+       << "set(AeroEngine_DIR \"${AEROENGINE_BUILD_DIR}\")\n"
+       << "find_package(RealScript REQUIRED CONFIG PATHS \"${REALSCRIPT_BUILD_DIR}\" NO_DEFAULT_PATH)\n"
+       << "find_package(RealScriptGamePack REQUIRED CONFIG PATHS \"${REALSCRIPT_GAMEPACK_BUILD_DIR}\" NO_DEFAULT_PATH)\n"
+       << "find_package(AeroGUI2 REQUIRED CONFIG PATHS \"${AEROGUI2_BUILD_DIR}\" NO_DEFAULT_PATH)\n"
+       << "find_package(AeroEngine REQUIRED CONFIG PATHS \"${AEROENGINE_BUILD_DIR}\" NO_DEFAULT_PATH)\n"
        << "add_executable(" << safeProgramName << "\n"
        << "    main_ship.cpp\n"
        << "    aot/" << safeProgramName << ".cpp\n"
@@ -328,16 +582,10 @@ realscript::compiler::SourceFile BuildShippableBehaviorSdkSource() {
        << "target_include_directories(" << safeProgramName << " PRIVATE \"${CMAKE_CURRENT_SOURCE_DIR}\" \"${CMAKE_CURRENT_SOURCE_DIR}/aot\")\n"
        << "if(TARGET AeroEngine::PlayerMain)\n"
        << "    target_link_libraries(" << safeProgramName << " PRIVATE AeroEngine::PlayerMain RealScript::AotRuntime)\n"
-       << "    target_compile_definitions(" << safeProgramName << " PRIVATE AERO_SHIP_HAS_PLAYER_MAIN=1)\n"
        << "elseif(TARGET AeroEngine::aero_player_main)\n"
        << "    target_link_libraries(" << safeProgramName << " PRIVATE AeroEngine::aero_player_main RealScript::AotRuntime)\n"
-       << "    target_compile_definitions(" << safeProgramName << " PRIVATE AERO_SHIP_HAS_PLAYER_MAIN=1)\n"
        << "else()\n"
-       << "    target_link_libraries(" << safeProgramName << " PRIVATE\n"
-       << "        AeroGUI::aerogui_host\n"
-       << "        RealScript::GameRuntime\n"
-       << "        RealScript::AotRuntime\n"
-       << "    )\n"
+       << "    message(FATAL_ERROR \"The selected AeroEngine package does not export PlayerMain; refusing to build a placeholder game.\")\n"
        << "endif()\n"
        << "target_compile_definitions(" << safeProgramName << " PRIVATE\n"
        << "    AERO_SHIP_PRESET_" << (preset == AotExportPreset::Debug ? "DEBUG" : (preset == AotExportPreset::Profile ? "PROFILE" : "RELEASE_AOT")) << "=1\n"
@@ -399,22 +647,49 @@ realscript::compiler::SourceFile BuildShippableBehaviorSdkSource() {
 }
 
 [[nodiscard]] std::string QuoteCmdArg(std::string_view arg) {
+#ifdef _WIN32
     std::string out;
     out.reserve(arg.size() + 2u);
     out.push_back('"');
+    std::size_t backslashes = 0u;
     for (char c : arg) {
-        if (c == '"') out += "\\\"";
-        else out.push_back(c);
+        if (c == '\\') {
+            ++backslashes;
+        } else if (c == '"') {
+            out.append(backslashes * 2u + 1u, '\\');
+            out.push_back('"');
+            backslashes = 0u;
+        } else {
+            if (backslashes > 0u) {
+                out.append(backslashes, '\\');
+                backslashes = 0u;
+            }
+            out.push_back(c);
+        }
+    }
+    if (backslashes > 0u) {
+        out.append(backslashes * 2u, '\\');
     }
     out.push_back('"');
     return out;
+#else
+    std::string out;
+    out.reserve(arg.size() + 2u);
+    out.push_back('\'');
+    for (char c : arg) {
+        if (c == '\'') out += "'\\''";
+        else out.push_back(c);
+    }
+    out.push_back('\'');
+    return out;
+#endif
 }
 
 bool RunCapturedProcess(
     const std::filesystem::path& workingDir,
     const std::vector<std::string>& args,
     std::string& outCombinedLog,
-    int& outExitCode) {
+    int& outExitCode, [[maybe_unused]] unsigned timeoutMs = 0) {
     outCombinedLog.clear();
     outExitCode = -1;
     if (args.empty()) return false;
@@ -469,10 +744,37 @@ bool RunCapturedProcess(
 
     char buf[4096];
     DWORD bytesRead = 0;
-    while (ReadFile(readPipe, buf, sizeof(buf), &bytesRead, nullptr) && bytesRead > 0) {
-        outCombinedLog.append(buf, bytesRead);
+    const ULONGLONG started = GetTickCount64();
+    bool timedOut = false;
+    for (;;) {
+        DWORD available = 0;
+        if (!PeekNamedPipe(readPipe, nullptr, 0, nullptr, &available, nullptr)) break;
+        if (timeoutMs && GetTickCount64() - started >= timeoutMs) {
+            timedOut = true;
+            (void)TerminateProcess(pi.hProcess, 124);
+            break;
+        }
+        if (available != 0) {
+            if (!ReadFile(readPipe, buf, (std::min)(available, static_cast<DWORD>(sizeof(buf))), &bytesRead, nullptr)) break;
+            outCombinedLog.append(buf, bytesRead);
+        } else if (WaitForSingleObject(pi.hProcess, 10) == WAIT_OBJECT_0) {
+            if (!PeekNamedPipe(readPipe, nullptr, 0, nullptr, &available, nullptr) || !available) break;
+        }
     }
-    WaitForSingleObject(pi.hProcess, 180000);
+    // The process may close its pipes before exiting.
+    DWORD waitMs = INFINITE;
+    if (timeoutMs) {
+        const auto elapsed = GetTickCount64() - started;
+        waitMs = elapsed >= timeoutMs ? 0u : static_cast<DWORD>(timeoutMs - elapsed);
+    }
+    if (WaitForSingleObject(pi.hProcess, waitMs) == WAIT_TIMEOUT) {
+        timedOut = true;
+        (void)TerminateProcess(pi.hProcess, 124);
+    }
+    if (timedOut) {
+        (void)WaitForSingleObject(pi.hProcess, 1000);
+        outCombinedLog += "\n[Studio] Player verification timeout\n";
+    }
     DWORD exitCode = 1;
     GetExitCodeProcess(pi.hProcess, &exitCode);
     CloseHandle(pi.hThread);
@@ -494,6 +796,32 @@ bool RunCapturedProcess(
     outExitCode = pclose(pipe);
     return true;
 #endif
+}
+
+// Only accept records emitted by the actual player. A successful process exit,
+// matching counts, or a boot-like message from generated glue is not proof.
+bool VerifyPlayerBoot(const std::filesystem::path& exe, const std::string& mode,
+                      const std::string& entry, const std::string& count, const std::string& digest,
+                      int frames, bool windowed, std::string& allOutput, int& exitCode) {
+    frames = std::clamp(frames, 1, 600);
+    std::string out;
+    const bool launched = RunCapturedProcess(exe.parent_path(),
+        {std::filesystem::absolute(exe).string(), windowed ? "--windowed-frames" : "--frames",
+         std::to_string(frames)}, out, exitCode, 120000);
+    allOutput += out;
+    if (!launched || exitCode != 0 || entry.empty() || digest.empty() ||
+        out.find("[ScriptError]") != std::string::npos || out.find("[EngineError]") != std::string::npos) return false;
+    const auto start = out.find("[AeroShip] Booted ");
+    if (start == std::string::npos) return false;
+    const auto record = out.substr(start, out.find_first_of("\r\n",start) - start);
+    const auto field = [](const std::string& line, const std::string& token) {
+        return line.find(token + ",") != std::string::npos || line.find(token + ")") != std::string::npos;
+    };
+    if (!field(record, ", mode=" + mode) || !field(record, ", entryScene=" + entry) ||
+        !field(record, ", pakHash=" + digest) || !field(record, ", pak_entries=" + count) ||
+        !field(record, ", frames=" + std::to_string(frames))) return false;
+    if (!windowed) return true;
+    return field(out, "backend=D3D11") && field(out, "presentCount=" + std::to_string(frames));
 }
 
 [[nodiscard]] std::string ExtractProjectNameFromShipCmake(const std::filesystem::path& cmakePath) {
@@ -673,6 +1001,11 @@ bool AeroPakReader::ParseBuffer(std::string* outError) {
     }
 
     off = static_cast<std::size_t>(indexOffset);
+    constexpr std::uint64_t kMinEntryBytes = 44u;
+    if (static_cast<std::uint64_t>(count) > (static_cast<std::uint64_t>(buffer_.size()) - indexOffset) / kMinEntryBytes) {
+        if (outError) *outError = ".aeropak entry count exceeds archive bounds";
+        return false;
+    }
     entries_.reserve(count);
     for (std::uint32_t i = 0; i < count; ++i) {
         AeroPakEntryMeta meta{};
@@ -758,7 +1091,8 @@ ProjectAotPackager::ProjectAotPackager(AssetDatabase& assetDb)
 
 std::vector<AssetRecord> ProjectAotPackager::ComputeReachableAssets(
     realscript::text::AssetGuid entrySceneGuid,
-    std::size_t* outPrunedCount) const {
+    std::size_t* outPrunedCount,
+    std::vector<std::string>* diagnostics) const {
     const auto allAssets = assetDb_.AllAssets();
     std::set<realscript::text::AssetGuid> visited;
     std::queue<realscript::text::AssetGuid> q;
@@ -776,6 +1110,21 @@ std::vector<AssetRecord> ProjectAotPackager::ComputeReachableAssets(
         }
         return rel.rfind("plugins/", 0) == 0 || rel.find("/plugins/") != std::string::npos;
     };
+    ProjectSettings settings{};
+    std::string manifestError;
+    const auto manifest = DiscoverProjectManifestFile(assetDb_.ProjectRoot());
+    if (!manifest.empty() && !settings.LoadFromFile(manifest, &manifestError)) {
+        if (diagnostics) diagnostics->push_back("Cannot read project manifest: " + manifestError);
+        return {};
+    }
+    for (const auto& path : settings.buildRoots) {
+        const auto* root = assetDb_.FindByRelativePath(path);
+        if (!root || isEditorPluginPath(root->relativePath)) {
+            if (diagnostics) diagnostics->push_back("Missing or editor-only build root: " + path);
+            return {};
+        }
+        if (visited.insert(root->guid).second) q.push(root->guid);
+    }
     for (const auto& rec : allAssets) {
         if (isEditorPluginPath(rec.relativePath)) {
             continue;
@@ -786,7 +1135,9 @@ std::vector<AssetRecord> ProjectAotPackager::ComputeReachableAssets(
                 continue;
             }
         }
-        if (rec.kind == AssetKind::RealScript ||
+        const bool defaultScene = settings.buildRoots.empty() && rec.kind == AssetKind::Scene &&
+            rec.relativePath.rfind("scenes/", 0) == 0 && rec.absolutePath.extension() == ".ascene";
+        if (defaultScene || rec.kind == AssetKind::RealScript ||
             rec.kind == AssetKind::Xaml ||
             rec.kind == AssetKind::StateGraph ||
             rec.kind == AssetKind::Material ||
@@ -804,9 +1155,12 @@ std::vector<AssetRecord> ProjectAotPackager::ComputeReachableAssets(
         const AssetRecord* rec = assetDb_.FindByGuid(cur);
         if (!rec) continue;
         for (const auto& dep : rec->outgoingDeps) {
-            if (assetDb_.FindByGuid(dep) != nullptr && visited.insert(dep).second) {
-                q.push(dep);
+            if (!assetDb_.FindByGuid(dep)) {
+                if (diagnostics) diagnostics->push_back("Missing dependency " + dep.toString() +
+                    " referenced by " + rec->relativePath);
+                return {};
             }
+            if (visited.insert(dep).second) q.push(dep);
         }
         // Also scan text-authored scenes, scripts, XAML, materials, and sequencers for direct relative-path references
         // (e.g. prop.Sprite2D.TexturePath="textures/...", prop.Tilemap2D.TilesetPath="...", PlayAudio("audio/..."))
@@ -849,16 +1203,40 @@ AotCookReport ProjectAotPackager::CookAndExportNativeAot(
     realscript::text::AssetGuid entrySceneGuid,
     const std::filesystem::path& outputDir,
     std::string_view programName,
-    AotExportPreset preset) {
+    AotExportPreset preset,
+    std::string_view d3d11Bc1Terrain) {
     AotCookReport report{};
     report.preset = preset;
 
     std::error_code ec;
+    if (IsSameNormalizedPath(outputDir, assetDb_.ProjectRoot())) {
+        report.diagnostics.push_back("Select a separate build output folder, not the project source root");
+        return report;
+    }
     std::filesystem::create_directories(outputDir / "aot", ec);
+    // Reserve the generated subtree before publishing source-GUID-preserving
+    // assets, even if a later compile fails before the package is finalized.
+    if (ec || std::filesystem::equivalent(outputDir, assetDb_.ProjectRoot(), ec)) {
+        report.diagnostics.push_back("Select a separate build output folder, not the project source root");
+        return report;
+    }
+    ec.clear();
     std::filesystem::create_directories(outputDir / "cooked_assets", ec);
+    if (ec || !WriteFileStr(outputDir / "cooked_assets" / ".aerostudio-cooked", "AeroStudio cooked assets v1\n")) {
+        report.diagnostics.push_back("Could not initialize cooked output directory");
+        return report;
+    }
 
-    const auto reachable = ComputeReachableAssets(entrySceneGuid, &report.prunedDeadAssetCount);
+    if (!entrySceneGuid.valid() || !assetDb_.FindByGuid(entrySceneGuid)) {
+        report.diagnostics.push_back("Build entry is missing from the project asset database");
+        return report;
+    }
+    const auto reachable = ComputeReachableAssets(entrySceneGuid, &report.prunedDeadAssetCount, &report.diagnostics);
+    if (reachable.empty()) return report;
     report.reachableAssetCount = reachable.size();
+    std::vector<std::uint8_t> bc1;
+    if (!PrepareTerrainBc1(assetDb_.ProjectRoot(), reachable, d3d11Bc1Terrain, outputDir / "cooked_assets",
+                            true, bc1, report.diagnostics)) return report;
 
     realscript::game::GameApi api;
     RegisterShippableEngineApi(api);
@@ -872,16 +1250,29 @@ AotCookReport ProjectAotPackager::CookAndExportNativeAot(
 
     AeroPakArchive pak;
     std::string cookManifest = "# AeroStudio Cooked Shippable Asset Manifest\n";
+    std::string packError;
+    if (!CookProjectFonts(assetDb_.ProjectRoot(), outputDir / "cooked_assets", pak, report.diagnostics, &cookManifest)) return report;
     for (const auto& asset : reachable) {
         cookManifest += asset.guid.toString() + " " + asset.relativePath + "\n";
 
         if (asset.kind == AssetKind::RealScript) {
             const std::string rsCode = ReadFileStr(asset.absolutePath);
+            if (rsCode.empty() && (!std::filesystem::is_regular_file(asset.absolutePath, ec) ||
+                                   std::filesystem::file_size(asset.absolutePath, ec) != 0u || ec)) {
+                report.diagnostics.push_back("Cannot read script " + asset.relativePath);
+                return report;
+            }
             if (rsCode.find("import Aero.UI") != std::string::npos) {
                 const std::filesystem::path dst = outputDir / "cooked_assets" / asset.relativePath;
                 if (dst.has_parent_path()) std::filesystem::create_directories(dst.parent_path(), ec);
-                std::filesystem::copy_file(asset.absolutePath, dst, std::filesystem::copy_options::overwrite_existing, ec);
-                (void)pak.AddFile(asset.relativePath, asset.guid, asset.absolutePath, nullptr);
+                if (!std::filesystem::copy_file(asset.absolutePath, dst, std::filesystem::copy_options::overwrite_existing, ec)) {
+                    report.diagnostics.push_back("Cannot stage " + ToUtf8GenericStr(asset.absolutePath) + ": " + ec.message());
+                    return report;
+                }
+                if (!pak.AddFile(asset.relativePath, asset.guid, asset.absolutePath, &packError)) {
+                    report.diagnostics.push_back(packError);
+                    return report;
+                }
             } else {
                 sources.push_back({asset.relativePath, rsCode});
             }
@@ -889,31 +1280,49 @@ AotCookReport ProjectAotPackager::CookAndExportNativeAot(
             const std::string graphText = ReadFileStr(asset.absolutePath);
             if (graphText.find("domain=\"shader\"") != std::string::npos) {
                 ShaderGraphDocument shDoc;
-                if (shDoc.ParseFromText(graphText, nullptr)) {
-                    const std::string glslCode = shDoc.EmitGlslFragmentShader();
-                    const std::string glslRel = asset.relativePath + ".frag.glsl";
-                    const std::filesystem::path glslOut = outputDir / "cooked_assets" / glslRel;
-                    if (WriteFileStr(glslOut, glslCode)) {
-                        ++report.cookedShadersCount;
-                    }
-                    pak.AddTextEntry(glslRel, asset.guid, glslCode);
+                if (!shDoc.ParseFromText(graphText, &packError)) {
+                    report.diagnostics.push_back("Invalid graph " + asset.relativePath + ": " + packError);
+                    return report;
                 }
+                const std::string glslCode = shDoc.EmitGlslFragmentShader();
+                const std::string glslRel = asset.relativePath + ".frag.glsl";
+                const std::filesystem::path glslOut = outputDir / "cooked_assets" / glslRel;
+                if (!WriteFileStr(glslOut, glslCode)) {
+                    report.diagnostics.push_back("Cannot stage shader " + glslRel);
+                    return report;
+                }
+                ++report.cookedShadersCount;
+                pak.AddTextEntry(glslRel, asset.guid, glslCode);
             } else if (graphText.find("domain=\"bt\"") != std::string::npos) {
                 BehaviorTreeDocument btDoc;
-                if (btDoc.ParseFromText(graphText, nullptr)) {
-                    sources.push_back({asset.relativePath + ".g.rs", btDoc.EmitRealScriptCode()});
+                if (!btDoc.ParseFromText(graphText, &packError)) {
+                    report.diagnostics.push_back("Invalid graph " + asset.relativePath + ": " + packError);
+                    return report;
                 }
+                sources.push_back({asset.relativePath + ".g.rs", btDoc.EmitRealScriptCode()});
             } else {
                 StateGraphDocument fsmDoc;
-                if (fsmDoc.ParseFromText(graphText, nullptr)) {
-                    sources.push_back({asset.relativePath + ".g.rs", fsmDoc.EmitRealScriptCode()});
+                if (!fsmDoc.ParseFromText(graphText, &packError)) {
+                    report.diagnostics.push_back("Invalid graph " + asset.relativePath + ": " + packError);
+                    return report;
                 }
+                sources.push_back({asset.relativePath + ".g.rs", fsmDoc.EmitRealScriptCode()});
             }
         } else {
-            const std::filesystem::path dst = outputDir / "cooked_assets" / asset.relativePath;
-            if (dst.has_parent_path()) std::filesystem::create_directories(dst.parent_path(), ec);
-            std::filesystem::copy_file(asset.absolutePath, dst, std::filesystem::copy_options::overwrite_existing, ec);
-            (void)pak.AddFile(asset.relativePath, asset.guid, asset.absolutePath, nullptr);
+            if (asset.relativePath == d3d11Bc1Terrain) {
+                pak.AddEntry(asset.relativePath, asset.guid, std::move(bc1));
+            } else {
+                const std::filesystem::path dst = outputDir / "cooked_assets" / asset.relativePath;
+                if (dst.has_parent_path()) std::filesystem::create_directories(dst.parent_path(), ec);
+                if (!std::filesystem::copy_file(asset.absolutePath, dst, std::filesystem::copy_options::overwrite_existing, ec)) {
+                    report.diagnostics.push_back("Cannot stage " + ToUtf8GenericStr(asset.absolutePath) + ": " + ec.message());
+                    return report;
+                }
+                if (!pak.AddFile(asset.relativePath, asset.guid, asset.absolutePath, &packError)) {
+                    report.diagnostics.push_back(packError);
+                    return report;
+                }
+            }
 
             std::filesystem::path sidecarAbs = asset.absolutePath;
             sidecarAbs += ".import";
@@ -921,12 +1330,17 @@ AotCookReport ProjectAotPackager::CookAndExportNativeAot(
                 const std::string sidecarRel = asset.relativePath + ".import";
                 const std::filesystem::path sidecarDst = outputDir / "cooked_assets" / sidecarRel;
                 if (sidecarDst.has_parent_path()) std::filesystem::create_directories(sidecarDst.parent_path(), ec);
-                std::filesystem::copy_file(sidecarAbs, sidecarDst, std::filesystem::copy_options::overwrite_existing, ec);
-                (void)pak.AddFile(
+                if (!std::filesystem::copy_file(sidecarAbs, sidecarDst, std::filesystem::copy_options::overwrite_existing, ec)) {
+                    report.diagnostics.push_back("Cannot stage " + ToUtf8GenericStr(sidecarAbs) + ": " + ec.message());
+                    return report;
+                }
+                if (!pak.AddFile(
                     sidecarRel,
                     realscript::text::AssetGuid::fromAssetPath(sidecarRel),
-                    sidecarAbs,
-                    nullptr);
+                    sidecarAbs, &packError)) {
+                    report.diagnostics.push_back(packError);
+                    return report;
+                }
                 cookManifest += realscript::text::AssetGuid::fromAssetPath(sidecarRel).toString() + " " + sidecarRel + "\n";
             }
 
@@ -942,12 +1356,17 @@ AotCookReport ProjectAotPackager::CookAndExportNativeAot(
                         const std::string binRel = NormalizePakPath(binRelFs.generic_string());
                         const std::filesystem::path binDst = outputDir / "cooked_assets" / binRel;
                         if (binDst.has_parent_path()) std::filesystem::create_directories(binDst.parent_path(), ec);
-                        std::filesystem::copy_file(binAbs, binDst, std::filesystem::copy_options::overwrite_existing, ec);
-                        (void)pak.AddFile(
+                        if (!std::filesystem::copy_file(binAbs, binDst, std::filesystem::copy_options::overwrite_existing, ec)) {
+                            report.diagnostics.push_back("Cannot stage " + ToUtf8GenericStr(binAbs) + ": " + ec.message());
+                            return report;
+                        }
+                        if (!pak.AddFile(
                             binRel,
                             realscript::text::AssetGuid::fromAssetPath(binRel),
-                            binAbs,
-                            nullptr);
+                            binAbs, &packError)) {
+                            report.diagnostics.push_back(packError);
+                            return report;
+                        }
                         cookManifest += realscript::text::AssetGuid::fromAssetPath(binRel).toString() + " " + binRel + "\n";
                     }
                 }
@@ -959,17 +1378,32 @@ AotCookReport ProjectAotPackager::CookAndExportNativeAot(
     const std::filesystem::path projectManifest = DiscoverProjectManifestFile(assetDb_.ProjectRoot());
     if (!projectManifest.empty() && std::filesystem::exists(projectManifest, ec)) {
         const std::filesystem::path dstProj = outputDir / "cooked_assets" / "project.aeroproj";
-        std::filesystem::copy_file(projectManifest, dstProj, std::filesystem::copy_options::overwrite_existing, ec);
-        (void)pak.AddFile("project.aeroproj", realscript::text::AssetGuid::fromAssetPath("project.aeroproj"), projectManifest, nullptr);
+        if (!std::filesystem::copy_file(projectManifest, dstProj, std::filesystem::copy_options::overwrite_existing, ec)) {
+            report.diagnostics.push_back("Cannot stage " + ToUtf8GenericStr(projectManifest) + ": " + ec.message());
+            return report;
+        }
+        if (!pak.AddFile("project.aeroproj", realscript::text::AssetGuid::fromAssetPath("project.aeroproj"), projectManifest, &packError)) {
+            report.diagnostics.push_back(packError);
+            return report;
+        }
         const std::string origName = projectManifest.filename().string();
         if (!origName.empty() && origName != "project.aeroproj") {
             const std::filesystem::path dstStem = outputDir / "cooked_assets" / origName;
-            std::filesystem::copy_file(projectManifest, dstStem, std::filesystem::copy_options::overwrite_existing, ec);
-            (void)pak.AddFile(origName, realscript::text::AssetGuid::fromAssetPath(origName), projectManifest, nullptr);
+            if (!std::filesystem::copy_file(projectManifest, dstStem, std::filesystem::copy_options::overwrite_existing, ec)) {
+                report.diagnostics.push_back("Cannot stage " + ToUtf8GenericStr(projectManifest) + ": " + ec.message());
+                return report;
+            }
+            if (!pak.AddFile(origName, realscript::text::AssetGuid::fromAssetPath(origName), projectManifest, &packError)) {
+                report.diagnostics.push_back(packError);
+                return report;
+            }
         }
     }
 
-    (void)WriteFileStr(outputDir / "cooked_assets" / "cook_manifest.txt", cookManifest);
+    if (!WriteFileStr(outputDir / "cooked_assets" / "cook_manifest.txt", cookManifest)) {
+        report.diagnostics.push_back("Could not write cook_manifest.txt");
+        return report;
+    }
     pak.AddTextEntry("cook_manifest.txt", {}, cookManifest);
 
     // Compile all game scripts -> MIR -> Prune Unreachable MIR -> Optimize per preset -> Emit Bytecode (.rslb) + C++17 AOT!
@@ -978,7 +1412,7 @@ AotCookReport ProjectAotPackager::CookAndExportNativeAot(
     realscript::compiler::Compilation compilation(std::move(sources), std::move(compOpts));
     auto buildRes = compilation.build();
     for (const auto& d : buildRes.diagnostics.items()) {
-        report.diagnostics.push_back("[" + d.code + "] " + d.message);
+        report.diagnostics.push_back((d.sourceName.empty() ? std::string{} : d.sourceName + "@" + std::to_string(d.span.start) + ": ") + "[" + d.code + "] " + d.message);
     }
     if (buildRes.diagnostics.hasErrors()) {
         return report;
@@ -1027,63 +1461,19 @@ AotCookReport ProjectAotPackager::CookAndExportNativeAot(
             rslbBytes);
     }
 
-    // Optional: precompile startupXamlPath into ui/hud.arbc so zero-RTTI aero_player renders real AeroGUI2 HUD!
-    if (!projectManifest.empty() && std::filesystem::exists(projectManifest, ec)) {
-        std::ifstream pIn(projectManifest, std::ios::binary);
-        std::ostringstream pSs;
-        pSs << pIn.rdbuf();
-        const std::string pTxt = pSs.str();
-        const std::size_t keyPos = pTxt.find("\"startupXamlPath\"");
-        std::string startupXamlRel;
-        if (keyPos != std::string::npos) {
-            const std::size_t colonPos = pTxt.find(':', keyPos + 17u);
-            const std::size_t q1 = (colonPos != std::string::npos) ? pTxt.find('"', colonPos + 1u) : std::string::npos;
-            const std::size_t q2 = (q1 != std::string::npos) ? pTxt.find('"', q1 + 1u) : std::string::npos;
-            if (q1 != std::string::npos && q2 != std::string::npos && q2 > q1 + 1u) {
-                startupXamlRel = pTxt.substr(q1 + 1u, q2 - q1 - 1u);
-            }
-        }
-        if (!startupXamlRel.empty()) {
-            const std::filesystem::path xamlFull = assetDb_.ProjectRoot() / std::filesystem::u8path(startupXamlRel);
-            if (std::filesystem::exists(xamlFull, ec) && std::filesystem::is_regular_file(xamlFull, ec)) {
-                std::ifstream xIn(xamlFull, std::ios::binary);
-                std::ostringstream xSs;
-                xSs << xIn.rdbuf();
-                aero::AeroV3CompileInput hudIn{};
-                hudIn.includeStdlib = true;
-                hudIn.xamlPath = NormalizePakPath(startupXamlRel);
-                hudIn.xamlContent = xSs.str();
-                hudIn.resourceSearchRoot = assetDb_.ProjectRoot().generic_string();
-                const std::filesystem::path uiDir = assetDb_.ProjectRoot() / "ui";
-                if (std::filesystem::exists(uiDir, ec)) {
-                    for (const auto& entry : std::filesystem::recursive_directory_iterator(uiDir, ec)) {
-                        if (!entry.is_regular_file(ec) || entry.path().extension() != ".rs") continue;
-                        std::ifstream sIn(entry.path(), std::ios::binary);
-                        std::ostringstream sSs;
-                        sSs << sIn.rdbuf();
-                        const std::string sCode = sSs.str();
-                        if (sCode.find("import Aero.UI") != std::string::npos) {
-                            hudIn.scriptSources.push_back({entry.path().generic_string(), sCode});
-                        }
-                    }
-                }
-                aero::AeroCompilerV3 hudCompiler{};
-                const auto hudRes = hudCompiler.Compile(hudIn);
-                if (hudRes.succeeded && !hudRes.programImageBytes.empty()) {
-                    pak.AddEntry(
-                        "ui/hud.arbc",
-                        realscript::text::AssetGuid::fromAssetPath("ui/hud.arbc"),
-                        hudRes.programImageBytes);
-                }
-            }
-        }
-    }
+    if (!CookStartupHud(assetDb_.ProjectRoot(), projectManifest, reachable, pak, report.diagnostics)) return report;
 
     report.generatedPakPath = outputDir / "cooked_assets" / "game.aeropak";
-    std::string pakErr;
-    if (!pak.WriteToFile(report.generatedPakPath, &pakErr)) {
-        report.diagnostics.push_back(pakErr);
-        return report;
+    {
+        const auto bytes = pak.SerializeToBytes();
+        std::ostringstream expected;
+        expected << entrySceneRelPath << '\n' << pak.EntryCount() << '\n' << "0x"
+                 << std::hex << std::setw(16) << std::setfill('0') << ComputeFnv1a64(bytes.data(), bytes.size()) << '\n';
+        if (!WriteFileBytes(report.generatedPakPath, bytes) ||
+            !WriteFileStr(outputDir / "ship.verify", expected.str())) {
+            report.diagnostics.push_back("Failed to write cooked package or verification contract");
+            return report;
+        }
     }
     report.pakEntryCount = pak.EntryCount();
 
@@ -1140,11 +1530,27 @@ PrebuiltPlayerExportReport ProjectAotPackager::ExportPrebuiltPlayerBundle(
     const PrebuiltPlayerExportOptions& options) {
     PrebuiltPlayerExportReport report{};
     std::error_code ec;
+    // Reserve the generated subtree before publishing source-GUID-preserving
+    // assets, even if a later compile fails before the package is finalized.
+    if (IsSameNormalizedPath(outputDir, assetDb_.ProjectRoot()) ||
+        std::filesystem::equivalent(outputDir, assetDb_.ProjectRoot(), ec)) {
+        report.diagnostics.push_back("Select a separate build output folder, not the project source root");
+        return report;
+    }
+    ec.clear();
     std::filesystem::create_directories(outputDir / "cooked_assets", ec);
+    if (ec || !WriteFileStr(outputDir / "cooked_assets" / ".aerostudio-cooked", "AeroStudio cooked assets v1\n")) {
+        report.diagnostics.push_back("Could not initialize cooked output directory");
+        return report;
+    }
 
     // Discover prebuilt aero_player.exe
     std::filesystem::path playerExe = options.prebuiltPlayerExe;
-    if (playerExe.empty() || !std::filesystem::exists(playerExe, ec)) {
+    if (!playerExe.empty() && !std::filesystem::is_regular_file(playerExe, ec)) {
+        report.diagnostics.push_back("Explicit prebuilt player not found: " + ToUtf8GenericStr(playerExe));
+        return report;
+    }
+    if (playerExe.empty()) {
         std::vector<std::filesystem::path> candidates;
 #ifdef _WIN32
         wchar_t modPathW[1024]{};
@@ -1154,9 +1560,8 @@ PrebuiltPlayerExportReport ProjectAotPackager::ExportPrebuiltPlayerBundle(
             candidates.push_back(exeDir / "bin" / "aero_player.exe");
         }
 #endif
-        candidates.emplace_back("C:/Projects/AeroEngine/build/Release/aero_player.exe");
-        candidates.emplace_back("C:/Projects/AeroEngine/build/Debug/aero_player.exe");
-        candidates.push_back(std::filesystem::path(AEROSTUDIO_ROOT_DIR).parent_path() / "AeroEngine" / "build" / "Release" / "aero_player.exe");
+        candidates.push_back(std::filesystem::path(AEROSTUDIO_ENGINE_PACKAGE_DIR) / "Release" / "aero_player.exe");
+        candidates.push_back(std::filesystem::path(AEROSTUDIO_ENGINE_PACKAGE_DIR) / "aero_player.exe");
         candidates.push_back(std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "bin" / "aero_player.exe");
         for (const auto& c : candidates) {
             if (std::filesystem::exists(c, ec)) {
@@ -1170,8 +1575,16 @@ PrebuiltPlayerExportReport ProjectAotPackager::ExportPrebuiltPlayerBundle(
         return report;
     }
 
-    const auto reachable = ComputeReachableAssets(entrySceneGuid, nullptr);
+    if (!entrySceneGuid.valid() || !assetDb_.FindByGuid(entrySceneGuid)) {
+        report.diagnostics.push_back("Build entry is missing from the project asset database");
+        return report;
+    }
+    const auto reachable = ComputeReachableAssets(entrySceneGuid, nullptr, &report.diagnostics);
+    if (reachable.empty()) return report;
     report.reachableAssetCount = reachable.size();
+    std::vector<std::uint8_t> bc1;
+    if (!PrepareTerrainBc1(assetDb_.ProjectRoot(), reachable, options.d3d11Bc1Terrain, outputDir / "cooked_assets",
+                            false, bc1, report.diagnostics)) return report;
 
     realscript::game::GameApi api;
     RegisterShippableEngineApi(api);
@@ -1179,11 +1592,21 @@ PrebuiltPlayerExportReport ProjectAotPackager::ExportPrebuiltPlayerBundle(
     sources.push_back(BuildShippableBehaviorSdkSource());
 
     AeroPakArchive pak;
+    std::string packError;
+    if (!CookProjectFonts(assetDb_.ProjectRoot(), outputDir / "cooked_assets", pak, report.diagnostics)) return report;
     for (const auto& asset : reachable) {
         if (asset.kind == AssetKind::RealScript) {
             const std::string rsCode = ReadFileStr(asset.absolutePath);
+            if (rsCode.empty() && (!std::filesystem::is_regular_file(asset.absolutePath, ec) ||
+                                   std::filesystem::file_size(asset.absolutePath, ec) != 0u || ec)) {
+                report.diagnostics.push_back("Cannot read script " + asset.relativePath);
+                return report;
+            }
             if (rsCode.find("import Aero.UI") != std::string::npos) {
-                (void)pak.AddFile(asset.relativePath, asset.guid, asset.absolutePath, nullptr);
+                if (!pak.AddFile(asset.relativePath, asset.guid, asset.absolutePath, &packError)) {
+                    report.diagnostics.push_back(packError);
+                    return report;
+                }
             } else {
                 sources.push_back({asset.relativePath, rsCode});
             }
@@ -1191,31 +1614,47 @@ PrebuiltPlayerExportReport ProjectAotPackager::ExportPrebuiltPlayerBundle(
             const std::string graphText = ReadFileStr(asset.absolutePath);
             if (graphText.find("domain=\"shader\"") != std::string::npos) {
                 ShaderGraphDocument shDoc;
-                if (shDoc.ParseFromText(graphText, nullptr)) {
-                    pak.AddTextEntry(asset.relativePath + ".frag.glsl", asset.guid, shDoc.EmitGlslFragmentShader());
+                if (!shDoc.ParseFromText(graphText, &packError)) {
+                    report.diagnostics.push_back("Invalid graph " + asset.relativePath + ": " + packError);
+                    return report;
                 }
+                pak.AddTextEntry(asset.relativePath + ".frag.glsl", asset.guid, shDoc.EmitGlslFragmentShader());
             } else if (graphText.find("domain=\"bt\"") != std::string::npos) {
                 BehaviorTreeDocument btDoc;
-                if (btDoc.ParseFromText(graphText, nullptr)) {
-                    sources.push_back({asset.relativePath + ".g.rs", btDoc.EmitRealScriptCode()});
+                if (!btDoc.ParseFromText(graphText, &packError)) {
+                    report.diagnostics.push_back("Invalid graph " + asset.relativePath + ": " + packError);
+                    return report;
                 }
+                sources.push_back({asset.relativePath + ".g.rs", btDoc.EmitRealScriptCode()});
             } else {
                 StateGraphDocument fsmDoc;
-                if (fsmDoc.ParseFromText(graphText, nullptr)) {
-                    sources.push_back({asset.relativePath + ".g.rs", fsmDoc.EmitRealScriptCode()});
+                if (!fsmDoc.ParseFromText(graphText, &packError)) {
+                    report.diagnostics.push_back("Invalid graph " + asset.relativePath + ": " + packError);
+                    return report;
                 }
+                sources.push_back({asset.relativePath + ".g.rs", fsmDoc.EmitRealScriptCode()});
             }
         } else {
-            (void)pak.AddFile(asset.relativePath, asset.guid, asset.absolutePath, nullptr);
+            if (asset.relativePath == options.d3d11Bc1Terrain) {
+                pak.AddEntry(asset.relativePath, asset.guid, std::move(bc1));
+            } else {
+                if (!pak.AddFile(asset.relativePath, asset.guid, asset.absolutePath, &packError)) {
+                    report.diagnostics.push_back(packError);
+                    return report;
+                }
+            }
+
             std::filesystem::path sidecarAbs = asset.absolutePath;
             sidecarAbs += ".import";
             if (std::filesystem::exists(sidecarAbs, ec) && std::filesystem::is_regular_file(sidecarAbs, ec)) {
                 const std::string sidecarRel = asset.relativePath + ".import";
-                (void)pak.AddFile(
+                if (!pak.AddFile(
                     sidecarRel,
                     realscript::text::AssetGuid::fromAssetPath(sidecarRel),
-                    sidecarAbs,
-                    nullptr);
+                    sidecarAbs, &packError)) {
+                    report.diagnostics.push_back(packError);
+                    return report;
+                }
             }
 
             if (asset.kind == AssetKind::MeshGltf) {
@@ -1228,11 +1667,13 @@ PrebuiltPlayerExportReport ProjectAotPackager::ExportPrebuiltPlayerBundle(
                         std::filesystem::path binRelFs = std::filesystem::path(asset.relativePath);
                         binRelFs.replace_extension(".bin");
                         const std::string binRel = NormalizePakPath(binRelFs.generic_string());
-                        (void)pak.AddFile(
+                        if (!pak.AddFile(
                             binRel,
                             realscript::text::AssetGuid::fromAssetPath(binRel),
-                            binAbs,
-                            nullptr);
+                            binAbs, &packError)) {
+                            report.diagnostics.push_back(packError);
+                            return report;
+                        }
                     }
                 }
             }
@@ -1241,10 +1682,16 @@ PrebuiltPlayerExportReport ProjectAotPackager::ExportPrebuiltPlayerBundle(
 
     const std::filesystem::path projectManifest = DiscoverProjectManifestFile(assetDb_.ProjectRoot());
     if (!projectManifest.empty() && std::filesystem::exists(projectManifest, ec)) {
-        (void)pak.AddFile("project.aeroproj", realscript::text::AssetGuid::fromAssetPath("project.aeroproj"), projectManifest, nullptr);
+        if (!pak.AddFile("project.aeroproj", realscript::text::AssetGuid::fromAssetPath("project.aeroproj"), projectManifest, &packError)) {
+            report.diagnostics.push_back(packError);
+            return report;
+        }
         const std::string origName = projectManifest.filename().string();
         if (!origName.empty() && origName != "project.aeroproj") {
-            (void)pak.AddFile(origName, realscript::text::AssetGuid::fromAssetPath(origName), projectManifest, nullptr);
+            if (!pak.AddFile(origName, realscript::text::AssetGuid::fromAssetPath(origName), projectManifest, &packError)) {
+                report.diagnostics.push_back(packError);
+                return report;
+            }
         }
     }
 
@@ -1253,7 +1700,7 @@ PrebuiltPlayerExportReport ProjectAotPackager::ExportPrebuiltPlayerBundle(
     realscript::compiler::Compilation compilation(std::move(sources), std::move(compOpts));
     auto buildRes = compilation.build();
     for (const auto& d : buildRes.diagnostics.items()) {
-        report.diagnostics.push_back("[" + d.code + "] " + d.message);
+        report.diagnostics.push_back((d.sourceName.empty() ? std::string{} : d.sourceName + "@" + std::to_string(d.span.start) + ": ") + "[" + d.code + "] " + d.message);
     }
     if (buildRes.diagnostics.hasErrors()) {
         return report;
@@ -1284,48 +1731,7 @@ PrebuiltPlayerExportReport ProjectAotPackager::ExportPrebuiltPlayerBundle(
         realscript::text::AssetGuid::fromAssetPath("scripts/game.rslb"),
         realscript::bytecode::encodeLazyBytecodeBundle(bcModules));
 
-    // Precompile startupXamlPath into ui/hud.arbc so zero-RTTI aero_player renders real AeroGUI2 HUD!
-    if (!projectManifest.empty() && std::filesystem::exists(projectManifest, ec)) {
-        const std::string pTxt = ReadFileStr(projectManifest);
-        const std::size_t keyPos = pTxt.find("\"startupXamlPath\"");
-        std::string startupXamlRel;
-        if (keyPos != std::string::npos) {
-            const std::size_t colonPos = pTxt.find(':', keyPos + 17u);
-            const std::size_t q1 = (colonPos != std::string::npos) ? pTxt.find('"', colonPos + 1u) : std::string::npos;
-            const std::size_t q2 = (q1 != std::string::npos) ? pTxt.find('"', q1 + 1u) : std::string::npos;
-            if (q1 != std::string::npos && q2 != std::string::npos && q2 > q1 + 1u) {
-                startupXamlRel = pTxt.substr(q1 + 1u, q2 - q1 - 1u);
-            }
-        }
-        if (!startupXamlRel.empty()) {
-            const std::filesystem::path xamlFull = assetDb_.ProjectRoot() / std::filesystem::u8path(startupXamlRel);
-            if (std::filesystem::exists(xamlFull, ec) && std::filesystem::is_regular_file(xamlFull, ec)) {
-                aero::AeroV3CompileInput hudIn{};
-                hudIn.includeStdlib = true;
-                hudIn.xamlPath = NormalizePakPath(startupXamlRel);
-                hudIn.xamlContent = ReadFileStr(xamlFull);
-                hudIn.resourceSearchRoot = assetDb_.ProjectRoot().generic_string();
-                const std::filesystem::path uiDir = assetDb_.ProjectRoot() / "ui";
-                if (std::filesystem::exists(uiDir, ec)) {
-                    for (const auto& entry : std::filesystem::recursive_directory_iterator(uiDir, ec)) {
-                        if (!entry.is_regular_file(ec) || entry.path().extension() != ".rs") continue;
-                        const std::string sCode = ReadFileStr(entry.path());
-                        if (sCode.find("import Aero.UI") != std::string::npos) {
-                            hudIn.scriptSources.push_back({entry.path().generic_string(), sCode});
-                        }
-                    }
-                }
-                aero::AeroCompilerV3 hudCompiler{};
-                const auto hudRes = hudCompiler.Compile(hudIn);
-                if (hudRes.succeeded && !hudRes.programImageBytes.empty()) {
-                    pak.AddEntry(
-                        "ui/hud.arbc",
-                        realscript::text::AssetGuid::fromAssetPath("ui/hud.arbc"),
-                        hudRes.programImageBytes);
-                }
-            }
-        }
-    }
+    if (!CookStartupHud(assetDb_.ProjectRoot(), projectManifest, reachable, pak, report.diagnostics)) return report;
 
     const std::vector<std::uint8_t> pakBytes = pak.SerializeToBytes();
     report.pakEntryCount = pak.EntryCount();
@@ -1336,6 +1742,11 @@ PrebuiltPlayerExportReport ProjectAotPackager::ExportPrebuiltPlayerBundle(
     }
 
     const std::string safeExeStem = options.executableName.empty() ? "AeroGame" : options.executableName;
+    if (safeExeStem == "." || safeExeStem == ".." ||
+        safeExeStem.find_first_of("/\\:*?\"<>|\r\n\0") != std::string::npos) {
+        report.diagnostics.push_back("Invalid exported executableName: " + safeExeStem);
+        return report;
+    }
 #ifdef _WIN32
     report.executablePath = outputDir / (safeExeStem + ".exe");
 #else
@@ -1368,23 +1779,27 @@ PrebuiltPlayerExportReport ProjectAotPackager::ExportPrebuiltPlayerBundle(
         }
     }
     if (!stdlibDll.empty() && std::filesystem::exists(stdlibDll, ec)) {
-        std::filesystem::copy_file(stdlibDll, outputDir / "aerogui_stdlib.dll", std::filesystem::copy_options::overwrite_existing, ec);
-    }
-
-    if (options.runSmokeAfterExport) {
-        const int frames = options.smokeFrames > 0 ? options.smokeFrames : 2;
-        std::vector<std::string> runArgs = {
-            report.executablePath.string(),
-            "--frames",
-            std::to_string(frames),
-        };
-        if (!RunCapturedProcess(outputDir, runArgs, report.smokeOutput, report.smokeExitCode)) {
-            report.diagnostics.push_back("Failed to launch exported prebuilt player executable");
+        if (!std::filesystem::copy_file(stdlibDll, outputDir / "aerogui_stdlib.dll",
+                                         std::filesystem::copy_options::overwrite_existing, ec)) {
+            report.diagnostics.push_back("Could not stage aerogui_stdlib.dll: " + ec.message());
             return report;
         }
-        report.smokeRunSucceeded = (report.smokeExitCode == 0);
+    }
+
+    if (options.runSmokeAfterExport || options.runWindowedSmoke) {
+        std::ostringstream hash;
+        hash << "0x" << std::hex << std::setw(16) << std::setfill('0')
+             << ComputeFnv1a64(pakBytes.data(), pakBytes.size());
+        const auto entry = assetDb_.FindByGuid(entrySceneGuid)->relativePath;
+        const auto run = [&](bool windowed) {
+            return VerifyPlayerBoot(report.executablePath, "PrebuiltPlayer", entry,
+                std::to_string(report.pakEntryCount), hash.str(), options.smokeFrames, windowed,
+                report.smokeOutput, report.smokeExitCode);
+        };
+        report.smokeRunSucceeded = run(false) && (!options.runWindowedSmoke || run(true));
         if (!report.smokeRunSucceeded) {
-            report.diagnostics.push_back("Exported player exited with code " + std::to_string(report.smokeExitCode));
+            report.diagnostics.push_back("Prebuilt player did not verify the requested scene, package, or presentation (exit " +
+                std::to_string(report.smokeExitCode) + "): " + report.smokeOutput);
             return report;
         }
     }
@@ -1395,7 +1810,12 @@ PrebuiltPlayerExportReport ProjectAotPackager::ExportPrebuiltPlayerBundle(
 
 ShipBuildReport ProjectAotPackager::BuildShippableExecutable(
     const std::filesystem::path& exportedDir,
-    const ShipBuildOptions& options) {
+    const ShipBuildOptions& requested) {
+    auto options = requested;
+    if (options.aeroEngineBuildDir.empty()) options.aeroEngineBuildDir = AEROSTUDIO_ENGINE_PACKAGE_DIR;
+    if (options.realScriptBuildDir.empty()) options.realScriptBuildDir = AEROSTUDIO_RS_PACKAGE_DIR;
+    if (options.realScriptGamePackBuildDir.empty()) options.realScriptGamePackBuildDir = AEROSTUDIO_GP_PACKAGE_DIR;
+    if (options.aeroGui2BuildDir.empty()) options.aeroGui2BuildDir = AEROSTUDIO_GUI_PACKAGE_DIR;
     ShipBuildReport report{};
     std::error_code ec;
     if (!std::filesystem::is_directory(exportedDir, ec)) {
@@ -1410,7 +1830,10 @@ ShipBuildReport ProjectAotPackager::BuildShippableExecutable(
             report.error = "Neither CMakeLists.txt nor CMakeLists.ship.txt found in " + exportedDir.string();
             return report;
         }
-        std::filesystem::copy_file(shipCmake, rootCmake, std::filesystem::copy_options::overwrite_existing, ec);
+        if (!std::filesystem::copy_file(shipCmake, rootCmake, std::filesystem::copy_options::overwrite_existing, ec) || ec) {
+            report.error = "Failed to copy CMakeLists.ship.txt to CMakeLists.txt: " + ec.message();
+            return report;
+        }
     }
 
     const std::string targetName = ExtractProjectNameFromShipCmake(rootCmake);
@@ -1425,6 +1848,20 @@ ShipBuildReport ProjectAotPackager::BuildShippableExecutable(
     std::filesystem::path studioBuild = options.aeroStudioBuildDir;
     if (studioBuild.empty()) {
         studioBuild = studioSrc / "build";
+    }
+
+    if (!std::filesystem::is_regular_file(options.aeroEngineBuildDir / "AeroEngineConfig.cmake", ec)) {
+        report.error = "Selected AeroEngine package is missing: " + options.aeroEngineBuildDir.string();
+        return report;
+    }
+    std::string entry, count, digest;
+    if (options.runSmokeAfterBuild || options.runWindowedSmoke) {
+        std::ifstream contract(exportedDir / "ship.verify");
+        if (!std::getline(contract, entry) || !std::getline(contract, count) || !std::getline(contract, digest) ||
+            entry.empty() || count.empty() || digest.size() != 18) {
+            report.error = "Missing or invalid ship.verify; recook this export before verification";
+            return report;
+        }
     }
 
     // 1. Configure standalone /GR- CMake project
@@ -1498,23 +1935,15 @@ ShipBuildReport ProjectAotPackager::BuildShippableExecutable(
         return report;
     }
 
-    // 3. Optional standalone smoke execution
-    if (options.runSmokeAfterBuild) {
-        const int frames = options.smokeFrames > 0 ? options.smokeFrames : 2;
-        std::vector<std::string> runArgs = {
-            report.executablePath.string(),
-            "--frames", std::to_string(frames),
+    if (options.runSmokeAfterBuild || options.runWindowedSmoke) {
+        const auto run = [&](bool windowed) {
+            return VerifyPlayerBoot(report.executablePath, "NativeAOT", entry, count, digest,
+                options.smokeFrames, windowed, report.smokeOutput, report.exitCode);
         };
-        int runExit = -1;
-        if (!RunCapturedProcess(exportedDir, runArgs, report.smokeOutput, runExit)) {
-            report.error = "Failed to launch built shippable executable";
-            return report;
-        }
-        report.exitCode = runExit;
-        report.smokeRunSucceeded = (runExit == 0);
-        if (!report.smokeRunSucceeded) {
-            report.error = "Shippable executable exited with code " + std::to_string(runExit);
-        }
+        report.smokeRunSucceeded = run(false) && (!options.runWindowedSmoke || run(true));
+        if (!report.smokeRunSucceeded)
+            report.error = "Native player did not verify the requested scene, package, or presentation (exit " +
+                std::to_string(report.exitCode) + "): " + report.smokeOutput;
     }
     return report;
 }
@@ -1528,14 +1957,14 @@ WorkshopModExportReport ProjectAotPackager::ExportWorkshopModBundle(
     std::string capsJson;
     for (std::size_t i = 0; i < spec.grantedCapabilities.size(); ++i) {
         if (i > 0) capsJson += ", ";
-        capsJson += "\"" + spec.grantedCapabilities[i] + "\"";
+        capsJson += "\"" + EscapeJsonAndCppString(spec.grantedCapabilities[i]) + "\"";
     }
 
     std::ostringstream js;
     js << "{\n"
-       << "  \"id\": \"" << spec.modId << "\",\n"
-       << "  \"version\": \"" << spec.version.toString() << "\",\n"
-       << "  \"entryModule\": \"" << spec.entryModule << "\",\n"
+       << "  \"id\": \"" << EscapeJsonAndCppString(spec.modId) << "\",\n"
+       << "  \"version\": \"" << EscapeJsonAndCppString(spec.version.toString()) << "\",\n"
+       << "  \"entryModule\": \"" << EscapeJsonAndCppString(spec.entryModule) << "\",\n"
        << "  \"maxHeapBytes\": " << spec.maxHeapBytes << ",\n"
        << "  \"tickInstructionBudget\": " << spec.tickInstructionBudget << ",\n"
        << "  \"capabilities\": [" << capsJson << "]\n"
@@ -1561,7 +1990,11 @@ WorkshopModExportReport ProjectAotPackager::ExportWorkshopModBundle(
     }
 
     for (const auto& script : modScripts) {
-        if (!WriteFileStr(modOutputDir / "scripts" / script.path, script.content)) {
+        if (!IsSafeRelativeSubpath(script.path)) {
+            report.error = "Unsafe mod script path: " + script.path;
+            return report;
+        }
+        if (!WriteFileStr(modOutputDir / "scripts" / std::filesystem::u8path(script.path), script.content)) {
             report.error = "Failed to write mod script: " + script.path;
             return report;
         }

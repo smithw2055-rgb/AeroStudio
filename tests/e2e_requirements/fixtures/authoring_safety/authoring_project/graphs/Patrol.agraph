@@ -1,9 +1,0 @@
-@aero-graph guid=44444444-2222-4000-8000-000000000011 domain="bt" module="Authoring.AI" class="PatrolBT" root="root"
-
-bt_node id="root" kind="Sequence" hook="RootSeq" children="has_target,patrol_act"
-bt_node id="has_target" kind="Condition" hook="HasTarget" children=""
-bt_node id="patrol_act" kind="Action" hook="WalkWaypoints" children=""
-
-# @node-pos id="root" pos=180.0,60.0
-# @node-pos id="has_target" pos=60.0,200.0
-# @node-pos id="patrol_act" pos=300.0,200.0

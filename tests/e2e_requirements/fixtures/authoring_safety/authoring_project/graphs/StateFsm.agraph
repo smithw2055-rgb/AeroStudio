@@ -1,8 +1,0 @@
-@aero-graph guid=44444444-2222-4000-8000-000000000010 version=1 module="Authoring.AI" class="StateFsm"
-
-state id="Idle" title="Idle" pos=40.0,60.0 initial=true
-state id="Patrol" title="Patrol" pos=260.0,60.0 initial=false
-state id="Attack" title="Attack" pos=480.0,60.0 initial=false
-
-transition from="Idle" to="Patrol" trigger="Move"
-transition from="Patrol" to="Attack" trigger="Engage"

@@ -7,11 +7,11 @@
   "feature": "UXP",
   "timeout_sec": 120,
   "workspace": {
-    "clone_from": "examples/3d_sentinel_outpost",
+    "clone_from": "tests/unified_workbench_e2e/fixtures/game_3d_composition",
     "overlay_dir": null,
     "extra_files": {},
     "watch_repo_paths": [
-      "examples/3d_sentinel_outpost"
+      "tests/unified_workbench_e2e/fixtures/game_3d_composition"
     ]
   },
   "steps": [
@@ -25,11 +25,11 @@
       "height": 860,
       "actions": [
         { "action": "step_frames", "count": 2, "dt": 0.016 },
-        { "action": "open_asset", "path": "scenes/SentinelOutpost.ascene" },
+        { "action": "open_asset", "path": "scenes/MainWorld.ascene" },
         { "action": "step_frames", "count": 2, "dt": 0.016 },
         { "action": "query_scene_entities", "save_as": "ents_init" },
 
-        { "action": "select_entity", "name": "VanguardHero" },
+        { "action": "select_entity", "name": "Terrain_Floor" },
         { "action": "query_scene_entities", "save_as": "ents_selected" },
 
         {
@@ -64,18 +64,18 @@
         },
         { "action": "read_member", "member": "StatusText.Text", "save_as": "status_shift_range" },
 
-        { "action": "select_entity", "name": "StarfallCore" },
+        { "action": "select_entity", "name": "SupplyBeacon" },
         { "action": "execute_command", "command": "focus_or_open_entity" },
         { "action": "query_authoring_state", "save_as": "cam_after_focus" },
         { "action": "query_scene_entities", "save_as": "ents_for_focus" },
 
-        { "action": "open_asset", "path": "scripts/VanguardController.rs" },
-        { "action": "open_asset", "path": "ui/OutpostHud.xaml" },
+        { "action": "open_asset", "path": "scripts/Beacon.rs" },
+        { "action": "open_asset", "path": "ui/HudWorkbench.xaml" },
         { "action": "query_document_tabs", "save_as": "tabs_before_close_others" },
         {
           "action": "execute_command",
           "command": "close_other_document_tabs",
-          "payload": { "textPayload": "ui/OutpostHud.xaml" }
+          "payload": { "textPayload": "ui/HudWorkbench.xaml" }
         },
         { "action": "query_document_tabs", "save_as": "tabs_after_close_others" }
       ],
@@ -90,11 +90,11 @@
     {
       "name": "verify_shift_range_focus_and_tabs",
       "type": "python_check",
-      "code": "import json, pathlib, re\nst = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nv = st['variables']\n\nassert v['ents_selected']['selected_entity_id'] != 0, 'Expected VanguardHero selected'\nassert v['ents_after_empty_click']['selected_entity_id'] == 0, 'Expected empty click to clear selection'\n\n# Verify Shift+Click range selected >= 2 entities\nm = re.search(r'Sel:\\s*(\\d+)', v['status_shift_range'])\nsel_cnt = int(m.group(1)) if m else 0\nassert sel_cnt >= 2, f'Expected Shift+Click range selection >= 2, got StatusText={v[\"status_shift_range\"]!r}'\n\n# Verify focus_or_open_entity centered camera target on StarfallCore\ncore_pos_str = v['ents_for_focus']['by_name']['StarfallCore']['props'].get('Transform/Position', '0,0,0')\ncore_pos = [float(x.strip()) for x in core_pos_str.split(',')]\ncam_tgt = v['cam_after_focus']['editor_camera']['target']\ndist = sum((core_pos[i] - cam_tgt[i]) ** 2 for i in range(3)) ** 0.5\nassert dist < 1.5, f'Expected camera target near StarfallCore {core_pos}, got {cam_tgt} (dist={dist})'\n\n# Verify close_other_document_tabs reduced tabs to 1\nbefore_cnt = v['tabs_before_close_others']['host_open_document_tab_count']\nafter_cnt = v['tabs_after_close_others']['host_open_document_tab_count']\nassert before_cnt >= 3 and after_cnt == 1, f'Expected >=3 -> 1 tabs after close_other_document_tabs, got {before_cnt} -> {after_cnt}'\nprint('UXP-02 pointer & tab conventions passed!')\n",
+      "code": "import json, pathlib, re\nst = json.loads((pathlib.Path(r'''${TEMP_DIR}''') / 'step_0_state.json').read_text(encoding='utf-8'))\nv = st['variables']\n\nassert v['ents_selected']['selected_entity_id'] != 0, 'Expected Terrain_Floor selected'\nassert v['ents_after_empty_click']['selected_entity_id'] == 0, 'Expected empty click to clear selection'\n\n# Verify Shift+Click range selected >= 2 entities\nm = re.search(r'Sel:\\s*(\\d+)', v['status_shift_range'])\nsel_cnt = int(m.group(1)) if m else 0\nassert sel_cnt >= 2, f'Expected Shift+Click range selection >= 2, got StatusText={v[\"status_shift_range\"]!r}'\n\n# Verify focus_or_open_entity centered camera target on SupplyBeacon\ncore_pos_str = v['ents_for_focus']['by_name']['SupplyBeacon']['props'].get('Transform/Position', '0,0,0')\ncore_pos = [float(x.strip()) for x in core_pos_str.split(',')]\ncam_tgt = v['cam_after_focus']['editor_camera']['target']\ndist = sum((core_pos[i] - cam_tgt[i]) ** 2 for i in range(3)) ** 0.5\nassert dist < 1.5, f'Expected camera target near SupplyBeacon {core_pos}, got {cam_tgt} (dist={dist})'\n\n# Verify close_other_document_tabs reduced tabs to 1\nbefore_cnt = v['tabs_before_close_others']['host_open_document_tab_count']\nafter_cnt = v['tabs_after_close_others']['host_open_document_tab_count']\nassert before_cnt >= 3 and after_cnt == 1, f'Expected >=3 -> 1 tabs after close_other_document_tabs, got {before_cnt} -> {after_cnt}'\nprint('UXP-02 pointer & tab conventions passed!')\n",
       "expected_exit_code": 0
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_sentinel_outpost", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/unified_workbench_e2e/fixtures/game_3d_composition", "src", "include", "ui"] }
   ]
 }

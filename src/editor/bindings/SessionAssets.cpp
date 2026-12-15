@@ -2,6 +2,7 @@
 #include "SessionXamlTrace.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -29,6 +30,29 @@
 namespace aero_studio {
 
 using namespace detail;
+
+namespace {
+
+// The code editor can return LF for CRLF text loaded from disk. Ignore
+// that representation change only; whitespace and added/removed lines
+// still affect dirty state. Do not normalize or rewrite the saved file.
+bool ScriptTextMatchesSaved(std::string_view current, std::string_view saved) {
+    if (current == saved) return true;
+    const auto nextCharacter = [](std::string_view& text) {
+        if (text.size() >= 2u && text[0] == '\r' && text[1] == '\n') {
+            text.remove_prefix(1);
+        }
+        const char ch = text.front();
+        text.remove_prefix(1);
+        return ch;
+    };
+    while (!current.empty() && !saved.empty()) {
+        if (nextCharacter(current) != nextCharacter(saved)) return false;
+    }
+    return current.empty() && saved.empty();
+}
+
+} // namespace
 
 std::vector<realscript::compiler::SourceFile> StudioWorkbenchSession::GatherProjectScriptsAndGraphs() {
     std::vector<realscript::compiler::SourceFile> sources;
@@ -82,8 +106,43 @@ void StudioWorkbenchSession::RegisterScriptTypesIntoSchemaRegistry() {
         return;
     }
     lastRegisteredScriptSchemaGen_ = scriptSchemaGenCounter_;
-    for (const auto& typeName : ActiveRuntimeBridge().AvailableScriptTypes()) {
-        const auto scriptSchema = ActiveRuntimeBridge().GetScriptInspectorSchema(typeName);
+    // Authoring always uses the local compiler metadata. The external Play
+    // bridge deliberately exposes no editor script types.
+    if (!uiPreviewRunner_ || !uiPreviewRunner_->CompiledProgram().valid()) return;
+    using realscript::semantic::Accessibility;
+    using realscript::semantic::PrimitiveType;
+    namespace rs = realscript::runtime;
+    const auto& compiled = uiPreviewRunner_->CompiledProgram();
+    realscript::game::ScriptRuntime inspectorRuntime(compiled);
+    realscript::game::ScriptMetadataRegistry metadata;
+    metadata.populateFromProgram(compiled);
+
+    const auto defaultText = [&inspectorRuntime](const rs::Value& value) -> std::optional<std::string> {
+        if (const auto* v = std::get_if<bool>(&value)) return *v ? "true" : "false";
+        if (const auto* v = std::get_if<std::int64_t>(&value)) return std::to_string(*v);
+        if (const auto* v = std::get_if<rs::LongValue>(&value)) return std::to_string(v->value);
+        const auto floatText = [](auto number) -> std::optional<std::string> {
+            if (!std::isfinite(number)) return std::nullopt;
+            char buf[64]{};
+            const auto result = std::to_chars(buf, buf + sizeof(buf), number);
+            if (result.ec != std::errc{}) return std::nullopt;
+            return std::string(buf, result.ptr);
+        };
+        if (const auto* v = std::get_if<double>(&value)) return floatText(*v);
+        if (const auto* v = std::get_if<rs::FloatValue>(&value)) return floatText(v->value);
+        if (const auto* v = std::get_if<std::string>(&value)) return *v;
+        if (const auto* ref = std::get_if<rs::ObjectRef>(&value);
+            ref && ref->valid() && ref->kind == rs::ObjectKind::String && inspectorRuntime.heap()) {
+            if (const auto v = inspectorRuntime.heap()->stringView(*ref)) return std::string(*v);
+        }
+        return std::nullopt;
+    };
+
+    for (const auto& typeName : uiPreviewRunner_->AvailableScriptTypes()) {
+        if (typeName == "Aero.Behavior::Behavior" || typeName == "Aero.Behavior.Behavior") continue;
+        const auto type = inspectorRuntime.findType(typeName);
+        if (!type.has_value()) continue;
+        const auto scriptSchema = realscript::game::inspectTypeSchema(inspectorRuntime, metadata, typeName);
         if (!scriptSchema.has_value()) continue;
 
         bridge::ComponentTypeSchema card{};
@@ -93,8 +152,7 @@ void StudioWorkbenchSession::RegisterScriptTypesIntoSchemaRegistry() {
         card.iconKey = "script";
         card.removable = true;
 
-        for (const auto& f : scriptSchema->fields) {
-            if (f.hiddenInInspector) continue;
+        const auto appendField = [&](const realscript::game::InspectorFieldSchema& f, bool readOnly) {
             bridge::PropertyFieldSchema pf{};
             pf.path = f.name;
             pf.label = f.name;
@@ -132,8 +190,75 @@ void StudioWorkbenchSession::RegisterScriptTypesIntoSchemaRegistry() {
             } else {
                 pf.kind = bridge::FieldKind::String;
             }
+            if (const auto* ev = std::get_if<rs::EnumValue>(&f.defaultValue)) {
+                for (const auto& item : f.enumOptions) {
+                    if (item.value == ev->value) { pf.defaultValue = item.name; break; }
+                }
+            } else if (const auto val = defaultText(f.defaultValue)) {
+                pf.defaultValue = *val;
+            }
+            if (readOnly) pf.kind = bridge::FieldKind::ReadOnlyText;
             pf.currentValue = pf.defaultValue;
             card.fields.push_back(std::move(pf));
+        };
+
+        // GamePack reflection also serves serialization/debugging, so it deliberately
+        // contains private fields. The authoring surface follows language accessibility.
+        for (const auto& f : scriptSchema->fields) {
+            if (f.hiddenInInspector || f.name == "__entityId") continue;
+            const auto field = std::find_if(type->descriptor.fields.begin(), type->descriptor.fields.end(),
+                [&](const auto& symbol) { return symbol.name == f.name; });
+            if (field == type->descriptor.fields.end() || field->accessibility != Accessibility::Public) continue;
+            appendField(f, field->readonlyField);
+        }
+
+        std::unordered_set<std::string> seenMembers;
+        for (const auto& field : type->descriptor.fields) {
+            if (!field.synthetic) seenMembers.insert(field.name);
+        }
+        std::unordered_set<realscript::semantic::SymbolId> visitedTypes;
+        std::optional<realscript::game::ScriptObject> prototype;
+        bool attemptedPrototype = false;
+        for (auto owner = type; owner && visitedTypes.insert(owner->descriptor.id).second;) {
+            const auto& desc = owner->descriptor;
+            for (const auto& prop : desc.properties) {
+                if (!seenMembers.insert(prop.name).second || prop.staticProperty ||
+                    prop.accessibility != Accessibility::Public || !prop.getter ||
+                    prop.getter->accessibility != Accessibility::Public) continue;
+                const auto* attrs = metadata.memberAttributes(owner->canonicalName(), prop.name);
+                if (attrs && std::any_of(attrs->begin(), attrs->end(), [](const auto& attr) {
+                    const std::string_view name(attr.name);
+                    const auto suffix = [](std::string_view full, std::string_view tail) {
+                        return full.size() >= tail.size() && full.substr(full.size() - tail.size()) == tail;
+                    };
+                    return name == "HideInInspector" || name == "HideInInspectorAttribute" ||
+                        suffix(name, "::HideInInspector") || suffix(name, "::HideInInspectorAttribute") ||
+                        suffix(name, ".HideInInspector") || suffix(name, ".HideInInspectorAttribute");
+                })) continue;
+
+                realscript::game::InspectorFieldSchema f{};
+                f.name = prop.name;
+                f.type = prop.type;
+                f.typeName = prop.typeName;
+                const bool hasBacking = prop.backingFieldIndex < desc.fields.size();
+                if (hasBacking && !attemptedPrototype) {
+                    attemptedPrototype = true;
+                    rs::RuntimeError error{};
+                    prototype = inspectorRuntime.createPrototypeObject(*type, error);
+                }
+                if (hasBacking && prototype) {
+                    // Read auto-property storage instead of invoking arbitrary user getter code.
+                    rs::RuntimeError error{};
+                    if (auto value = inspectorRuntime.getMember(
+                            *prototype, desc.fields[prop.backingFieldIndex].name, error)) {
+                        f.defaultValue = std::move(*value);
+                    }
+                }
+                appendField(f, !prop.setter || prop.setter->accessibility != Accessibility::Public);
+            }
+            if (desc.baseTypeName.empty()) break;
+            auto base = inspectorRuntime.findType(desc.baseTypeName);
+            owner = std::move(base);
         }
         schemaRegistry_.RegisterSchema(std::move(card));
     }
@@ -152,26 +277,20 @@ void StudioWorkbenchSession::UpdateUiPreviewRunnerContext() {
     uiPreviewRunner_->SetProjectContext(assetDb_.ProjectRoot(), relXaml, xamlController_.SourceText());
 
     std::vector<bridge::StandaloneUiPreviewRunner::SceneScriptAttachment> attachments;
-    std::vector<bridge::SchemaTreeNode> nodes;
-    schemaDoc_.EnumerateTreeNodes(nodes);
     const auto& availScripts = uiPreviewRunner_->AvailableScriptTypes();
-    for (const auto& n : nodes) {
-        std::vector<bridge::PropertyCardSchema> cards;
-        if (!schemaDoc_.GetNodePropertySchema(n.nodeId, cards)) continue;
-        for (const auto& c : cards) {
-            const bool isScriptCard =
-                (c.category == "Scripts") ||
-                (std::find(availScripts.begin(), availScripts.end(), c.cardId) != availScripts.end());
-            if (!isScriptCard) continue;
+    for (const auto& n : schemaDoc_.Nodes()) {
+        for (const auto& id : n.cardOrder) {
+            const auto enabled = n.scriptCardEnabled.find(id);
+            if (enabled != n.scriptCardEnabled.end() && !enabled->second) continue;
+            if (enabled == n.scriptCardEnabled.end() &&
+                std::find(availScripts.begin(), availScripts.end(), id) == availScripts.end()) continue;
             bridge::StandaloneUiPreviewRunner::SceneScriptAttachment att{};
-            att.entityId = n.nodeId;
-            att.entityName = n.name;
-            att.active = n.active;
-            att.scriptType = c.cardId;
-            for (const auto& f : c.fields) {
-                if (!f.path.empty()) {
-                    att.props.emplace_back(f.path, f.currentValue);
-                }
+            att.entityId = n.meta.nodeId;
+            att.entityName = n.meta.name;
+            att.active = n.meta.active;
+            att.scriptType = id;
+            if (const auto props = n.cardProps.find(id); props != n.cardProps.end()) {
+                for (const auto& [name, value] : props->second) att.props.emplace_back(name, value);
             }
             attachments.push_back(std::move(att));
         }
@@ -287,7 +406,12 @@ void StudioWorkbenchSession::PollBackgroundAssetChanges() {
                 const auto r = std::filesystem::relative(activeXamlPath_, assetDb_.ProjectRoot(), ec);
                 if (!ec) relXaml = ToUtf8GenericStr(r);
             }
-            (void)ActiveRuntimeBridge().HotReloadXaml(relXaml, diskXaml, nullptr);
+            if (!HasExternalRuntimeConnected() || relXaml == projectSettings_.startupXamlPath) {
+                std::string reloadError;
+                if (!ActiveRuntimeBridge().HotReloadXaml(relXaml, diskXaml, &reloadError)) {
+                    AppendConsoleLog(ConsoleSeverity::Warn, "XAML", "HUD reload failed: " + relXaml + " " + reloadError);
+                }
+            }
         }
         SyncXamlDesignerToUi(true);
         SyncGameViewportHudToUi();
@@ -305,12 +429,16 @@ void StudioWorkbenchSession::PollBackgroundAssetChanges() {
 void StudioWorkbenchSession::OpenScriptInTab(const std::filesystem::path& absPath, bool activatePane) {
     const aero::ObjectRef rootObj = appHost_.RootScriptObject();
 
-    if (!activeScriptPath_.empty() && rootObj.valid()) {
+    // Script tabs and the companion split share one editor. Snapshot the
+    // document actually displayed, not the last selected script tab.
+    const auto& bufferPath = companionSplitActive_ && !companionScriptPath_.empty() &&
+        activeEditorMode_ != EditorContextMode::Script ? companionScriptPath_ : activeScriptPath_;
+    if (!bufferPath.empty() && rootObj.valid()) {
         aero::UnifiedValue curBuf{};
         std::string curCode;
         if (appHost_.InvokeScriptMethod(rootObj, "HostGetScriptBuffer", {}, &curBuf) &&
             ReadUnifiedValueString(appHost_, curBuf, curCode)) {
-            scriptBuffersByPath_[ToUtf8GenericStr(activeScriptPath_)] = std::move(curCode);
+            scriptBuffersByPath_[ToUtf8GenericStr(bufferPath)] = std::move(curCode);
         }
     }
 
@@ -604,6 +732,24 @@ std::string StudioWorkbenchSession::RelativeProjectPath(const std::filesystem::p
     return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
 }
 
+void StudioWorkbenchSession::CaptureSavedSceneContent() {
+    savedSceneContent_ = activeScenePath_.empty() ? std::string{} : schemaDoc_.SerializeToText();
+    cachedSceneDirtyRevision_ = schemaDoc_.ContentRevision();
+    cachedSceneDirty_ = false;
+}
+
+bool StudioWorkbenchSession::IsActiveSceneDirty() const {
+    if (activeScenePath_.empty()) {
+        return autoSave_.IsDocumentDirty(transactionBus_.Revision(), transactionBus_.CurrentTopCommandId());
+    }
+    const auto revision = schemaDoc_.ContentRevision();
+    if (cachedSceneDirtyRevision_ != revision) {
+        cachedSceneDirty_ = schemaDoc_.SerializeToText() != savedSceneContent_;
+        cachedSceneDirtyRevision_ = revision;
+    }
+    return cachedSceneDirty_;
+}
+
 bool StudioWorkbenchSession::IsDocumentTabDirty(const OpenDocumentTab& tab) const {
     const std::string key = ToUtf8GenericStr(tab.absPath);
     if (tab.assetKind == DocumentAssetKind::Scene) {
@@ -612,7 +758,7 @@ bool StudioWorkbenchSession::IsDocumentTabDirty(const OpenDocumentTab& tab) cons
             (tab.absPath == activeScenePath_ || std::filesystem::equivalent(tab.absPath, activeScenePath_, ec))) {
             return IsActiveSceneDirty();
         }
-        return false;
+        return !preIsolationScenePath_.empty() && tab.absPath == preIsolationScenePath_ && preIsolationSceneWasDirty_;
     }
     if (tab.assetKind == DocumentAssetKind::Xaml) {
         std::string cur;
@@ -632,8 +778,10 @@ bool StudioWorkbenchSession::IsDocumentTabDirty(const OpenDocumentTab& tab) cons
         std::string cur;
         bool gotActiveScriptBuf = false;
         std::error_code ec;
-        if (!activeScriptPath_.empty() &&
-            (tab.absPath == activeScriptPath_ || std::filesystem::equivalent(tab.absPath, activeScriptPath_, ec))) {
+        const auto& bufferPath = companionSplitActive_ && !companionScriptPath_.empty() &&
+            activeEditorMode_ != EditorContextMode::Script ? companionScriptPath_ : activeScriptPath_;
+        if (!bufferPath.empty() &&
+            (tab.absPath == bufferPath || std::filesystem::equivalent(tab.absPath, bufferPath, ec))) {
             if (const aero::ObjectRef rootObj = appHost_.RootScriptObject(); rootObj.valid()) {
                 aero::UnifiedValue bufVal{};
                 if (const_cast<aero::AeroAppHost&>(appHost_).InvokeScriptMethod(rootObj, "HostGetScriptBuffer", {}, &bufVal)) {
@@ -649,7 +797,7 @@ bool StudioWorkbenchSession::IsDocumentTabDirty(const OpenDocumentTab& tab) cons
             }
         }
         const auto savIt = scriptSavedBuffersByPath_.find(key);
-        return (savIt != scriptSavedBuffersByPath_.end()) && (cur != savIt->second);
+        return savIt != scriptSavedBuffersByPath_.end() && !ScriptTextMatchesSaved(cur, savIt->second);
     }
     if (tab.assetKind == DocumentAssetKind::Motion) {
         std::vector<std::uint8_t> cur;
@@ -1629,6 +1777,7 @@ bool StudioWorkbenchSession::CloseDocumentTab(std::string_view relPath, bool for
             (removed.absPath == activeScenePath_ || std::filesystem::equivalent(removed.absPath, activeScenePath_, eqEc));
         if (removedIsActiveScene) {
             activeScenePath_.clear();
+            CaptureSavedSceneContent();
             schemaDoc_.ReplaceAllNodes({});
             schemaDoc_.SetDocumentName("");
             schemaDoc_.SetDocumentGuid({});
@@ -1699,6 +1848,7 @@ bool StudioWorkbenchSession::CloseDocumentTab(std::string_view relPath, bool for
         breadcrumbStack_.clear();
         xamlStoryboardRecEnabled_ = false;
         activeScenePath_.clear();
+        CaptureSavedSceneContent();
         activeScriptPath_.clear();
         activeXamlPath_.clear();
         activeGraphPath_.clear();
@@ -2059,7 +2209,86 @@ bool StudioWorkbenchSession::SaveActiveXaml(const std::string& newXaml, std::str
     }
 
     std::string parseErr;
-    const bool parsedOk = xamlController_.LoadSource(effectiveXaml, &parseErr);
+    // The inspector already edited this exact DOM. Saving it must not reset
+    // the selection, key object, artboard scope, or live preview.
+    const bool reloadDesigner = effectiveXaml != xamlController_.SourceText() ||
+        xamlController_.Dom().RootElementId() < 0;
+    bool parsedOk = true;
+    if (reloadDesigner) {
+        struct SelectionAnchor {
+            std::string name;
+            std::string tag;
+            std::vector<std::pair<std::string, std::size_t>> route;
+        };
+        const auto nameOf = [](const auto& dom, std::int32_t id) {
+            if (const auto name = dom.GetAttributeValue(id, "x:Name")) return std::string(*name);
+            if (const auto name = dom.GetAttributeValue(id, "Name")) return std::string(*name);
+            return std::string{};
+        };
+        const auto capture = [&](std::int32_t id) {
+            SelectionAnchor anchor;
+            const auto& dom = xamlController_.Dom();
+            if (const auto* item = dom.GetElement(id)) {
+                anchor.tag = item->rawName;
+                anchor.name = nameOf(dom, id);
+            }
+            for (const auto* child = dom.GetElement(id); child && child->parentId >= 0;) {
+                const auto* parent = dom.GetElement(child->parentId);
+                if (!parent) { anchor.tag.clear(); break; }
+                const auto slot = std::find(parent->children.begin(), parent->children.end(), child->id);
+                if (slot == parent->children.end()) { anchor.tag.clear(); break; }
+                anchor.route.emplace_back(child->rawName,
+                    static_cast<std::size_t>(slot - parent->children.begin()));
+                child = parent;
+            }
+            std::reverse(anchor.route.begin(), anchor.route.end());
+            return anchor;
+        };
+        const auto resolve = [&](const SelectionAnchor& anchor) -> std::int32_t {
+            if (anchor.tag.empty()) return -1;
+            const auto& dom = xamlController_.Dom();
+            auto id = dom.RootElementId();
+            for (const auto& [tag, index] : anchor.route) {
+                const auto* parent = dom.GetElement(id);
+                const auto* child = parent && index < parent->children.size()
+                    ? dom.GetElement(parent->children[index]) : nullptr;
+                id = child && child->rawName == tag ? child->id : -1;
+            }
+            if (const auto* elem = dom.GetElement(id); elem && elem->rawName == anchor.tag &&
+                    (anchor.name.empty() || nameOf(dom, id) == anchor.name)) {
+                return id;
+            }
+            if (anchor.name.empty()) return -1;
+            auto matching = std::int32_t{-1};
+            for (const auto& element : dom.Elements()) {
+                if (element.rawName != anchor.tag || nameOf(dom, element.id) != anchor.name) continue;
+                if (matching >= 0) return -1;
+                matching = element.id;
+            }
+            return matching;
+        };
+        const auto primary = capture(xamlController_.SelectedElementId());
+        const auto key = capture(xamlController_.KeyObjectElementId());
+        const auto scope = capture(xamlController_.IsolatedScopeElementId());
+        std::vector<SelectionAnchor> selected;
+        for (const auto id : xamlController_.SelectedElementIds()) selected.push_back(capture(id));
+        parsedOk = xamlController_.LoadSource(effectiveXaml, &parseErr);
+        if (parsedOk) {
+            const auto scopeId = resolve(scope);
+            if (scopeId >= 0) (void)xamlController_.EnterIsolationScope(scopeId);
+            const auto primaryId = resolve(primary);
+            xamlController_.SelectElement(-1);
+            for (const auto& anchor : selected) {
+                const auto id = resolve(anchor);
+                if (id >= 0 && id != primaryId && !xamlController_.IsElementSelected(id)) {
+                    xamlController_.ToggleSelectElement(id);
+                }
+            }
+            if (primaryId >= 0) xamlController_.ToggleSelectElement(primaryId);
+            const auto keyId = resolve(key);
+            if (keyId >= 0 && xamlController_.IsElementSelected(keyId)) xamlController_.PromoteKeyObject(keyId);
+        }
+    }
     if (!parsedOk && outError) *outError = parseErr;
     {
         const std::string xKey = ToUtf8GenericStr(activeXamlPath_);
@@ -2069,12 +2298,16 @@ bool StudioWorkbenchSession::SaveActiveXaml(const std::string& newXaml, std::str
 
     SyncProjectLanguageContext();
     UpdateUiPreviewRunnerContext();
-    if (ActiveRuntimeBridge().IsRunning()) {
-        (void)ActiveRuntimeBridge().HotReloadXaml(relXaml, effectiveXaml, nullptr);
+    if (ActiveRuntimeBridge().IsRunning() &&
+        (!HasExternalRuntimeConnected() || relXaml == projectSettings_.startupXamlPath)) {
+        std::string reloadError;
+        if (!ActiveRuntimeBridge().HotReloadXaml(relXaml, effectiveXaml, &reloadError)) {
+            AppendConsoleLog(ConsoleSeverity::Warn, "XAML", "HUD reload failed: " + relXaml + " " + reloadError);
+        }
         RenderGameViewportAndPublishTexture();
     }
 
-    SyncXamlDesignerToUi(true);
+    if (reloadDesigner) SyncXamlDesignerToUi(true);
     SyncDocumentTabsToUi();
     RefreshGitStatus();
     SyncAssetBrowserToUi();
@@ -2333,6 +2566,7 @@ bool StudioWorkbenchSession::SaveActiveScene(std::string* outError) {
     if (ok) {
         transactionBus_.BreakCoalesceChain();
         autoSave_.MarkSaved(transactionBus_.Revision(), transactionBus_.CurrentTopCommandId());
+        CaptureSavedSceneContent();
         autoSave_.DiscardRecovery();
         RefreshGitStatus();
         SyncAssetBrowserToUi();
@@ -2379,6 +2613,7 @@ bool StudioWorkbenchSession::EnterPrefabIsolationByPath(std::string_view relPath
     }
 
     const std::filesystem::path savedMainScenePath = activeScenePath_;
+    const bool wasSceneDirty = !savedMainScenePath.empty() && IsActiveSceneDirty();
     std::string isoText;
     if (!assetDb_.EnterDocumentIsolation(schemaDoc_.SerializeToText(), rec->guid, isoText, nullptr) ||
         !schemaDoc_.ParseFromText(isoText, nullptr)) {
@@ -2386,6 +2621,8 @@ bool StudioWorkbenchSession::EnterPrefabIsolationByPath(std::string_view relPath
     }
 
     preIsolationScenePath_ = savedMainScenePath;
+    preIsolationSavedSceneContent_ = std::move(savedSceneContent_);
+    preIsolationSceneWasDirty_ = wasSceneDirty;
     activeScenePath_ = rec->absolutePath;
     schemaDoc_.SetDocumentGuid(rec->guid);
     schemaDoc_.SetDocumentName(ToUtf8GenericStr(rec->absolutePath.stem()));
@@ -2405,6 +2642,7 @@ bool StudioWorkbenchSession::EnterPrefabIsolationByPath(std::string_view relPath
     transactionBus_.Clear();
     autoSave_.SetActiveDocumentPath(rec->relativePath);
     autoSave_.MarkSaved(transactionBus_.Revision(), transactionBus_.CurrentTopCommandId());
+    CaptureSavedSceneContent();
 
     OpenOrFocusDocumentTab(rec->absolutePath, DocumentAssetKind::Scene, true);
     if (rootObj.valid()) {
@@ -2439,6 +2677,9 @@ bool StudioWorkbenchSession::ExitPrefabIsolation(bool saveChanges) {
 
     activeScenePath_ = preIsolationScenePath_;
     preIsolationScenePath_.clear();
+    savedSceneContent_ = std::move(preIsolationSavedSceneContent_);
+    preIsolationSceneWasDirty_ = false;
+    cachedSceneDirtyRevision_ = ~std::uint64_t{0};
     inspectorLocked_ = false;
     lockedInspectorEntityIds_.clear();
     inspectorShowingAsset_ = false;
@@ -2455,6 +2696,7 @@ bool StudioWorkbenchSession::ExitPrefabIsolation(bool saveChanges) {
     if (!activeScenePath_.empty()) {
         autoSave_.SetActiveDocumentPath(RelativeProjectPath(activeScenePath_));
         autoSave_.MarkSaved(transactionBus_.Revision(), transactionBus_.CurrentTopCommandId());
+        if (IsActiveSceneDirty()) autoSave_.MarkDirty();
         OpenOrFocusDocumentTab(activeScenePath_, DocumentAssetKind::Scene, true);
     }
     const aero::ObjectRef rootObj = appHost_.RootScriptObject();
@@ -2528,12 +2770,102 @@ std::string StudioWorkbenchSession::ResolveScriptTypeForAssetPath(std::string_vi
     return {};
 }
 
-void StudioWorkbenchSession::UnregisterCachedAssetThumbnails() {
-    for (const auto& uri : registeredThumbUris_) {
-        appHost_.UnregisterExternalViewportTexture(uri);
+std::size_t StudioWorkbenchSession::ResidentAssetThumbnailCount() const noexcept {
+    return static_cast<std::size_t>(std::count_if(residentAssetThumbnails_.begin(),
+        residentAssetThumbnails_.end(), [](const auto& entry) { return entry.second.ready; }));
+}
+
+void StudioWorkbenchSession::SyncVisibleAssetThumbnails() {
+    constexpr std::size_t kMaxResident = 48u;
+    constexpr std::size_t kNewPerFrame = 4u;
+    const auto root = appHost_.RootScriptObject();
+    aero::UnifiedValue result{};
+    std::string demand;
+    if (!root.valid()) return;
+    if (appHost_.InvokeScriptMethod(root, "HostAssetThumbnailDemand",
+        {aero::UnifiedValue{static_cast<std::int64_t>(kMaxResident)}}, &result)) {
+        if (const auto* value = std::get_if<aero::StringValue>(&result)) {
+            demand.assign(value->str());
+        } else if (const auto* ref = std::get_if<aero::ObjectRef>(&result); ref && ref->valid() &&
+                   ref->kind == realscript::runtime::ObjectKind::String) {
+            if (const auto text = appHost_.Domains().uiHeap().stringView(*ref)) demand.assign(*text);
+        }
     }
-    registeredThumbUris_.clear();
-    publishedThumbMtimeByUri_.clear();
+    const bool rebind = demand != lastVisibleAssetThumbDemand_;
+    if (!rebind && !pendingVisibleAssetThumbnails_ && (!demand.empty() || residentAssetThumbnails_.empty())) return;
+    lastVisibleAssetThumbDemand_ = demand;
+    pendingVisibleAssetThumbnails_ = false;
+
+    // The first field is the shell's card generation; preserve the order of the visible GUIDs.
+    std::vector<std::string> ordered;
+    std::unordered_set<std::string> wanted;
+    std::string_view rest{demand};
+    const auto delimiter = rest.find('|');
+    if (delimiter != std::string_view::npos) rest.remove_prefix(delimiter + 1u);
+    else rest = {};
+    while (!rest.empty() && ordered.size() < kMaxResident) {
+        const auto next = rest.find('|');
+        const auto guid = rest.substr(0, next);
+        if (const auto parsed = realscript::text::AssetGuid::parse(guid);
+            parsed && assetDb_.FindByGuid(*parsed) && wanted.emplace(guid).second) {
+            ordered.emplace_back(guid);
+        }
+        if (next == std::string_view::npos) break;
+        rest.remove_prefix(next + 1u);
+    }
+
+    const auto setCard = [&](std::string_view guid, std::string_view uri) {
+        (void)appHost_.InvokeScriptMethod(root, "HostSetVisibleAssetThumbnail",
+            {aero::UnifiedValue{aero::StringValue{guid}}, aero::UnifiedValue{aero::StringValue{uri}}});
+    };
+    for (auto it = residentAssetThumbnails_.begin(); it != residentAssetThumbnails_.end();) {
+        if (wanted.find(it->first) != wanted.end()) { ++it; continue; }
+        if (it->second.ready) {
+            setCard(it->first, "");
+            appHost_.UnregisterExternalViewportTexture("thumb://" + it->first);
+        }
+        it = residentAssetThumbnails_.erase(it);
+    }
+
+    std::size_t generated = 0u;
+    for (const auto& key : ordered) {
+        const auto guid = realscript::text::AssetGuid::parse(key);
+        const auto* rec = guid ? assetDb_.FindByGuid(*guid) : nullptr;
+        if (!rec) continue;
+        const auto existing = residentAssetThumbnails_.find(key);
+        if (existing != residentAssetThumbnails_.end() &&
+            existing->second.assetWriteTicks == rec->lastWriteTicks && existing->second.kind == rec->kind) {
+            if (rebind && existing->second.ready) setCard(key, "thumb://" + key);
+            continue;
+        }
+        if (generated == kNewPerFrame) {
+            pendingVisibleAssetThumbnails_ = true;
+            continue;
+        }
+        ++generated;
+        const std::string uri = "thumb://" + key;
+        std::uint32_t w = 0u, h = 0u;
+        std::vector<std::uint8_t> rgba;
+        const bool ok = assetDb_.GenerateAssetThumbnailRgba(*guid, w, h, rgba) &&
+            PublishCpuRgbaTexture(appHost_, uri, w, h, std::move(rgba));
+        if (ok) {
+            setCard(key, uri);
+        } else if (existing != residentAssetThumbnails_.end() && existing->second.ready) {
+            setCard(key, "");
+            appHost_.UnregisterExternalViewportTexture(uri);
+        }
+        residentAssetThumbnails_[key] = {rec->lastWriteTicks, rec->kind, ok};
+    }
+}
+
+void StudioWorkbenchSession::UnregisterCachedAssetThumbnails() {
+    for (const auto& [key, entry] : residentAssetThumbnails_) {
+        if (entry.ready) appHost_.UnregisterExternalViewportTexture("thumb://" + key);
+    }
+    residentAssetThumbnails_.clear();
+    lastVisibleAssetThumbDemand_.clear();
+    pendingVisibleAssetThumbnails_ = false;
+    lastPublishedAssetCatalogKey_.clear();
     for (const auto& uri : registeredTilesetUris_) {
         appHost_.UnregisterExternalViewportTexture(uri);
     }
@@ -2546,15 +2878,36 @@ void StudioWorkbenchSession::SyncAssetBrowserToUi() {
     const aero::ObjectRef rootObj = appHost_.RootScriptObject();
     if (!rootObj.valid()) return;
 
-    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearAssetFolders");
-    for (const auto& folder : assetDb_.AllFolders()) {
-        (void)appHost_.InvokeScriptMethod(
-            rootObj, "HostAddAssetFolder",
-            {aero::UnifiedValue{aero::StringValue{std::string_view{folder}}}});
-    }
+    // Asset edits may invalidate a current glyph; thumbnails do not participate in the catalog key.
+    lastVisibleAssetThumbDemand_.clear();
 
-    (void)appHost_.InvokeScriptMethod(rootObj, "HostClearAssets");
+    // Compare the complete presentation payload (including VCS and subassets), not just paths.
+    // Keep the exact, length-prefixed key in native code; avoid moving the entire key through the script VM.
+    struct AssetBrowserRow {
+        const AssetRecord* record = nullptr;
+        std::string kindTag;
+        std::string vcsBadge;
+        std::string guid;
+        std::string subLabels;
+        std::string subKinds;
+        bool isPrefab = false;
+    };
+
+    const auto folders = assetDb_.AllFolders();
     const auto all = assetDb_.AllAssets();
+    std::vector<AssetBrowserRow> rows;
+    rows.reserve(all.size());
+    std::string catalogKey;
+    catalogKey.reserve(all.size() * 160u);
+    const auto appendKeyField = [&catalogKey](std::string_view value) {
+        catalogKey += std::to_string(value.size());
+        catalogKey.push_back(':');
+        catalogKey.append(value);
+    };
+    appendKeyField(std::to_string(folders.size()));
+    for (const auto& folder : folders) appendKeyField(folder);
+    appendKeyField(std::to_string(all.size()));
+
     for (const auto& rec : all) {
         std::string kindTag = "Asset";
         switch (rec.kind) {
@@ -2575,47 +2928,8 @@ void StudioWorkbenchSession::SyncAssetBrowserToUi() {
         }
         const bool isPrefab = (rec.kind == AssetKind::Scene) &&
                               (rec.relativePath.find("prefab") != std::string::npos);
-        const std::string vcsBadge = VcsBadgeForStatus(lastGitStatus_.StatusFor(rec.relativePath));
-        const std::string guidStr = rec.guid.toString();
-        std::string thumbUri = "thumb://" + guidStr;
-        std::error_code thumbEc;
-        std::int64_t assetMtime = 0;
-        const auto ftime = std::filesystem::last_write_time(rec.absolutePath, thumbEc);
-        if (!thumbEc) {
-            assetMtime = static_cast<std::int64_t>(ftime.time_since_epoch().count());
-        }
-        auto thumbCacheIt = publishedThumbMtimeByUri_.find(thumbUri);
-        if (thumbCacheIt != publishedThumbMtimeByUri_.end() &&
-            thumbCacheIt->second.first == assetMtime) {
-            if (!thumbCacheIt->second.second) {
-                thumbUri.clear();
-            }
-        } else {
-            std::uint32_t tw = 0u, th = 0u;
-            std::vector<std::uint8_t> rgba;
-            if (assetDb_.LoadThumbnailRgba(rec.guid, tw, th, rgba) && tw > 0u && th > 0u && !rgba.empty()) {
-                if (PublishCpuRgbaTexture(appHost_, thumbUri, tw, th, std::move(rgba))) {
-                    if (std::find(registeredThumbUris_.begin(), registeredThumbUris_.end(), thumbUri) == registeredThumbUris_.end()) {
-                        registeredThumbUris_.push_back(thumbUri);
-                    }
-                    publishedThumbMtimeByUri_[thumbUri] = {assetMtime, true};
-                } else {
-                    thumbUri.clear();
-                }
-            } else {
-                publishedThumbMtimeByUri_[thumbUri] = {assetMtime, false};
-                thumbUri.clear();
-            }
-        }
-        (void)appHost_.InvokeScriptMethod(
-            rootObj, "HostAddAssetEx",
-            {aero::UnifiedValue{aero::StringValue{std::string_view{rec.relativePath}}},
-             aero::UnifiedValue{aero::StringValue{std::string_view{kindTag}}},
-             aero::UnifiedValue{isPrefab},
-             aero::UnifiedValue{aero::StringValue{std::string_view{vcsBadge}}},
-             aero::UnifiedValue{aero::StringValue{std::string_view{guidStr}}},
-             aero::UnifiedValue{aero::StringValue{std::string_view{thumbUri}}}});
-
+        std::string vcsBadge = VcsBadgeForStatus(lastGitStatus_.StatusFor(rec.relativePath));
+        std::string guidStr = rec.guid.toString();
         std::string subLabelsPipe;
         std::string subKindsPipe;
         auto appendSubItem = [&](std::string_view lbl, std::string_view knd) {
@@ -2655,22 +2969,64 @@ void StudioWorkbenchSession::SyncAssetBrowserToUi() {
             }
         }
 
-        if (!subLabelsPipe.empty()) {
-            (void)appHost_.InvokeScriptMethod(
-                rootObj,
-                "HostSetAssetSubItems",
-                {aero::UnifiedValue{aero::StringValue{std::string_view{rec.relativePath}}},
-                 aero::UnifiedValue{aero::StringValue{std::string_view{subLabelsPipe}}},
-                 aero::UnifiedValue{aero::StringValue{std::string_view{subKindsPipe}}}});
+        appendKeyField(rec.relativePath);
+        appendKeyField(kindTag);
+        appendKeyField(isPrefab ? "1" : "0");
+        appendKeyField(vcsBadge);
+        appendKeyField(guidStr);
+        appendKeyField(subLabelsPipe);
+        appendKeyField(subKindsPipe);
+        rows.push_back({&rec, std::move(kindTag), std::move(vcsBadge), std::move(guidStr),
+            std::move(subLabelsPipe), std::move(subKindsPipe), isPrefab});
+    }
+
+    bool shellHasCatalog = false;
+    if (catalogKey == lastPublishedAssetCatalogKey_) {
+        aero::UnifiedValue result{};
+        if (appHost_.InvokeScriptMethod(rootObj, "HostHasNativeAssetCatalog", {}, &result)) {
+            (void)result.tryGetBool(shellHasCatalog);
+        }
+    }
+    bool publishSucceeded = true;
+    if (!shellHasCatalog) {
+        publishSucceeded &= appHost_.InvokeScriptMethod(rootObj, "HostClearAssetFolders");
+        for (const auto& folder : folders) {
+            publishSucceeded &= appHost_.InvokeScriptMethod(
+                rootObj, "HostAddAssetFolder",
+                {aero::UnifiedValue{aero::StringValue{std::string_view{folder}}}});
+        }
+        publishSucceeded &= appHost_.InvokeScriptMethod(rootObj, "HostClearAssets");
+        for (const auto& row : rows) {
+            publishSucceeded &= appHost_.InvokeScriptMethod(
+                rootObj, "HostAddAssetEx",
+                {aero::UnifiedValue{aero::StringValue{std::string_view{row.record->relativePath}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{row.kindTag}}},
+                 aero::UnifiedValue{row.isPrefab},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{row.vcsBadge}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{row.guid}}},
+                 aero::UnifiedValue{aero::StringValue{std::string_view{}}}});
+            if (!row.subLabels.empty()) {
+                publishSucceeded &= appHost_.InvokeScriptMethod(
+                    rootObj, "HostSetAssetSubItems",
+                    {aero::UnifiedValue{aero::StringValue{std::string_view{row.record->relativePath}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{row.subLabels}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{row.subKinds}}}});
+            }
         }
     }
     if (!selectedProjectAssetPath_.empty()) {
         (void)appHost_.InvokeScriptMethod(
-            rootObj,
-            "HostSelectAssetPath",
+            rootObj, "HostSelectAssetPath",
             {aero::UnifiedValue{aero::StringValue{std::string_view{selectedProjectAssetPath_}}}});
     }
-    (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitAssets");
+    if (!shellHasCatalog) {
+        publishSucceeded &= appHost_.InvokeScriptMethod(rootObj, "HostCommitAssets");
+        if (publishSucceeded && appHost_.InvokeScriptMethod(rootObj, "HostMarkNativeAssetCatalog")) {
+            lastPublishedAssetCatalogKey_ = std::move(catalogKey);
+        } else {
+            lastPublishedAssetCatalogKey_.clear();
+        }
+    }
 
     std::string isoPath;
     if (assetDb_.IsInPrefabIsolation()) {
@@ -2688,36 +3044,10 @@ void StudioWorkbenchSession::SyncProjectHubToUi() {
     const aero::ObjectRef rootObj = appHost_.RootScriptObject();
     if (!rootObj.valid()) return;
 
-    auto isTempOrDeadDir = [](const std::filesystem::path& p) -> bool {
-        if (p.empty()) return true;
-        std::string s = ToUtf8GenericStr(p);
-        for (char& ch : s) {
-            if (ch == '\\') ch = '/';
-            else if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + ('a' - 'A'));
-        }
-        if (s.find("aerostudio_unified_e2e") != std::string::npos ||
-            s.find("aerostudio_e2e_test") != std::string::npos) {
-            return true;
-        }
-        std::error_code ec;
-        return !std::filesystem::exists(p, ec) || !std::filesystem::is_directory(p, ec);
-    };
-
-    std::vector<std::filesystem::path> staleDirs;
-    for (const auto& r : projectHub_.RecentProjects()) {
-        if (isTempOrDeadDir(r.projectDir)) {
-            staleDirs.push_back(r.projectDir);
-        }
-    }
-    if (!config_.headless) {
-        for (const auto& dead : staleDirs) {
-            (void)projectHub_.RemoveRecentProject(dead);
-        }
-    }
-
+    // Listing the hub is read-only. Skip unavailable entries without modifying the MRU file.
     (void)appHost_.InvokeScriptMethod(rootObj, "HostClearRecentProjects");
     for (const auto& r : projectHub_.RecentProjects()) {
-        if (isTempOrDeadDir(r.projectDir)) continue;
+        if (ProjectHubService::FindProjectManifest(r.projectDir).empty()) continue;
         const std::string dirStr = ToUtf8GenericStr(r.projectDir);
         (void)appHost_.InvokeScriptMethod(
             rootObj, "HostAddRecentProject",
@@ -2726,44 +3056,6 @@ void StudioWorkbenchSession::SyncProjectHubToUi() {
     }
     (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitRecentProjects");
 
-    // Populate built-in Showcase & Sample Projects from examples/
-    (void)InvokeShellMethod(appHost_, "HostClearSampleProjects", {});
-    struct SampleEntry {
-        const char* relFolder;
-        const char* fallbackName;
-        const char* badge;
-    };
-    static constexpr SampleEntry kSamples[] = {
-        {"examples/2d_cyber_knight", "CyberKnight2D", "2D"},
-        {"examples/3d_sentinel_outpost", "SentinelOutpost", "3D"},
-        {"examples/2d_platformer", "Platformer2D", "2D"},
-        {"examples/3d_physics_playground", "Playground3D", "3D"},
-        {"examples/hud_ui_workbench", "HudUiWorkbench", "UI"},
-    };
-    std::error_code exEc;
-    for (const auto& smp : kSamples) {
-        const std::filesystem::path smpDir = config_.studioRootDir / U8Path(smp.relFolder);
-        if (!std::filesystem::exists(smpDir, exEc) || !std::filesystem::is_directory(smpDir, exEc)) {
-            continue;
-        }
-        std::string smpName = smp.fallbackName;
-        std::string smpBadge = smp.badge;
-        ProjectSettings ps{};
-        if (std::filesystem::exists(smpDir / "project.aeroproj", exEc) &&
-            ps.LoadFromFile(smpDir / "project.aeroproj", nullptr)) {
-            if (!ps.projectName.empty()) smpName = ps.projectName;
-            if (ps.defaultRenderMode == "2D") smpBadge = "2D";
-            else if (ps.defaultRenderMode == "3D") smpBadge = "3D";
-            else if (ps.defaultRenderMode == "UI") smpBadge = "UI";
-        }
-        const std::string smpDirStr = ToUtf8GenericStr(smpDir);
-        (void)InvokeShellMethod(
-            appHost_, "HostAddSampleProject",
-            {aero::UnifiedValue{aero::StringValue{std::string_view{smpName}}},
-             aero::UnifiedValue{aero::StringValue{std::string_view{smpDirStr}}},
-             aero::UnifiedValue{aero::StringValue{std::string_view{smpBadge}}}});
-    }
-    (void)InvokeShellMethod(appHost_, "HostCommitSampleProjects", {});
 }
 
 void StudioWorkbenchSession::SyncProjectSettingsToUi() {

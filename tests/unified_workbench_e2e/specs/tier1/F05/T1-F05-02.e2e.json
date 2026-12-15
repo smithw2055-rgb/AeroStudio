@@ -22,15 +22,17 @@
       "height": 860,
       "actions": [
         { "action": "step_frames", "count": 2, "dt": 0.016 },
-        { "action": "inject_click", "x": 80, "y": 515, "button": "left" },
+        { "action": "inject_click", "x": 80, "y": 537, "button": "left" },
         { "action": "inject_key", "text": "BoostOrb" },
         { "action": "step_frames", "count": 2, "dt": 0.016 },
         { "action": "read_member", "member": "_assetFilterText", "save_as": "filter_active" },
+        { "action": "read_member", "target": "AssetSearchBox", "member": "Text", "save_as": "box_active" },
         { "action": "capture_bmp", "out_path": "project_filtered.bmp", "width": 1440, "height": 860 },
         { "action": "inject_key", "key": "a", "ctrl": true },
         { "action": "inject_key", "key": "backspace" },
         { "action": "step_frames", "count": 2, "dt": 0.016 },
         { "action": "read_member", "member": "_assetFilterText", "save_as": "filter_cleared" },
+        { "action": "read_member", "target": "AssetSearchBox", "member": "Text", "save_as": "box_cleared" },
         { "action": "capture_bmp", "out_path": "project_restored.bmp", "width": 1440, "height": 860 }
       ],
       "expected_exit_code": 0,
@@ -38,12 +40,14 @@
       "assertions": [
         { "type": "state_equals", "json_path": "ok", "expected": true },
         { "type": "state_equals", "json_path": "variables.filter_active", "expected": "boostorb" },
+        { "type": "state_equals", "json_path": "variables.box_active", "expected": "BoostOrb" },
         { "type": "state_equals", "json_path": "variables.filter_cleared", "expected": "" },
+        { "type": "state_equals", "json_path": "variables.box_cleared", "expected": "" },
         { "type": "bmp_diff", "path_a": "project_filtered.bmp", "path_b": "project_restored.bmp", "region": { "nx": 0.0, "ny": 0.55, "nw": 0.19, "nh": 0.40 }, "min_changed_ratio": 0.001 }
       ]
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/fixtures/inspector_session", "src", "include", "ui"] }
   ]
 }

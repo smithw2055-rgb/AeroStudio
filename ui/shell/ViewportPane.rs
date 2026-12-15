@@ -30,6 +30,8 @@ public partial class StudioShell {
     internal Button _btnRailTilemapPaint;
     internal bool _vpRect2DToolActive = false;
     internal bool _vpTilemapPaintActive = false;
+    private bool _sceneViewportLeftDown = false;
+    private bool _sceneViewportTilemapPress = false;
     private bool _tilemapPreviewLocked = false;
     public bool _vpGizmoDragActive = false;
     private bool _vpColliders2DOn = false;
@@ -80,6 +82,7 @@ public partial class StudioShell {
     private Button _btnTmMinimapCollapse;
     internal bool _tmMinimapCollapsed = false;
     internal bool _tmMinimapHasMap = false;
+    private string _tmMinimapCells = "";
     internal int _tmMiniMinX = 0;
     internal int _tmMiniMinY = 0;
     internal int _tmMiniMaxX = 8;
@@ -128,6 +131,12 @@ public partial class StudioShell {
         };
         this.SceneViewport.ViewportPointerUp += (object s, ViewportInputEventArgs e) => {
             self.OnViewportPointerUp(e);
+        };
+        this.SceneViewport.MouseLeave += (object s, MouseEventArgs e) => {
+            self.EndSceneTilemapPointerAtBoundary();
+        };
+        this.SceneViewport.LostFocus += (object s, RoutedEventArgs e) => {
+            self.EndSceneTilemapPointerAtBoundary();
         };
         this.SceneViewport.ViewportWheel += (object s, ViewportInputEventArgs e) => {
             self.OnViewportWheel(e);
@@ -839,6 +848,12 @@ public partial class StudioShell {
                 + self.EncodePayloadPair("extra.hasPointer", "1");
             self.DispatchCommand("game_viewport_pointer_move", pl);
         };
+        this.GameViewport.MouseLeave += (object s, MouseEventArgs e) => {
+            // No stale edge pan after the pointer moves into editor chrome/letterbox.
+            string pl = self.EncodePayloadPair("pointerX", "-1") + self.EncodePayloadPair("pointerY", "-1")
+                + self.EncodePayloadPair("extra.hasPointer", "1");
+            self.DispatchCommand("game_viewport_pointer_move", pl);
+        };
         this.GameViewport.ViewportPointerUp += (object s, ViewportInputEventArgs e) => {
             string pl = self.EncodePayloadPair("pointerX", self.FloatToStr(e.NormalizedX))
                 + self.EncodePayloadPair("pointerY", self.FloatToStr(e.NormalizedY))
@@ -977,6 +992,11 @@ public partial class StudioShell {
         if (e.Button == 1) {
             this._viewportRightDown = true;
         }
+        if (e.Button == 0) {
+            this._sceneViewportLeftDown = true;
+            this._sceneViewportTilemapPress = this._tmEnabled && this._tmHasTilemap &&
+                !this._tilemapPreviewLocked && !this._spacePanHeld;
+        }
         string payload = this.EncodePayloadPair("pointerX", this.FloatToStr(e.NormalizedX))
             + this.EncodePayloadPair("pointerY", this.FloatToStr(e.NormalizedY))
             + this.EncodePayloadPair("button", EditorMath.IntToStr(e.Button))
@@ -987,15 +1007,40 @@ public partial class StudioShell {
         this.DispatchCommand("viewport_pointer_down", payload);
     }
 
+    internal void EndSceneTilemapPointerAtBoundary() {
+        if (!this._sceneViewportTilemapPress) { return; }
+        this._sceneViewportTilemapPress = false;
+        this._sceneViewportLeftDown = false;
+        // Do not synthesize a sample on the last pixel of the surface. The
+        // native stroke finalizer commits at its last valid sample.
+        string payload = this.EncodePayloadPair("pointerX", "-1")
+            + this.EncodePayloadPair("pointerY", "-1")
+            + this.EncodePayloadPair("extra.leftHeld", "0")
+            + this.EncodePayloadPair("extra.hasPointer", "1");
+        this.DispatchCommand("viewport_pointer_move", payload);
+        this.SceneViewport.EndPointerCapture();
+    }
+
     public void OnViewportPointerMove(ViewportInputEventArgs e) {
+        if (this._sceneViewportTilemapPress &&
+            (e.LocalX < 0.0f || e.LocalY < 0.0f ||
+             e.LocalX >= this.SceneViewport.ActualWidth || e.LocalY >= this.SceneViewport.ActualHeight)) {
+            this.EndSceneTilemapPointerAtBoundary();
+            return;
+        }
         string payload = this.EncodePayloadPair("pointerX", this.FloatToStr(e.NormalizedX))
             + this.EncodePayloadPair("pointerY", this.FloatToStr(e.NormalizedY))
             + this.EncodePayloadPair("modifiers", EditorMath.IntToStr(e.Modifiers))
+            + this.EncodePayloadPair("extra.leftHeld", this._sceneViewportLeftDown ? "1" : "0")
             + this.EncodePayloadPair("extra.hasPointer", "1");
         this.DispatchCommand("viewport_pointer_move", payload);
     }
 
     public void OnViewportPointerUp(ViewportInputEventArgs e) {
+        if (e.Button == 0) {
+            this._sceneViewportLeftDown = false;
+            this._sceneViewportTilemapPress = false;
+        }
         if (e.Button == 1) {
             this._viewportRightDown = false;
             if (this._flyKeysMask != 0) {
@@ -1922,17 +1967,12 @@ public partial class StudioShell {
         }
     }
 
+    private int _hwGizmoUsed;
+
     public void HostBeginHardwareGizmos() {
-        this._hwGizmoKinds = new int[0];
-        this._hwGizmoX0 = new float[0];
-        this._hwGizmoY0 = new float[0];
-        this._hwGizmoX1 = new float[0];
-        this._hwGizmoY1 = new float[0];
-        this._hwGizmoA = new int[0];
-        this._hwGizmoR = new int[0];
-        this._hwGizmoG = new int[0];
-        this._hwGizmoB = new int[0];
-        this._hwGizmoThick = new float[0];
+        // Repaint updates existing slots: clearing all ten arrays here made
+        // each mouse move and tile edit allocate the same grid buffers again.
+        this._hwGizmoUsed = 0;
     }
 
     public void HostAddHardwareGizmoPrim(
@@ -1946,16 +1986,31 @@ public partial class StudioShell {
         int g,
         int b,
         float thickness) {
-        this._hwGizmoKinds.Push(kind);
-        this._hwGizmoX0.Push(nx0);
-        this._hwGizmoY0.Push(ny0);
-        this._hwGizmoX1.Push(nx1);
-        this._hwGizmoY1.Push(ny1);
-        this._hwGizmoA.Push(a);
-        this._hwGizmoR.Push(r);
-        this._hwGizmoG.Push(g);
-        this._hwGizmoB.Push(b);
-        this._hwGizmoThick.Push(thickness);
+        int slot = this._hwGizmoUsed;
+        if (slot == this._hwGizmoKinds.Length) {
+            this._hwGizmoKinds.Push(kind);
+            this._hwGizmoX0.Push(nx0);
+            this._hwGizmoY0.Push(ny0);
+            this._hwGizmoX1.Push(nx1);
+            this._hwGizmoY1.Push(ny1);
+            this._hwGizmoA.Push(a);
+            this._hwGizmoR.Push(r);
+            this._hwGizmoG.Push(g);
+            this._hwGizmoB.Push(b);
+            this._hwGizmoThick.Push(thickness);
+        } else {
+            this._hwGizmoKinds[slot] = kind;
+            this._hwGizmoX0[slot] = nx0;
+            this._hwGizmoY0[slot] = ny0;
+            this._hwGizmoX1[slot] = nx1;
+            this._hwGizmoY1[slot] = ny1;
+            this._hwGizmoA[slot] = a;
+            this._hwGizmoR[slot] = r;
+            this._hwGizmoG[slot] = g;
+            this._hwGizmoB[slot] = b;
+            this._hwGizmoThick[slot] = thickness;
+        }
+        this._hwGizmoUsed = slot + 1;
     }
 
     public void HostCommitHardwareGizmos(string readoutText, float readoutNx, float readoutNy) {
@@ -1968,7 +2023,7 @@ public partial class StudioShell {
     }
 
     public int HardwareGizmoPrimCount() {
-        return this._hwGizmoKinds != null ? this._hwGizmoKinds.Length : 0;
+        return this._hwGizmoUsed;
     }
 
     public float TestTilemapPolygonHandleCoord(int index, bool horizontal) {
@@ -2027,8 +2082,8 @@ public partial class StudioShell {
         float mvw = this.SceneViewport.ActualWidth > 1.0f ? this.SceneViewport.ActualWidth : 640.0f;
         float mvh = this.SceneViewport.ActualHeight > 1.0f ? this.SceneViewport.ActualHeight : 400.0f;
 
-        if (this._hwGizmoKinds != null && this._hwGizmoKinds.Length > 0) {
-            for (int gi = 0; gi < this._hwGizmoKinds.Length; gi += 1) {
+        if (this._hwGizmoUsed > 0) {
+            for (int gi = 0; gi < this._hwGizmoUsed; gi += 1) {
                 int gk = this._hwGizmoKinds[gi];
                 float x0 = this._hwGizmoX0[gi] * mvw;
                 float y0 = this._hwGizmoY0[gi] * mvh;
@@ -2443,6 +2498,7 @@ public partial class StudioShell {
 
     public void HostSetTilemapPreviewLocked(bool locked, bool brushEnabled) {
         this._tilemapPreviewLocked = locked;
+        this.SyncTilemapBrushesPreviewLock();
         this._tmEnabled = brushEnabled && !locked;
         this._vpTilemapPaintActive = this._tmEnabled;
         if (locked) {
@@ -2471,6 +2527,11 @@ public partial class StudioShell {
 
     public bool IsTilemapStripVisible() {
         return this.TilemapToolStrip != null && this.TilemapToolStrip.Visibility == Visibility.Visible;
+    }
+
+    public void HostSetViewportTilemapMinimapCells(string cells) {
+        this._tmMinimapCells = cells ?? "";
+        if (this._tmMinimapCanvas != null) { this._tmMinimapCanvas.InvalidateDraw(); }
     }
 
     public void HostSetViewportTilemapMinimap(
@@ -2531,6 +2592,21 @@ public partial class StudioShell {
         float w = 128.0f;
         float h = 88.0f;
         dc.FillRect(0.0f, 0.0f, w, h, this.ThemeRgba("Theme.BgCanvas", 230u));
+        if (this._tmMinimapCells.Length == 384) {
+            float cellW = w / 24.0f;
+            float cellH = h / 16.0f;
+            uint a = this.ThemeRgba("Theme.Accent", 128u);
+            uint b = this.ThemeRgba("Theme.AccentHover", 200u);
+            uint c = this.ThemeRgba("Theme.TextSecondary", 160u);
+            for (int y = 0; y < 16; y += 1) {
+                for (int x = 0; x < 24; x += 1) {
+                    string cell = this._tmMinimapCells.Substring(y * 24 + x, 1);
+                    if (cell == "0") { continue; }
+                    dc.FillRect((float)x * cellW, (float)y * cellH, cellW, cellH,
+                        cell == "1" ? a : (cell == "2" ? b : c));
+                }
+            }
+        }
         dc.StrokeRect(1.0f, 1.0f, w - 2.0f, h - 2.0f, this.ThemeRgba("Theme.BorderStrong", 180u), 1.0f);
         float minWx = this._tmMiniOx + (float)this._tmMiniMinX * this._tmMiniCw;
         float maxWx = this._tmMiniOx + (float)this._tmMiniMaxX * this._tmMiniCw;
@@ -2542,6 +2618,8 @@ public partial class StudioShell {
         float cy = (1.0f - ((this._tmMiniCamY - minWy) / spanH)) * h;
         float rh = Math.Clampf((this._tmMiniHalfH * 2.0f / spanH) * h, 8.0f, h);
         float rw = Math.Clampf(rh * 1.45f, 10.0f, w);
+        rw = Math.Minf(rw, w - 2.0f);
+        rh = Math.Minf(rh, h - 2.0f);
         dc.StrokeRect(Math.Clampf(cx - rw * 0.5f, 1.0f, w - rw - 1.0f),
                       Math.Clampf(cy - rh * 0.5f, 1.0f, h - rh - 1.0f),
                       rw, rh, this.ThemeRgba("Theme.AccentHover", 240u), 1.6f);

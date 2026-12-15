@@ -1461,7 +1461,7 @@ public partial class StudioShell {
         this._btnSeqPlay = this.MakeCompactIconButton("play", "Play Sequencer Timeline", "Theme.BgInput", "Theme.Success", "seq_play");
         this._btnSeqPause = this.MakeCompactIconButton("pause", "Pause Sequencer Timeline", "Theme.BgInput", "Theme.Warning", "seq_pause");
         this._btnSeqStop = this.MakeCompactIconButton("stop", "Stop & Reset Timeline to t=0", "Theme.BgInput", "Theme.Danger", "seq_stop");
-        this._btnSeqAddKey = this.MakeTinyButton("+Key", "Insert Keyframe at Current Time", "Theme.BgInput", "Theme.TextSecondary", "seq_add_key_pos_x");
+        this._btnSeqAddKey = this.MakeTinyButton("+Key", "Insert Keyframe at Current Time", "Theme.BgInput", "Theme.TextSecondary", "seq_add_key");
         this.SetDualIconButtonContent(this._btnSeqAddKey, "keyframe", "BtnSeqAddKey", "+Key Pos.X", "Theme.AccentHover", "Theme.TextSecondary", 11.0f);
         this._btnSeqAutoKey = this.MakeCompactIconButton("autokey", "Toggle Auto-Key on Inspector Edits", "Theme.BgInput", "Theme.TextSecondary", "seq_toggle_autokey");
         this._btnSeqAddEvent = this.MakeCompactIconButton("event_flag", "Add Timeline Script Event Marker", "Theme.BgInput", "Theme.Purple", "seq_add_event");

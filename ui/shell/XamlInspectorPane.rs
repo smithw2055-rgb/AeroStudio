@@ -1185,7 +1185,7 @@ public partial class StudioShell {
         convRow.AddChild(this._xamlBindConvParamBox);
         col.AddChild(convRow);
 
-        var btnApply = this.MakeTinyButton("Apply Binding", "Write {Binding ...} Markup Extension", "Theme.Accent", "Theme.TextOnAccent", "");
+        var btnApply = this.MakeInspectorActionButton("apply", "Apply Binding", "Write {Binding ...} Markup Extension", "Theme.Accent", "Theme.TextOnAccent", "");
         btnApply.Height = 24.0f;
         this.MarkButtonLocalChrome(btnApply);
         btnApply.Click += (object s, RoutedEventArgs e) => {
@@ -4912,7 +4912,7 @@ public partial class StudioShell {
         tagBadge.VerticalAlignment = VerticalAlignment.Center;
         tagRow.AddChild(tagBadge);
 
-        var btnGotoLine = this.MakeTinyButton("Ln " + EditorMath.IntToStr(line1), "Jump to XAML Source Line " + EditorMath.IntToStr(line1), "Theme.BgInput", "Theme.AccentHover", "");
+        var btnGotoLine = this.MakeInspectorActionButton("goto_code", "Ln " + EditorMath.IntToStr(line1), "Jump to XAML Source Line " + EditorMath.IntToStr(line1), "Theme.BgInput", "Theme.AccentHover", "");
         this.MarkButtonLocalChrome(btnGotoLine);
         int capLine = line1;
         btnGotoLine.Click += (object s, RoutedEventArgs e) => {
@@ -5050,7 +5050,7 @@ public partial class StudioShell {
                               self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId));
                 self.DispatchCommand("drill_down", dEnc);
             };
-            var btnMvEvents = this.MakeTinyButton(this.LocText("BtnEvents", "Events"), "Inspect MotionView Events (MotionEvent / Loaded)", "Theme.Purple", "Theme.TextOnAccent", "");
+            var btnMvEvents = this.MakeInspectorActionButton("bolt", this.LocText("BtnEvents", "Events"), "Inspect MotionView Events (MotionEvent / Loaded)", "Theme.Purple", "Theme.TextOnAccent", "");
             btnMvEvents.Height = 24.0f;
             btnMvEvents.Click += (object s, RoutedEventArgs e) => {
                 self._xamlInspTopMode = "Events";
@@ -5498,7 +5498,7 @@ public partial class StudioShell {
             };
             angleRow.AddChild(btnAngleDrop);
 
-            var btnApplyGrad = this.MakeTinyButton("Apply Gradient",
+            var btnApplyGrad = this.MakeInspectorActionButton("apply", "Apply Gradient",
                 "Write <" + (isRadial ? "RadialGradientBrush" : "LinearGradientBrush") + "> to <" + safeTag + "." + activeBrushProp + ">",
                 "Theme.Accent", "Theme.TextOnAccent", "");
             btnApplyGrad.Height = 24.0f;
@@ -6153,7 +6153,7 @@ public partial class StudioShell {
             UIElement.SetGridColumn(axisLbl, 0);
 
             string addLbl = isCol ? this.LocText("BtnAddGridCol", "+ Col") : this.LocText("BtnAddGridRow", "+ Row");
-            var btnAddTrack = this.MakeTinyButton(addLbl,
+            var btnAddTrack = this.MakeInspectorActionButton("add", addLbl,
                 isCol ? "Add ColumnDefinition (1*)" : "Add RowDefinition (1*)",
                 "Theme.AccentSubtle", "Theme.AccentHover", "");
             btnAddTrack.Height = 20.0f;

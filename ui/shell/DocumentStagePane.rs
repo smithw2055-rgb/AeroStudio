@@ -13,6 +13,9 @@ public partial class StudioShell {
 
     public StackPanel DocumentTabStrip;
     internal ScrollViewer _docTabScroll;
+    private string _docTabRevealPath = "";
+    private int _docTabRevealIndex = -1;
+    private bool _docTabRevealPending = false;
     public Border BreadcrumbBar;
     public TextBlock DocumentBreadcrumbText;
     public Grid DocumentStageContentHost;
@@ -101,6 +104,8 @@ public partial class StudioShell {
     private Border _hierarchyScriptView;
     private TextBlock _hierarchyScriptHeaderText;
     private StackPanel _hierarchyScriptList;
+    private string _scriptOutlinePath = "";
+    private Dictionary<string, bool> _scriptOutlineExpanded = new Dictionary<string, bool>();
     private Border _hierarchyGraphView;
     private TextBlock _hierarchyGraphHeaderText;
     private StackPanel _hierarchyGraphList;
@@ -195,7 +200,7 @@ public partial class StudioShell {
                 bool hasScene = self._capScene3D || self._capScene2D;
                 if (hasScene) {
                     var miScene = self.MakeStudioMenuItem("scene", self.LocText("MenuNewScene", "New Scene (.ascene)"), "", false, false, "Theme.AccentHover");
-                    miScene.Click += (object s2, RoutedEventArgs e2) => { self.DispatchCommand("new_scene", ""); };
+                    miScene.Click += (object s2, RoutedEventArgs e2) => { self.OpenNewSceneModal(""); };
                     cm.AddItem(miScene);
                 }
                 if (self._capUi) {
@@ -532,7 +537,7 @@ public partial class StudioShell {
         this._docTabActive = new bool[0];
         this._docTabDirty = new bool[0];
         if (this.DocumentTabStrip != null) {
-            this.DocumentTabStrip.ClearChildren();
+            this.ClearPanelChildrenSafely(this.DocumentTabStrip);
         }
     }
 
@@ -734,9 +739,12 @@ public partial class StudioShell {
             this.CloseContextMenuSubmenus(this._activeDocTabContextMenu);
             this._activeDocTabContextMenu.IsOpen = false;
         }
-        this.DocumentTabStrip.ClearChildren();
+        this.ClearPanelChildrenSafely(this.DocumentTabStrip);
         this._docTabWrapBorders = new Border[0];
         if (this._docTabPaths == null || this._docTabPaths.Length == 0) {
+            this._docTabRevealPath = "";
+            this._docTabRevealIndex = -1;
+            this._docTabRevealPending = false;
             return;
         }
         var self = this;
@@ -900,24 +908,58 @@ public partial class StudioShell {
             this._docTabWrapBorders.Push(wrap);
             this.DocumentTabStrip.AddChild(wrap);
         }
-        // Auto-scroll active document tab into view so newly opened tabs (e.g. .amob / .xaml) are never hidden off-screen
-        if (this._docTabScroll != null && this._docTabActive != null) {
-            int actIdx = -1;
-            for (int ti = 0; ti < this._docTabActive.Length; ti += 1) {
-                if (this._docTabActive[ti]) { actIdx = ti; break; }
-            }
-            if (actIdx >= 0) {
-                float approxTabW = 148.0f;
-                float targetX = (float)actIdx * approxTabW;
-                float viewW = this._docTabScroll.ActualWidth > 60.0f ? this._docTabScroll.ActualWidth : 620.0f;
-                float curOff = this._docTabScroll.HorizontalOffset;
-                if (targetX + approxTabW > curOff + viewW) {
-                    this._docTabScroll.ScrollToHorizontalOffset(Math.Maxf(0.0f, targetX + approxTabW - viewW + 24.0f));
-                } else if (targetX < curOff) {
-                    this._docTabScroll.ScrollToHorizontalOffset(Math.Maxf(0.0f, targetX - 12.0f));
-                }
-            }
+        int activeIndex = -1;
+        for (int i = 0; i < this._docTabActive.Length; i += 1) {
+            if (this._docTabActive[i]) { activeIndex = i; break; }
         }
+        string activePath = activeIndex >= 0 ? this._docTabPaths[activeIndex] : "";
+        if (activePath != this._docTabRevealPath || activeIndex != this._docTabRevealIndex) {
+            this._docTabRevealPath = activePath;
+            this._docTabRevealIndex = activeIndex;
+            this._docTabRevealPending = activeIndex >= 0;
+        }
+    }
+
+    internal void TickDocumentTabReveal() {
+        if (!this._docTabRevealPending || this._docTabScroll == null || this._docTabWrapBorders == null) { return; }
+        int index = this._docTabRevealIndex;
+        if (index < 0 || index >= this._docTabWrapBorders.Length) { return; }
+        float view = this._docTabScroll.ActualWidth;
+        if (view <= 1.0f || !this.IsElementEffectivelyVisible(this._docTabScroll)) { return; }
+        // This runs after a layout pass, so it uses real widths instead of counting
+        // variable-width tabs or scrolling against the previous content extent.
+        float left = 0.0f;
+        float right = 0.0f;
+        float measuredWidth = 0.0f;
+        for (int i = 0; i < this._docTabWrapBorders.Length; i += 1) {
+            float width = this._docTabWrapBorders[i].ActualWidth;
+            if (width <= 1.0f) { return; }
+            if (i == index) { left = measuredWidth; right = left + width; }
+            measuredWidth += width;
+            if (i + 1 < this._docTabWrapBorders.Length) { measuredWidth += this.DocumentTabStrip.Spacing; }
+        }
+        float maxOffset = this._docTabScroll.ScrollableWidth;
+        if (measuredWidth > view + 1.0f && maxOffset < measuredWidth - view - 2.0f) { return; }
+        float current = this._docTabScroll.HorizontalOffset;
+        float target = current;
+        if (right - left >= view || left < current) { target = left; }
+        else if (right > current + view) { target = right - view; }
+        target = Math.Clampf(target, 0.0f, maxOffset);
+        if (Math.Absf(target - current) > 0.5f) {
+            this._docTabScroll.ScrollToHorizontalOffset(target);
+        } else {
+            this._docTabRevealPending = false;
+        }
+    }
+
+    public bool HostIsActiveDocumentTabVisible() {
+        int i = this._docTabRevealIndex;
+        if (i < 0 || i >= this._docTabWrapBorders.Length || this._docTabScroll == null) { return false; }
+        Border active = this._docTabWrapBorders[i];
+        if (active.ActualWidth <= 1.0f || this._docTabScroll.ActualWidth <= 1.0f) { return false; }
+        float left = Visual_ScreenToLocal(this._docTabScroll.__nativeHandle, active.ViewportX, active.ViewportY, 0);
+        return left >= -1.0f && left + Math.Minf(active.ActualWidth, this._docTabScroll.ActualWidth)
+            <= this._docTabScroll.ActualWidth + 1.0f;
     }
 
     public int DocumentTabCount() {
@@ -1226,15 +1268,7 @@ public partial class StudioShell {
         this._btnAssetStageBackScene.Height = 22.0f;
         this.SetIconChipContent(this._btnAssetStageBackScene, "chevron_left", this.LocText("BtnBackToScene", "Scene"), "Theme.AccentHover", "Theme.AccentHover", 10.5f);
         this._btnAssetStageBackScene.Click += (object s, RoutedEventArgs e) => {
-            if (self._docTabPaths != null) {
-                for (int i = 0; i < self._docTabPaths.Length; i += 1) {
-                    if (self._docTabKinds[i] == "scene") {
-                        self.DispatchCommand("activate_document_tab", self.EncodePayloadPair("assetPath", self._docTabPaths[i]));
-                        return;
-                    }
-                }
-            }
-            self.DispatchCommand("show_entity_inspector", "");
+            self.DispatchCommand("return_to_active_scene", "");
         };
 
         var badgeBorder = new Border();
@@ -1884,6 +1918,7 @@ public partial class StudioShell {
     public void HostSetHierarchyContext(string modeTag, string docTitle) {
         string m = (modeTag == null || modeTag.Length == 0) ? "scene" : modeTag;
         this._hierarchyMode = m;
+        this.RefreshSceneSettingsButton();
         this._hierarchyDocTitle = docTitle == null ? "" : docTitle;
 
         if (this.PaneRootOutliner != null) {
@@ -1908,68 +1943,157 @@ public partial class StudioShell {
         }
     }
 
+    private bool IsScriptOutlineExpanded(string key) {
+        return this._scriptOutlineExpanded.ContainsKey(key) && this._scriptOutlineExpanded[key];
+    }
+
+    public void ToggleScriptOutlineBranch(string key) {
+        if (key == null || key.Length == 0) { return; }
+        this._scriptOutlineExpanded[key] = !this.IsScriptOutlineExpanded(key);
+        this.RebuildHierarchyScriptList();
+    }
+
+    private int ScriptOutlineMemberGroup(string kind) {
+        if (kind == "fn" || kind == "ctor") { return 1; }
+        if (kind == "event") { return 2; }
+        return 0;
+    }
+
+    private string ScriptOutlineSymbolIcon(string kind) {
+        if (kind == "class" || kind == "iface") { return "sym_class"; }
+        if (kind == "struct") { return "sym_struct"; }
+        if (kind == "enum") { return "sym_enum"; }
+        if (kind == "mod" || kind == "ns") { return "script_rs"; }
+        if (kind == "prop") { return "outline_property"; }
+        if (kind == "event") { return "bolt"; }
+        if (kind == "fn" || kind == "ctor") { return "outline_method"; }
+        return "outline_field";
+    }
+
+    private Button MakeScriptOutlineButton() {
+        var btn = new Button();
+        btn.Height = 24.0f;
+        btn.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        btn.Padding = new Thickness(2.0f, 1.0f, 3.0f, 1.0f);
+        btn.CornerRadius = new CornerRadius(3.0f);
+        btn.BorderThickness = new Thickness(0.0f);
+        this.BindThemeBackground(btn, "Theme.Transparent");
+        this.BindThemeForeground(btn, "Theme.TextPrimary");
+        this.MarkButtonLocalChrome(btn);
+        return btn;
+    }
+
+    private void AddScriptOutlineRow(string label, string kind, string access, string detail, int line, int level, string branch) {
+        var self = this;
+        var row = new Grid();
+        row.Margin = new Thickness((float)level * 14.0f, 0.0f, 0.0f, 0.0f);
+        row.SetColumnDefinitions("19,*");
+        var btn = this.MakeScriptOutlineButton();
+        UIElement.SetGridColumn(btn, 1);
+        var content = new Grid();
+        content.SetColumnDefinitions("20,*");
+        content.IsHitTestVisible = false;
+        bool group = line <= 0;
+        bool method = kind == "fn" || kind == "ctor";
+        string icon = this.ScriptOutlineSymbolIcon(kind);
+        // Visibility only changes the brush, never the silhouette.
+        bool dim = level > 1 && access != "public";
+        string fg = group ? "Theme.TextSecondary" : (dim ? "Theme.TextMuted" : (method ? "Theme.Purple" : "Theme.AccentHover"));
+        var glyph = this.MakeVectorIcon(icon, 13.0f, fg);
+        glyph.VerticalAlignment = VerticalAlignment.Center;
+        content.AddChild(glyph);
+
+        var name = new TextBlock(label);
+        name.FontSize = 11.5f;
+        name.FontWeight = level == 0 || group ? "SemiBold" : "Normal";
+        name.TextTrimming = TextTrimming.CharacterEllipsis;
+        name.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(name, group ? "Theme.TextSecondary" : "Theme.TextPrimary");
+        UIElement.SetGridColumn(name, 1);
+        content.AddChild(name);
+
+        btn.SetContent(content);
+        if (line > 0) {
+            string tip = (access.Length > 0 ? access + " " : "") + label + (detail.Length > 0 ? " : " + detail : "");
+            btn.SetToolTip(tip);
+            btn.Click += (object s, RoutedEventArgs e) => {
+                self.DispatchCommand("code_goto_line", self.EncodePayloadPair("codeLine", EditorMath.IntToStr(line)));
+            };
+        } else {
+            btn.Click += (object s, RoutedEventArgs e) => { self.ToggleScriptOutlineBranch(branch); };
+        }
+        if (branch.Length > 0) {
+            bool open = this.IsScriptOutlineExpanded(branch);
+            var toggle = this.MakeScriptOutlineButton();
+            this.SetPureIconButtonContent(toggle, open ? "chevron_down" : "chevron_right", "Theme.TextSecondary", 11.0f);
+            toggle.SetToolTip((open ? "Collapse " : "Expand ") + label);
+            toggle.Click += (object s, RoutedEventArgs e) => { self.ToggleScriptOutlineBranch(branch); };
+            row.AddChild(toggle);
+        }
+        row.AddChild(btn);
+        this._hierarchyScriptList.AddChild(row);
+    }
+
     public void RebuildHierarchyScriptList() {
         if (this._hierarchyScriptList == null) { return; }
         this.ClearPanelChildrenSafely(this._hierarchyScriptList);
         if (this._hierarchyScriptHeaderText != null) {
-            string hTitle = this._hierarchyDocTitle == null ? "" : this._hierarchyDocTitle;
-            this._hierarchyScriptHeaderText.Text = hTitle.Length > 0 ? ("Symbols: " + hTitle) : "Script Symbols";
+            string title = this._hierarchyDocTitle == null ? "" : this._hierarchyDocTitle;
+            this._hierarchyScriptHeaderText.Text = title.Length > 0 ? ("Symbols: " + title) : "Script Symbols";
         }
-        var self = this;
         int cnt = this._scrSymNames != null ? this._scrSymNames.Length : 0;
         if (cnt == 0) {
-            var emptyTb = new TextBlock("No symbols detected.");
-            emptyTb.FontSize = 11.0f;
-            this.BindThemeForeground(emptyTb, "Theme.TextMuted");
-            this._hierarchyScriptList.AddChild(emptyTb);
+            var empty = new TextBlock(this.LocText("CtxNoSymbols", "No symbols detected"));
+            empty.FontSize = 11.0f;
+            this.BindThemeForeground(empty, "Theme.TextMuted");
+            this._hierarchyScriptList.AddChild(empty);
             return;
         }
-        string fnIconName = (this.VectorIconSvg("sym_fn") != "M5,5 H19 V19 H5 Z") ? "sym_fn" : "code_dom";
-        for (int i = 0; i < cnt; i += 1) {
-            string kind = this._scrSymKinds[i];
+
+        // Materialize only visible rows; even property and method rows are not
+        // built until their containing group has been expanded.
+        int i = 0;
+        var typeOccurrences = new Dictionary<string, int>();
+        while (i < cnt) {
+            int end = i + 1;
+            while (end < cnt && this._scrSymDepths[end] > this._scrSymDepths[i]) { end += 1; }
             string nm = this._scrSymNames[i];
-            int ln = this._scrSymLines[i];
-            int capLn = ln;
-            var btn = new Button();
-            btn.Height = 24.0f;
-            btn.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-            btn.Padding = new Thickness(6.0f, 1.0f, 6.0f, 1.0f);
-            btn.CornerRadius = new CornerRadius(3.0f);
-            btn.BorderThickness = new Thickness(0.0f);
-            this.BindThemeBackground(btn, "Theme.Transparent");
-            this.BindThemeForeground(btn, "Theme.TextPrimary");
-            this.MarkButtonLocalChrome(btn);
-
-            var symRow = new Grid();
-            symRow.SetColumnDefinitions("16,*,Auto");
-            symRow.ColumnSpacing = 5.0f;
-            symRow.IsHitTestVisible = false;
-            string icName = (kind == "class" || kind == "struct") ? "cube" : fnIconName;
-            string icBrush = (kind == "class" || kind == "struct") ? "Theme.AccentHover" : "Theme.Purple";
-            var symIc = this.MakeVectorIcon(icName, 12.5f, icBrush);
-            symIc.VerticalAlignment = VerticalAlignment.Center;
-            UIElement.SetGridColumn(symIc, 0);
-            var symLbl = new TextBlock(nm);
-            symLbl.FontSize = 11.5f;
-            symLbl.FontWeight = "Medium";
-            symLbl.TextTrimming = TextTrimming.CharacterEllipsis;
-            symLbl.VerticalAlignment = VerticalAlignment.Center;
-            this.BindThemeForeground(symLbl, "Theme.TextPrimary");
-            UIElement.SetGridColumn(symLbl, 1);
-            var lnLbl = new TextBlock(":" + EditorMath.IntToStr(ln));
-            lnLbl.FontSize = 10.0f;
-            lnLbl.VerticalAlignment = VerticalAlignment.Center;
-            this.BindThemeForeground(lnLbl, "Theme.TextMuted");
-            UIElement.SetGridColumn(lnLbl, 2);
-            symRow.AddChild(symIc);
-            symRow.AddChild(symLbl);
-            symRow.AddChild(lnLbl);
-            btn.SetContent(symRow);
-
-            btn.Click += (object s, RoutedEventArgs e) => {
-                self.DispatchCommand("code_goto_line", self.EncodePayloadPair("codeLine", EditorMath.IntToStr(capLn)));
-            };
-            this._hierarchyScriptList.AddChild(btn);
+            string kind = this._scrSymKinds[i];
+            string key = "";
+            if (end > i + 1) {
+                key = kind + ":" + nm;
+                int ordinal = typeOccurrences.ContainsKey(key) ? typeOccurrences[key] : 0;
+                typeOccurrences[key] = ordinal + 1;
+                key = key + ":" + EditorMath.IntToStr(ordinal);
+            }
+            this.AddScriptOutlineRow(nm, kind, this._scrSymVis[i], this._scrSymDetails[i], this._scrSymLines[i], 0, key);
+            if (key.Length > 0 && this.IsScriptOutlineExpanded(key)) {
+                int[] groupCounts = new int[3];
+                for (int j = i + 1; j < end; j += 1) {
+                    int g = this.ScriptOutlineMemberGroup(this._scrSymKinds[j]);
+                    groupCounts[g] = groupCounts[g] + 1;
+                }
+                for (int g = 0; g < 3; g += 1) {
+                    if (groupCounts[g] == 0) { continue; }
+                    string groupKey = key + "/" + EditorMath.IntToStr(g);
+                    string groupName = g == 0 ? this.LocText("CtxOutlineProperties", "Fields & Properties") :
+                        (g == 1 ? this.LocText("CtxOutlineMethods", "Methods") : this.LocText("CtxOutlineEvents", "Events"));
+                    this.AddScriptOutlineRow(groupName + " (" + EditorMath.IntToStr(groupCounts[g]) + ")", g == 0 ? "prop" : (g == 1 ? "fn" : "event"), "", "", 0, 1, groupKey);
+                    if (!this.IsScriptOutlineExpanded(groupKey)) { continue; }
+                    for (int j = i + 1; j < end; j += 1) {
+                        if (this.ScriptOutlineMemberGroup(this._scrSymKinds[j]) != g) { continue; }
+                        string member = this._scrSymNames[j];
+                        string memberKind = this._scrSymKinds[j];
+                        if (memberKind == "fn" || memberKind == "ctor") {
+                            string signature = this._scrSymDetails[j];
+                            int parens = signature.IndexOf(")");
+                            if (parens >= 0) { member = member + signature.Substring(0, parens + 1); }
+                        }
+                        this.AddScriptOutlineRow(member, memberKind, this._scrSymVis[j], (memberKind == "fn" || memberKind == "ctor") ? "" : this._scrSymDetails[j], this._scrSymLines[j], 2, "");
+                    }
+                }
+            }
+            i = end;
         }
     }
 

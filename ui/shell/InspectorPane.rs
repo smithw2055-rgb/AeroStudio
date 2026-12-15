@@ -6,8 +6,23 @@ import Aero.Native;
 import RealScript.Math;
 
 public partial class StudioShell {
+    internal Button MakeInspectorActionButton(string icon, string label, string tip, string bg, string fg, string command) {
+        var button = this.MakeTinyButton(label, tip, bg, fg, command);
+        this.SetInspectorActionLabel(button, icon, label, fg);
+        return button;
+    }
+
+    internal void SetInspectorActionLabel(Button button, string icon, string label, string fg) {
+        if (button == null) { return; }
+        if (label == null || label.Length == 0) {
+            this.SetPureIconButtonContent(button, icon, fg, 12.0f);
+        } else {
+            this.SetIconChipContent(button, icon, label, fg, fg, 11.5f);
+        }
+    }
     private Button _btnLockInspector;
     private TextBlock _lblInspectorSelectionInfo;
+    private TextBox _txtInspectorUniqueName;
     private bool _inspectorLockedUi = false;
     public string _pendingAssetPickPropPath = "";
     private string[] _inspPathCache;
@@ -33,6 +48,8 @@ public partial class StudioShell {
     internal TextBox _txtInspObjectName;
     internal Button _btnInspDrillDown;
     internal Border _addComponentFooterBar;
+    internal bool _inspectorSceneScriptOnly = false;
+    internal Button _btnNewSceneScript;
     internal TextBox _addComponentSearchBox;
     internal string _addComponentSearchQuery = "";
     internal bool _suppressInspHeaderEvents = false;
@@ -83,6 +100,18 @@ public partial class StudioShell {
         this.DispatchCommand("rename_entity", this.EncodePayloadPair("textPayload", raw));
     }
 
+    public void HostSetInspectorUniqueName(string reference) {
+        if (this._txtInspectorUniqueName == null) { return; }
+        if (reference == null || reference.Length == 0) {
+            this._txtInspectorUniqueName.Text = "";
+            this._txtInspectorUniqueName.Visibility = Visibility.Collapsed;
+            return;
+        }
+        this._txtInspectorUniqueName.Visibility = Visibility.Visible;
+        this._txtInspectorUniqueName.Text = reference;
+        this._txtInspectorUniqueName.SetToolTip(reference);
+    }
+
     public void HostSetInspectorIdentityHeader(
         string kindBadge,
         string objectName,
@@ -113,7 +142,7 @@ public partial class StudioShell {
         this._inspOriginalObjectName = safeName;
         if (this._txtInspObjectName != null) {
             this._txtInspObjectName.Text = safeName;
-            this._txtInspObjectName.IsReadOnly = (safeName.Length == 0);
+            this._txtInspObjectName.IsReadOnly = (safeName.Length == 0 || (cleanKind == "Scene" || cleanKind == "SceneRoot"));
             this._txtInspObjectName.PlaceholderText = this.LocText("LblNoSelection", "No Selection");
         }
 
@@ -281,6 +310,14 @@ public partial class StudioShell {
         idMainRow.AddChild(this._btnLockInspector);
         idOuterCol.AddChild(idMainRow);
 
+        this._txtInspectorUniqueName = new TextBox();
+        this.StyleStudioTextBox(this._txtInspectorUniqueName);
+        this._txtInspectorUniqueName.IsReadOnly = true;
+        this._txtInspectorUniqueName.FontSize = 10.5f;
+        this._txtInspectorUniqueName.Height = 21.0f;
+        this._txtInspectorUniqueName.Visibility = Visibility.Collapsed;
+        idOuterCol.AddChild(this._txtInspectorUniqueName);
+
         this._lblInspectorSelectionInfo = new TextBlock("");
         this._lblInspectorSelectionInfo.FontSize = 10.0f;
         this.BindThemeForeground(this._lblInspectorSelectionInfo, "Theme.TextMuted");
@@ -398,7 +435,22 @@ public partial class StudioShell {
         this.BindThemeBorder(this._btnAddComponent, "Theme.BorderStrong");
         this.MarkButtonLocalChrome(this._btnAddComponent);
         this.SetIconChipContent(this._btnAddComponent, "add", this.LocText("BtnAddComponent", "Add Component"), "Theme.AccentHover", "Theme.TextPrimary", 12.0f);
-        this._addComponentFooterBar.Child = this._btnAddComponent;
+        var actionsRow = new Grid();
+        actionsRow.SetColumnDefinitions("*,Auto");
+        actionsRow.AddChild(this._btnAddComponent);
+        this._btnNewSceneScript = this.MakeInspectorActionButton("script_add",
+            this.BpLoc("NewSceneScriptShort", "New Script", "新建脚本"),
+            this.BpLoc("NewSceneScriptTip", "Create and attach a new scene script", "新建并挂载场景脚本"),
+            "Theme.BgInput", "Theme.AccentHover", "");
+        this._btnNewSceneScript.Height = 28.0f;
+        this._btnNewSceneScript.Margin = new Thickness(5.0f, 0.0f, 0.0f, 0.0f);
+        this._btnNewSceneScript.Visibility = Visibility.Collapsed;
+        this._btnNewSceneScript.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("new_script", self.EncodePayloadPair("extra.attachToScene", "1"));
+        };
+        UIElement.SetGridColumn(this._btnNewSceneScript, 1);
+        actionsRow.AddChild(this._btnNewSceneScript);
+        this._addComponentFooterBar.Child = actionsRow;
         inspHost.AddChild(this._addComponentFooterBar);
 
         // Row 5-6: Shared Resizable Inspector Bottom Dock (Atlas Slices in Anim2D, Parameters in State Machine)
@@ -424,7 +476,7 @@ public partial class StudioShell {
         inspHost.AddChild(bottomDockHost);
 
         // Non-visual compatibility button & popup for legacy script attach callers
-        this._btnAttachScript = this.MakeTinyButton("Script", "Attach / Detach RealScript Component", "Theme.BgInput", "Theme.TextSecondary", "");
+        this._btnAttachScript = this.MakeInspectorActionButton("script","Script", "Attach / Detach RealScript Component", "Theme.BgInput", "Theme.TextSecondary", "");
         this.AttachScriptPopup = new Popup();
         this.AttachScriptPopup.PlacementTarget = this._btnAddComponent;
         this.AttachScriptPopup.Placement = "Top";
@@ -564,6 +616,13 @@ public partial class StudioShell {
 
     public void OnInspectorEdited(ValueEditLifecycleEventArgs e) {
         if (e == null || e.PropertyPath == null || e.PropertyPath.Length == 0) { return; }
+        if (this._inspectorSceneScriptOnly && e.PropertyPath.EndsWith("/__SceneBindingEnabled")) {
+            // Checkboxes are one-click changes and may only emit PropertyEdited.
+            if (e.Phase != EditLifecyclePhase.Begin && e.Phase != EditLifecyclePhase.Cancel) {
+                this.DispatchCommand("commit_prop", this.EncodeInspectorValuePayload(e));
+            }
+            return;
+        }
         this.DispatchCommand("edit_prop", this.EncodeInspectorValuePayload(e));
     }
 
@@ -654,12 +713,44 @@ public partial class StudioShell {
             (nm.Length > 0 ? (" (" + nm + ")") : ""));
     }
 
+    internal void RefreshInspectorAddButtonLabel() {
+        if (this._btnAddComponent == null) { return; }
+        string label = this._inspectorSceneScriptOnly
+            ? this.BpLoc("AttachSceneScriptAction", "Attach Script", "挂载脚本")
+            : this.LocText("BtnAddComponent", "Add Component");
+        if (label.StartsWith("+")) { label = label.Substring(1).Trim(); }
+        this.SetIconChipContent(this._btnAddComponent, this._inspectorSceneScriptOnly ? "script" : "add",
+            label, "Theme.AccentHover", "Theme.TextPrimary", 12.0f);
+        if (this._addComponentSearchBox != null) {
+            this._addComponentSearchBox.PlaceholderText = this._inspectorSceneScriptOnly
+                ? this.BpLoc("SceneScriptSearchPlaceholder", "Search RealScript classes...", "搜索 RealScript 类...")
+                : this.LocText("AddComponentSearch", "Search components & .rs scripts...");
+        }
+        this._btnAddComponent.SetToolTip(this._inspectorSceneScriptOnly
+            ? label : this.LocText("TipAddComponent", "Add or Remove Built-In Engine Components"));
+        if (this._btnNewSceneScript != null) {
+            this.SetInspectorActionLabel(this._btnNewSceneScript, "script_add",
+                this.BpLoc("NewSceneScriptShort", "New Script", "新建脚本"), "Theme.AccentHover");
+            this._btnNewSceneScript.SetToolTip(
+                this.BpLoc("NewSceneScriptTip", "Create and attach a new scene script", "新建并挂载场景脚本"));
+        }
+    }
+
     public void HostSetInspectorTargetHeader(string targetKind, string badgeText, bool showEntityActions) {
+        bool sceneScriptOnly = targetKind == "Scene" || targetKind == "SceneRoot";
+        if (this._inspectorSceneScriptOnly != sceneScriptOnly) {
+            this._inspectorSceneScriptOnly = sceneScriptOnly;
+            this.RefreshInspectorAddButtonLabel();
+        }
         if (this._addComponentFooterBar != null) {
-            this._addComponentFooterBar.Visibility = showEntityActions ? Visibility.Visible : Visibility.Collapsed;
+            this._addComponentFooterBar.Visibility = (showEntityActions && (!sceneScriptOnly || this._capScript)) ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._btnAddComponent != null) {
             this._btnAddComponent.Visibility = showEntityActions ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (this._btnNewSceneScript != null) {
+            this._btnNewSceneScript.Visibility = (showEntityActions && sceneScriptOnly && this._capScript)
+                ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._btnAttachScript != null) {
             this._btnAttachScript.Visibility = showEntityActions ? Visibility.Visible : Visibility.Collapsed;
@@ -670,6 +761,7 @@ public partial class StudioShell {
             if (this.SignalsExpander != null) { this.SignalsExpander.Visibility = Visibility.Collapsed; }
             string kindStr = (targetKind != null && targetKind.Length > 0) ? targetKind : "Node";
             string objNm = (badgeText != null && badgeText.Length > 0) ? badgeText : kindStr;
+            this.HostSetInspectorUniqueName("");
             this.HostSetInspectorIdentityHeader(kindStr, objNm, false, true, "", "");
         }
         if (this._lblInspectorSelectionInfo != null) {
@@ -798,8 +890,8 @@ public partial class StudioShell {
                 else if (compName.Contains("Camera")) { icName = "camera"; }
                 else if (compName.Contains("Light")) { icName = "light"; }
                 else if (compName.Contains("Collider")) { icName = "collider"; }
-                string lblTxt = (present ? "✓ " : "+ ") + compName + (present ? " (Remove)" : "");
-                this.SetIconChipContent(btn, icName, lblTxt, present ? "Theme.Danger" : "Theme.AccentHover", present ? "Theme.Danger" : "Theme.TextPrimary", 11.5f);
+                string lblTxt = compName + (present ? " (Remove)" : "");
+                this.SetIconChipContent(btn, present ? "remove" : icName, lblTxt, present ? "Theme.Danger" : "Theme.AccentHover", present ? "Theme.Danger" : "Theme.TextPrimary", 11.5f);
                 btn.Click += (object s, RoutedEventArgs e) => {
                     if (self.AddComponentPopup != null) { self.AddComponentPopup.IsOpen = false; }
                     self.DispatchCommand(
@@ -847,8 +939,8 @@ public partial class StudioShell {
                     this.BindThemeBorder(sBtn, attached ? "Theme.Danger" : "Theme.BorderSubtle");
                     this.BindThemeBackground(sBtn, attached ? "Theme.BgSurface" : "Theme.BgInput");
                     this.MarkButtonLocalChrome(sBtn);
-                    string sLbl = (attached ? "✓ " : "+ ") + scrType + (attached ? " (Detach)" : "");
-                    this.SetIconChipContent(sBtn, "script_rs", sLbl, attached ? "Theme.Danger" : "Theme.Success", attached ? "Theme.Danger" : "Theme.TextPrimary", 11.5f);
+                    string sLbl = scrType + (attached ? " (Detach)" : "");
+                    this.SetIconChipContent(sBtn, attached ? "remove" : "script_rs", sLbl, attached ? "Theme.Danger" : "Theme.Success", attached ? "Theme.Danger" : "Theme.TextPrimary", 11.5f);
                     sBtn.Click += (object s, RoutedEventArgs e) => {
                         if (self.AddComponentPopup != null) { self.AddComponentPopup.IsOpen = false; }
                         self.DispatchCommand(
@@ -870,10 +962,14 @@ public partial class StudioShell {
                 this.BindThemeBorder(newScrBtn, "Theme.Accent");
                 this.BindThemeBackground(newScrBtn, "Theme.AccentSubtle");
                 this.MarkButtonLocalChrome(newScrBtn);
-                this.SetIconChipContent(newScrBtn, "script_add", this.LocText("MenuCreateScript", "Create New Script (.rs)"), "Theme.AccentHover", "Theme.AccentHover", 11.5f);
+                bool forScene = this._inspectorSceneScriptOnly;
+                string label = forScene
+                    ? this.BpLoc("CreateAttachSceneScript", "New & Attach Script…", "新建并挂载脚本…")
+                    : this.LocText("MenuCreateScript", "Create New Script (.rs)");
+                this.SetIconChipContent(newScrBtn, "script_add", label, "Theme.AccentHover", "Theme.AccentHover", 11.5f);
                 newScrBtn.Click += (object s, RoutedEventArgs e) => {
                     if (self.AddComponentPopup != null) { self.AddComponentPopup.IsOpen = false; }
-                    self.DispatchCommand("new_script", "");
+                    self.DispatchCommand("new_script", forScene ? self.EncodePayloadPair("extra.attachToScene", "1") : "");
                 };
                 this.AddComponentList.AddChild(newScrBtn);
                 shownTotal += 1;
@@ -930,7 +1026,8 @@ public partial class StudioShell {
             string capturedType = scrType;
             bool capturedAttached = attached;
             var btn = new Button();
-            btn.SetContent((attached ? "- Detach " : "+ Attach ") + scrType);
+            this.SetInspectorActionLabel(btn, attached ? "remove" : "script_add",
+                (attached ? "Detach " : "Attach ") + scrType, "Theme.TextPrimary");
             btn.Height = 24.0f;
             btn.FontSize = 11.5f;
             btn.HorizontalContentAlignment = HorizontalAlignment.Left;
@@ -1001,7 +1098,7 @@ public partial class StudioShell {
             UIElement.SetGridColumn(sigTxt, 0);
 
             var btnConnect = new Button();
-            btnConnect.SetContent("Connect");
+            this.SetInspectorActionLabel(btnConnect, "connect", "Connect", "Theme.TextOnAccent");
             btnConnect.Height = 22.0f;
             btnConnect.FontSize = 10.5f;
             btnConnect.Padding = new Thickness(7.0f, 0.0f, 7.0f, 0.0f);
@@ -1240,6 +1337,24 @@ public partial class StudioShell {
         }
     }
 
+    public void HostSetInspectorEditScriptAction(string customHostId, string command, string arg) {
+        if (this.EntityInspector == null || customHostId == null || customHostId.Length == 0) { return; }
+        if (this.HasCustomHostContent(customHostId)) { return; }
+        var self = this;
+        string label = this.BpLoc("EditBoundScript", "Edit Script", "编辑脚本");
+        var button = this.MakeTinyButton(label, label, "Theme.BgInput", "Theme.TextPrimary", "");
+        button.Height = 24.0f;
+        button.HorizontalAlignment = HorizontalAlignment.Left;
+        this.SetIconChipContent(button, "script", label, "Theme.AccentHover", "Theme.TextPrimary", 11.0f);
+        button.Click += (object s, RoutedEventArgs e) => {
+            string payload = command == "inspector_card_action"
+                ? self.EncodePayloadPair("componentName", arg) + self.EncodePayloadPair("textPayload", "EditScript")
+                : "";
+            self.DispatchCommand(command, payload);
+        };
+        this.ReplaceInspectorCustomHostChild(customHostId, button);
+    }
+
     public bool HasCustomHostContent(string customHostId) {
         if (this.EntityInspector == null || customHostId == null || customHostId.Length == 0) { return false; }
         UIElement cont = this.EntityInspector.GetCustomHostContainer(customHostId);
@@ -1325,7 +1440,7 @@ public partial class StudioShell {
             btnBind.BorderThickness = new Thickness(1.0f);
             btnBind.FontSize = 10.0f;
             btnBind.FontWeight = "Bold";
-            btnBind.SetContent(bindTxt);
+            this.SetInspectorActionLabel(btnBind, "connect", bindTxt, "Theme.TextOnAccent");
             this.BindThemeBackground(btnBind, "Theme.Accent");
             this.BindThemeBorder(btnBind, "Theme.BorderFocus");
             this.BindThemeForeground(btnBind, "Theme.TextOnAccent");
@@ -1342,7 +1457,7 @@ public partial class StudioShell {
             btnEv.BorderThickness = new Thickness(1.0f);
             btnEv.FontSize = 10.0f;
             btnEv.FontWeight = "Bold";
-            btnEv.SetContent(evTxt);
+            this.SetInspectorActionLabel(btnEv, "bolt", evTxt, "Theme.TextOnAccent");
             this.BindThemeBackground(btnEv, "Theme.Purple");
             this.BindThemeBorder(btnEv, "Theme.Purple");
             this.BindThemeForeground(btnEv, "Theme.TextOnAccent");
@@ -1638,7 +1753,7 @@ public partial class StudioShell {
         var hdrRow = new WrapPanel();
         hdrRow.Orientation = Orientation.Horizontal;
         hdrRow.Spacing = 6.0f;
-        var btnBack = this.MakeTinyButton(
+        var btnBack = this.MakeInspectorActionButton("chevron_left",
             "← " + (backEntityName != null && backEntityName.Length > 0 ? backEntityName : "Entity"),
             "Return Inspector to Entity Properties",
             "Theme.BgInput", "Theme.AccentHover", "tilemap_inspect_back");
@@ -1803,7 +1918,7 @@ public partial class StudioShell {
             polyBar.Spacing = 4.0f;
             polyBar.HorizontalAlignment = HorizontalAlignment.Center;
 
-            var btnDelPt = this.MakeTinyButton(
+            var btnDelPt = this.MakeInspectorActionButton("remove",
                 this.LocText("BtnPolyDelPt", "- Point"),
                 "Delete selected polygon vertex (or Right-Click vertex)",
                 "Theme.BgInput", "Theme.Danger", "");
@@ -1818,11 +1933,14 @@ public partial class StudioShell {
             };
             polyBar.AddChild(btnDelPt);
 
-            var btnResetPoly = this.MakeTinyButton(
-                this.LocText("BtnPolyReset", "Reset Poly"),
-                "Reset polygon to 4-corner quad",
+            var btnResetPoly = this.MakeInspectorActionButton("reset",
+                "",
+                this.LocText("TipInspectorResetPolygon", "Reset polygon to 4-corner quad"),
                 "Theme.BgInput", "Theme.TextSecondary", "");
             btnResetPoly.Height = 19.0f;
+            btnResetPoly.Width = 22.0f;
+            btnResetPoly.Padding = new Thickness(0.0f);
+            btnResetPoly.SetResourceReference("ToolTip", "TipInspectorResetPolygon");
             btnResetPoly.Click += (object s, RoutedEventArgs e) => {
                 self._inspTilePolyX = new float[0];
                 self._inspTilePolyY = new float[0];
@@ -1857,12 +1975,13 @@ public partial class StudioShell {
         var shapeWrap = new WrapPanel();
         shapeWrap.Orientation = Orientation.Horizontal;
         shapeWrap.Spacing = 3.0f;
-        string[] shLabels = new string[] { "Inherit", "None", "Full", "Box", "◢ L", "◣ R", "Poly" };
+        string[] shLabels = new string[] { "Inherit", "None", "Full", "Box", "Slope L", "Slope R", "Poly" };
+        string[] shIcons = new string[] { "layers", "shape_none", "rect_fill", "shape_rect", "slope_left", "slope_right", "pen_hex" };
         for (int si = 0; si < 7; si += 1) {
             int capSi = si;
             bool act = (colKind == si);
-            Button sb = this.MakeTinyButton(
-                shLabels[si], "Set Tile Collision Shape",
+            Button sb = this.MakeInspectorActionButton(
+                shIcons[si], shLabels[si], "Set Tile Collision Shape: " + shLabels[si],
                 act ? "Theme.Accent" : "Theme.BgInput",
                 act ? "Theme.TextOnAccent" : "Theme.TextSecondary", "");
             sb.Height = 20.0f;
@@ -1886,12 +2005,19 @@ public partial class StudioShell {
         presetWrap.Orientation = Orientation.Horizontal;
         presetWrap.Spacing = 3.0f;
         string[] preIds = new string[] { "Ground", "Cliff", "Ramp", "Platform", "Hazard", "Reset" };
+        string[] preIcons = new string[] { "tilemap", "layers", "slope_right", "rect_fill", "warning", "reset" };
         for (int pi = 0; pi < 6; pi += 1) {
             string capPre = preIds[pi];
-            Button pb = this.MakeTinyButton(
-                capPre, "Apply Tile Preset: " + capPre,
+            Button pb = this.MakeInspectorActionButton(
+                preIcons[pi], capPre == "Reset" ? "" : capPre,
+                capPre == "Reset" ? this.LocText("TipInspectorResetTile", "Reset Tile Preset") : ("Apply Tile Preset: " + capPre),
                 "Theme.BgInput", capPre == "Reset" ? "Theme.TextMuted" : "Theme.TextSecondary", "");
             pb.Height = 19.0f;
+            if (capPre == "Reset") {
+                pb.Width = 22.0f;
+                pb.Padding = new Thickness(0.0f);
+                pb.SetResourceReference("ToolTip", "TipInspectorResetTile");
+            }
             pb.Click += (object s, RoutedEventArgs e) => {
                 string enc = self.EncodePayloadPair("propPath", "Tile/Preset") +
                              self.EncodePayloadPair("textPayload", capPre);
@@ -1908,14 +2034,15 @@ public partial class StudioShell {
         flagWrap.Spacing = 4.0f;
         string[] flgProps = new string[] { "Walkable", "Buildable", "BlocksVision", "OneWay", "Hazard", "Liquid", "Ramp" };
         string[] flgLabels = new string[] { "Walk", "Build", "Vision", "1-Way", "Hazard", "Liquid", "Ramp" };
+        string[] flagIcons = new string[] { "nav_agent", "build", "eye_off", "arrow_up", "warning", "liquid", "slope_right" };
         int[] flgBits = new int[] { 1, 2, 4, 64, 8, 16, 32 };
         string[] flgThemes = new string[] { "Theme.Success", "Theme.Info", "Theme.Purple", "Theme.Warning", "Theme.Danger", "Theme.Accent", "Theme.AccentHover" };
         for (int fi = 0; fi < 7; fi += 1) {
             string capProp = flgProps[fi];
             bool on = ((flagsMask / flgBits[fi]) % 2) != 0;
-            Button fb = this.MakeTinyButton(
-                (on ? "✓ " : "") + flgLabels[fi],
-                "Toggle " + capProp,
+            Button fb = this.MakeInspectorActionButton(
+                flagIcons[fi], flgLabels[fi],
+                "Toggle " + capProp + (on ? " (On)" : " (Off)"),
                 on ? flgThemes[fi] : "Theme.BgInput",
                 on ? "Theme.TextOnAccent" : "Theme.TextMuted", "");
             fb.Height = 20.0f;
@@ -1934,7 +2061,7 @@ public partial class StudioShell {
         var ruleRow = new WrapPanel();
         ruleRow.Orientation = Orientation.Horizontal;
         ruleRow.Spacing = 4.0f;
-        var btnSaveRule = this.MakeTinyButton(
+        var btnSaveRule = this.MakeInspectorActionButton("save",
             this.LocText("BtnSaveRuleTile", "+ Save as RuleTile"),
             this.LocText("TipSaveRuleTile", "Add RuleTile entry for this tile using its active 3x3 pattern"),
             "Theme.BgInput", "Theme.AccentHover", "");
@@ -2063,7 +2190,7 @@ public partial class StudioShell {
         btnBind.BorderThickness = new Thickness(1.0f);
         btnBind.FontSize = 9.5f;
         btnBind.FontWeight = "Bold";
-        btnBind.SetContent(bindLbl);
+        this.SetInspectorActionLabel(btnBind, "connect", bindLbl, "Theme.TextOnAccent");
         this.BindThemeBackground(btnBind, "Theme.AccentHover");
         this.BindThemeBorder(btnBind, "Theme.BorderFocus");
         this.BindThemeForeground(btnBind, "Theme.TextOnAccent");
@@ -2080,7 +2207,7 @@ public partial class StudioShell {
         btnEv.BorderThickness = new Thickness(1.0f);
         btnEv.FontSize = 9.5f;
         btnEv.FontWeight = "Bold";
-        btnEv.SetContent(evLbl);
+        this.SetInspectorActionLabel(btnEv, "bolt", evLbl, "Theme.TextOnAccent");
         this.BindThemeBackground(btnEv, "Theme.Purple");
         this.BindThemeBorder(btnEv, "Theme.Purple");
         this.BindThemeForeground(btnEv, "Theme.TextOnAccent");
@@ -2182,6 +2309,9 @@ public partial class StudioShell {
 
     public void HostUpdateInspectorTransform(float px, float py, float pz, float rx, float ry, float rz, float sx, float sy, float sz) {
         if (this.EntityInspector == null) { return; }
+        // Drag previews set native values directly; reconcile with the next
+        // authoritative snapshot even when the edit is cancelled.
+        this.EntityInspector.InvalidateInspectorValues();
         this.SetScrubberValueFast("Transform/Position.X", px);
         this.SetScrubberValueFast("Transform/Position.Y", py);
         this.SetScrubberValueFast("Transform/Position.Z", pz);
@@ -2201,6 +2331,10 @@ public partial class StudioShell {
             if (this._stagingInspector != null) {
                 for (int hi = 0; hi < this._stagingInspector.Length; hi += 1) {
                     InspectorPropertyItem hItem = this._stagingInspector[hi];
+                    if (this._inspectorSceneScriptOnly && hItem != null &&
+                        hItem.PropertyPath != null && hItem.PropertyPath.EndsWith("/__SceneBindingEnabled")) {
+                        this.EntityInspector.SetCardEnabled(hItem.GroupKey, hItem.BoolValue);
+                    }
                     if (hItem != null && hItem.CustomHostId == "tilemap_brushes_card") {
                         hasTmCustomHost = true;
                         break;
@@ -2215,7 +2349,7 @@ public partial class StudioShell {
                 this.EntityInspector.SetCustomHostContent("tilemap_brushes_card", null);
                 if (oldTmCh != null) { oldTmCh.DisposeSubtree(); }
             }
-            this.EntityInspector.SetProperties(this._stagingInspector);
+            this.EntityInspector.SetInspectorSnapshot(this._stagingInspector);
             this.EntityInspector.Background = this.ThemeBrush("Theme.BgPanel");
             if (this._lastCommittedInspectorThemeId != this._activeThemeId) {
                 this._lastCommittedInspectorThemeId = this._activeThemeId;

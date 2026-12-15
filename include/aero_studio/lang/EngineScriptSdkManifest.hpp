@@ -95,7 +95,13 @@ inline void RegisterEngineScriptSdkStubs(
     api.function("Aero.Engine", "GetMouseNormX", []() -> double { return 0.5; });
     api.function("Aero.Engine", "GetMouseNormY", []() -> double { return 0.5; });
     api.function("Aero.Engine", "GetMouseWheelDelta", []() -> double { return 0.0; });
+    api.function("Aero.Engine", "GetMouseViewportEdgeX", [](int) -> int { return 0; });
+    api.function("Aero.Engine", "GetMouseViewportEdgeY", [](int) -> int { return 0; });
+    api.function("Aero.Engine", "GetWorldPressNormX", [](int) -> double { return -1.0; });
+    api.function("Aero.Engine", "GetWorldPressNormY", [](int) -> double { return -1.0; });
     api.function("Aero.Engine", "IsMouseOverHud", []() -> bool { return false; });
+    // Compile-time signature parity with AeroEngine; the UI-only sandbox has no world cursor.
+    api.function("Aero.Engine", "SetGameCursor2D", [](std::string, int, int) -> bool { return false; });
     api.function("Aero.Engine", "ScreenToWorld2DX", [](double, double) -> double { return 0.0; });
     api.function("Aero.Engine", "ScreenToWorld2DY", [](double, double) -> double { return 0.0; });
     api.function("Aero.Engine", "GetCameraOrthoHeight", [](std::int64_t) -> double { return 6.0; });
@@ -106,6 +112,8 @@ inline void RegisterEngineScriptSdkStubs(
     api.function("Aero.Engine", "SetEntityPosition", [](std::int64_t, double, double, double) -> bool { return true; });
     api.function("Aero.Engine", "GetEntityPositionX", [](std::int64_t) -> double { return 0.0; });
     api.function("Aero.Engine", "GetEntityPositionY", [](std::int64_t) -> double { return 0.0; });
+    api.function("Aero.Engine", "GetEntityWorldPositionX", [](std::int64_t) -> double { return 0.0; });
+    api.function("Aero.Engine", "GetEntityWorldPositionY", [](std::int64_t) -> double { return 0.0; });
     api.function("Aero.Engine", "GetEntityPositionZ", [](std::int64_t) -> double { return 0.0; });
     api.function("Aero.Engine", "SpawnEntity", [](std::string) -> std::int64_t { return 0; });
     api.function("Aero.Engine", "DestroyEntity", [](std::int64_t) -> bool { return true; });
@@ -119,6 +127,17 @@ inline void RegisterEngineScriptSdkStubs(
     api.function("Aero.Engine", "AddToGroup", [](std::int64_t, std::string) -> bool { return true; });
     api.function("Aero.Engine", "IsInGroup", [](std::int64_t, std::string) -> bool { return false; });
     api.function("Aero.Engine", "GetGroupCount", [](std::string) -> std::int32_t { return 0; });
+    api.function("Aero.Engine", "GetChildByName", [](std::int64_t, std::string) -> std::int64_t { return 0; });
+    api.function("Aero.Engine", "EntityHasComponent", [](std::int64_t, std::string) -> bool { return false; });
+    api.function("Aero.Engine", "EntityHasProperty", [](std::int64_t, std::string) -> bool { return false; });
+    api.function("Aero.Engine", "GetEntityPropertyBool", [](std::int64_t, std::string, bool fallback) -> bool { return fallback; });
+    api.function("Aero.Engine", "SetEntityPropertyBool", [](std::int64_t, std::string, bool) -> bool { return false; });
+    api.function("Aero.Engine", "GetEntityPropertyInt", [](std::int64_t, std::string, std::int64_t fallback) -> std::int64_t { return fallback; });
+    api.function("Aero.Engine", "SetEntityPropertyInt", [](std::int64_t, std::string, std::int64_t) -> bool { return false; });
+    api.function("Aero.Engine", "GetEntityPropertyFloat", [](std::int64_t, std::string, double fallback) -> double { return fallback; });
+    api.function("Aero.Engine", "SetEntityPropertyFloat", [](std::int64_t, std::string, double) -> bool { return false; });
+    api.function("Aero.Engine", "GetEntityPropertyString", [](std::int64_t, std::string, std::string fallback) -> std::string { return fallback; });
+    api.function("Aero.Engine", "SetEntityPropertyString", [](std::int64_t, std::string, std::string) -> bool { return false; });
     api.function("Aero.Engine", "FindChild", [](std::int64_t, std::string) -> std::int64_t { return 0; });
     api.function("Aero.Engine", "GetNode", [](std::int64_t, std::string) -> std::int64_t { return 0; });
     api.function("Aero.Engine", "GetChildCount", [](std::int64_t) -> std::int32_t { return 0; });
@@ -214,6 +233,11 @@ inline void RegisterEngineScriptSdkStubs(
     api.function("Aero.Engine", "AddCameraTrauma", [](double) {});
 
     // --- Aero.Engine: 2D Tilemap, Derived/Override Layers, Grid A* & FlowField ---
+    api.function("Aero.Engine", "TilemapGetWidth", [](std::int64_t) -> std::int32_t { return 0; });
+    api.function("Aero.Engine", "TilemapGetHeight", [](std::int64_t) -> std::int32_t { return 0; });
+    api.function("Aero.Engine", "TilemapGetOriginX", [](std::int64_t) -> double { return 0.0; });
+    api.function("Aero.Engine", "TilemapGetOriginY", [](std::int64_t) -> double { return 0.0; });
+    api.function("Aero.Engine", "TilemapSetRuntimeBlocked", [](std::int64_t, std::int32_t, std::int32_t, bool) -> bool { return false; });
     api.function("Aero.Engine", "TilemapWorldToCellX", [](std::int64_t, double, double) -> std::int32_t { return 0; });
     api.function("Aero.Engine", "TilemapWorldToCellY", [](std::int64_t, double, double) -> std::int32_t { return 0; });
     api.function("Aero.Engine", "TilemapCellToWorldX", [](std::int64_t, std::int32_t, std::int32_t) -> double { return 0.0; });
@@ -387,11 +411,7 @@ inline void RegisterEngineScriptSdkStubs(
         "    public bool AttachToSocket(long parentId, string socketName) { return AttachToSocket(this.GetEntityId(), parentId, socketName); }\n"
         "    public long InstantiateActor2D(string anim2dPath, double x, double y, double z) { return InstantiateAnim2D(anim2dPath, x, y, z); }\n"
         "    public long SpawnAtSocket(string socketName, string assetPath) { return SpawnAtSocket(this.GetEntityId(), socketName, assetPath); }\n"
-        "    public void OnAnimEvent(string eventName, int intArg, string strArg) {}\n"
-        "    public void OnHitboxHit(long targetEntityId, string hitboxName) {}\n"
-        "    public void OnHurtboxHit(long attackerEntityId, string hitboxName) {}\n"
-        "    public void OnAnimTriggerEnter(long otherEntityId, string triggerName) {}\n"
-        "    public void OnAnimTriggerExit(long otherEntityId, string triggerName) {}\n\n"
+        // Engine dispatches animation callbacks by name; they are not base-class methods.
         "    public bool SetVelocity3D(double vx, double vy, double vz) {\n"
         "        return __aeSetVel3D(this.GetEntityId(), vx, vy, vz);\n"
         "    }\n\n"
@@ -424,6 +444,18 @@ inline void RegisterEngineScriptSdkStubs(
         "        return EmitSignal(this.GetEntityId(), signalName);\n"
         "    }\n\n"
         "    public long GetNode(string nodePath) { return GetNode(this.GetEntityId(), nodePath); }\n"
+        "    public long GetOwnerId() { return this.GetEntityId(); }\n"
+        "    public long GetChildByName(string name) { return GetChildByName(this.GetEntityId(), name); }\n"
+        "    public bool HasComponent(string name) { return EntityHasComponent(this.GetEntityId(), name); }\n"
+        "    public bool HasProperty(string path) { return EntityHasProperty(this.GetEntityId(), path); }\n"
+        "    public bool GetPropertyBool(string path, bool fallback) { return GetEntityPropertyBool(this.GetEntityId(), path, fallback); }\n"
+        "    public bool SetPropertyBool(string path, bool value) { return SetEntityPropertyBool(this.GetEntityId(), path, value); }\n"
+        "    public long GetPropertyInt(string path, long fallback) { return GetEntityPropertyInt(this.GetEntityId(), path, fallback); }\n"
+        "    public bool SetPropertyInt(string path, long value) { return SetEntityPropertyInt(this.GetEntityId(), path, value); }\n"
+        "    public double GetPropertyFloat(string path, double fallback) { return GetEntityPropertyFloat(this.GetEntityId(), path, fallback); }\n"
+        "    public bool SetPropertyFloat(string path, double value) { return SetEntityPropertyFloat(this.GetEntityId(), path, value); }\n"
+        "    public string GetPropertyString(string path, string fallback) { return GetEntityPropertyString(this.GetEntityId(), path, fallback); }\n"
+        "    public bool SetPropertyString(string path, string value) { return SetEntityPropertyString(this.GetEntityId(), path, value); }\n"
         "    public long FindChild(string childName) { return FindChild(this.GetEntityId(), childName); }\n"
         "    public int GetChildCount() { return GetChildCount(this.GetEntityId()); }\n"
         "    public long GetChild(int index) { return GetChild(this.GetEntityId(), index); }\n"

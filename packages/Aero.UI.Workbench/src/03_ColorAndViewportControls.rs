@@ -1345,26 +1345,30 @@ public class ViewportSurface : ContentControl {
         if (e != null && _isPointerCaptured) { e.Handled = true; }
     }
 
-    public override void OnMouseLeftButtonUp(MouseButtonEventArgs e) {
-        base.OnMouseLeftButtonUp(e);
+    // Hosts may end a captured editing gesture at the surface boundary.
+    public void EndPointerCapture() {
+        if (!_isPointerCaptured) { return; }
         _isPointerCaptured = false;
         ReleaseMouseCapture();
+    }
+
+    public override void OnMouseLeftButtonUp(MouseButtonEventArgs e) {
+        base.OnMouseLeftButtonUp(e);
+        EndPointerCapture();
         if (e != null && e.Handled) { return; }
         ViewportPointerUp(this, MakeViewportArgs(e.X, e.Y, 0, e.Modifiers, 0.0f));
     }
 
     public override void OnMouseRightButtonUp(MouseButtonEventArgs e) {
         base.OnMouseRightButtonUp(e);
-        _isPointerCaptured = false;
-        ReleaseMouseCapture();
+        EndPointerCapture();
         if (e != null && e.Handled) { return; }
         ViewportPointerUp(this, MakeViewportArgs(e.X, e.Y, 1, e.Modifiers, 0.0f));
     }
 
     public override void OnMouseMiddleButtonUp(MouseButtonEventArgs e) {
         base.OnMouseMiddleButtonUp(e);
-        _isPointerCaptured = false;
-        ReleaseMouseCapture();
+        EndPointerCapture();
         if (e != null && e.Handled) { return; }
         ViewportPointerUp(this, MakeViewportArgs(e.X, e.Y, 2, e.Modifiers, 0.0f));
     }

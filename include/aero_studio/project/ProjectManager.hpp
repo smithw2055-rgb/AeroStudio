@@ -41,6 +41,8 @@ struct ProjectSettings {
     std::string engineVersion = "0.2.0";
     std::string startupXamlPath;
     std::string startupScenePath;
+    // Additional publish roots. Empty defaults to all .ascene files under scenes/.
+    std::vector<std::string> buildRoots;
     std::string runtimeExecutable; // Optional external engine runtime host executable
     std::string runtimeArgs;       // Optional CLI args passed when launching external host
     bool useTextOfpaShards = false;
@@ -70,6 +72,7 @@ enum class TemplateKind : std::uint8_t {
     Platformer2D = 1,
     Action3D = 2,
     UiApp = 3,
+    Blank3D = 4,
 };
 
 struct RecentProjectEntry {
@@ -87,6 +90,7 @@ public:
     [[nodiscard]] const std::filesystem::path& HubDataDir() const noexcept { return hubDataDir_; }
     [[nodiscard]] std::filesystem::path RecentProjectsFilePath() const;
 
+    [[nodiscard]] static std::filesystem::path FindProjectManifest(const std::filesystem::path& projectDir);
     bool LoadRecentProjects();
     bool SaveRecentProjects() const;
     void RecordRecentProject(

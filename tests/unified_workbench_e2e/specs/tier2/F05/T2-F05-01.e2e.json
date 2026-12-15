@@ -22,13 +22,18 @@
       "height": 860,
       "actions": [
         { "action": "step_frames", "count": 2, "dt": 0.016 },
-        { "action": "inject_click", "x": 80, "y": 515, "button": "left" },
+        { "action": "inject_click", "x": 80, "y": 537, "button": "left" },
         { "action": "inject_key", "text": "zzzz_no_match" },
         { "action": "step_frames", "count": 2, "dt": 0.016 },
         { "action": "read_member", "member": "_assetFilterText", "save_as": "no_match_text" },
+        { "action": "read_member", "target": "AssetSearchBox", "member": "Text", "save_as": "no_match_box" },
+        { "action": "capture_bmp", "out_path": "no_match.bmp", "width": 1440, "height": 860 },
         { "action": "inject_key", "key": "a", "ctrl": true },
         { "action": "inject_key", "key": "backspace" },
         { "action": "step_frames", "count": 2, "dt": 0.016 },
+        { "action": "read_member", "member": "_assetFilterText", "save_as": "cleared_text" },
+        { "action": "read_member", "target": "AssetSearchBox", "member": "Text", "save_as": "cleared_box" },
+        { "action": "capture_bmp", "out_path": "cleared.bmp", "width": 1440, "height": 860 },
         { "action": "query_ui_layout", "save_as": "layout" },
         { "action": "query_diagnostics", "save_as": "diag" }
       ],
@@ -37,12 +42,16 @@
       "assertions": [
         { "type": "state_equals", "json_path": "ok", "expected": true },
         { "type": "state_equals", "json_path": "variables.no_match_text", "expected": "zzzz_no_match" },
+        { "type": "state_equals", "json_path": "variables.no_match_box", "expected": "zzzz_no_match" },
+        { "type": "state_equals", "json_path": "variables.cleared_text", "expected": "" },
+        { "type": "state_equals", "json_path": "variables.cleared_box", "expected": "" },
+        { "type": "bmp_diff", "path_a": "no_match.bmp", "path_b": "cleared.bmp", "region": { "x": 0, "y": 555, "width": 273, "height": 266 }, "min_changed_ratio": 0.002 },
         { "type": "state_equals", "json_path": "variables.diag.console.error_count", "expected": 0 },
         { "type": "layout_bounds", "target": "project", "found": true, "visible": true, "within_window": true }
       ]
     }
   ],
   "assertions": [
-    { "type": "file_not_modified_in_repo", "paths": ["examples/3d_physics_playground", "src", "include", "ui"] }
+    { "type": "file_not_modified_in_repo", "paths": ["tests/fixtures/inspector_session", "src", "include", "ui"] }
   ]
 }

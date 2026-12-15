@@ -73,6 +73,8 @@ public:
     ~AssetDatabase();
 
     bool OpenProjectRoot(const std::filesystem::path& projectRoot, std::string* outError = nullptr);
+    // Install a scan made in a separate, unwatched database without invalidating this instance.
+    void AdoptPreparedWorkspace(AssetDatabase& prepared);
     std::size_t ScanWorkspace(std::vector<realscript::text::AssetGuid>* outModifiedAssets = nullptr);
 
     // Asset CRUD (AssetDatabase 2.0): creates GUID-stamped starter .ascene/.rs/.agraph/.aseq/.amat/.xaml/.adata or folder
@@ -88,6 +90,9 @@ public:
     void StopBackgroundWatcher() noexcept;
     [[nodiscard]] bool IsWatcherRunning() const noexcept { return watcherRunning_.load(); }
     std::vector<realscript::text::AssetGuid> ConsumeBackgroundChangedAssets();
+    // Generate a deterministic kind/GUID glyph without touching the project cache.
+    bool GenerateAssetThumbnailRgba(realscript::text::AssetGuid guid,
+        std::uint32_t& outW, std::uint32_t& outH, std::vector<std::uint8_t>& outRgba) const;
     bool BakeAssetThumbnailToCache(realscript::text::AssetGuid guid, std::filesystem::path* outCacheFile = nullptr);
     bool LoadThumbnailRgba(
         realscript::text::AssetGuid guid,
@@ -167,7 +172,9 @@ private:
     // Background OS watcher & .aerocache state
     std::atomic<bool> watcherRunning_{false};
     std::thread watcherThread_;
+    std::mutex watcherLifecycleMutex_;
     std::mutex watcherMutex_;
+    void* watcherStopEvent_ = nullptr;
     bool watcherPendingRescan_ = false;
     std::vector<realscript::text::AssetGuid> pendingWatcherChanges_;
 

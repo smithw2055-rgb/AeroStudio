@@ -43,6 +43,12 @@ public partial class StudioShell {
     internal Dictionary<string, string> _assetSubKindsMap;
     internal Dictionary<string, bool> _assetSubExpanded;
     internal bool _assetsBatchInProgress = false;
+    private bool _hasNativeAssetCatalog = false;
+    public int AssetCatalogPublishCount = 0;
+    private int _assetThumbnailCardGeneration = 0;
+    private Grid[] _assetThumbnailSlots = new Grid[0];
+    private string[] _assetThumbnailGuids = new string[0];
+    private Dictionary<string, int> _assetThumbnailIndex = new Dictionary<string, int>();
     internal Grid _assetRootHost;
     internal ScrollViewer _projectResourcesScroll;
     internal StackPanel _projectResourcesList;
@@ -138,6 +144,7 @@ public partial class StudioShell {
         this._projectFolderPaneW = 166.0f;
         this._selectedFolderCardPath = "";
         this._assetsBatchInProgress = false;
+        this._hasNativeAssetCatalog = false;
         this._assetSubLabelsMap = new Dictionary<string, string>();
         this._assetSubKindsMap = new Dictionary<string, string>();
         this._assetSubExpanded = new Dictionary<string, bool>();
@@ -261,6 +268,12 @@ public partial class StudioShell {
             self.SetProjectViewMode("grid", true);
         };
 
+        var btnImportTexture = this.MakeTinyButton(this.BpLoc("BtnImportTexture", "Import Image", "导入图片"), "Import a PNG or JPEG into the current folder", "Theme.BgInput", "Theme.AccentHover", "");
+        btnImportTexture.Height = 20.0f;
+        btnImportTexture.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("import_texture", self.EncodePayloadPair("assetPath", self._currentAssetFolder));
+        };
+        this._projViewModeGroup.AddChild(btnImportTexture);
         this._projViewModeGroup.AddChild(this._btnProjViewTree);
         this._projViewModeGroup.AddChild(this._btnProjViewList);
         this._projViewModeGroup.AddChild(this._btnProjViewGrid);
@@ -926,7 +939,7 @@ public partial class StudioShell {
         }
         if (hasScene) {
             var miScn = this.MakeStudioMenuItem("scene", this.LocText("MenuCreateScene", "Scene (.ascene)"), "", false, false, "Theme.BadgeScene");
-            miScn.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_scene", self.EncodePayloadPair("assetPath", useAssetMenuFolder ? self._assetContextParentFolder : capFolder)); };
+            miScn.Click += (object s, RoutedEventArgs e) => { self.OpenNewSceneModal(useAssetMenuFolder ? self._assetContextParentFolder : capFolder); };
             createMenu.AddItem(miScn);
             var miPref = this.MakeStudioMenuItem("prefab", this.LocText("MenuCreatePrefab", "Prefab (.aprefab)"), "", false, false, "Theme.PrefabAccent");
             miPref.Click += (object s, RoutedEventArgs e) => { self.DispatchCommand("new_prefab", self.EncodePayloadPair("assetPath", useAssetMenuFolder ? self._assetContextParentFolder : capFolder)); };
@@ -937,6 +950,15 @@ public partial class StudioShell {
         }
     }
 
+    private MenuItem MakeTextureImportMenuItem(string folder) {
+        var self = this;
+        var item = this.MakeStudioMenuItem("add", this.BpLoc("MenuImportTexture", "Import Image / Atlas...", "导入图片 / 图集…"), "", false, false, "Theme.AccentHover");
+        item.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("import_texture", self.EncodePayloadPair("assetPath", folder));
+        };
+        return item;
+    }
+
     public ContextMenu BuildFolderBackgroundContextMenu(string targetFolder) {
         string capFolder = targetFolder == null ? "" : targetFolder;
         var cm = new ContextMenu();
@@ -944,6 +966,7 @@ public partial class StudioShell {
         var createMenu = this.MakeStudioSubmenuItem("add", this.LocText("MenuCreate", "Create"), "Theme.AccentHover");
         this.PopulateCreateAssetSubmenu(createMenu, capFolder);
         cm.AddItem(createMenu);
+        cm.AddItem(this.MakeTextureImportMenuItem(capFolder));
         cm.AddItem(this.MakeMenuAction(this.LocText("BtnRefresh", "Refresh"), "", "refresh_assets"));
         var selfBg = this;
         var miRevealBg = this.MakeStudioMenuItem("open_external", this.BpLoc("MenuShowInExplorer", "Show in Explorer", "在资源管理器中显示"), "", false, false, "Theme.TextSecondary");
@@ -994,6 +1017,7 @@ public partial class StudioShell {
         var createMenu = this.MakeStudioSubmenuItem("add", this.LocText("MenuCreate", "Create"), "Theme.AccentHover");
         this.PopulateCreateAssetSubmenu(createMenu, capFolder);
         cm.AddItem(createMenu);
+        cm.AddItem(this.MakeTextureImportMenuItem(capFolder));
         cm.AddItem(this.MakeMenuAction(this.LocText("BtnRefresh", "Refresh"), "", "refresh_assets"));
         cm.AddItem(this.MakeStudioMenuSeparator());
 
@@ -1134,9 +1158,6 @@ public partial class StudioShell {
     public void SelectAssetFolder(string folderRel) {
         this._currentAssetFolder = folderRel == null ? "" : folderRel;
         this._selectedFolderCardPath = "";
-        if (this._currentAssetFolder.Length > 0 && this._assetFolderCollapsed != null) {
-            this._assetFolderCollapsed[this._currentAssetFolder] = false;
-        }
         if (this.AssetListPanel != null) {
             this.AssetListPanel.ContextMenu = this.BuildFolderBackgroundContextMenu(this._currentAssetFolder);
         }
@@ -1169,16 +1190,6 @@ public partial class StudioShell {
         if (relPath == null || relPath.Length == 0) { return; }
         this._renamingAssetPath = relPath;
         this._assetRenameCommitSent = false;
-        if (this._assetFolderCollapsed != null) {
-            string[] segs = relPath.Split("/");
-            string acc = "";
-            for (int si = 0; si < segs.Length - 1; si += 1) {
-                string seg = segs[si];
-                if (seg.Length == 0) { continue; }
-                acc = acc.Length == 0 ? seg : (acc + "/" + seg);
-                this._assetFolderCollapsed[acc] = false;
-            }
-        }
         this.RebuildAssetTree();
         if (this._assetRenameBox != null) {
             this._assetRenameBox.Focus();
@@ -1237,12 +1248,23 @@ public partial class StudioShell {
         return btn;
     }
 
+    public bool HostHasNativeAssetCatalog() {
+        return this._hasNativeAssetCatalog;
+    }
+
+    public void HostMarkNativeAssetCatalog() {
+        this._hasNativeAssetCatalog = true;
+        this.AssetCatalogPublishCount += 1;
+    }
+
     public void HostClearAssetFolders() {
+        this._hasNativeAssetCatalog = false;
         this._assetFolders = new string[0];
     }
 
     public void HostAddAssetFolder(string relFolder) {
         if (relFolder == null || relFolder.Length == 0) { return; }
+        this._hasNativeAssetCatalog = false;
         this._assetFolders.Push(relFolder);
     }
 
@@ -1252,6 +1274,7 @@ public partial class StudioShell {
     }
 
     public void HostClearAssets() {
+        this._hasNativeAssetCatalog = false;
         this._assetsBatchInProgress = true;
         this._assetPaths = new string[0];
         this._assetKinds = new string[0];
@@ -1272,6 +1295,9 @@ public partial class StudioShell {
     }
 
     public void HostAddAssetEx(string relPath, string kindTag, bool isPrefab, string vcsBadge, string guidStr, string thumbUri) {
+        // Import sidecars belong to the source asset, not to the browser catalog.
+        if (relPath != null && relPath.ToLower().EndsWith(".import")) { return; }
+        this._hasNativeAssetCatalog = false;
         this._assetPaths.Push(relPath == null ? "" : relPath);
         this._assetKinds.Push(kindTag == null ? "Asset" : kindTag);
         this._assetIsPrefab.Push(isPrefab);
@@ -1282,6 +1308,7 @@ public partial class StudioShell {
 
     public void HostSetAssetSubItems(string parentRelPath, string subLabelsPipe, string subKindsPipe) {
         if (parentRelPath == null || parentRelPath.Length == 0) { return; }
+        this._hasNativeAssetCatalog = false;
         if (this._assetSubLabelsMap == null) { this._assetSubLabelsMap = new Dictionary<string, string>(); }
         if (this._assetSubKindsMap == null) { this._assetSubKindsMap = new Dictionary<string, string>(); }
         string normPath = parentRelPath.Replace("\\", "/");
@@ -1375,6 +1402,74 @@ public partial class StudioShell {
         string idleKey = grid ? "Theme.BgSurface" : "Theme.Transparent";
         string selectedKey = grid ? "Theme.AccentSubtle" : "Theme.BgSelected";
         this.BindThemeBackground(card, selected ? selectedKey : (card.IsMouseOver ? "Theme.BgHover" : idleKey));
+    }
+
+    // Only the laid-out grid needs RGBA. Tree/List use the existing vector type icons.
+    public string HostAssetThumbnailDemand(int limit) {
+        if (limit <= 0 || this._projectBrowserMode != "assets" || this._projectViewMode != "grid" ||
+            this._projectGridScroll == null || !this.IsElementEffectivelyVisible(this._projectGridScroll) ||
+            this._assetThumbnailSlots.Length == 0) { return ""; }
+        float width = this._projectGridScroll.ViewportWidth;
+        float height = this._projectGridScroll.ViewportHeight;
+        if (width <= 1.0f || height <= 1.0f) { return ""; }
+
+        float left = this._projectGridScroll.ViewportX;
+        float top = this._projectGridScroll.ViewportY;
+        float right = left + width;
+        float bottom = top + height;
+        // A WrapPanel arranges these equal-sized slots top to bottom. Find the first
+        // intersecting row without querying bounds on every off-screen card.
+        int lo = 0;
+        int hi = this._assetThumbnailSlots.Length;
+        while (lo < hi) {
+            int mid = lo + (hi - lo) / 2;
+            Grid slot = this._assetThumbnailSlots[mid];
+            if (slot.ActualHeight <= 0.0f) { return ""; } // Layout not ready.
+            if (slot.ViewportY + slot.ActualHeight <= top) { lo = mid + 1; }
+            else { hi = mid; }
+        }
+
+        int count = 0;
+        string demand = EditorMath.IntToStr(this._assetThumbnailCardGeneration);
+        for (int i = lo; i < this._assetThumbnailSlots.Length && count < limit; i += 1) {
+            Grid slot = this._assetThumbnailSlots[i];
+            if (slot.ViewportY >= bottom) { break; }
+            if (slot.ActualHeight <= 0.0f || slot.ActualWidth <= 0.0f ||
+                slot.ViewportY + slot.ActualHeight <= top ||
+                slot.ViewportX >= right || slot.ViewportX + slot.ActualWidth <= left) { continue; }
+            demand = demand + "|" + this._assetThumbnailGuids[i];
+            count += 1;
+        }
+        return count > 0 ? demand : "";
+    }
+
+    public void HostSetVisibleAssetThumbnail(string guid, string uri) {
+        if (guid == null || !this._assetThumbnailIndex.ContainsKey(guid)) { return; }
+        Grid slot = this._assetThumbnailSlots[this._assetThumbnailIndex[guid]];
+        UIElement[] children = slot.Children();
+        if (children == null || children.Length == 0) { return; }
+        Image existing = children.Length > 1 ? children[1] as Image : null;
+        if (uri == null || uri.Length == 0) {
+            if (existing != null) {
+                slot.RemoveChild(existing);
+                existing.DisposeSubtree();
+            }
+            children[0].Visibility = Visibility.Visible;
+            return;
+        }
+        if (existing == null) {
+            existing = new Image();
+            existing.FlowDirection = "LeftToRight";
+            existing.Width = slot.Width;
+            existing.Height = slot.Height;
+            existing.Stretch = Stretch.Uniform;
+            existing.HorizontalAlignment = HorizontalAlignment.Center;
+            existing.VerticalAlignment = VerticalAlignment.Center;
+            existing.IsHitTestVisible = false;
+            slot.AddChild(existing);
+        }
+        if (existing.Source != uri) { existing.Source = uri; }
+        children[0].Visibility = Visibility.Collapsed;
     }
 
     public int AssetRowCount() {
@@ -1539,6 +1634,13 @@ public partial class StudioShell {
         this.RebuildAssetTree();
     }
 
+    private bool IsAssetFolderCollapsed(string folderPath, bool defaultCollapsed) {
+        if (this._assetFolderCollapsed != null && this._assetFolderCollapsed.ContainsKey(folderPath)) {
+            return this._assetFolderCollapsed[folderPath];
+        }
+        return defaultCollapsed;
+    }
+
     public void RebuildAssetTree() {
         if (this.AssetFolderTree == null) { return; }
         if (this._projectBrowserMode == "assets" && this._assetRootHost != null) {
@@ -1580,6 +1682,10 @@ public partial class StudioShell {
         this._folderItemPaths = new string[0];
         this._assetItemHeaders = new UIElement[0];
         this._assetItemPaths = new string[0];
+        this._assetThumbnailCardGeneration += 1;
+        this._assetThumbnailSlots = new Grid[0];
+        this._assetThumbnailGuids = new string[0];
+        this._assetThumbnailIndex = new Dictionary<string, int>();
         this._assetSelectionVisuals = new Dictionary<string, Action<bool>>();
         this._folderSelectionVisuals = new Dictionary<string, Action<bool>>();
         this._assetRenameBox = null;
@@ -1685,7 +1791,21 @@ public partial class StudioShell {
             this.BindThemeForeground(favTitle, "Theme.Warning");
             favHdr.AddChild(favTitle);
             favRoot.SetHeader(favHdr);
-            favRoot.IsExpanded = true;
+            // Favorites is a synthetic group, not a project-relative path.
+            string favoritesExpansionKey = "/@favorites";
+            favRoot.IsExpanded = !this.IsAssetFolderCollapsed(favoritesExpansionKey, false);
+            favRoot.Expanded += (object s, RoutedEventArgs e) => {
+                if (e != null && self.IsSameElement(e.OriginalSource as UIElement, favRoot as UIElement) &&
+                    self._assetFolderCollapsed != null) {
+                    self._assetFolderCollapsed[favoritesExpansionKey] = false;
+                }
+            };
+            favRoot.Collapsed += (object s, RoutedEventArgs e) => {
+                if (e != null && self.IsSameElement(e.OriginalSource as UIElement, favRoot as UIElement) &&
+                    self._assetFolderCollapsed != null) {
+                    self._assetFolderCollapsed[favoritesExpansionKey] = true;
+                }
+            };
 
             int addedFavs = 0;
             for (int fi = 0; fi < this._favoriteAssetFolders.Length; fi += 1) {
@@ -1728,7 +1848,10 @@ public partial class StudioShell {
 
         // 3. Build Root "Assets" Node
         bool rootSel = (curFolder.Length == 0 && (this._selectedAssetPath == null || this._selectedAssetPath.Length == 0));
-        bool rootCollapsed = !isFiltering && this._assetFolderCollapsed != null && this._assetFolderCollapsed.ContainsKey("") && this._assetFolderCollapsed[""];
+        // Leave the synthetic Assets root open initially so its real folders are discoverable.
+        // Inline rename can reveal its ancestors temporarily without changing saved expansion.
+        bool renamingAsset = this._renamingAssetPath != null && this._renamingAssetPath.Length > 0;
+        bool rootCollapsed = !renamingAsset && this.IsAssetFolderCollapsed("", false);
         string rootIconBrush = rootSel ? "Theme.TextOnAccent" : (curFolder.Length == 0 ? "Theme.AccentHover" : "Theme.TextSecondary");
         var rootItem = new TreeViewItem();
         var rootHdr = new StackPanel();
@@ -1760,12 +1883,14 @@ public partial class StudioShell {
         Border capRootIconHost = rootIconHost;
         string capRootBrush = rootIconBrush;
         rootItem.Expanded += (object s, RoutedEventArgs e) => {
+            if (e == null || !self.IsSameElement(e.OriginalSource as UIElement, rootItem as UIElement)) { return; }
             if (self._assetFolderCollapsed != null) { self._assetFolderCollapsed[""] = false; }
             UIElement oldIc = capRootIconHost.Child;
             capRootIconHost.Child = self.MakeVectorIcon("folder_open", 13.0f, capRootBrush);
             if (oldIc != null) { oldIc.DisposeSubtree(); }
         };
         rootItem.Collapsed += (object s, RoutedEventArgs e) => {
+            if (e == null || !self.IsSameElement(e.OriginalSource as UIElement, rootItem as UIElement)) { return; }
             if (self._assetFolderCollapsed != null) { self._assetFolderCollapsed[""] = true; }
             UIElement oldIc = capRootIconHost.Child;
             capRootIconHost.Child = self.MakeVectorIcon("folder", 13.0f, capRootBrush);
@@ -1789,7 +1914,8 @@ public partial class StudioShell {
 
             bool isCur = (curFolder == folderPath);
             bool isFolderSel = isCur && (this._selectedAssetPath == null || this._selectedAssetPath.Length == 0);
-            bool fCollapsed = !isFiltering && this._assetFolderCollapsed != null && this._assetFolderCollapsed.ContainsKey(folderPath) && this._assetFolderCollapsed[folderPath];
+            bool revealForRename = renamingAsset && this._renamingAssetPath.StartsWith(folderPath + "/");
+            bool fCollapsed = !revealForRename && this.IsAssetFolderCollapsed(folderPath, true);
             string fIconBrush = isFolderSel ? "Theme.TextOnAccent" : (isCur ? "Theme.AccentHover" : "Theme.TextSecondary");
 
             var tvi = new TreeViewItem();
@@ -1851,12 +1977,14 @@ public partial class StudioShell {
             Border capFIconHost = fIconHost;
             string capFBrush = fIconBrush;
             tvi.Expanded += (object s, RoutedEventArgs e) => {
+                if (e == null || !self.IsSameElement(e.OriginalSource as UIElement, tvi as UIElement)) { return; }
                 if (self._assetFolderCollapsed != null) { self._assetFolderCollapsed[capFolder] = false; }
                 UIElement oldIc = capFIconHost.Child;
                 capFIconHost.Child = self.MakeVectorIcon("folder_open", 13.0f, capFBrush);
                 if (oldIc != null) { oldIc.DisposeSubtree(); }
             };
             tvi.Collapsed += (object s, RoutedEventArgs e) => {
+                if (e == null || !self.IsSameElement(e.OriginalSource as UIElement, tvi as UIElement)) { return; }
                 if (self._assetFolderCollapsed != null) { self._assetFolderCollapsed[capFolder] = true; }
                 UIElement oldIc = capFIconHost.Child;
                 capFIconHost.Child = self.MakeVectorIcon("folder", 13.0f, capFBrush);
@@ -2435,7 +2563,23 @@ public partial class StudioShell {
                             isPref ? "Theme.PrefabAccent" : this.AssetIconBrushKeyForKind(k));
                         vIcon.HorizontalAlignment = HorizontalAlignment.Center;
                         vIcon.VerticalAlignment = VerticalAlignment.Center;
-                        thumbOverlayGrid.AddChild(vIcon);
+                        string guid = (this._assetGuids != null && i < this._assetGuids.Length && this._assetGuids[i] != null)
+                            ? this._assetGuids[i] : "";
+                        if (guid.Length > 0 && !this._assetThumbnailIndex.ContainsKey(guid)) {
+                            var previewSlot = new Grid();
+                            previewSlot.Width = Math.Maxf(24.0f, tileSz - 12.0f);
+                            previewSlot.Height = Math.Maxf(24.0f, previewH - 4.0f);
+                            previewSlot.HorizontalAlignment = HorizontalAlignment.Center;
+                            previewSlot.VerticalAlignment = VerticalAlignment.Center;
+                            previewSlot.IsHitTestVisible = false;
+                            previewSlot.AddChild(vIcon);
+                            thumbOverlayGrid.AddChild(previewSlot);
+                            this._assetThumbnailIndex[guid] = this._assetThumbnailSlots.Length;
+                            this._assetThumbnailSlots.Push(previewSlot);
+                            this._assetThumbnailGuids.Push(guid);
+                        } else {
+                            thumbOverlayGrid.AddChild(vIcon);
+                        }
                     }
 
                     var kindPill = new Border();

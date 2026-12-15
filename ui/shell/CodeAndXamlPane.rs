@@ -3096,14 +3096,14 @@ public partial class StudioShell {
     }
 
     public void RequestSaveActiveDocument() {
-        string k = this._activeStageDocKind;
-        if (k == "script") {
-            this.RequestSaveScript();
-        } else if (k == "xaml") {
-            this.RequestSaveXaml();
-        } else {
-            this.DispatchCommand("save_active_document", "");
+        // XAML Inspector fields commit on focus loss. Flush the pending input
+        // before taking the document snapshot, including when invoked with Ctrl+S.
+        if (this.BtnSave != null && this._xamlPropsPanel != null &&
+            this.IsElementInside(InputDispatcher.FocusedElement(), this._xamlPropsPanel)) {
+            this.BtnSave.Focus();
         }
+        // The native active tab is authoritative; dock/workflow modes can temporarily differ.
+        this.DispatchCommand("save_active_document", "");
     }
 
     public void RequestSaveAll() {

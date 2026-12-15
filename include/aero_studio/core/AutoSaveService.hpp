@@ -16,6 +16,11 @@ struct AutoSaveConfig {
     std::size_t maxSnapshots = 5u;
 };
 
+struct AutoSaveFramePolicy {
+    bool transactionInProgress = false; // Count time, but never serialize a partial edit.
+    double maxIntervalSeconds = 0.0; // Zero preserves the configured project interval.
+};
+
 struct RecoveryCandidateInfo {
     bool hasPendingRecovery = false;
     bool staleLockDetected = false;
@@ -63,7 +68,8 @@ public:
         std::uint64_t topCommandId,
         bool allowWrite,
         std::filesystem::path* outWrittenPath = nullptr,
-        std::string* outError = nullptr);
+        std::string* outError = nullptr,
+        AutoSaveFramePolicy framePolicy = {});
     bool SaveSnapshotNow(
         std::string_view serializedDocText,
         std::uint64_t currentRevision,

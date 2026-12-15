@@ -28,6 +28,24 @@ struct ExternalBridgeLiveTelemetry {
 
 namespace aero_studio::detail {
 
+[[nodiscard]] inline std::vector<std::string> DecodeAtlasSliceSelection(const EditorCommandPayload& payload) {
+    if (payload.extras.count("slices") == 0u) {
+        const std::string name = !payload.textPayload.empty() ? payload.textPayload : payload.GetExtraString("slice");
+        return name.empty() ? std::vector<std::string>{} : std::vector<std::string>{name};
+    }
+    const std::string list = payload.GetExtraString("slices");
+    std::vector<std::string> names;
+    std::size_t start = 0u;
+    while (start <= list.size()) {
+        const auto end = list.find('\n', start);
+        if (end == start || start == list.size()) return {};
+        names.push_back(list.substr(start, end == std::string::npos ? end : end - start));
+        if (end == std::string::npos) break;
+        start = end + 1u;
+    }
+    return names;
+}
+
 [[nodiscard]] inline std::string ToUtf8GenericStr(const std::filesystem::path& p) {
     const auto u8 = p.generic_u8string();
     return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
@@ -84,6 +102,7 @@ inline bool WriteFileUtf8(const std::filesystem::path& path, std::string_view te
         (hc.requestedBackend == aero::RequestedBackend::Software) ||
         (cfg.preferSoftwareRasterizer && hc.requestedBackend == aero::RequestedBackend::Auto);
     hc.enableHighDpi = cfg.enableHighDpi;
+    hc.deferInteractiveUiPoolSweep = true;
     hc.dpiScale = cfg.dpiScale;
     hc.enableStencilJit = cfg.enableStencilJit;
     hc.assetSearchDirs.push_back((cfg.studioRootDir / "ui").generic_string());
@@ -244,51 +263,6 @@ inline bool PublishViewportFrameOutput(
     }
     return {};
 }
-
-class MoveAssetAndRewriteSchemaCommand final : public IEditorCommand {
-public:
-    MoveAssetAndRewriteSchemaCommand(
-        AssetDatabase& assetDb,
-        bridge::SchemaDocumentModel& schemaDoc,
-        std::string oldRelPath,
-        std::string newRelPath)
-        : assetDb_(assetDb),
-          schemaDoc_(schemaDoc),
-          oldRelPath_(std::move(oldRelPath)),
-          newRelPath_(std::move(newRelPath)) {}
-
-    bool Execute() override {
-        const bool wasWatching = assetDb_.IsWatcherRunning();
-        if (wasWatching) assetDb_.StopBackgroundWatcher();
-        const bool ok = assetDb_.MoveAsset(oldRelPath_, newRelPath_, nullptr);
-        if (ok) {
-            (void)assetDb_.UpdateAssetPathReferences(oldRelPath_, newRelPath_, nullptr);
-            (void)schemaDoc_.RewriteAssetPaths(oldRelPath_, newRelPath_);
-        }
-        if (wasWatching) assetDb_.StartBackgroundWatcher();
-        return ok;
-    }
-
-    void Undo() override {
-        const bool wasWatching = assetDb_.IsWatcherRunning();
-        if (wasWatching) assetDb_.StopBackgroundWatcher();
-        if (assetDb_.MoveAsset(newRelPath_, oldRelPath_, nullptr)) {
-            (void)assetDb_.UpdateAssetPathReferences(newRelPath_, oldRelPath_, nullptr);
-            (void)schemaDoc_.RewriteAssetPaths(newRelPath_, oldRelPath_);
-        }
-        if (wasWatching) assetDb_.StartBackgroundWatcher();
-    }
-
-    [[nodiscard]] std::string Description() const override {
-        return "Move Asset " + oldRelPath_ + " -> " + newRelPath_;
-    }
-
-private:
-    AssetDatabase& assetDb_;
-    bridge::SchemaDocumentModel& schemaDoc_;
-    std::string oldRelPath_;
-    std::string newRelPath_;
-};
 
 [[nodiscard]] inline std::string FlattenSingleLine(std::string s) {
     for (char& c : s) {
@@ -921,8 +895,9 @@ inline void ReadNodeWorldScaleXY(
             outCells.insert(outCells.end(), cap, static_cast<int>(v32));
         }
     } else if (!rawStr.empty()) {
+        constexpr std::size_t kMaxCsvCells = 1024u * 1024u;
         std::size_t pos = 0u;
-        while (pos <= rawStr.size()) {
+        while (pos <= rawStr.size() && outCells.size() < kMaxCsvCells) {
             const std::size_t cm = rawStr.find(',', pos);
             std::string_view tok = (cm == std::string_view::npos) ? rawStr.substr(pos) : rawStr.substr(pos, cm - pos);
             while (!tok.empty() && tok.front() == ' ') tok.remove_prefix(1u);

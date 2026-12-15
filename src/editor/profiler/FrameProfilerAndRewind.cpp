@@ -88,7 +88,7 @@ ProfilerStatsSummary FrameProfilerAndRewind::ComputeStatsSummary(std::size_t las
 
     double sumSim = 0.0, sumWorld = 0.0, sumUi = 0.0, sumTotal = 0.0, sumDraws = 0.0, sumTris = 0.0;
     for (const auto& s : samples) {
-        const double total = s.cpuSimMs + s.cpuWorldRenderMs + s.cpuUiRenderMs;
+        const double total = s.TotalCpuMs();
         simVals.push_back(s.cpuSimMs);
         worldVals.push_back(s.cpuWorldRenderMs);
         uiVals.push_back(s.cpuUiRenderMs);
@@ -105,6 +105,21 @@ ProfilerStatsSummary FrameProfilerAndRewind::ComputeStatsSummary(std::size_t las
         stats.maxWorldRenderMs = std::max(stats.maxWorldRenderMs, s.cpuWorldRenderMs);
         stats.maxUiRenderMs = std::max(stats.maxUiRenderMs, s.cpuUiRenderMs);
         stats.maxTotalCpuMs = std::max(stats.maxTotalCpuMs, total);
+        stats.maxFrameRemainderMs = std::max(stats.maxFrameRemainderMs, s.frameRemainderMs);
+        if (s.remoteHierarchyPolled) {
+            ++stats.remoteHierarchyPollCount;
+            if (s.remoteHierarchyFull) ++stats.remoteHierarchyFullCount;
+            if (s.remoteHierarchyUnchanged) ++stats.remoteHierarchyUnchangedCount;
+            stats.remoteHierarchyResponseBytes += s.remoteHierarchyResponseBytes;
+            stats.maxRemoteHierarchyMs = std::max(stats.maxRemoteHierarchyMs, s.remoteHierarchyMs);
+            stats.maxRemoteHierarchyRpcMs = std::max(stats.maxRemoteHierarchyRpcMs, s.remoteHierarchyRpcMs);
+            stats.maxRemoteHierarchyParseMs = std::max(stats.maxRemoteHierarchyParseMs, s.remoteHierarchyParseMs);
+            stats.maxRemoteHierarchyApplyMs = std::max(stats.maxRemoteHierarchyApplyMs, s.remoteHierarchyApplyMs);
+        }
+        if (s.remoteInspectorPolled) {
+            ++stats.remoteInspectorPollCount;
+            stats.maxRemoteInspectorMs = std::max(stats.maxRemoteInspectorMs, s.remoteInspectorMs);
+        }
         stats.maxDrawCalls = std::max(stats.maxDrawCalls, s.rhiDrawCalls);
         stats.maxTriangles = std::max(stats.maxTriangles, s.rhiTriangles);
         if (total > 16.6) ++stats.spikeCountOver16_6Ms;
@@ -134,15 +149,9 @@ std::string FrameProfilerAndRewind::FormatSummaryReport() const {
     char buf[384];
     std::snprintf(
         buf, sizeof(buf),
-        "Frame #%llu | Sim: %.2fms | Bridge: %.2fms | UI: %.2fms (%zu 4KB pages) | Heaps(UI=%zu B, Sim=%zu B) | Snapshots=%zu",
+        "Frame #%llu | Step %.2f ms | Update %.2f | Viewports %.2f | UI %.2f | Tail %.2f",
         static_cast<unsigned long long>(s.frameNumber),
-        s.cpuSimMs,
-        s.cpuWorldRenderMs,
-        s.cpuUiRenderMs,
-        s.pagedRenderTreePages,
-        s.uiHeapLiveBytes,
-        s.simHeapLiveBytes,
-        snapshots_.size());
+        s.TotalCpuMs(), s.cpuSimMs, s.cpuWorldRenderMs, s.cpuUiRenderMs, s.frameRemainderMs);
     return std::string(buf);
 }
 

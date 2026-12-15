@@ -2,6 +2,7 @@
 #include "realscript/tooling/Json.h"
 
 #include <algorithm>
+#include <optional>
 #include <cctype>
 #include <fstream>
 #include <sstream>
@@ -51,6 +52,24 @@ const char* FieldKindToString(FieldKind k) noexcept {
         sv.remove_suffix(1);
     }
     return std::string(sv);
+}
+
+// Inspector widgets consume plain values; preserve the typed .ascene spelling.
+std::string InspectorScriptOverrideText(std::string_view raw, FieldKind kind) {
+    if (raw.size() >= 2u && raw.front() == '"' && raw.back() == '"') {
+        std::string error;
+        if (const auto parsed = realscript::tooling::Json::parse(std::string(raw), error);
+            parsed && parsed->isString()) return parsed->stringValue();
+    }
+    if (kind != FieldKind::String && kind != FieldKind::AssetRef && kind != FieldKind::Enum &&
+        !raw.empty() && raw.back() == ')') {
+        for (const std::string_view tag : {"int(", "long(", "float(", "double(", "bool(", "vec2(", "vec3(", "color("}) {
+            if (raw.size() > tag.size() && raw.substr(0, tag.size()) == tag) {
+                return TrimAsciiToken(raw.substr(tag.size(), raw.size() - tag.size() - 1u));
+            }
+        }
+    }
+    return std::string(raw);
 }
 
 [[nodiscard]] std::string CanonicalTilemapPropKey(std::string_view rawKey) {
@@ -348,12 +367,13 @@ public:
         std::uint64_t nodeId,
         std::string cardId,
         bool isAdd,
-        std::map<std::string, std::string> initialOrSavedProps)
+        std::map<std::string, std::string> initialOrSavedProps,
+        std::optional<bool> scriptEnabled = std::nullopt)
         : doc_(doc),
           nodeId_(nodeId),
           cardId_(std::move(cardId)),
           isAdd_(isAdd),
-          props_(std::move(initialOrSavedProps)) {}
+          props_(std::move(initialOrSavedProps)), scriptEnabled_(scriptEnabled) {}
 
     bool Execute() override {
         return ApplyState(isAdd_);
@@ -377,12 +397,14 @@ private:
                 }
                 n.meta.attachedCardIds = n.cardOrder;
                 n.cardProps[cardId_] = props_;
+                if (scriptEnabled_) n.scriptCardEnabled[cardId_] = *scriptEnabled_;
             } else {
                 const auto it = n.cardProps.find(cardId_);
                 if (it != n.cardProps.end()) props_ = it->second;
                 n.cardOrder.erase(std::remove(n.cardOrder.begin(), n.cardOrder.end(), cardId_), n.cardOrder.end());
                 n.meta.attachedCardIds = n.cardOrder;
                 n.cardProps.erase(cardId_);
+                n.scriptCardEnabled.erase(cardId_);
             }
             return true;
         }
@@ -394,6 +416,7 @@ private:
     std::string cardId_;
     bool isAdd_ = true;
     std::map<std::string, std::string> props_;
+    std::optional<bool> scriptEnabled_;
 };
 
 class NodeMetaIncrementalCommand final : public IEditorCommand {
@@ -1017,6 +1040,7 @@ void ComponentSchemaRegistry::RegisterDefaults() {
         {"EnableSsao", "Screen-Space AO", FieldKind::Bool, 0u, 1u, "true", "true"},
         {"SsaoIntensity", "SSAO Strength", FieldKind::Float, 0u, 4u, "0.45", "0.45", 0.0, 2.0, 0.05, {}, "EnableSsao==true"},
         {"EnableFxaa", "FXAA Anti-Alias", FieldKind::Bool, 0u, 1u, "true", "true"},
+        {"EnableTonemapping", "HDR Filmic Post-Processing", FieldKind::Bool, 0u, 1u, "true", "true"},
     };
     RegisterSchema(std::move(wenv));
 }
@@ -1212,7 +1236,10 @@ SchemaDocumentModel::SchemaDocumentModel(EditorTransactionBus& txBus, ComponentS
 
 SchemaDocumentModel::NodeRecord* SchemaDocumentModel::FindMutable(std::uint64_t nodeId) noexcept {
     for (auto& n : nodes_) {
-        if (n.meta.nodeId == nodeId) return &n;
+        if (n.meta.nodeId == nodeId) {
+            ++contentRevision_;
+            return &n;
+        }
     }
     return nullptr;
 }
@@ -1278,7 +1305,8 @@ bool SchemaDocumentModel::GetNodePropertySchema(
                 }
                 PropertyFieldSchema inst = f;
                 if (const auto vit = valMap.find(f.path); vit != valMap.end()) {
-                    inst.currentValue = vit->second;
+                    inst.currentValue = schema->category == "Scripts"
+                        ? InspectorScriptOverrideText(vit->second, f.kind) : vit->second;
                 } else {
                     inst.currentValue = f.defaultValue;
                 }
@@ -1286,6 +1314,12 @@ bool SchemaDocumentModel::GetNodePropertySchema(
                     rec->prefabOverriddenKeys.find(cardId + "/" + f.path) != rec->prefabOverriddenKeys.end();
                 card.fields.push_back(std::move(inst));
             }
+        } else if (rec->scriptCardEnabled.count(cardId) != 0u) {
+            // Preserve overrides from uncompiled classes without guessing their visibility.
+            card.title = cardId;
+            card.category = "Scripts";
+            card.iconKey = "script";
+            card.removable = true;
         } else {
             card.title = cardId;
             card.category = "Custom";
@@ -1352,6 +1386,16 @@ std::string SchemaDocumentModel::GetPropertyValue(
     std::string_view propPath) const {
     const auto* rec = FindConst(nodeId);
     if (!rec) return {};
+    if (renderPreviewProperties_) {
+        if (const auto node = renderPreviewProperties_->find(nodeId); node != renderPreviewProperties_->end()) {
+            std::string fullPath(cardId);
+            fullPath += '/';
+            fullPath += propPath;
+            if (const auto property = node->second.find(fullPath); property != node->second.end()) {
+                return property->second;
+            }
+        }
+    }
     if (cardId == "SequencerPlayer" && propPath == "Playing") {
         return GetPropertyValue(nodeId, "SequencerPlayer", "PlayOnStart");
     }
@@ -1417,6 +1461,7 @@ bool SchemaDocumentModel::SetPropertyDirectWithoutUndo(
     std::string_view value) {
     auto* rec = FindMutable(nodeId);
     if (!rec) return false;
+    if (rec->meta.uniqueName == SceneRootUniqueName && (cardId == "Entity" || cardId == "Transform")) return false;
     const std::string cKey(cardId);
     std::string pKey(propPath);
     std::string valOwned(value);
@@ -1546,6 +1591,7 @@ bool SchemaDocumentModel::ExecuteCardAction(
 }
 
 void SchemaDocumentModel::ReplaceAllNodes(std::vector<NodeRecord> nextNodes) {
+    ++contentRevision_;
     nodes_ = std::move(nextNodes);
     for (auto& n : nodes_) {
         n.meta.attachedCardIds = n.cardOrder;
@@ -1553,6 +1599,29 @@ void SchemaDocumentModel::ReplaceAllNodes(std::vector<NodeRecord> nextNodes) {
             nextNodeId_ = n.meta.nodeId + 1u;
         }
     }
+}
+
+std::uint64_t SchemaDocumentModel::SceneRootId() const noexcept {
+    for (const auto& n : nodes_) {
+        if (n.meta.parentId == 0u && n.meta.uniqueName == SceneRootUniqueName) return n.meta.nodeId;
+    }
+    return 0u;
+}
+
+std::uint64_t SchemaDocumentModel::EnsureSceneRoot() {
+    if (const auto id = SceneRootId(); id != 0u) return id;
+    for (const auto& n : nodes_) {
+        if (n.meta.uniqueName == SceneRootUniqueName) return 0u;
+    }
+    NodeRecord root{};
+    const auto id = nextNodeId_;
+    root.meta.nodeId = id;
+    root.meta.name = "Scene";
+    root.meta.uniqueName = SceneRootUniqueName;
+    root.cardOrder = {"Transform"};
+    root.meta.attachedCardIds = root.cardOrder;
+    root.cardProps["Transform"] = {{"Position", "0,0,0"}, {"Rotation", "0,0,0"}, {"Scale", "1,1,1"}};
+    return txBus_.Commit(std::make_unique<CreateNodeIncrementalCommand>(*this, std::move(root))) ? id : 0u;
 }
 
 std::uint64_t SchemaDocumentModel::CreateNode(std::string_view name, std::uint64_t parentId) {
@@ -1574,7 +1643,7 @@ std::uint64_t SchemaDocumentModel::CreateNode(std::string_view name, std::uint64
 }
 
 bool SchemaDocumentModel::DeleteNode(std::uint64_t nodeId) {
-    if (!NodeExists(nodeId)) return false;
+    if (!NodeExists(nodeId) || nodeId == SceneRootId()) return false;
     std::set<std::uint64_t> toDelete{nodeId};
     bool grew = true;
     while (grew) {
@@ -1606,7 +1675,9 @@ bool SchemaDocumentModel::IsAncestor(std::uint64_t ancestorId, std::uint64_t chi
 }
 
 bool SchemaDocumentModel::ReparentNode(std::uint64_t nodeId, std::uint64_t newParentId) {
-    if (nodeId == 0u || nodeId == newParentId) return false;
+    const auto sceneRootId = SceneRootId();
+    if (nodeId == 0u || nodeId == sceneRootId) return false;
+    if (nodeId == newParentId) return false;
     if (newParentId != 0u && (!NodeExists(newParentId) || IsAncestor(nodeId, newParentId))) return false;
     const auto* cur = FindConst(nodeId);
     if (!cur) return false;
@@ -1619,7 +1690,9 @@ bool SchemaDocumentModel::MoveNode(
     std::uint64_t newParentId,
     std::uint64_t insertBeforeId,
     std::uint64_t insertAfterId) {
-    if (nodeId == 0u || nodeId == newParentId) return false;
+    const auto sceneRootId = SceneRootId();
+    if (nodeId == 0u || nodeId == sceneRootId) return false;
+    if (nodeId == newParentId) return false;
     if (nodeId == insertBeforeId || nodeId == insertAfterId) return false;
     if (newParentId != 0u && (!NodeExists(newParentId) || IsAncestor(nodeId, newParentId))) return false;
     if (!FindConst(nodeId)) return false;
@@ -1642,6 +1715,17 @@ bool SchemaDocumentModel::AddComponentCard(std::uint64_t nodeId, std::string_vie
         *this, nodeId, key, /*isAdd=*/true, std::move(defaults)));
 }
 
+bool SchemaDocumentModel::AddScriptCard(std::uint64_t nodeId, std::string_view typeId) {
+    const auto* cur = FindConst(nodeId);
+    const auto* schema = registry_.FindSchema(typeId);
+    if (!cur || !schema || typeId.empty()) return false;
+    const std::string key(typeId);
+    if (std::find(cur->cardOrder.begin(), cur->cardOrder.end(), key) != cur->cardOrder.end()) return false;
+    // No serialized overrides on first attachment: retain the RealScript field initializers.
+    return txBus_.Commit(std::make_unique<CardLifecycleIncrementalCommand>(
+        *this, nodeId, key, true, std::map<std::string, std::string>{}, true));
+}
+
 bool SchemaDocumentModel::RemoveComponentCard(std::uint64_t nodeId, std::string_view typeId) {
     const auto* cur = FindConst(nodeId);
     if (!cur || typeId.empty()) return false;
@@ -1652,11 +1736,14 @@ bool SchemaDocumentModel::RemoveComponentCard(std::uint64_t nodeId, std::string_
     if (const auto it = cur->cardProps.find(key); it != cur->cardProps.end()) {
         saved = it->second;
     }
+    std::optional<bool> scriptEnabled;
+    if (const auto it = cur->scriptCardEnabled.find(key); it != cur->scriptCardEnabled.end()) scriptEnabled = it->second;
     return txBus_.Commit(std::make_unique<CardLifecycleIncrementalCommand>(
-        *this, nodeId, key, /*isAdd=*/false, std::move(saved)));
+        *this, nodeId, key, /*isAdd=*/false, std::move(saved), scriptEnabled));
 }
 
 bool SchemaDocumentModel::SetNodeName(std::uint64_t nodeId, std::string_view newName) {
+    if (nodeId == SceneRootId()) return false;
     const auto* cur = FindConst(nodeId);
     if (newName.empty() || !cur) return false;
     SchemaTreeNode next = cur->meta;
@@ -1665,6 +1752,7 @@ bool SchemaDocumentModel::SetNodeName(std::uint64_t nodeId, std::string_view new
 }
 
 bool SchemaDocumentModel::SetNodeActive(std::uint64_t nodeId, bool active) {
+    if (nodeId == SceneRootId()) return false;
     const auto* cur = FindConst(nodeId);
     if (!cur) return false;
     SchemaTreeNode next = cur->meta;
@@ -1673,6 +1761,7 @@ bool SchemaDocumentModel::SetNodeActive(std::uint64_t nodeId, bool active) {
 }
 
 bool SchemaDocumentModel::SetNodeLocked(std::uint64_t nodeId, bool locked) {
+    if (nodeId == SceneRootId()) return false;
     const auto* cur = FindConst(nodeId);
     if (!cur) return false;
     SchemaTreeNode next = cur->meta;
@@ -1773,6 +1862,7 @@ bool SchemaDocumentModel::ParseFromText(std::string_view text, std::string* outE
         return false;
     }
 
+    ++contentRevision_;
     std::vector<NodeRecord> parsedNodes;
     NodeRecord* cur = nullptr;
     std::uint64_t maxId = 0u;

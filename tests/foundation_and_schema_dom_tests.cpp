@@ -1,6 +1,7 @@
 #include "aero_studio/assets/AssetDatabase.hpp"
 #include "aero_studio/bridge/ISchemaInspector.hpp"
 #include "aero_studio/core/AutoSaveService.hpp"
+#include "aero_studio/core/EditorDragDropService.hpp"
 #include "aero_studio/core/EditorTransactionBus.hpp"
 #include "aero_studio/core/ProjectValidator.hpp"
 #include "aero_studio/editors/TileSetDocument.hpp"
@@ -326,6 +327,7 @@ int TestAssetDatabaseAutoSaveAndValidator() {
     settings.projectName = "FoundationTest";
     settings.startupXamlPath = "ui/Main.xaml";
     settings.startupScenePath = "scenes/Stage.ascene";
+    settings.buildRoots = {"ui/Main.xaml"};
     CHECK_TRUE(settings.SaveToFile(ws / "project.aeroproj"));
 
     AssetDatabase db;
@@ -348,7 +350,26 @@ int TestAssetDatabaseAutoSaveAndValidator() {
     const auto impact = db.AnalyzeDeleteImpact(xamlGuid);
     CHECK_TRUE(!impact.SafeToDelete());
 
-    CHECK_TRUE(db.MoveAsset("ui/Main.xaml", "ui/RenamedMain.xaml"));
+    CHECK_TRUE(!db.AnalyzeDeleteImpact(sceneGuid).SafeToDelete());
+    const auto sceneRefs = db.GetAssetReferenceReport(sceneGuid);
+    CHECK_TRUE(sceneRefs.incomingReferencers.size() == 1u);
+    CHECK_TRUE(sceneRefs.incomingReferencers.front().relativePath == "project.aeroproj");
+    EditorTransactionBus moves;
+    CHECK_TRUE(moves.Commit(std::make_unique<MoveAssetCommand>(db, "ui/Main.xaml", "ui/RenamedMain.xaml")));
+    ProjectSettings afterMove{};
+    CHECK_TRUE(afterMove.LoadFromFile(ws / "project.aeroproj"));
+    CHECK_TRUE(afterMove.startupXamlPath == "ui/RenamedMain.xaml");
+    CHECK_TRUE(afterMove.buildRoots == std::vector<std::string>{"ui/RenamedMain.xaml"});
+    const auto revisionBeforeCollision = moves.Revision();
+    WriteText(ws / "ui/Main.xaml", "<Grid/>");
+    CHECK_TRUE(!moves.Undo());
+    CHECK_TRUE(moves.Revision() == revisionBeforeCollision && moves.UndoCount() == 1u && !moves.CanRedo());
+    std::filesystem::remove(ws / "ui/Main.xaml");
+    CHECK_TRUE(moves.Undo());
+    CHECK_TRUE(afterMove.LoadFromFile(ws / "project.aeroproj"));
+    CHECK_TRUE(afterMove.startupXamlPath == "ui/Main.xaml");
+    CHECK_TRUE(afterMove.buildRoots == settings.buildRoots);
+    CHECK_TRUE(moves.Redo());
     const auto* movedRec = db.FindByRelativePath("ui/RenamedMain.xaml");
     CHECK_TRUE(movedRec != nullptr && movedRec->guid == xamlGuid);
 
@@ -449,6 +470,10 @@ int TestProjectCapabilitiesAndStartupDefaults() {
         ProjectSettings sLoaded{};
         CHECK_TRUE(sLoaded.ParseFromJson(dumped));
         CHECK_TRUE(sLoaded.CapabilitiesSummary() == "scene2d,ui,script");
+
+        ProjectSettings invalidRoots{};
+        CHECK_TRUE(!invalidRoots.ParseFromJson(R"({"buildRoots":["../other/scene.ascene"]})"));
+        CHECK_TRUE(!invalidRoots.ParseFromJson(R"({"buildRoots":"scenes/wrong.ascene"})"));
 
         ProjectSettings sUnknown{};
         CHECK_TRUE(sUnknown.ParseFromJson(R"({"defaultRenderMode":"UI","capabilities":["ui","vr_experimental"]})"));
@@ -580,6 +605,47 @@ int TestStudio3DSchemaParityAndAction3DTemplate() {
         CHECK_TRUE(loaded3d.inputActions.size() == 1u);
         CHECK_TRUE(!loaded3d.inputActions[0].mouseButtons.empty());
         CHECK_TRUE(loaded3d.inputActions[0].mouseButtons[0] == "Left");
+    }
+
+    // Blank is a true game scene, not a copy of the UI App starter.
+    {
+        const auto wsTpl = MakeTempWorkspace("blank_2d_template");
+        ProjectHubService hub(wsTpl / "hub_data");
+        const auto projDir = wsTpl / "Blank2D";
+        std::filesystem::path manifest;
+        std::string error;
+        CHECK_TRUE(hub.CreateProjectFromTemplate(projDir, "Blank2D", TemplateKind::Blank, &manifest, &error));
+        ProjectSettings settings{};
+        CHECK_TRUE(settings.LoadFromFile(manifest, &error));
+        CHECK_TRUE(settings.defaultRenderMode == "2D");
+        CHECK_TRUE(settings.HasCapability("scene2d"));
+        CHECK_TRUE(settings.startupXamlPath.empty());
+        SchemaDocumentModel emptyScene(bus, reg);
+        CHECK_TRUE(emptyScene.LoadFromFile(projDir / settings.startupScenePath, &error));
+        CHECK_TRUE(emptyScene.NodeCount() == 0u);
+        CHECK_TRUE(!std::filesystem::exists(projDir / "ui/MainHud.xaml"));
+        CHECK_TRUE(!std::filesystem::exists(projDir / "scripts/UiAppController.rs"));
+        CHECK_TRUE(!std::filesystem::exists(projDir / "graphs/MainState.agraph"));
+        CHECK_TRUE(ProjectHubService::FindProjectManifest(projDir) == manifest);
+        CHECK_TRUE(!hub.CreateProjectFromTemplate(projDir, "Refuse to overwrite", TemplateKind::Blank3D, nullptr, &error));
+        CHECK_TRUE(settings.LoadFromFile(manifest, &error));
+        CHECK_TRUE(settings.projectName == "Blank2D");
+
+        const auto blank3d = wsTpl / "Blank3D";
+        CHECK_TRUE(hub.CreateProjectFromTemplate(blank3d, "Blank3D", TemplateKind::Blank3D, &manifest, &error));
+        CHECK_TRUE(settings.LoadFromFile(manifest, &error));
+        CHECK_TRUE(settings.defaultRenderMode == "3D");
+        CHECK_TRUE(settings.HasCapability("scene3d"));
+        CHECK_TRUE(!settings.HasCapability("scene2d"));
+        CHECK_TRUE(settings.startupXamlPath.empty());
+        CHECK_TRUE(emptyScene.LoadFromFile(blank3d / settings.startupScenePath, &error));
+        CHECK_TRUE(emptyScene.NodeCount() == 0u);
+        CHECK_TRUE(!std::filesystem::exists(blank3d / "ui/MainHud.xaml"));
+
+        CHECK_TRUE(ProjectHubService::FindProjectManifest(wsTpl).empty());
+        const auto unsafe = wsTpl / "InvalidName";
+        CHECK_TRUE(!hub.CreateProjectFromTemplate(unsafe, "Invalid|Name", TemplateKind::Blank, nullptr, &error));
+        CHECK_TRUE(!std::filesystem::exists(unsafe));
     }
 
     // 4. Verify TemplateKind::Action3D starter template completeness & 0-error script compilation
@@ -771,9 +837,54 @@ int TestTileSetDocumentAndChunkSchemaRoundtrip() {
     return 0;
 }
 
+int TestPreviewPropertiesDoNotModifyScene() {
+    using namespace aero_studio;
+    using namespace aero_studio::bridge;
+    ComponentSchemaRegistry registry;
+    EditorTransactionBus tx;
+    SchemaDocumentModel doc(tx, registry);
+    const auto actor = doc.CreateNode("Beacon", 0u);
+    CHECK_TRUE(doc.SetPropertyDirectWithoutUndo(actor, "Transform", "Position", "21.79,82,0"));
+    const auto scene = doc.SerializeToText();
+    const auto revision = tx.Revision();
+
+    SchemaDocumentModel::PreviewProperties preview;
+    preview[actor]["Transform/Position.X"] = "16.0000";
+    CHECK_TRUE(doc.SetRenderPreviewProperties(&preview) == nullptr);
+    CHECK_TRUE(doc.GetPropertyValue(actor, "Transform", "Position.X") == "16.0000");
+    CHECK_TRUE(doc.GetPropertyValue(actor, "Transform", "Position.Y") == "82");
+    CHECK_TRUE(doc.SerializeToText() == scene);
+    CHECK_TRUE(tx.Revision() == revision);
+    CHECK_TRUE(doc.SetRenderPreviewProperties(nullptr) == &preview);
+    CHECK_TRUE(doc.GetPropertyValue(actor, "Transform", "Position.X") == "21.79");
+    return 0;
+}
+
+int TestTileSetInspectorDropCompatibility() {
+    using namespace aero_studio;
+    EditorDragDropService drag;
+    DragPayload payload{};
+    payload.kind = DragPayloadKind::Asset;
+    payload.assetKind = "TileSet";
+    payload.assetPaths = {"tilesets/Badlands.atileset"};
+    CHECK_TRUE(drag.BeginDrag(std::move(payload)));
+    (void)drag.UpdateTarget(DragDropTargetKind::Inspector, "inspector", 1, "Sprite2D/TexturePath");
+    CHECK_TRUE(!drag.CanDrop());
+    (void)drag.UpdateTarget(DragDropTargetKind::Viewport, "viewport");
+    CHECK_TRUE(!drag.CanDrop());
+    (void)drag.UpdateTarget(DragDropTargetKind::Inspector, "inspector", 1, "tilemap:tileset");
+    CHECK_TRUE(drag.CanDrop());
+    (void)drag.UpdateTarget(DragDropTargetKind::Inspector, "inspector", 1, "TilemapLayer/TileSetPath");
+    CHECK_TRUE(drag.CanDrop());
+    CHECK_TRUE(drag.CommitDrop());
+    return 0;
+}
+
 } // namespace
 
 int main() {
+    if (int rc = TestPreviewPropertiesDoNotModifyScene(); rc != 0) return rc;
+    if (int rc = TestTileSetInspectorDropCompatibility(); rc != 0) return rc;
     if (int rc = TestTransactionBusAndSelectionSet(); rc != 0) return rc;
     if (int rc = TestSchemaRegistryAndSchemaDocumentModel(); rc != 0) return rc;
     if (int rc = TestTileSetDocumentAndChunkSchemaRoundtrip(); rc != 0) return rc;

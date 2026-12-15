@@ -174,7 +174,18 @@ bool RunGitStatusPorcelain(const std::filesystem::path& workingDir, std::string&
     }
     return true;
 #else
-    const std::string cmd = "git -C \"" + ToUtf8GenericStr(workingDir) + "\" status --porcelain -uall -- . 2>/dev/null";
+    auto quotePosix = [](std::string_view arg) -> std::string {
+        std::string out;
+        out.reserve(arg.size() + 2u);
+        out.push_back('\'');
+        for (char c : arg) {
+            if (c == '\'') out += "'\\''";
+            else out.push_back(c);
+        }
+        out.push_back('\'');
+        return out;
+    };
+    const std::string cmd = "git -C " + quotePosix(ToUtf8GenericStr(workingDir)) + " status --porcelain -uall -- . 2>/dev/null";
     FILE* pipe = popen(cmd.c_str(), "r");
     if (!pipe) {
         outErr = "Failed to spawn git status";
@@ -318,6 +329,11 @@ std::string ProjectSettings::SerializeToJson() const {
         {"inputActions", Json(std::move(actionsArr))},
         {"physicsLayers", Json(std::move(physicsObj))},
     };
+    if (!buildRoots.empty()) {
+        Json::Array roots;
+        for (const auto& path : buildRoots) roots.emplace_back(path);
+        root["buildRoots"] = Json(std::move(roots));
+    }
     if (!capabilities.empty()) {
         Json::Array capsArr;
         for (const auto& c : capabilities) {
@@ -346,6 +362,7 @@ bool ProjectSettings::ParseFromJson(std::string_view jsonText, std::string* outE
     engineVersion = "0.2.0";
     startupXamlPath.clear();
     startupScenePath.clear();
+    buildRoots.clear();
     runtimeExecutable.clear();
     runtimeArgs.clear();
     useTextOfpaShards = false;
@@ -374,6 +391,24 @@ bool ProjectSettings::ParseFromJson(std::string_view jsonText, std::string* outE
     }
     if (const auto* v = obj.find("targetHeight"); v && v->isNumber()) {
         targetHeight = static_cast<std::uint32_t>(std::max<std::int64_t>(64, v->integerValue(720)));
+    }
+    if (const auto* roots = obj.find("buildRoots")) {
+        if (!roots->isArray()) {
+            if (outError) *outError = "buildRoots must be an array of asset paths";
+            return false;
+        }
+        for (const auto& item : roots->arrayValue()) {
+            if (!item.isString() || item.stringValue().empty()) {
+                if (outError) *outError = "Invalid buildRoots path";
+                return false;
+            }
+            const auto assetPath = U8Path(item.stringValue());
+            if (assetPath.has_root_path() || std::find(assetPath.begin(), assetPath.end(), "..") != assetPath.end()) {
+                if (outError) *outError = "buildRoots must stay inside the project";
+                return false;
+            }
+            buildRoots.push_back(item.stringValue());
+        }
     }
     if (const auto* caps = obj.find("capabilities"); caps && caps->isArray()) {
         for (const auto& item : caps->arrayValue()) {
@@ -449,6 +484,22 @@ bool ProjectSettings::LoadFromFile(const std::filesystem::path& path, std::strin
 // ============================================================================
 // ProjectHubService
 // ============================================================================
+std::filesystem::path ProjectHubService::FindProjectManifest(const std::filesystem::path& projectDir) {
+    std::error_code ec;
+    if (projectDir.empty() || !std::filesystem::is_directory(projectDir, ec)) return {};
+    const auto canonical = projectDir / "project.aeroproj";
+    if (std::filesystem::is_regular_file(canonical, ec)) return canonical;
+    ec.clear();
+    std::filesystem::path manifest;
+    for (std::filesystem::directory_iterator it(projectDir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().extension() != ".aeroproj") continue;
+        if (!it->is_regular_file(ec)) continue;
+        if (!manifest.empty()) return {}; // A directory must identify exactly one project.
+        manifest = it->path();
+    }
+    return ec ? std::filesystem::path{} : manifest;
+}
+
 ProjectHubService::ProjectHubService(std::filesystem::path hubDataDir)
     : hubDataDir_(std::move(hubDataDir)) {
     if (!hubDataDir_.empty()) {
@@ -573,15 +624,27 @@ bool ProjectHubService::CreateProjectFromTemplate(
         return false;
     }
 
-    std::error_code ec;
-    std::filesystem::create_directories(destDir / "scenes", ec);
-    std::filesystem::create_directories(destDir / "scripts", ec);
-    std::filesystem::create_directories(destDir / "ui", ec);
-    std::filesystem::create_directories(destDir / "graphs", ec);
-    if (ec) {
-        if (outError) *outError = "Failed to create project directory tree: " + ec.message();
+    if (std::any_of(name.begin(), name.end(), [](char ch) {
+        return static_cast<unsigned char>(ch) < 32u || std::string_view{"<>\\\"|&"}.find(ch) != std::string_view::npos;
+    })) {
+        if (outError) *outError = "Project name contains unsupported characters";
         return false;
     }
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(destDir, ec);
+    if (ec || (exists && (!std::filesystem::is_directory(destDir, ec) ||
+        !std::filesystem::is_empty(destDir, ec))) || ec) {
+        if (outError) *outError = "Choose an empty or new project folder";
+        return false;
+    }
+    for (const auto* folder : {"scenes", "scripts", "ui", "graphs"}) {
+        std::filesystem::create_directories(destDir / folder, ec);
+        if (ec) {
+            if (outError) *outError = "Failed to create project directory tree: " + ec.message();
+            return false;
+        }
+    }
+    const bool blank = kind == TemplateKind::Blank || kind == TemplateKind::Blank3D;
 
     const std::string projName(name);
     const std::string projStem = SanitizeProjectStem(name);
@@ -615,9 +678,11 @@ bool ProjectHubService::CreateProjectFromTemplate(
 
     switch (kind) {
     case TemplateKind::Blank:
-        settings.defaultRenderMode = "UI";
-        settings.capabilities = {"ui", "motion", "script"};
-        settings.inputActions.push_back({"Confirm", {"Enter", "Space"}, {"Left"}, "", 1.0f});
+    case TemplateKind::Blank3D:
+        settings.defaultRenderMode = kind == TemplateKind::Blank ? "2D" : "3D";
+        settings.capabilities = {kind == TemplateKind::Blank ? "scene2d" : "scene3d", "ui", "motion", "script"};
+        settings.startupXamlPath.clear();
+        sceneText.resize(sceneText.find('\n') + 1u); // Retain the scene header, not the UI app demo entity.
         break;
     case TemplateKind::Platformer2D: {
         settings.defaultRenderMode = "2D";
@@ -953,15 +1018,15 @@ bool ProjectHubService::CreateProjectFromTemplate(
         if (outError) *outError = "Failed to write starter scene";
         return false;
     }
-    if (!WriteWholeFile(destDir / U8Path(scriptRelPath), scriptCode)) {
+    if (!blank && !WriteWholeFile(destDir / U8Path(scriptRelPath), scriptCode)) {
         if (outError) *outError = "Failed to write starter script";
         return false;
     }
-    if (!WriteWholeFile(destDir / "ui" / "MainHud.xaml", xamlCode)) {
+    if (!blank && !WriteWholeFile(destDir / "ui" / "MainHud.xaml", xamlCode)) {
         if (outError) *outError = "Failed to write starter XAML";
         return false;
     }
-    if (!WriteWholeFile(destDir / "graphs" / "MainState.agraph", graphText)) {
+    if (!blank && !WriteWholeFile(destDir / "graphs" / "MainState.agraph", graphText)) {
         if (outError) *outError = "Failed to write starter state graph";
         return false;
     }

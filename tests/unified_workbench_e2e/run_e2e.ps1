@@ -7,7 +7,31 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DefaultStudioRoot = (Resolve-Path (Join-Path $ScriptDir "..\..")).Path
 $DefaultBuildDir = Join-Path $DefaultStudioRoot "build\Release"
 $DefaultE2EBuildDir = Join-Path $DefaultStudioRoot "build_unified_e2e\Release"
-$DefaultCMakeBinDir = "C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin"
+function Resolve-DefaultCMakeBinDir([string] $StudioRoot) {
+    $cmakeOnPath = Get-Command cmake -ErrorAction SilentlyContinue
+    if ($cmakeOnPath) { return (Split-Path -Parent $cmakeOnPath.Source) }
+    $cacheFile = Join-Path $StudioRoot "build\CMakeCache.txt"
+    if (Test-Path $cacheFile) {
+        $m = Get-Content -LiteralPath $cacheFile | Select-String -Pattern '^CMAKE_COMMAND:[^=]+=(.+)$' | Select-Object -First 1
+        if ($m -and (Test-Path $m.Matches[0].Groups[1].Value)) {
+            return (Split-Path -Parent $m.Matches[0].Groups[1].Value)
+        }
+    }
+    $candidates = @(
+        "C:\Program Files\CMake\bin",
+        "C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin",
+        "C:\Program Files\Microsoft Visual Studio\18\Professional\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin",
+        "C:\Program Files\Microsoft Visual Studio\18\Enterprise\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin",
+        "C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin",
+        "C:\Program Files\Microsoft Visual Studio\2022\Professional\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin",
+        "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin"
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path (Join-Path $c "cmake.exe")) { return $c }
+    }
+    return ""
+}
+$DefaultCMakeBinDir = Resolve-DefaultCMakeBinDir $DefaultStudioRoot
 
 function Show-Usage {
     Write-Host @"
@@ -18,12 +42,13 @@ Usage:
 Options (supports both --Flag and -Flag):
   --Milestone <M1..M5|all>         Comma-separated milestones (default: all)
   --Tier <1|2|3|4|all>             Comma-separated tiers (default: all)
+  --Ids <id,id,...>                Select exact manifest IDs
   --Filter <pattern>               Filter tests by ID/title/feature/path substring or glob
   --BuildDriver                    Configure & build cpp_driver into build_unified_e2e (Release)
   --ValidateSuite                  Strict manifest schema, unique ID, directory alignment, and fixture check
   --DryRun                         Validate and print planned execution without running tests
   --KeepWorkspacesOnFailure        Preserve isolated temp workspaces when a test fails
-  --OutReport <path>               Write structured JSON report to <path>
+  --OutReport <path>               Atomically checkpoint JSON coverage to <path> throughout the run
   --StudioRoot <path>              AeroStudio repository root (default: $DefaultStudioRoot)
   --BuildDir <path>                AeroStudio Release binary directory (default: $DefaultBuildDir)
   --E2EBuildDir <path>             Standalone cpp_driver Release dir (default: $DefaultE2EBuildDir)
@@ -36,6 +61,7 @@ $opts = @{
     Milestone               = "all"
     Tier                    = "all"
     Filter                  = ""
+    Ids                     = ""
     BuildDriver             = $false
     ValidateSuite           = $false
     DryRun                  = $false
@@ -87,6 +113,7 @@ while ($idx -lt $rawArgs.Count) {
         "milestone"               { $opts.Milestone = Get-FlagValue }
         "tier"                    { $opts.Tier = Get-FlagValue }
         "filter"                  { $opts.Filter = Get-FlagValue }
+        "ids"                     { $opts.Ids = Get-FlagValue }
         "screenshotoutdir"        { $opts.ScreenshotOutDir = Get-FlagValue }
         "outreport"               { $opts.OutReport = Get-FlagValue }
         "studioroot"              { $opts.StudioRoot = Get-FlagValue }
@@ -116,8 +143,6 @@ $pythonExe = $null
 $pythonCmd = Get-Command python -ErrorAction SilentlyContinue
 if ($pythonCmd) {
     $pythonExe = $pythonCmd.Source
-} elseif (Test-Path "C:\Users\macx\AppData\Local\Programs\Python\Python314\python.exe") {
-    $pythonExe = "C:\Users\macx\AppData\Local\Programs\Python\Python314\python.exe"
 } else {
     $pyLauncher = Get-Command py -ErrorAction SilentlyContinue
     if ($pyLauncher) {
@@ -162,6 +187,10 @@ if ($opts.KeepWorkspacesOnFailure) { $pyArgs.Add("--keep-workspaces-on-failure")
 if ($opts.Filter -ne "") {
     $pyArgs.Add("--filter")
     $pyArgs.Add($opts.Filter)
+}
+if ($opts.Ids -ne "") {
+    $pyArgs.Add("--ids")
+    $pyArgs.Add($opts.Ids)
 }
 if ($opts.ScreenshotOutDir -ne "") {
     $pyArgs.Add("--screenshot-out-dir")

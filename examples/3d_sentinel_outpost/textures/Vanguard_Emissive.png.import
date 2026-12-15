@@ -1,7 +1,0 @@
-@aero-import version=1
-guid=efff8cf4-4e63-45c4-9ac3-d4974803cf23
-importer=texture2d
-filter=linear
-wrap=repeat
-srgb=true
-ppu=100.0000

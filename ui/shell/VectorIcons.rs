@@ -36,6 +36,7 @@ public partial class StudioShell {
         if (name == "anim_player") { return "M4,4 H20 V20 H4 Z M6,6 V8 H18 V6 Z M9,10.5 L16,14 L9,17.5 Z"; }
         if (name == "tilemap") { return "M3,3 H11 V11 H3 Z M13,3 H21 V11 H13 Z M3,13 H11 V21 H3 Z M13,13 H21 V21 H13 Z"; }
         if (name == "collider") { return "M4,4 H20 V20 H4 Z M7,7 V17 H17 V7 Z"; }
+        if (name == "script_scroll") { return "M7,3 H19 Q22,3 22,6 V8 H19 V17 Q19,21 15.5,21 H5 Q2,21 2,18 V15 H5 V6 Q5,3 7,3 Z M8,5 Q7,5 7,6 V15 H14 V18 Q14,19 15.5,19 Q17,19 17,17 V5 Z M4,17 V18 Q4,19 5,19 H12.2 L12,17 Z M19,5 V6 H20 Q20,5 19,5 Z M9,7 H15 V8.5 H9 Z M9,10.5 H15 V12 H9 Z"; }
         if (name == "script") { return "M9,6 L3,12 L9,18 L10.5,16.5 L6,12 L10.5,7.5 Z M15,6 L21,12 L15,18 L13.5,16.5 L18,12 L13.5,7.5 Z"; }
         if (name == "prefab") { return "M12,2 L20,6.5 V17.5 L12,22 L4,17.5 V6.5 Z M12,6 L8,8.5 V15.5 L12,18 L16,15.5 V8.5 Z"; }
         if (name == "material") { return "M12,2 A10,10 0 1,0 12,22 A10,10 0 1,0 12,2 Z M12,5 A7,7 0 0,1 19,12 H12 Z"; }
@@ -90,6 +91,11 @@ public partial class StudioShell {
         if (name == "wrench") { return "M19.5,6.5 L16.5,9.5 L14.5,7.5 L17.5,4.5 A5,5 0 0,0 11.5,11.5 L4,19 L5.5,20.5 L13,13 A5,5 0 0,0 19.5,6.5 Z"; }
         if (name == "refresh") { return "M12,4 A8,8 0 1,0 19.5,14.5 H17.3 A6,6 0 1,1 12,6 V9 L16.5,5.5 L12,2 Z"; }
         // Inspector / Prefab
+        if (name == "spark_slice") { return "M3,4 H12 V6 H5 V13 H3 Z M3,15 H5 V19 H9 V21 H3 Z M14,3 L16,10 L23,12 L16,14 L14,21 L12,14 L5,12 L12,10 Z"; }
+        if (name == "shape_none") { return "M12,2 A10,10 0 1,0 12,22 A10,10 0 1,0 12,2 Z M12,4 A8,8 0 1,1 12,20 A8,8 0 1,1 12,4 Z M5.6,7 L7,5.6 L18.4,17 L17,18.4 Z"; }
+        if (name == "slope_left") { return "M4,5 L20,19 H4 Z"; }
+        if (name == "slope_right") { return "M20,5 V19 H4 Z"; }
+        if (name == "liquid") { return "M12,2 C15,7 19,11 19,15 A7,7 0 0,1 5,15 C5,11 9,7 12,2 Z M8,15 A4,4 0 0,0 12,19 V17 A2,2 0 0,1 10,15 Z"; }
         if (name == "apply") { return "M12,2 A10,10 0 1,0 12,22 A10,10 0 1,0 12,2 Z M10,14.5 L6.5,11 L8,9.5 L10,11.5 L16,5.5 L17.5,7 Z"; }
         if (name == "reset") { return "M12,5 A7,7 0 1,1 5.5,14.5 H7.7 A5,5 0 1,0 12,7 V10 L7.5,6.5 L12,3 Z"; }
         if (name == "open_external") { return "M4,4 H12 V6 H6 V18 H18 V12 H20 V20 H4 Z M14,4 H20 V10 H18 V7.4 L11.7,13.7 L10.3,12.3 L16.6,6 H14 Z"; }
@@ -225,6 +231,8 @@ public partial class StudioShell {
         if (name == "onion" || name == "onion_skin") { return "M14,5 A7,7 0 1,1 14,19 A7,7 0 1,1 14,5 Z M6.5,6.5 A7.5,7.5 0 0,0 6.5,17.5 L5,19 A9.5,9.5 0 0,1 5,5 Z"; }
         if (name == "search") { return "M10,3 A7,7 0 1,0 10,17 A7,7 0 1,0 10,3 Z M10,5.5 A4.5,4.5 0 1,1 10,14.5 A4.5,4.5 0 1,1 10,5.5 Z M15.5,14 L21,19.5 L19.5,21 L14,15.5 Z"; }
         // Entities
+        if (name == "scene_settings") { return "M10,1 H14 L14.8,4.2 L17.3,5.6 L20.4,4.7 L22.4,8.1 L20,10.4 V13.6 L22.4,15.9 L20.4,19.3 L17.3,18.4 L14.8,19.8 L14,23 H10 L9.2,19.8 L6.7,18.4 L3.6,19.3 L1.6,15.9 L4,13.6 V10.4 L1.6,8.1 L3.6,4.7 L6.7,5.6 L9.2,4.2 Z M12,8 A4,4 0 1,1 12,16 A4,4 0 1,1 12,8 Z"; }
+        if (name == "entity_anchor") { return "M12,1.5 A3.25,3.25 0 1,0 12,8 A3.25,3.25 0 1,0 12,1.5 Z M12,3.4 A1.35,1.35 0 1,1 12,6.1 A1.35,1.35 0 1,1 12,3.4 Z M11,7.6 H13 V10 H16.2 V12 H13 V19.8 C16.5,19.4 19.1,17.7 20,14.9 L17.7,15.8 L19.7,11.8 L23,15.3 L22,15.6 C20.8,19.3 17.2,22 12,22 C6.8,22 3.2,19.3 2,15.6 L1,15.3 L4.3,11.8 L6.3,15.8 L4,14.9 C4.9,17.7 7.5,19.4 11,19.8 V12 H7.8 V10 H11 Z"; }
         if (name == "entity_empty") { return "M11.2,2 H12.8 V11.2 H22 V12.8 H12.8 V22 H11.2 V12.8 H2 V11.2 H11.2 Z M4.6,18.2 L10.2,12.6 L11.4,13.8 L5.8,19.4 Z M18.2,4.6 L19.4,5.8 L13.8,11.4 L12.6,10.2 Z"; }
         if (name == "light_dir") { return "M8,4 A5,5 0 1,0 8,14 A5,5 0 1,0 8,4 Z M8,6.2 A2.8,2.8 0 1,1 8,11.8 A2.8,2.8 0 1,1 8,6.2 Z M14.5,6 H20 V4.5 L22.5,7 L20,9.5 V8 H14.5 Z M14.5,12 H20 V10.5 L22.5,13 L20,15.5 V14 H14.5 Z M11,17 H18.5 V15.5 L21,18 L18.5,20.5 V19 H11 Z"; }
         if (name == "light_point") { return "M12,4 A5.5,5.5 0 0,1 15.5,13.8 V16 H8.5 V13.8 A5.5,5.5 0 0,1 12,4 Z M9,17.5 H15 V19.2 H9 Z M10.2,20.2 H13.8 V21.8 H10.2 Z M11.2,1 H12.8 V3 H11.2 Z M2,10.2 H4.2 V11.8 H2 Z M19.8,10.2 H22 V11.8 H19.8 Z M4.2,3.8 L5.4,2.6 L7,4.2 L5.8,5.4 Z M19.8,3.8 L18.2,5.4 L17,4.2 L18.6,2.6 Z"; }
@@ -256,6 +264,10 @@ public partial class StudioShell {
         if (name == "sym_class") { return "M3,4 H11 V10 H3 Z M13,12 H21 V16 H13 Z M13,18 H21 V22 H13 Z M6,10 H8 V19 H13 V21 H6 Z M8,13 H13 V15 H8 Z"; }
         if (name == "sym_struct") { return "M3,4 H21 V9 H3 Z M3,12 H11 V20 H3 Z M13,12 H21 V20 H13 Z M5,14 V18 H9 V14 Z"; }
         if (name == "sym_enum") { return "M4,3 H20 V21 H4 Z M6,5 V19 H18 V5 Z M8,8 H16 V10 H8 Z M8,11.5 H16 V13.5 H8 Z M8,15 H13 V17 H8 Z"; }
+        // Script outline: function, adjustable property, and field.
+        if (name == "outline_method") { return "M14,4 C11,4 9.8,6 9.2,9 H6 V11 H8.8 L7.5,17 C7.2,18.6 6.5,19.4 5.1,19.4 H4 V21.5 H5.3 C8.2,21.5 9.4,19.5 10,17 L11.3,11 H15 V9 H11.8 C12.2,7.1 12.9,6.2 14.3,6.2 H16 V4 Z M17,9 L18.6,8 L22,13.5 L18.6,19 L17,18 L19.8,13.5 Z"; }
+        if (name == "outline_property") { return "M3,6 H7 V4 H10 V6 H21 V8 H10 V10 H7 V8 H3 Z M3,12 H14 V10 H17 V12 H21 V14 H17 V16 H14 V14 H3 Z M3,18 H8 V16 H11 V18 H21 V20 H11 V22 H8 V20 H3 Z"; }
+        if (name == "outline_field") { return "M4,5 H20 V19 H4 Z M6,7 V17 H18 V7 Z M8,9 H16 V11 H8 Z M8,13 H13 V15 H8 Z"; }
         if (name == "sym_fn") { return "M12,2.5 L20.5,7.2 V16.8 L12,21.5 L3.5,16.8 V7.2 Z M12,5 L6.2,8.2 L12,11.4 L17.8,8.2 Z M5.5,10.1 V15.6 L11,18.7 V13.2 Z M13,13.2 V18.7 L18.5,15.6 V10.1 Z"; }
         if (name == "sym_prop") { return "M18.5,5.5 L15.5,8.5 L13.5,6.5 L16.5,3.5 A5,5 0 0,0 10.5,10.5 L4,17 L7,20 L13.5,13.5 A5,5 0 0,0 18.5,5.5 Z"; }
         if (name == "sym_field") { return "M3,7 L12,3 L21,7 V17 L12,21 L3,17 Z M12,5.3 L6,8 L12,10.7 L18,8 Z M5,9.8 V15.6 L11,18.3 V12.5 Z"; }
@@ -339,12 +351,19 @@ public partial class StudioShell {
 
     public void ClearPanelChildrenSafely(Panel panel) {
         if (panel == null) { return; }
-        UIElement[] old = panel.Children();
+        // Children() aliases the live array; ClearChildren() clears that
+        // instance in place. Snapshot the child references before detaching.
+        UIElement[] children = panel.Children();
+        int count = children.Length;
+        if (count == 0) { return; }
+        UIElement[] old = new UIElement[count];
+        for (int i = 0; i < count; i += 1) { old[i] = children[i]; }
         panel.ClearChildren();
-        if (old != null) {
-            for (int i = 0; i < old.Length; i += 1) {
-                if (old[i] != null) { old[i].DisposeSubtree(); }
-            }
+        for (int i = 0; i < count; i += 1) {
+            UIElement retired = old[i];
+            // An Unloaded callback is allowed to reparent a child. It is
+            // no longer owned by the panel and must not be destroyed here.
+            if (retired != null && retired.Parent == null) { retired.DisposeSubtree(); }
         }
     }
 

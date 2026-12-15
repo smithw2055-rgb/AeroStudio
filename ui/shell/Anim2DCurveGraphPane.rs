@@ -45,6 +45,148 @@ public partial class StudioShell {
     internal float _a2CkDragInTx = 0.67f;
     internal float _a2CkDragInTy = 0.67f;
 
+    internal bool _amobCurveDragMoved = false;
+    internal float _amobGroupStartX = 0.0f;
+    internal float _amobGroupDelta = 0.0f;
+    internal string _amobGroupRefs = "";
+    internal int _amobGroupClip = -1;
+
+    internal bool IsAmobCurveKeySelected(string ch, int key) {
+        for (int i = 0; i < this._aKeyTrIdx.Length; i += 1) {
+            int tr = this._aKeyTrIdx[i];
+            if (this._aKeySel[i] && this._aKeyLocalIdx[i] == key && this.AmobCurveChannelId(tr) == ch) { return true; }
+        }
+        return false;
+    }
+
+    internal bool BeginAmobCurveGroup(MouseButtonEventArgs e, float lx, float ly, float padL, float padT,
+        float plotW, float plotH, float dur, float yMin, float ySpan) {
+        int hit = -1;
+        float nearest = 64.0f;
+        for (int i = 0; i < this._a2CkChannel.Length; i += 1) {
+            float dx = lx - (padL + this._a2CkTime[i] / dur * plotW);
+            float dy = ly - (padT + (1.0f - (this._a2CkVal[i] - yMin) / ySpan) * plotH);
+            float distance = dx * dx + dy * dy;
+            if (distance < nearest) { nearest = distance; hit = i; }
+        }
+        if (hit < 0) { return false; }
+        string channel = this._a2CkChannel[hit];
+        int key = this._a2CkKeyIdx[hit];
+        bool toggle = KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl());
+        bool hitSelected = this.IsAmobCurveKeySelected(channel, key);
+        string spec = "";
+        int count = 0;
+        for (int i = 0; i < this._aKeyTrIdx.Length; i += 1) {
+            int tr = this._aKeyTrIdx[i];
+            if (tr < 0 || tr >= this._amobCurveTrackEnabled.Length || !this._amobCurveTrackEnabled[tr]) { continue; }
+            bool current = this._aKeyLocalIdx[i] == key && this.AmobCurveChannelId(tr) == channel;
+            bool include = toggle ? (current ? !this._aKeySel[i] : this._aKeySel[i]) :
+                (hitSelected ? this._aKeySel[i] : current);
+            if (!include) { continue; }
+            if (count > 0) { spec = spec + ","; }
+            spec = spec + EditorMath.IntToStr(tr) + ":" + EditorMath.IntToStr(this._aKeyLocalIdx[i]);
+            count += 1;
+        }
+        if (toggle || (channel != this._a2CurveActiveChannel && (!hitSelected || count < 2))) {
+            string payload = this.EncodePayloadPair("extra.keys", spec);
+            if (count == 0) { payload = payload + this.EncodePayloadPair("extra.clear", "1"); }
+            this.DispatchCommand("seq_select_keys", payload);
+            e.Handled = true;
+            return true;
+        }
+        if (!hitSelected || count < 2) { return false; }
+        this._amobGroupRefs = spec;
+        this._amobGroupClip = this._amobCurveClip;
+        this._amobGroupStartX = lx;
+        this._amobGroupDelta = 0.0f;
+        this._a2CkDragMode = 4;
+        this._a2CurveCanvas.CaptureMouse();
+        if (this._a2CurveReadoutLbl != null) { this._a2CurveReadoutLbl.Text = "Move selected keys in time"; }
+        e.Handled = true;
+        return true;
+    }
+
+
+
+    internal bool IsAmobCurveSource() {
+        return this._animTimelineMode == "motion" && !this._motionAnim2dActive &&
+               this._motionStageMode == "animate" && this._amobCurveClip >= 0;
+    }
+
+    public float HostAnimTimelineFrameStepSeconds(bool shift) {
+        float fps = (this._animTimelineMode == "motion" && this._animClipFps > 0.5f) ? this._animClipFps : 60.0f;
+        return (shift ? 3.0f : 1.0f) / fps;
+    }
+
+    internal int ActiveAmobCurveTrack() {
+        return this.IsAmobCurveSource() ? this._a2CurveTrackIdx : -1;
+    }
+
+    internal void SyncAmobValueCurves() {
+        if (this._a2CkDragMode != 0) { return; }
+        int first = -1;
+        int active = -1;
+        for (int i = 0; i < this._amobCurveTrackEnabled.Length; i += 1) {
+            if (!this._amobCurveTrackEnabled[i]) { continue; }
+            if (first < 0) { first = i; }
+            if (this._aTrActive[i]) { active = i; }
+        }
+        if (active < 0) { active = first; }
+        this.HostClearAnim2dCurves(active, active >= 0 ? this._aTrLabels[active] : "No numeric tracks");
+        this._a2CurveTrackIdx = active;
+        this._a2CurveActiveChannel = active >= 0 ? this.AmobCurveChannelId(active) : "";
+        this._a2CurveSelectedKeyIdx = -1;
+        if (active >= 0) {
+            for (int i = 0; i < this._aKeyTrIdx.Length; i += 1) {
+                int track = this._aKeyTrIdx[i];
+                if (track < 0 || track >= this._amobCurveTrackEnabled.Length || !this._amobCurveTrackEnabled[track]) { continue; }
+                int interp = this._aKeyInterp[i];
+                bool bezier = (interp == 2);
+                this.HostAddAnim2dCurveKey(this.AmobCurveChannelId(track), this._aKeyLocalIdx[i],
+                    this._aKeyTimes[i], this._aKeyVals[i],
+                    bezier ? 5 : (interp <= 1 ? interp : 6),
+                    bezier ? this._aKeyP0[i] : 0.33f, bezier ? this._aKeyP1[i] : 0.33f,
+                    bezier ? this._aKeyP2[i] : 0.67f, bezier ? this._aKeyP3[i] : 0.67f);
+                if (track == active && this._aKeySel[i]) { this._a2CurveSelectedKeyIdx = this._aKeyLocalIdx[i]; }
+            }
+        }
+        this.HostCommitAnim2dCurves();
+        if (this._a2CurveReadoutLbl != null) {
+            this._a2CurveReadoutLbl.Text = active < 0
+                ? "Create a numeric track in the timeline first"
+                : "Shift+click to add | Ctrl+click to select | Drag a group to retime";
+        }
+    }
+
+    internal void DispatchCurveEdit(string payload, bool remove) {
+        if (!this.IsAmobCurveSource()) {
+            this.DispatchCommand(remove ? "anim2d_remove_curve_key" : "anim2d_upsert_curve_key", payload);
+            return;
+        }
+        int track = this.ActiveAmobCurveTrack();
+        if (track < 0 || this._animPlaying) { return; }
+        string enc = payload + this.EncodePayloadPair("extra.clipIndex", EditorMath.IntToStr(this._amobCurveClip))
+                   + this.EncodePayloadPair("extra.trackIndex", EditorMath.IntToStr(track));
+        if (remove) { enc = enc + this.EncodePayloadPair("extra.remove", "1"); }
+        this.DispatchCommand("motion_edit_value_curve", enc);
+    }
+
+    internal float SampleDisplayedCurveAt(float time, float fallback) {
+        int previous = -1;
+        for (int i = 0; i < this._a2CkTime.Length; i += 1) {
+            if (this._a2CkChannel[i] != this._a2CurveActiveChannel) { continue; }
+            if (this._a2CkTime[i] > time) {
+                if (previous < 0) { return this._a2CkVal[i]; }
+                float u = (time - this._a2CkTime[previous]) / Math.Maxf(0.0001f, this._a2CkTime[i] - this._a2CkTime[previous]);
+                float f = this.EvalAnim2dCurveSegment(this._a2CkInterp[previous], u, this._a2CkOutTx[previous],
+                    this._a2CkOutTy[previous], this._a2CkInTx[previous], this._a2CkInTy[previous]);
+                return this._a2CkVal[previous] + f * (this._a2CkVal[i] - this._a2CkVal[previous]);
+            }
+            previous = i;
+        }
+        return previous >= 0 ? this._a2CkVal[previous] : fallback;
+    }
+
     public void HostClearAnim2dCurves(int vtIdx, string trackName) {
         this._a2CurveTrackIdx = vtIdx >= 0 ? vtIdx : 0;
         this._a2CurveTrackName = (trackName != null && trackName.Length > 0) ? trackName : "Body";
@@ -82,13 +224,26 @@ public partial class StudioShell {
 
     public void HostCommitAnim2dCurves() {
         // Auto-pick a channel that has keys if current active channel has none
-        if (this.CountAnim2dCurveKeys(this._a2CurveActiveChannel) == 0 && this._a2CkChannel.Length > 0) {
+        if (!this.IsAmobCurveSource() && this.CountAnim2dCurveKeys(this._a2CurveActiveChannel) == 0 && this._a2CkChannel.Length > 0) {
             this._a2CurveActiveChannel = this._a2CkChannel[0];
         }
         this.RebuildAnim2dCurveChannelList();
         if (this._a2CurveCanvas != null) {
             this._a2CurveCanvas.InvalidateDraw();
         }
+    }
+
+    public int HostVisibleNumericCurveCount() {
+        string[] visible = new string[0];
+        for (int i = 0; i < this._a2CkChannel.Length; i += 1) {
+            string ch = this._a2CkChannel[i];
+            bool found = false;
+            for (int j = 0; j < visible.Length; j += 1) {
+                if (visible[j] == ch) { found = true; break; }
+            }
+            if (!found) { visible.Push(ch); }
+        }
+        return visible.Length;
     }
 
     internal int CountAnim2dCurveKeys(string ch) {
@@ -105,7 +260,32 @@ public partial class StudioShell {
         if (interp == 3) { return "EaseOut"; }
         if (interp == 4) { return "EaseInOut"; }
         if (interp == 5) { return "Bezier"; }
+        if (interp == 6) { return "Runtime easing (simplified graph)"; }
         return "Linear";
+    }
+
+    // Identity is track position rather than label: separate objects can both expose X or Scale.
+    internal string AmobCurveChannelId(int track) {
+        return "#" + EditorMath.IntToStr(track);
+    }
+
+    internal string AmobCurveColorToken(int track) {
+        int slot = track % 6;
+        if (slot == 0) { return "Theme.Info"; }
+        if (slot == 1) { return "Theme.Success"; }
+        if (slot == 2) { return "Theme.Warning"; }
+        if (slot == 3) { return "Theme.Purple"; }
+        if (slot == 4) { return "Theme.Danger"; }
+        return "Theme.AccentHover";
+    }
+
+    internal uint CurvePlotColor(string ch) {
+        if (this.IsAmobCurveSource()) {
+            for (int i = 0; i < this._amobCurveTrackEnabled.Length; i += 1) {
+                if (this.AmobCurveChannelId(i) == ch) { return this.ThemeRgba(this.AmobCurveColorToken(i), 255u); }
+            }
+        }
+        return this.Anim2dCurveChannelColor(ch);
     }
 
     internal uint Anim2dCurveChannelColor(string ch) {
@@ -120,13 +300,25 @@ public partial class StudioShell {
     internal void ComputeAnim2dCurveYBounds(string ch, float[] outMinMax) {
         float yMin = 0.0f;
         float yMax = 1.15f;
+        if (this.IsAmobCurveSource() && this._a2CkVal.Length > 0) {
+            yMin = this._a2CkVal[0];
+            yMax = yMin;
+            for (int i = 1; i < this._a2CkVal.Length; i += 1) {
+                yMin = Math.Minf(yMin, this._a2CkVal[i]);
+                yMax = Math.Maxf(yMax, this._a2CkVal[i]);
+            }
+            float pad = Math.Maxf(0.15f, (yMax - yMin) * 0.18f);
+            outMinMax[0] = yMin - pad;
+            outMinMax[1] = yMax + pad;
+            return;
+        }
         if (ch == "EmissiveIntensity") { yMin = 0.0f; yMax = 3.2f; }
         else if (ch == "ScaleX" || ch == "ScaleY") { yMin = 0.0f; yMax = 2.2f; }
         else if (ch == "RotationDeg") { yMin = -90.0f; yMax = 90.0f; }
         else if (ch == "PosX" || ch == "PosY" || ch == "RootX" || ch == "RootY") { yMin = -1.0f; yMax = 1.5f; }
 
         for (int i = 0; i < this._a2CkChannel.Length; i += 1) {
-            if (this._a2CkChannel[i] != ch) { continue; }
+            // Include reference-channel values too so all visible curves share this scale.
             float v = this._a2CkVal[i];
             if (v < yMin) { yMin = v - 0.2f; }
             if (v > yMax) { yMax = v + 0.2f; }
@@ -192,11 +384,13 @@ public partial class StudioShell {
         addKeyBtn.Height = 20.0f;
         addKeyBtn.Click += (object s, RoutedEventArgs e) => {
             float defVal = (self._a2CurveActiveChannel == "Opacity" || self._a2CurveActiveChannel == "ScaleX" || self._a2CurveActiveChannel == "ScaleY" || self._a2CurveActiveChannel == "EmissiveIntensity") ? 1.0f : 0.0f;
+            bool amob = self.IsAmobCurveSource();
+            float val = amob ? self.SampleDisplayedCurveAt(self._animCurTime, defVal) : defVal;
             string enc = self.EncodePayloadPair("extra.channel", self._a2CurveActiveChannel)
                        + self.EncodePayloadPair("extra.time", self.FloatToStr(self._animCurTime))
-                       + self.EncodePayloadPair("extra.value", self.FloatToStr(defVal))
-                       + self.EncodePayloadPair("extra.interp", "Bezier");
-            self.DispatchCommand("anim2d_upsert_curve_key", enc);
+                       + self.EncodePayloadPair("extra.value", self.FloatToStr(val))
+                       + self.EncodePayloadPair("extra.interp", amob ? "" : "Bezier");
+            self.DispatchCurveEdit(enc, false);
         };
         tbRow.AddChild(addKeyBtn);
 
@@ -207,7 +401,7 @@ public partial class StudioShell {
                 string enc = self.EncodePayloadPair("extra.channel", self._a2CurveActiveChannel)
                            + self.EncodePayloadPair("extra.keyIndex", EditorMath.IntToStr(self._a2CurveSelectedKeyIdx));
                 self._a2CurveSelectedKeyIdx = -1;
-                self.DispatchCommand("anim2d_remove_curve_key", enc);
+                self.DispatchCurveEdit(enc, true);
             }
         };
         tbRow.AddChild(delKeyBtn);
@@ -298,7 +492,7 @@ public partial class StudioShell {
                            + this.EncodePayloadPair("extra.outTy", this.FloatToStr(this._a2CkOutTy[i]))
                            + this.EncodePayloadPair("extra.inTx", this.FloatToStr(this._a2CkInTx[i]))
                            + this.EncodePayloadPair("extra.inTy", this.FloatToStr(this._a2CkInTy[i]));
-                this.DispatchCommand("anim2d_upsert_curve_key", enc);
+                this.DispatchCurveEdit(enc, false);
                 return;
             }
         }
@@ -306,11 +500,28 @@ public partial class StudioShell {
 
     internal void RebuildAnim2dCurveChannelList() {
         if (this._a2CurveHeaderLbl != null) {
-            this._a2CurveHeaderLbl.Text = "F-Curve · " + this._a2CurveTrackName + " [" + this._a2CurveActiveChannel + "]";
+            this._a2CurveHeaderLbl.Text = "F-Curve · " + this._a2CurveTrackName + (this.IsAmobCurveSource() ? " (active)" : " [" + this._a2CurveActiveChannel + "]");
         }
         if (this._a2CurveChanList == null) { return; }
         var self = this;
         this.ClearPanelChildrenSafely(this._a2CurveChanList);
+
+        if (this.IsAmobCurveSource()) {
+            for (int i = 0; i < this._amobCurveTrackEnabled.Length; i += 1) {
+                if (!this._amobCurveTrackEnabled[i]) { continue; }
+                int capTrack = i;
+                bool selected = (i == this._a2CurveTrackIdx);
+                var trackBtn = this.MakeTinyButton(EditorMath.IntToStr(i + 1) + ". " + this._aTrLabels[i], "Edit this track. Ctrl+click any curve key to select across tracks.", selected ? "Theme.AccentSubtle" : "Theme.BgCard", this.AmobCurveColorToken(i), "");
+                trackBtn.Height = 22.0f;
+                trackBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
+                trackBtn.HorizontalContentAlignment = HorizontalAlignment.Left;
+                trackBtn.Click += (object s, RoutedEventArgs e) => {
+                    self.DispatchCommand("motion_select_track", self.EncodePayloadPair("extra.trackIndex", EditorMath.IntToStr(capTrack)));
+                };
+                this._a2CurveChanList.AddChild(trackBtn);
+            }
+            return;
+        }
 
         string[] chans = new string[12];
         chans[0] = "Opacity";
@@ -346,6 +557,49 @@ public partial class StudioShell {
         }
     }
 
+    internal void DrawCurveSegments(DrawingContext dc, int[] idxs, uint curveCol, float thickness,
+                                    float padL, float padT, float plotW, float plotH, float dur, float yMin, float ySpan) {
+        // Draw cubic Bezier / eased spline segments
+        if (idxs.Length >= 2) {
+            for (int k = 0; k + 1 < idxs.Length; k += 1) {
+                int i0 = idxs[k];
+                int i1 = idxs[k + 1];
+                float t0 = (this._a2CkDragMode == 1 && i0 == this._a2CkDragFlatIdx) ? this._a2CkDragTime : this._a2CkTime[i0];
+                float v0 = (this._a2CkDragMode == 1 && i0 == this._a2CkDragFlatIdx) ? this._a2CkDragVal : this._a2CkVal[i0];
+                float t1 = (this._a2CkDragMode == 1 && i1 == this._a2CkDragFlatIdx) ? this._a2CkDragTime : this._a2CkTime[i1];
+                float v1 = (this._a2CkDragMode == 1 && i1 == this._a2CkDragFlatIdx) ? this._a2CkDragVal : this._a2CkVal[i1];
+                float otx = (this._a2CkDragMode == 2 && i0 == this._a2CkDragFlatIdx) ? this._a2CkDragOutTx : this._a2CkOutTx[i0];
+                float oty = (this._a2CkDragMode == 2 && i0 == this._a2CkDragFlatIdx) ? this._a2CkDragOutTy : this._a2CkOutTy[i0];
+                float itx = (this._a2CkDragMode == 3 && i0 == this._a2CkDragFlatIdx) ? this._a2CkDragInTx : this._a2CkInTx[i0];
+                float ity = (this._a2CkDragMode == 3 && i0 == this._a2CkDragFlatIdx) ? this._a2CkDragInTy : this._a2CkInTy[i0];
+                int interp = (this._a2CkDragMode >= 2 && i0 == this._a2CkDragFlatIdx) ? 5 : this._a2CkInterp[i0];
+
+                int steps = (interp == 1) ? 2 : 24;
+                float prevX = padL + (t0 / dur) * plotW;
+                float prevY = padT + (1.0f - (v0 - yMin) / ySpan) * plotH;
+                if (interp == 1) {
+                    float endX = padL + (t1 / dur) * plotW;
+                    float endY = padT + (1.0f - (v1 - yMin) / ySpan) * plotH;
+                    dc.DrawLine(prevX, prevY, endX, prevY, curveCol, thickness);
+                    dc.DrawLine(endX, prevY, endX, endY, curveCol, thickness);
+                } else {
+                    for (int st = 1; st <= steps; st += 1) {
+                        float f = (float)st / (float)steps;
+                        float u = this.EvalAnim2dCurveSegment(interp, f, otx, oty, itx, ity);
+                        float ct = t0 + (t1 - t0) * f;
+                        float cv = v0 + (v1 - v0) * u;
+                        float cx = padL + (ct / dur) * plotW;
+                        float cy = padT + (1.0f - (cv - yMin) / ySpan) * plotH;
+                        dc.DrawLine(prevX, prevY, cx, cy, curveCol, thickness);
+                        prevX = cx;
+                        prevY = cy;
+                    }
+                }
+            }
+        }
+
+    }
+
     internal void RenderAnim2dCurveGraph(DrawingContext dc) {
         if (this._a2CurveCanvas == null) { return; }
         float w = this._a2CurveCanvas.ActualWidth;
@@ -361,7 +615,7 @@ public partial class StudioShell {
         uint warnCol = this.ThemeRgba("Theme.Warning", 255u);
         uint infoCol = this.ThemeRgba("Theme.Info", 255u);
         uint whiteCol = this.ThemeRgba("Theme.TextPrimary", 255u);
-        uint curveCol = this.Anim2dCurveChannelColor(this._a2CurveActiveChannel);
+        uint curveCol = this.CurvePlotColor(this._a2CurveActiveChannel);
 
         dc.FillRect(0.0f, 0.0f, w, h, bgCol);
 
@@ -406,42 +660,44 @@ public partial class StudioShell {
             }
         }
 
-        // Draw cubic Bezier / eased spline segments
-        if (idxs.Length >= 2) {
-            for (int k = 0; k + 1 < idxs.Length; k += 1) {
-                int i0 = idxs[k];
-                int i1 = idxs[k + 1];
-                float t0 = (this._a2CkDragMode == 1 && i0 == this._a2CkDragFlatIdx) ? this._a2CkDragTime : this._a2CkTime[i0];
-                float v0 = (this._a2CkDragMode == 1 && i0 == this._a2CkDragFlatIdx) ? this._a2CkDragVal : this._a2CkVal[i0];
-                float t1 = (this._a2CkDragMode == 1 && i1 == this._a2CkDragFlatIdx) ? this._a2CkDragTime : this._a2CkTime[i1];
-                float v1 = (this._a2CkDragMode == 1 && i1 == this._a2CkDragFlatIdx) ? this._a2CkDragVal : this._a2CkVal[i1];
-                float otx = (this._a2CkDragMode == 2 && i0 == this._a2CkDragFlatIdx) ? this._a2CkDragOutTx : this._a2CkOutTx[i0];
-                float oty = (this._a2CkDragMode == 2 && i0 == this._a2CkDragFlatIdx) ? this._a2CkDragOutTy : this._a2CkOutTy[i0];
-                float itx = (this._a2CkDragMode == 3 && i0 == this._a2CkDragFlatIdx) ? this._a2CkDragInTx : this._a2CkInTx[i0];
-                float ity = (this._a2CkDragMode == 3 && i0 == this._a2CkDragFlatIdx) ? this._a2CkDragInTy : this._a2CkInTy[i0];
-                int interp = (this._a2CkDragMode >= 2 && i0 == this._a2CkDragFlatIdx) ? 5 : this._a2CkInterp[i0];
-
-                int steps = (interp == 1) ? 2 : 24;
-                float prevX = padL + (t0 / dur) * plotW;
-                float prevY = padT + (1.0f - (v0 - yMin) / ySpan) * plotH;
-                if (interp == 1) {
-                    float endX = padL + (t1 / dur) * plotW;
-                    float endY = padT + (1.0f - (v1 - yMin) / ySpan) * plotH;
-                    dc.DrawLine(prevX, prevY, endX, prevY, curveCol, 2.0f);
-                    dc.DrawLine(endX, prevY, endX, endY, curveCol, 1.4f);
-                } else {
-                    for (int st = 1; st <= steps; st += 1) {
-                        float f = (float)st / (float)steps;
-                        float u = this.EvalAnim2dCurveSegment(interp, f, otx, oty, itx, ity);
-                        float ct = t0 + (t1 - t0) * f;
-                        float cv = v0 + (v1 - v0) * u;
-                        float cx = padL + (ct / dur) * plotW;
-                        float cy = padT + (1.0f - (cv - yMin) / ySpan) * plotH;
-                        dc.DrawLine(prevX, prevY, cx, cy, curveCol, 2.2f);
-                        prevX = cx;
-                        prevY = cy;
-                    }
-                }
+        // Draw reference curves first. Handles and pointer hit tests remain active-channel only.
+        string[] drawn = new string[0];
+        for (int ri = 0; ri < this._a2CkChannel.Length; ri += 1) {
+            string reference = this._a2CkChannel[ri];
+            if (reference == this._a2CurveActiveChannel) { continue; }
+            bool alreadyDrawn = false;
+            for (int j = 0; j < drawn.Length; j += 1) {
+                if (drawn[j] == reference) { alreadyDrawn = true; break; }
+            }
+            if (alreadyDrawn) { continue; }
+            drawn.Push(reference);
+            int[] referenceKeys = new int[0];
+            for (int j = ri; j < this._a2CkChannel.Length; j += 1) {
+                if (this._a2CkChannel[j] == reference) { referenceKeys.Push(j); }
+            }
+            uint referenceColor = this.CurvePlotColor(reference);
+            if (referenceKeys.Length == 1) {
+                int onlyKey = referenceKeys[0];
+                float cx = padL + (this._a2CkTime[onlyKey] / dur) * plotW;
+                float cy = padT + (1.0f - (this._a2CkVal[onlyKey] - yMin) / ySpan) * plotH;
+                dc.FillRect(cx - 2.0f, cy - 2.0f, 4.0f, 4.0f, referenceColor);
+            }
+            this.DrawCurveSegments(dc, referenceKeys, referenceColor, 1.25f,
+                padL, padT, plotW, plotH, dur, yMin, ySpan);
+        }
+        this.DrawCurveSegments(dc, idxs, curveCol, 2.2f, padL, padT, plotW, plotH, dur, yMin, ySpan);
+        if (this.IsAmobCurveSource()) {
+            uint selectionColor = this.ThemeRgba("Theme.TextPrimary", 255u);
+            for (int k = 0; k < this._a2CkChannel.Length; k += 1) {
+                bool selected = this.IsAmobCurveKeySelected(this._a2CkChannel[k], this._a2CkKeyIdx[k]);
+                if (this._a2CkChannel[k] == this._a2CurveActiveChannel && (!selected || this._a2CkDragMode != 4)) { continue; }
+                float previewT = this._a2CkTime[k];
+                if (selected && this._a2CkDragMode == 4) { previewT = Math.Clampf(previewT + this._amobGroupDelta, 0.0f, dur); }
+                float x = padL + previewT / dur * plotW;
+                float y = padT + (1.0f - (this._a2CkVal[k] - yMin) / ySpan) * plotH;
+                float size = selected ? 8.0f : 4.0f;
+                uint color = selected ? selectionColor : this.CurvePlotColor(this._a2CkChannel[k]);
+                dc.FillRect(x - size * 0.5f, y - size * 0.5f, size, size, color);
             }
         }
 
@@ -488,7 +744,8 @@ public partial class StudioShell {
     }
 
     internal void OnAnim2dCurvePointerDown(MouseButtonEventArgs e) {
-        if (this._a2CurveCanvas == null) { return; }
+        if (this._a2CurveCanvas == null || (this.IsAmobCurveSource() && (this._a2CurveTrackIdx < 0 || this._animPlaying))) { return; }
+        this._amobCurveDragMoved = false;
         float w = this._a2CurveCanvas.ActualWidth;
         float h = this._a2CurveCanvas.ActualHeight;
         float padL = 44.0f;
@@ -517,6 +774,7 @@ public partial class StudioShell {
             if (this._a2CkChannel[i] == this._a2CurveActiveChannel) { idxs.Push(i); }
         }
 
+        if (this.IsAmobCurveSource() && this.BeginAmobCurveGroup(e,lx,ly,padL,padT,plotW,plotH,dur,yMin,ySpan)) { return; }
         // 1. Hit-test Bezier handles of currently selected key first
         for (int k = 0; k + 1 < idxs.Length; k += 1) {
             int i0 = idxs[k];
@@ -596,13 +854,30 @@ public partial class StudioShell {
                        + this.EncodePayloadPair("extra.time", this.FloatToStr(nt))
                        + this.EncodePayloadPair("extra.value", this.FloatToStr(nv))
                        + this.EncodePayloadPair("extra.interp", "Bezier");
-            this.DispatchCommand("anim2d_upsert_curve_key", enc);
+            this.DispatchCurveEdit(enc, false);
             e.Handled = true;
             return;
+        }
+        if (this.IsAmobCurveSource() && lx >= padL && lx <= padL + plotW) {
+            float time = Math.Clampf(((lx - padL) / plotW) * dur, 0.0f, dur);
+            this.DispatchCommand("motion_scrub", this.EncodePayloadPair("extra.timeSec", this.FloatToStr(time)));
+            e.Handled = true;
         }
     }
 
     internal void OnAnim2dCurvePointerMove(MouseEventArgs e) {
+        if (this._a2CkDragMode == 4 && this._a2CurveCanvas != null) {
+            float x = e.X;
+            if (ParseUtil.IsValidHandle(this._a2CurveCanvas.__nativeHandle)) {
+                x = Visual_ScreenToLocal(this._a2CurveCanvas.__nativeHandle, e.X, e.Y, 0);
+            }
+            float w = Math.Maxf(20.0f,this._a2CurveCanvas.ActualWidth - 60.0f);
+            this._amobGroupDelta = (x - this._amobGroupStartX) / w * this._animDuration;
+            if (this._a2CurveReadoutLbl != null) { this._a2CurveReadoutLbl.Text = "Move selected keys: " + this.FormatFixed2(this._amobGroupDelta) + "s"; }
+            this._a2CurveCanvas.InvalidateDraw();
+            e.Handled = true;
+            return;
+        }
         if (this._a2CkDragMode == 0 || this._a2CkDragFlatIdx < 0 || this._a2CurveCanvas == null) { return; }
         float w = this._a2CurveCanvas.ActualWidth;
         float h = this._a2CurveCanvas.ActualHeight;
@@ -663,6 +938,12 @@ public partial class StudioShell {
                 + "  t=" + this.FormatFixed2(this._a2CkDragTime) + "s  v=" + this.FormatFixed2(this._a2CkDragVal);
         }
 
+        if (this.IsAmobCurveSource()) {
+            this._amobCurveDragMoved = true;
+            this._a2CurveCanvas.InvalidateDraw();
+            e.Handled = true;
+            return;
+        }
         string enc = this.EncodePayloadPair("extra.channel", this._a2CurveActiveChannel)
                    + this.EncodePayloadPair("extra.keyIndex", EditorMath.IntToStr(this._a2CkDragKeyIdx))
                    + this.EncodePayloadPair("extra.time", this.FloatToStr(this._a2CkDragTime))
@@ -679,6 +960,20 @@ public partial class StudioShell {
     }
 
     internal void OnAnim2dCurvePointerUp(MouseButtonEventArgs e) {
+        if (this._a2CkDragMode == 4) {
+            this._a2CkDragMode = 0;
+            if (this._a2CurveCanvas != null) { this._a2CurveCanvas.ReleaseMouseCapture(); }
+            if (Math.Absf(this._amobGroupDelta) > 0.0001f) {
+                string data = this.EncodePayloadPair("extra.keys", this._amobGroupRefs)
+                    + this.EncodePayloadPair("extra.clipIndex", EditorMath.IntToStr(this._amobGroupClip))
+                    + this.EncodePayloadPair("extra.dt", this.FloatToStr(this._amobGroupDelta));
+                this.DispatchCommand("motion_move_value_curve_keys", data);
+            }
+            this._amobGroupRefs = "";
+            if (this._a2CurveCanvas != null) { this._a2CurveCanvas.InvalidateDraw(); }
+            e.Handled = true;
+            return;
+        }
         if (this._a2CurveCanvas != null) { this._a2CurveCanvas.ReleaseMouseCapture(); }
         if (this._a2CkDragMode > 0 && this._a2CkDragFlatIdx >= 0) {
             string interpStr = (this._a2CkDragMode >= 2) ? "Bezier" : this.Anim2dInterpName(this._a2CkInterp[this._a2CkDragFlatIdx]);
@@ -692,7 +987,32 @@ public partial class StudioShell {
                        + this.EncodePayloadPair("extra.inTx", this.FloatToStr(this._a2CkDragInTx))
                        + this.EncodePayloadPair("extra.inTy", this.FloatToStr(this._a2CkDragInTy))
                        + this.EncodePayloadPair("extra.editPhase", "2");
-            this.DispatchCommand("anim2d_upsert_curve_key", enc);
+            if (!this.IsAmobCurveSource()) {
+                this.DispatchCommand("anim2d_upsert_curve_key", enc);
+            } else {
+                int mode = this._a2CkDragMode;
+                int track = this._a2CurveTrackIdx;
+                int key = this._a2CkDragKeyIdx;
+                float expected = this._a2CkTime[this._a2CkDragFlatIdx];
+                this._a2CkDragMode = 0;
+                if (this._amobCurveDragMoved) {
+                    // Moving a point preserves its native interpolation; only tangent editing converts to Bézier.
+                    string patch = this.EncodePayloadPair("extra.keyIndex", EditorMath.IntToStr(key))
+                        + this.EncodePayloadPair("extra.expectedTime", this.FloatToStr(expected))
+                        + this.EncodePayloadPair("extra.time", this.FloatToStr(this._a2CkDragTime))
+                        + this.EncodePayloadPair("extra.value", this.FloatToStr(this._a2CkDragVal))
+                        + this.EncodePayloadPair("extra.interp", mode >= 2 ? "Bezier" : "")
+                        + this.EncodePayloadPair("extra.outTx", this.FloatToStr(this._a2CkDragOutTx))
+                        + this.EncodePayloadPair("extra.outTy", this.FloatToStr(this._a2CkDragOutTy))
+                        + this.EncodePayloadPair("extra.inTx", this.FloatToStr(this._a2CkDragInTx))
+                        + this.EncodePayloadPair("extra.inTy", this.FloatToStr(this._a2CkDragInTy));
+                    this.DispatchCurveEdit(patch, false);
+                } else {
+                    string spec = EditorMath.IntToStr(track) + ":" + EditorMath.IntToStr(key);
+                    this.DispatchCommand("seq_select_keys", this.EncodePayloadPair("extra.keys", spec));
+                }
+                if (this._a2CurveCanvas != null) { this._a2CurveCanvas.InvalidateDraw(); }
+            }
         }
         this._a2CkDragMode = 0;
         this._a2CkDragFlatIdx = -1;

@@ -49,9 +49,9 @@ int TestMotionSvgPaintedMasks() {
         return row.message.find("Cyclic or too-deep SVG mask-source reference")!=std::string::npos;
     }));
     aero::VisualWorld world;
-    const auto view=world.CreateNode(aero::VisualKind::MotionScene);
+    const auto view=aero::motion::CreateMotionSceneNode(world);
     world.SetRoot(view);
-    CHECK_TRUE(world.SetSize(view,120.0f,80.0f) && world.SetMotionDocumentByIndex(view,owner,0u,kMotionInvalidIndex));
+    CHECK_TRUE(world.SetSize(view,120.0f,80.0f) && aero::motion::SetMotionDocumentByIndex(world, view,owner,0u,kMotionInvalidIndex));
     world.UpdateLayout(120,80);
     aero::PagedRenderTree tree;
     tree.SetUseGpuVectorStencil(true);

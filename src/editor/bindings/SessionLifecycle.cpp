@@ -1,6 +1,14 @@
 #include "SessionInternal.hpp"
+#include "aero/host/IDisplaySurface.hpp"
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include "aero/runtime/AssemblyRuntimeRegistry.hpp"
-#include "aero/visual/UnifiedMotionRuntime.hpp"
+#include "aero/motion/MotionVisualExtension.hpp"
+#include "aero_studio/motion/MotionLiveEditSession.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -543,6 +551,14 @@ std::filesystem::path StudioWorkbenchSession::DiscoverOfficialRuntimeHostExe(
         candidates.push_back(exeDir / "aero_runtime_host.exe");
         candidates.push_back(exeDir / "bin" / "aero_runtime_host.exe");
     }
+#endif
+#ifdef AEROSTUDIO_ENGINE_PACKAGE_DIR
+    // Installed sibling hosts keep priority. Do not silently mix a custom
+    // Engine SDK with a stale host from a different checkout/build.
+    const auto engineDir = std::filesystem::path(AEROSTUDIO_ENGINE_PACKAGE_DIR);
+    candidates.push_back(engineDir / AEROSTUDIO_ENGINE_CONFIG / "aero_runtime_host.exe");
+    candidates.push_back(engineDir / "Release" / "aero_runtime_host.exe");
+    candidates.push_back(engineDir / "aero_runtime_host.exe");
 #endif
     if (!studioRootDir.empty()) {
         candidates.push_back(studioRootDir / "bin" / "aero_runtime_host.exe");
@@ -1298,6 +1314,9 @@ bool StudioWorkbenchSession::OpenProjectImpl(const std::filesystem::path& projec
     xamlBuffersByPath_.clear();
     xamlSavedBuffersByPath_.clear();
     activeXamlPath_.clear();
+    xamlLiveSampleOverrides_.clear();
+    xamlDatasetDrafts_.clear();
+    xamlLocalePreviews_.clear();
     openDocumentTabs_.clear();
     activeDocumentRelPath_.clear();
     breadcrumbStack_.clear();
@@ -1319,6 +1338,9 @@ bool StudioWorkbenchSession::OpenProjectImpl(const std::filesystem::path& projec
     tilemapBrushEnabled_ = false;
     activePreviewVsmGroup_.clear();
     activePreviewVsmState_.clear();
+    activePreviewVsmGroupStates_.clear();
+    xamlTemplateReturns_.clear();
+    xamlAuthoringResourceStoryboard_.clear();
     xamlController_.ExitIsolationScope();
     lastSyncedXamlStatusSummary_.clear();
     activeGraphPath_.clear();
@@ -1579,15 +1601,25 @@ bool StudioWorkbenchSession::OpenProjectImpl(const std::filesystem::path& projec
         SyncScriptTabsToUi();
     }
 
-    // Populate XAML Language Service schema & XAML Designer with startupXamlPath or first .xaml asset
+    // Designer resume is per project and does not alter the build/runtime entry point.
     xamlLanguageService_.RebuildSchema(AEROGUI_STDLIB_DIR, config_.studioRootDir, assetDb_.ProjectRoot());
     const auto xamls = assetDb_.AssetsOfKind(AssetKind::Xaml);
-    const AssetRecord* chosenXaml = nullptr;
-    if (!projectSettings_.startupXamlPath.empty()) {
-        chosenXaml = assetDb_.FindByRelativePath(projectSettings_.startupXamlPath);
-    }
+    const auto findIndexedXaml = [this](std::string_view path) -> const AssetRecord* {
+        if (path.empty() || path.size() > 4096u || path.find_first_of("\r\n\0", 0u, 3u) != std::string_view::npos) return nullptr;
+        const auto* r = assetDb_.FindByRelativePath(path);
+        return r && r->kind == AssetKind::Xaml ? r : nullptr;
+    };
+    const auto resumePath = assetDb_.ProjectRoot() / ".aerocache" / "last-xaml-designer-document";
+    std::error_code resumeEc;
+    const auto resumeBytes = std::filesystem::file_size(resumePath, resumeEc);
+    const auto* resumedXaml = !resumeEc && resumeBytes <= 4096u
+        ? findIndexedXaml(ReadFileUtf8(resumePath)) : nullptr;
+    const auto* chosenXaml = resumedXaml ? resumedXaml : findIndexedXaml(projectSettings_.startupXamlPath);
     if (!chosenXaml && !xamls.empty()) {
-        chosenXaml = &xamls.front();
+        const auto ui = std::find_if(xamls.begin(), xamls.end(), [](const auto& record) {
+            return record.relativePath.rfind("ui/", 0u) == 0u || record.relativePath.rfind("ui\\", 0u) == 0u;
+        });
+        chosenXaml = ui != xamls.end() ? &*ui : &xamls.front();
     }
     if (chosenXaml) {
         OpenXamlInTab(chosenXaml->absolutePath, false);
@@ -1644,24 +1676,31 @@ bool StudioWorkbenchSession::OpenProjectImpl(const std::filesystem::path& projec
     {
         std::error_code ec;
         const auto projLayout = DefaultLayoutConfigPath();
+        const bool uiWorkspace = projectSettings_.defaultRenderMode == "UI" &&
+            !projectSettings_.HasCapability("scene2d") && !projectSettings_.HasCapability("scene3d");
         if (!std::filesystem::exists(projLayout, ec) || !RestoreDockLayout(projLayout)) {
+            bool usedUiPreset = false;
             if (const aero::ObjectRef rootObj = appHost_.RootScriptObject(); rootObj.valid()) {
-                (void)appHost_.InvokeScriptMethod(rootObj, "HostResetDockLayout");
+                if (uiWorkspace && chosenXaml) {
+                    aero::UnifiedValue result{};
+                    usedUiPreset = appHost_.InvokeScriptMethod(rootObj, "HostApplyLayoutPreset",
+                        {aero::UnifiedValue{aero::StringValue{std::string_view{"ui"}}}}, &result) &&
+                        std::get_if<bool>(&result) && std::get<bool>(result);
+                }
+                if (!usedUiPreset) (void)appHost_.InvokeScriptMethod(rootObj, "HostResetDockLayout");
             }
-            lastAppliedLayoutPreset_ = "default";
+            lastAppliedLayoutPreset_ = usedUiPreset ? "ui" : "default";
             layoutDirty_ = false;
         }
-        if (!HasExternalRuntimeConnected() && chosenScene == nullptr && chosenXaml != nullptr) {
+        const bool preferXaml = chosenXaml != nullptr &&
+            (resumedXaml != nullptr || chosenScene == nullptr || uiWorkspace);
+        if (preferXaml) {
             activeEditorMode_ = EditorContextMode::Xaml;
             OpenOrFocusDocumentTab(chosenXaml->absolutePath, DocumentAssetKind::Xaml, true);
             SyncXamlDesignerToUi(true);
         } else if (chosenScene != nullptr) {
             activeEditorMode_ = EditorContextMode::Scene;
             OpenOrFocusDocumentTab(chosenScene->absolutePath, DocumentAssetKind::Scene, true);
-        } else if (chosenXaml != nullptr) {
-            activeEditorMode_ = EditorContextMode::Xaml;
-            OpenOrFocusDocumentTab(chosenXaml->absolutePath, DocumentAssetKind::Xaml, true);
-            SyncXamlDesignerToUi(true);
         } else if (!openScriptTabs_.empty()) {
             activeEditorMode_ = EditorContextMode::Script;
             OpenOrFocusDocumentTab(openScriptTabs_.front(), DocumentAssetKind::Script, true);
@@ -1673,9 +1712,8 @@ bool StudioWorkbenchSession::OpenProjectImpl(const std::filesystem::path& projec
 
     assetDb_.StartBackgroundWatcher();
 
-    const std::string openedDocRelPath = chosenScene
-        ? chosenScene->relativePath
-        : (chosenXaml ? chosenXaml->relativePath : projectSettings_.startupScenePath);
+    const std::string openedDocRelPath = !activeDocumentRelPath_.empty()
+        ? activeDocumentRelPath_ : projectSettings_.startupScenePath;
     (void)autoSave_.BeginSession(
         assetDb_.ProjectRoot(),
         openedDocRelPath,
@@ -2675,19 +2713,23 @@ void StudioWorkbenchSession::FinishPlayStart() {
     lastSnapshotDiff_ = {};
     (void)profiler_.CaptureDocumentSnapshot(schemaDoc_, frameCounter_, 0.0, nullptr);
     if (const auto rootObj = appHost_.RootScriptObject(); rootObj.valid()) {
+        (void)appHost_.InvokeScriptMethod(rootObj, "HostRememberPreviewEditFocus");
         if (gameMaximizeOnPlay_) {
             (void)appHost_.InvokeScriptMethod(rootObj, "HostOnPlayStartedMaximize");
         }
-        (void)appHost_.InvokeScriptMethod(
-            rootObj, "HostEnsureBottomDeckTabVisible",
-            {aero::UnifiedValue{aero::StringValue{std::string_view{"profiler"}}},
-             aero::UnifiedValue{false}});
+        if (activeEditorMode_ != EditorContextMode::Xaml) {
+            (void)appHost_.InvokeScriptMethod(
+                rootObj, "HostEnsureBottomDeckTabVisible",
+                {aero::UnifiedValue{aero::StringValue{std::string_view{"profiler"}}},
+                 aero::UnifiedValue{false}});
+        }
         (void)appHost_.InvokeScriptMethod(
             rootObj, "HostEnterInPlacePlay",
             {aero::UnifiedValue{HasExternalRuntimeConnected()}});
         (void)appHost_.InvokeScriptMethod(
             rootObj, "HostActivateDockPane",
             {aero::UnifiedValue{aero::StringValue{std::string_view{"document_stage"}}}});
+        (void)appHost_.InvokeScriptMethod(rootObj, "HostFocusInPlacePlay");
     }
     AppendConsoleLog(ConsoleSeverity::Info, "PlayMode",
         HasExternalRuntimeConnected() ? "Entered External Engine Play Mode" : "Entered Standalone UI Preview Play Mode");
@@ -2804,6 +2846,23 @@ void StudioWorkbenchSession::StepFrame(float dtSeconds) {
         }
     }
 
+#ifdef _WIN32
+    // XInput is process-global; only the focused visible main-window viewport
+    // owns it. In particular a background editor must never activate Play HUDs.
+    if (!config_.headless) {
+        const auto* surface = appHost_.WindowHost().DisplaySurface();
+        const auto window = surface ? static_cast<HWND>(surface->NativeHandle().windowHandle) : nullptr;
+        const bool foreground = window && GetForegroundWindow() == window && GetFocus() == window &&
+                                !IsIconic(window) && !pendingExternalPlayStop_;
+        const auto focus = appHost_.InputRouter().FocusedNode();
+        const bool game = foreground && !pieCameraEjected_ && !xamlInlinePreviewActive_ &&
+                          focus.IsValid() && focus == gameViewportNodeId_ && IsVisualNodeTreeVisible(focus);
+        const bool live = foreground && xamlInlinePreviewActive_ &&
+                          focus.IsValid() && focus == xamlPreviewSurfaceNodeId_ && IsVisualNodeTreeVisible(focus);
+        if (externalRuntimeBridge_) externalRuntimeBridge_->PollHudGamepads(game && HasExternalRuntimeConnected());
+        if (uiPreviewRunner_) uiPreviewRunner_->PollHudGamepads(live || (game && !HasExternalRuntimeConnected()));
+    }
+#endif
     ActiveRuntimeBridge().Tick(dtSeconds);
     if (config_.headless && HasExternalRuntimeConnected() && externalRuntimeBridge_ &&
         externalRuntimeBridge_->State() == bridge::RuntimeSessionState::Running) {
@@ -2848,11 +2907,10 @@ void StudioWorkbenchSession::StepFrame(float dtSeconds) {
         std::vector<MotionEventKeyView> firedMotionEvents;
         const bool stepped = motionEditor_.Step(dtSeconds, &firedMotionEvents);
         if (motionPreviewWorld_) {
-            if (auto* runtime = motionPreviewWorld_->MotionRuntimeIfCreated()) {
+            if (auto* runtime = aero::motion::MotionRuntimeIfCreated(*motionPreviewWorld_)) {
                 if (motionEditor_.IsScrubPoseActive() && motionScrubNodeId_.IsValid()) {
-                    if (const auto* vn = motionPreviewWorld_->GetNode(motionScrubNodeId_);
-                        vn && vn->motionInstanceIndex != 0xFFFFFFFFu) {
-                        const aero::motion::MotionInstanceHandle sh{vn->motionInstanceIndex, vn->motionInstanceGen};
+                    const auto sh = aero::motion::ResolveMotionEditorInstance(*motionPreviewWorld_, motionScrubNodeId_);
+                    if (sh.IsValid()) {
                         const std::size_t evCnt = runtime->EventCount();
                         const auto* evData = runtime->EventsData();
                         for (std::size_t ei = 0u; ei < evCnt; ++ei) {

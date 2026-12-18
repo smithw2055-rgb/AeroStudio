@@ -1,9 +1,9 @@
 #include "aero_studio/motion/MotionVectorExport.hpp"
-#include "aero/visual/UnifiedMotionRuntime.hpp"
+#include "aero/motion/UnifiedMotionRuntime.hpp"
 #include "aero/render/ImageDecoders.hpp"
 #include "aero/render/UIResourceStore.hpp"
 #include "aero/motion/MotionTextLayout.hpp"
-#include "aero/visual/MotionVectorHitTest.hpp"
+#include "aero/motion/MotionVectorHitTest.hpp"
 
 #include <algorithm>
 #include <array>

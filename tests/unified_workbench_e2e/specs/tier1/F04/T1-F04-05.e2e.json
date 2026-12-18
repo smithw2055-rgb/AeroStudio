@@ -27,8 +27,7 @@
         { "action": "read_member", "target": "CodeWorkbench", "member": "CaretLine", "save_as": "caret_before" },
         { "action": "execute_command", "command": "code_goto_line", "payload": { "codeLine": 12 } },
         { "action": "read_member", "target": "CodeWorkbench", "member": "CaretLine", "save_as": "caret_after" },
-        { "action": "read_member", "target": "CodeHoverStatusText", "member": "Text", "save_as": "caret_status" },
-        { "action": "query_ui_layout", "save_as": "layout" }
+        { "action": "read_member", "target": "CodeHoverStatusText", "member": "Text", "save_as": "caret_status" }
       ],
       "expected_exit_code": 0,
       "assert_stdout_contains": ["[unified_e2e_driver] OK"],

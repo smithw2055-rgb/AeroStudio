@@ -283,7 +283,7 @@ public:
 
     // Play Preview / External Runtime Input Forwarding
     void SetGameInputAction(std::string_view action, bool pressed);
-    void SetGameInputKey(std::uint16_t aeroKeyCode, bool pressed);
+    void SetGameInputKey(std::uint16_t aeroKeyCode, bool pressed, std::uint8_t modifiers = 0u);
 
     // Viewport Shading, Gizmo & Orientation Cube controls
     [[nodiscard]] StudioShadingMode ShadingMode() const noexcept { return shadingMode_; }
@@ -544,6 +544,8 @@ private:
     void RenderGameViewportIfNeeded(bool forceRender = false);
     void PollExternalViewportFrame();
     void RenderXamlPreviewViewportIfNeeded(bool forceRender = false);
+    void SyncXamlRenderDiagnosticsToUi(bool inlinePreview, bool force = false);
+    void SyncXamlFocusGraphToUi(bool inlinePreview, bool force = false);
     void RenderSequencerViewportIfNeeded(bool forceRender = false);
     void FrameOpened2DScene();
     void SyncEditorCameraToExternalHost();
@@ -580,6 +582,8 @@ private:
     void SyncScriptTabsToUi();
     void SyncProjectLanguageContext();
     void OpenXamlInTab(const std::filesystem::path& absPath, bool activatePane);
+    bool ApplyXamlBufferPatch(const std::filesystem::path& owner,
+                              const std::string& expected, const std::string& replacement);
     void SyncXamlTabsToUi();
     static const char* DocumentKindTag(DocumentAssetKind kind) noexcept;
     std::string RelativeProjectPath(const std::filesystem::path& absPath) const;
@@ -604,7 +608,16 @@ private:
     [[nodiscard]] std::string SampleEyedropperPixelHex(float dipX, float dipY) const;
     void SyncInspectorVmBindingsToUi();
     void SyncDesignDataPresetToUi();
+    struct XamlDatasetContext {
+        std::filesystem::path ownerFile;
+        std::string collectionPointer;
+        std::int32_t itemTemplate = -1;
+        std::int32_t consumer = -1;
+    };
+    [[nodiscard]] XamlDatasetContext ResolveXamlDatasetContext() const;
+    [[nodiscard]] std::string XamlDatasetTargetIdentity(const XamlDatasetContext& dataset) const;
     void SyncXamlDesignDataCardToUi();
+    void SyncXamlLocalePreviewToUi();
     void ApplyMotionDesignDataPreset(std::string_view presetName);
     [[nodiscard]] std::filesystem::path ResolveCompanionScriptForActiveDocument(
         std::string* outSuggestedRelPath = nullptr) const;
@@ -613,7 +626,7 @@ private:
         std::string_view suggestedRel = {});
     bool SaveCompanionScript(std::string_view code);
     bool HandleViewportDoubleClick(float normX, float normY);
-    [[nodiscard]] std::string BuildActiveXamlPreviewMarkup() const;
+    [[nodiscard]] std::string BuildActiveXamlPreviewMarkup(std::string_view liveGroup = {}) const;
     [[nodiscard]] std::filesystem::path ResolvePairedXamlCodeBehindPath() const;
     void SyncSceneViewportOverlaysToUi();
     void SyncHardwareGizmosToUi();
@@ -820,7 +833,8 @@ private:
     bool RefreshXamlVisualBounds();
     void SyncXamlDesignerBoundsAndAdornerToUi();
     void SyncXamlDesignerSelectionToUi();
-    void SyncXamlDesignerToUi(bool pushSourceBuffer = false, bool deferValidation = false);
+    void SyncXamlDesignerToUi(bool pushSourceBuffer = false, bool deferValidation = false,
+                              std::string_view playState = {}, std::string_view fromState = {});
     void PublishXamlDiagnostics(const std::vector<XamlDiagnostic>& diagnostics);
     void CancelPendingXamlValidation();
     void PollXamlValidation();
@@ -888,6 +902,14 @@ private:
     aero::VisualNodeId xamlBackdropImageNodeId_{};
     aero::VisualNodeId cameraPipImageNodeId_{};
     bool xamlInlinePreviewActive_ = false;
+    bool xamlFocusGraphOn_ = false;
+    std::array<bridge::LiveXamlFocusGraph, 2> lastXamlFocusGraph_{};
+    bool xamlDiagnosticsHudOn_ = false;
+    bool xamlDiagnosticsBoundsOn_ = false;
+    bool xamlDiagnosticsSafeOn_ = false;
+    std::array<bool, 2> lastXamlDiagnosticsLocal_{};
+    std::array<std::string, 2> lastXamlDiagnosticsHud_{};
+    std::array<std::string, 2> lastXamlDiagnosticsBounds_{};
     std::vector<std::pair<aero::VisualNodeId, std::string>> paneRootNodes_;
 
     EditorTransactionBus transactionBus_;
@@ -919,6 +941,13 @@ private:
     std::vector<std::filesystem::path> openScriptTabs_;
     std::unordered_map<std::string, std::string> scriptBuffersByPath_;
     std::unordered_map<std::string, std::string> scriptSavedBuffersByPath_;
+    struct XamlTemplateReturn {
+        std::filesystem::path callerFile, destinationFile;
+        std::vector<std::size_t> callerSelection, callerIsolation, destinationScope;
+        std::string callerSourceTag, callerName, callerIdentity;
+        bool hasCallerIsolation = false;
+    };
+    std::vector<XamlTemplateReturn> xamlTemplateReturns_;
     std::vector<std::filesystem::path> openXamlTabs_;
     std::unordered_map<std::string, std::string> xamlBuffersByPath_;
     std::unordered_map<std::string, std::string> xamlSavedBuffersByPath_;
@@ -1021,10 +1050,30 @@ private:
     int inspectedTileStampRows_ = 1;
     bool xamlSampleDataEnabled_ = true;
     std::unordered_map<std::string, std::string> xamlLiveSampleOverrides_;
+    struct XamlDatasetDraft {
+        std::filesystem::path target;
+        std::optional<std::string> expected;
+        std::string seed;
+        std::string working; // Last valid authored bytes; the artboard never sees invalid text.
+        std::optional<std::string> invalidRaw;
+        std::string error; // I/O or configuration failure, not a JSON validation error.
+        std::uint64_t revision = 0;
+        bool preview = false;
+        std::vector<std::string> undoStack;
+    };
+    std::unordered_map<std::string, XamlDatasetDraft> xamlDatasetDrafts_;
+    std::uint64_t nextXamlDatasetRevision_ = 0;
     std::string activePreviewVsmGroup_;
+    std::string xamlAuthoringResourceStoryboard_;
     std::string activePreviewVsmState_;
     std::vector<std::pair<std::string, std::string>> activePreviewVsmGroupStates_;
     std::string activePreviewThemeDictPath_;
+    struct XamlLocalePreviewState {
+        std::string dictionary;
+        bool rtl = false;
+    };
+    std::unordered_map<std::string, XamlLocalePreviewState> xamlLocalePreviews_;
+    std::vector<std::pair<std::string, std::string>> xamlLocaleUiEntries_;
 
     LanguageWorkbenchBridge langBridge_;
     XamlLanguageService xamlLanguageService_;
@@ -1534,5 +1583,18 @@ private:
     std::chrono::steady_clock::time_point lastCodeHoverEvalAt_{};
     std::chrono::steady_clock::time_point lastHorizontalWheelAt_{};
 };
+
+// Headless CLI helpers for authoring pipelines (SVG / .riv -> 64B-aligned .amob).
+[[nodiscard]] bool CompileSvgFileToAmob(
+    const std::filesystem::path& svgPath,
+    const std::filesystem::path& amobPath,
+    std::string* outError = nullptr,
+    std::vector<std::string>* outDiagnostics = nullptr);
+
+[[nodiscard]] bool CompileRivFileToAmob(
+    const std::filesystem::path& rivPath,
+    const std::filesystem::path& amobPath,
+    std::string* outError = nullptr,
+    std::vector<std::string>* outDiagnostics = nullptr);
 
 } // namespace aero_studio

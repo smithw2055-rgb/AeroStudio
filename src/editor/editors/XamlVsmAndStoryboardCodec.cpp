@@ -1,5 +1,7 @@
 #include "aero_studio/editors/XamlVsmAndStoryboardCodec.hpp"
 #include "aero_studio/lang/XamlDomEditorOps.hpp"
+#include "XamlNameScope.hpp"
+#include "XamlTimingAuthoring.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -179,6 +181,82 @@ namespace {
         return norm.substr(0u, norm.size() - 6u);
     }
     return norm;
+}
+
+// VSM design preview changes only an inline brush's exact authored stop.
+// Do not fake attached properties such as Fill.Stop1Color on the owner,
+// mutate a shared resource, or guess through another property/scope.
+[[nodiscard]] bool ApplyPreviewGradientStop(aero::XamlDomDocument& dom,
+                                              std::int32_t targetId,
+                                              std::string_view raw,
+                                              std::string_view value) {
+    raw = TrimSv(raw);
+    constexpr std::string_view marker = ").(GradientBrush.GradientStops)[";
+    const auto split = raw.find(marker);
+    if (split == std::string_view::npos && raw.find("GradientStop.") == std::string_view::npos)
+        return false; // not an indexed gradient track
+    if (split == std::string_view::npos || raw.empty() || raw.front() != '(') return true;
+    auto owner = raw.substr(1, split - 1u);
+    const auto dot = owner.rfind('.');
+    if (dot == std::string_view::npos) return true;
+    const auto property = owner.substr(dot + 1);
+    if (property != "Background" && property != "Fill" && property != "Stroke") return true;
+    const auto tail = raw.substr(split + marker.size());
+    if (tail.size() < 2 || tail.front() < '0' || tail.front() > '3') return true;
+    const int stopIndex = tail.front() - '0';
+    const auto leaf = tail.substr(1);
+    std::string_view attribute;
+    if (leaf == "].(GradientStop.Color)") {
+        attribute = "Color";
+        if (value.empty() || value.front() == '{') return true;
+    } else if (leaf == "].(GradientStop.Offset)") {
+        attribute = "Offset";
+        float offset = 0.0f;
+        if (!TryParseStrictFloat(value, offset) || offset < 0.0f || offset > 1.0f) return true;
+    } else {
+        return true;
+    }
+
+    const auto* target = dom.GetElement(targetId);
+    if (!target) return true;
+    const auto exactChild = [&](const auto& parent, std::string_view name) -> const aero::XamlDomElement* {
+        const aero::XamlDomElement* result = nullptr;
+        for (const auto id : parent.children) {
+            const auto* child = dom.GetElement(id);
+            if (!child || child->localName != name) continue;
+            if (result != nullptr) return nullptr;
+            result = child;
+        }
+        return result;
+    };
+    const auto suffix = std::string(".") + std::string(property);
+    const aero::XamlDomElement* prop = nullptr;
+    for (const auto id : target->children) {
+        const auto* child = dom.GetElement(id);
+        if (!child || child->localName.size() <= suffix.size() ||
+            child->localName.compare(child->localName.size() - suffix.size(), suffix.size(), suffix) != 0)
+            continue;
+        if (prop != nullptr) return true;
+        prop = child;
+    }
+    if (!prop || dom.GetAttributeValue(targetId, property) || prop->children.size() != 1u) return true;
+    const auto* brush = dom.GetElement(prop->children.front());
+    if (!brush || (brush->localName != "LinearGradientBrush" && brush->localName != "RadialGradientBrush"))
+        return true;
+
+    const auto* list = exactChild(*brush, brush->localName + ".GradientStops");
+    if (list && list->children.size() == 1u) {
+        if (const auto* collection = exactChild(*list, "GradientStopCollection")) list = collection;
+    }
+    if (!list) list = brush;
+    int index = 0;
+    for (const auto id : list->children) {
+        const auto* stop = dom.GetElement(id);
+        if (!stop || stop->localName != "GradientStop" || index++ != stopIndex) continue;
+        (void)dom.SetAttributeInPlace(id, attribute, value, nullptr);
+        break;
+    }
+    return true;
 }
 
 [[nodiscard]] bool IsTransformSubPropertyName(std::string_view name) noexcept {
@@ -373,7 +451,7 @@ std::string XamlVsmAndStoryboardCodec::FormatTrackKeysSpec(const XamlStoryboardT
     for (std::size_t i = 0u; i < track.keyFrames.size(); ++i) {
         if (i > 0u) out.push_back(',');
         const float absTime = track.beginTimeSec + track.keyFrames[i].timeSec;
-        out += FormatFixedFloat(absTime, 2) + ":" + track.keyFrames[i].value;
+        out += FormatFixedFloat(absTime, 3) + ":" + track.keyFrames[i].value;
     }
     return out;
 }
@@ -386,12 +464,12 @@ std::string XamlVsmAndStoryboardCodec::EncodeTracksSpec(const std::vector<XamlSt
         std::string relKeys;
         for (std::size_t k = 0u; k < tr.keyFrames.size(); ++k) {
             if (k > 0u) relKeys.push_back(',');
-            relKeys += FormatFixedFloat(tr.keyFrames[k].timeSec, 2) + ":" + tr.keyFrames[k].value;
+            relKeys += FormatFixedFloat(tr.keyFrames[k].timeSec, 3) + ":" + tr.keyFrames[k].value;
         }
         out += tr.targetName + "|" +
                tr.targetProperty + "|" +
                TrackValueKindToString(tr.valueKind) + "|" +
-               FormatFixedFloat(tr.beginTimeSec, 2) + "|" +
+               FormatFixedFloat(tr.beginTimeSec, 3) + "|" +
                relKeys + "|" +
                FormatKeySplineSpec(tr.trackSpline);
     }
@@ -558,6 +636,36 @@ std::vector<XamlStoryboardTrack> XamlVsmAndStoryboardCodec::DecodeTracksSpec(
 // Storyboard DOM Parsing, Emission & Upsert
 // ============================================================================
 
+namespace {
+
+using StoryDom = aero::XamlDomDocument;
+using StoryNode = aero::XamlDomElement;
+using Codec = XamlVsmAndStoryboardCodec;
+
+std::string_view TagOf(const StoryNode& node) {
+    return node.localName.empty() ? node.rawName : node.localName;
+}
+
+std::string_view NameOf(const StoryDom& dom, std::int32_t id) {
+    return dom.GetAttributeValue(id, "x:Name").value_or(dom.GetAttributeValue(id, "Name").value_or(""));
+}
+
+bool IsResourceStoryboardOwner(const StoryNode* owner) {
+    if (!owner) return false;
+    const auto tag = TagOf(*owner);
+    return tag == "ResourceDictionary" || (tag.size() >= 10u && tag.substr(tag.size() - 10u) == ".Resources");
+}
+
+std::string_view StoryName(const StoryDom& dom, const StoryNode& node) {
+    if (auto k = dom.GetAttributeValue(node.id, "x:Key")) return *k;
+    if (const auto n = NameOf(dom, node.id); !n.empty()) return n;
+    auto* parent = dom.GetElement(node.parentId);
+    if (parent && TagOf(*parent) == "VisualState.Storyboard") parent = dom.GetElement(parent->parentId);
+    return parent && TagOf(*parent) == "VisualState" ? NameOf(dom, parent->id) : std::string_view{};
+}
+
+} // namespace
+
 std::vector<XamlStoryboardSpec> XamlVsmAndStoryboardCodec::ParseStoryboardsFromDom(
     const aero::XamlDomDocument& dom) {
     std::vector<XamlStoryboardSpec> out;
@@ -567,20 +675,24 @@ std::vector<XamlStoryboardSpec> XamlVsmAndStoryboardCodec::ParseStoryboardsFromD
         if (sbTag != "Storyboard") continue;
 
         XamlStoryboardSpec spec;
-        if (const auto k = dom.GetAttributeValue(el.id, "x:Key"); k && !k->empty()) {
-            spec.name.assign(*k);
-        } else if (const auto n = dom.GetAttributeValue(el.id, "x:Name"); n && !n->empty()) {
-            spec.name.assign(*n);
-        } else if (el.parentId >= 0) {
-            if (const auto* pEl = dom.GetElement(el.parentId)) {
-                if ((pEl->localName.empty() ? pEl->rawName : pEl->localName) == "VisualState") {
-                    if (const auto vn = dom.GetAttributeValue(pEl->id, "x:Name"); vn && !vn->empty()) {
-                        spec.name.assign(*vn);
-                    }
-                }
-            }
+        const auto name = StoryName(dom, el);
+        if (name.empty()) continue;
+        spec.name = name;
+        spec.elementId = el.id;
+        spec.scopeElementId = xaml_ops::NameScopeOf(dom, el.id);
+        if (const auto duration = dom.GetAttributeValue(el.id, "Duration")) {
+            spec.explicitDurationSec = std::max(0.f, aero::ParseXamlDurationSeconds(*duration));
         }
-
+        auto* owner = dom.GetElement(el.parentId);
+        if (owner && TagOf(*owner) == "VisualState.Storyboard") owner = dom.GetElement(owner->parentId);
+        if (owner && TagOf(*owner) == "VisualState") {
+            spec.visualStateName = NameOf(dom, owner->id);
+            spec.visualStateElementId = owner->id;
+            if (const auto* group = dom.GetElement(owner->parentId);
+                group && TagOf(*group) == "VisualStateGroup") spec.visualStateGroup = NameOf(dom, group->id);
+        } else {
+            spec.resourceStoryboard = IsResourceStoryboardOwner(owner);
+        }
         if (const auto ar = dom.GetAttributeValue(el.id, "AutoReverse")) {
             spec.autoReverse = EqualsIgnoreCase(*ar, "True");
         }
@@ -595,6 +707,7 @@ std::vector<XamlStoryboardSpec> XamlVsmAndStoryboardCodec::ParseStoryboardsFromD
 
             XamlStoryboardTrack track;
             track.storyboardName = spec.name;
+            track.elementId = tlId;
             if (const auto tn = dom.GetAttributeValue(tlId, "Storyboard.TargetName")) {
                 track.targetName.assign(*tn);
             } else if (const auto tn2 = dom.GetAttributeValue(tlId, "TargetName")) {
@@ -697,7 +810,18 @@ std::vector<XamlStoryboardSpec> XamlVsmAndStoryboardCodec::ParseStoryboardsFromD
             }
         }
 
-        if (!spec.tracks.empty()) {
+        float naturalDuration = 0.f;
+        for (const auto& track : spec.tracks) {
+            float trackEnd = 0.f;
+            for (const auto& key : track.keyFrames) trackEnd = std::max(trackEnd, key.timeSec);
+            if (const auto duration = dom.GetAttributeValue(track.elementId, "Duration")) {
+                const auto sec = aero::ParseXamlDurationSeconds(*duration);
+                if (sec > 0.f) trackEnd = sec;
+            }
+            naturalDuration = std::max(naturalDuration, track.beginTimeSec + trackEnd * (track.autoReverse ? 2.f : 1.f));
+        }
+        spec.durationSec = spec.explicitDurationSec > 0.f ? spec.explicitDurationSec : naturalDuration;
+        if (!spec.tracks.empty() || spec.resourceStoryboard || spec.visualStateElementId >= 0) {
             out.push_back(std::move(spec));
         }
     }
@@ -715,6 +839,78 @@ std::vector<XamlStoryboardTrack> XamlVsmAndStoryboardCodec::ParseAllTracksFromDo
     return all;
 }
 
+namespace {
+
+std::string EmitFrameXml(XamlTrackValueKind kind, const XamlAnimationKeyFrame& kf,
+                         std::size_t i, std::size_t count) {
+    const bool isColor = kind == XamlTrackValueKind::Color;
+    const bool isDiscrete = kind == XamlTrackValueKind::DiscreteObject;
+    std::string out;
+    const std::string ktStr = FormatDurationTimeSpan(kf.timeSec);
+    const std::string valEsc = aero::EncodeXmlAttributeValue(kf.value, '"');
+
+    if (isDiscrete) {
+        out += "        <DiscreteObjectKeyFrame KeyTime=\"" + ktStr + "\" Value=\"" + valEsc + "\"/>\n";
+    } else if (isColor) {
+        if (kf.interp == XamlKeyFrameInterpKind::Linear || i == 0u) {
+            out += "        <LinearColorKeyFrame KeyTime=\"" + ktStr + "\" Value=\"" + valEsc + "\"/>\n";
+        } else {
+            out += "        <EasingColorKeyFrame KeyTime=\"" + ktStr + "\" Value=\"" + valEsc + "\"/>\n";
+        }
+    } else {
+        if (i == 0u && kf.timeSec <= 1e-4f && count > 1u) {
+            out += "        <LinearDoubleKeyFrame KeyTime=\"" + ktStr + "\" Value=\"" + valEsc + "\"/>\n";
+        } else if (kf.interp == XamlKeyFrameInterpKind::Linear) {
+            out += "        <LinearDoubleKeyFrame KeyTime=\"" + ktStr + "\" Value=\"" + valEsc + "\"/>\n";
+        } else if (kf.interp == XamlKeyFrameInterpKind::Discrete) {
+            out += "        <DiscreteDoubleKeyFrame KeyTime=\"" + ktStr + "\" Value=\"" + valEsc + "\"/>\n";
+        } else if (kf.interp == XamlKeyFrameInterpKind::Spline) {
+            out += "        <SplineDoubleKeyFrame KeyTime=\"" + ktStr + "\" Value=\"" + valEsc +
+                   "\" KeySpline=\"" + XamlVsmAndStoryboardCodec::FormatKeySplineSpec(kf.keySpline) + "\"/>\n";
+        } else {
+            out += "        <EasingDoubleKeyFrame KeyTime=\"" + ktStr + "\" Value=\"" + valEsc + "\">\n";
+            const std::string easeTag = kf.easingTypeName.empty() ? "CubicEase" : kf.easingTypeName;
+            const std::string easeMode = kf.easingMode.empty() ? "EaseOut" : kf.easingMode;
+            out += "            <EasingDoubleKeyFrame.EasingFunction>\n";
+            out += "                <" + easeTag + " EasingMode=\"" + easeMode + "\"/>\n";
+            out += "            </EasingDoubleKeyFrame.EasingFunction>\n";
+            out += "        </EasingDoubleKeyFrame>\n";
+        }
+    }
+    return out;
+}
+
+std::string EmitTrackXml(const XamlStoryboardTrack& tr) {
+    std::string out;
+    const bool isColor = (tr.valueKind == XamlTrackValueKind::Color);
+    const bool isDiscrete = (tr.valueKind == XamlTrackValueKind::DiscreteObject);
+
+    const std::string tlTag = isDiscrete
+        ? "ObjectAnimationUsingKeyFrames"
+        : (isColor ? "ColorAnimationUsingKeyFrames" : "DoubleAnimationUsingKeyFrames");
+    const std::string animProp = ToAnimatablePropertyPath(tr.targetProperty, isColor);
+
+    out += "    <" + tlTag;
+    if (!tr.targetName.empty()) {
+        out += " Storyboard.TargetName=\"" + aero::EncodeXmlAttributeValue(tr.targetName, '"') + "\"";
+    }
+    out += " Storyboard.TargetProperty=\"" + aero::EncodeXmlAttributeValue(animProp, '"') + "\"";
+    if (tr.beginTimeSec > 1e-4f) {
+        out += " BeginTime=\"" + FormatDurationTimeSpan(tr.beginTimeSec) + "\"";
+    }
+    if (tr.autoReverse) out += " AutoReverse=\"True\"";
+    if (tr.repeatForever) out += " RepeatBehavior=\"Forever\"";
+    out += ">\n";
+
+    for (std::size_t i = 0; i < tr.keyFrames.size(); ++i) {
+        out += EmitFrameXml(tr.valueKind, tr.keyFrames[i], i, tr.keyFrames.size());
+    }
+    out += "    </" + tlTag + ">\n";
+    return out;
+}
+
+} // namespace
+
 std::string XamlVsmAndStoryboardCodec::EmitStoryboardXml(
     const XamlStoryboardSpec& spec,
     bool includeResourceKey) {
@@ -727,344 +923,382 @@ std::string XamlVsmAndStoryboardCodec::EmitStoryboardXml(
     out += ">\n";
 
     for (const auto& tr : spec.tracks) {
-        if (tr.keyFrames.empty()) continue;
-        const bool isColor = (tr.valueKind == XamlTrackValueKind::Color);
-        const bool isDiscrete = (tr.valueKind == XamlTrackValueKind::DiscreteObject);
-
-        const std::string tlTag = isDiscrete
-            ? "ObjectAnimationUsingKeyFrames"
-            : (isColor ? "ColorAnimationUsingKeyFrames" : "DoubleAnimationUsingKeyFrames");
-        const std::string animProp = ToAnimatablePropertyPath(tr.targetProperty, isColor);
-
-        out += "    <" + tlTag;
-        if (!tr.targetName.empty()) {
-            out += " Storyboard.TargetName=\"" + aero::EncodeXmlAttributeValue(tr.targetName, '"') + "\"";
-        }
-        out += " Storyboard.TargetProperty=\"" + aero::EncodeXmlAttributeValue(animProp, '"') + "\"";
-        if (tr.beginTimeSec > 1e-4f) {
-            out += " BeginTime=\"" + FormatDurationTimeSpan(tr.beginTimeSec) + "\"";
-        }
-        if (tr.autoReverse) out += " AutoReverse=\"True\"";
-        if (tr.repeatForever) out += " RepeatBehavior=\"Forever\"";
-        out += ">\n";
-
-        for (std::size_t i = 0u; i < tr.keyFrames.size(); ++i) {
-            const auto& kf = tr.keyFrames[i];
-            const std::string ktStr = FormatDurationTimeSpan(kf.timeSec);
-            const std::string valEsc = aero::EncodeXmlAttributeValue(kf.value, '"');
-
-            if (isDiscrete) {
-                out += "        <DiscreteObjectKeyFrame KeyTime=\"" + ktStr + "\" Value=\"" + valEsc + "\"/>\n";
-            } else if (isColor) {
-                if (kf.interp == XamlKeyFrameInterpKind::Linear || i == 0u) {
-                    out += "        <LinearColorKeyFrame KeyTime=\"" + ktStr + "\" Value=\"" + valEsc + "\"/>\n";
-                } else {
-                    out += "        <EasingColorKeyFrame KeyTime=\"" + ktStr + "\" Value=\"" + valEsc + "\"/>\n";
-                }
-            } else {
-                if (i == 0u && kf.timeSec <= 1e-4f && tr.keyFrames.size() > 1u) {
-                    out += "        <LinearDoubleKeyFrame KeyTime=\"" + ktStr + "\" Value=\"" + valEsc + "\"/>\n";
-                } else if (kf.interp == XamlKeyFrameInterpKind::Linear) {
-                    out += "        <LinearDoubleKeyFrame KeyTime=\"" + ktStr + "\" Value=\"" + valEsc + "\"/>\n";
-                } else if (kf.interp == XamlKeyFrameInterpKind::Discrete) {
-                    out += "        <DiscreteDoubleKeyFrame KeyTime=\"" + ktStr + "\" Value=\"" + valEsc + "\"/>\n";
-                } else if (kf.interp == XamlKeyFrameInterpKind::Spline) {
-                    out += "        <SplineDoubleKeyFrame KeyTime=\"" + ktStr + "\" Value=\"" + valEsc +
-                           "\" KeySpline=\"" + FormatKeySplineSpec(kf.keySpline) + "\"/>\n";
-                } else {
-                    out += "        <EasingDoubleKeyFrame KeyTime=\"" + ktStr + "\" Value=\"" + valEsc + "\">\n";
-                    const std::string easeTag = kf.easingTypeName.empty() ? "CubicEase" : kf.easingTypeName;
-                    const std::string easeMode = kf.easingMode.empty() ? "EaseOut" : kf.easingMode;
-                    out += "            <EasingDoubleKeyFrame.EasingFunction>\n";
-                    out += "                <" + easeTag + " EasingMode=\"" + easeMode + "\"/>\n";
-                    out += "            </EasingDoubleKeyFrame.EasingFunction>\n";
-                    out += "        </EasingDoubleKeyFrame>\n";
-                }
-            }
-        }
-
-        out += "    </" + tlTag + ">\n";
+        if (!tr.keyFrames.empty()) out += EmitTrackXml(tr);
     }
 
     out += "</Storyboard>";
     return out;
 }
 
-bool XamlVsmAndStoryboardCodec::UpsertStoryboardInDom(
-    aero::XamlDomDocument& dom,
-    std::string_view storyboardName,
-    const std::vector<XamlStoryboardTrack>& tracks,
-    std::string* outError) {
-    if (tracks.empty() || dom.RootElementId() < 0) {
-        if (outError) *outError = "No storyboard tracks or empty XAML document";
-        return false;
-    }
+namespace {
 
-    const std::string sbName = TrimSv(storyboardName).empty()
-        ? std::string("Normal_Transition")
-        : std::string(TrimSv(storyboardName));
-
-    XamlStoryboardSpec spec;
-    spec.name = sbName;
-    spec.tracks = tracks;
-
-    // Check if an existing `<Storyboard x:Key="sbName">` or `<VisualState x:Name="sbName"><Storyboard>` exists
-    std::int32_t existingSbId = -1;
-    bool isVisualStateSb = false;
-    for (const auto& el : dom.Elements()) {
-        const std::string tag = el.localName.empty() ? el.rawName : el.localName;
-        if (tag == "Storyboard") {
-            const auto k = dom.GetAttributeValue(el.id, "x:Key");
-            const auto n = dom.GetAttributeValue(el.id, "x:Name");
-            if ((k && *k == sbName) || (n && *n == sbName)) {
-                existingSbId = el.id;
-                break;
-            }
-            if (el.parentId >= 0) {
-                if (const auto* pEl = dom.GetElement(el.parentId)) {
-                    if ((pEl->localName.empty() ? pEl->rawName : pEl->localName) == "VisualState") {
-                        if (const auto vn = dom.GetAttributeValue(pEl->id, "x:Name"); vn && *vn == sbName) {
-                            existingSbId = el.id;
-                            isVisualStateSb = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    const std::string sbXml = EmitStoryboardXml(spec, /*includeResourceKey=*/!isVisualStateSb);
-
-    if (existingSbId >= 0) {
-        const auto* sbEl = dom.GetElement(existingSbId);
-        const std::int32_t sbParent = sbEl ? sbEl->parentId : -1;
-        if (sbParent >= 0) {
-            if (!dom.RemoveElementInPlace(existingSbId, outError)) return false;
-            return InsertMultilineChildClean(dom, sbParent, sbXml, /*atFront=*/false, outError);
-        }
-    }
-
-    // Otherwise place in `<Root.Resources>` (or `<ResourceDictionary>` root)
-    const std::int32_t rootId = dom.RootElementId();
-    const auto* rootEl = dom.GetElement(rootId);
-    if (!rootEl) return false;
-    const std::string rootLocal = rootEl->localName.empty() ? rootEl->rawName : rootEl->localName;
-    if (rootLocal == "ResourceDictionary") {
-        return InsertMultilineChildClean(dom, rootId, sbXml, /*atFront=*/false, outError);
-    }
-
-    const std::string resPropTag = rootEl->rawName + ".Resources";
-    for (std::int32_t chId : rootEl->children) {
-        const auto* ch = dom.GetElement(chId);
-        if (ch && ch->rawName == resPropTag) {
-            return InsertMultilineChildClean(dom, chId, sbXml, /*atFront=*/false, outError);
-        }
-    }
-
-    const std::string fullResBlock = "<" + resPropTag + ">\n    " + IndentSubsequentLines(sbXml, 4u) + "\n</" + resPropTag + ">";
-    return InsertMultilineChildClean(dom, rootId, fullResBlock, /*atFront=*/true, outError);
+bool StoryError(std::string* outError, std::string_view description) {
+    if (outError) *outError = description;
+    return false;
 }
 
-bool XamlVsmAndStoryboardCodec::RecordStoryboardKeyframe(
-    aero::XamlDomDocument& dom,
-    std::string_view storyboardName,
-    std::int32_t targetElemId,
-    std::string_view propName,
-    float timeSec,
-    std::string_view newValue,
-    float epsilonSec,
-    std::string* outError) {
-    const std::string cleanProp = std::string(TrimSv(propName));
-    if (dom.RootElementId() < 0 || dom.GetElement(targetElemId) == nullptr || cleanProp.empty()) {
-        if (outError) *outError = "Invalid target element or property name for Storyboard keyframe recording";
-        return false;
+// The target's namescope, not the first matching key in document order,
+// determines which Storyboard owns the edit. Never guess among duplicates.
+bool LocateStoryboard(const StoryDom& dom, std::string_view name, std::int32_t scope,
+                      std::int32_t& id, std::string* error, bool resourceOnly = false) {
+    id = -1;
+    for (const auto& node : dom.Elements()) {
+        if (TagOf(node) != "Storyboard" || (!name.empty() && StoryName(dom, node) != name)) continue;
+        if (resourceOnly && !IsResourceStoryboardOwner(dom.GetElement(node.parentId))) continue;
+        if (scope >= 0 && xaml_ops::NameScopeOf(dom, node.id) != scope) continue;
+        if (id >= 0) return StoryError(error, "Ambiguous storyboard name in this scope");
+        id = node.id;
     }
-
-    // 1. Auto-assign x:Name if needed WITHOUT ever mutating `propName` on target element
-    std::string targetXName;
-    if (!EnsureElementHasTargetName(dom, targetElemId, targetXName, outError)) {
-        return false;
-    }
-
-    const std::string sbName = TrimSv(storyboardName).empty()
-        ? std::string("Normal_Transition")
-        : std::string(TrimSv(storyboardName));
-    const float clampedTime = std::max(0.0f, timeSec);
-    const float eps = std::max(0.001f, epsilonSec);
-
-    const bool isColor = IsColorPropertyOrValue(cleanProp, newValue);
-    float numericVal = 0.0f;
-    const bool isNumeric = !isColor && TryParseStrictFloat(newValue, numericVal);
-    const XamlTrackValueKind valKind = isColor
-        ? XamlTrackValueKind::Color
-        : (isNumeric ? XamlTrackValueKind::Double : XamlTrackValueKind::DiscreteObject);
-    const std::string animProp = ToAnimatablePropertyPath(cleanProp, isColor);
-
-    // 2. Load existing Storyboard tracks (if any) for `sbName`
-    XamlStoryboardSpec targetSpec;
-    targetSpec.name = sbName;
-    for (auto& sb : ParseStoryboardsFromDom(dom)) {
-        if (sb.name == sbName) {
-            targetSpec = std::move(sb);
-            break;
-        }
-    }
-
-    // 3. Find matching track for `(targetXName, cleanProp)` or create a new one
-    XamlStoryboardTrack* matchedTrack = nullptr;
-    for (auto& tr : targetSpec.tracks) {
-        if (tr.targetName != targetXName) continue;
-        const std::string normTr = StripWpfParensPropertyPath(tr.targetProperty);
-        const std::string strippedTr = StripAnimColorSuffix(tr.targetProperty);
-        if (tr.targetProperty == animProp ||
-            tr.targetProperty == cleanProp ||
-            normTr == animProp ||
-            normTr == cleanProp ||
-            strippedTr == cleanProp) {
-            matchedTrack = &tr;
-            break;
-        }
-    }
-
-    if (matchedTrack != nullptr) {
-        if (clampedTime < matchedTrack->beginTimeSec - eps) {
-            const float shift = matchedTrack->beginTimeSec - clampedTime;
-            for (auto& kf : matchedTrack->keyFrames) {
-                kf.timeSec += shift;
-            }
-            matchedTrack->beginTimeSec = clampedTime;
-        }
-
-        bool updatedInPlace = false;
-        for (auto& kf : matchedTrack->keyFrames) {
-            const float absT = matchedTrack->beginTimeSec + kf.timeSec;
-            if (std::fabs(absT - clampedTime) <= eps) {
-                kf.value.assign(newValue);
-                updatedInPlace = true;
-                break;
-            }
-        }
-        if (!updatedInPlace) {
-            XamlAnimationKeyFrame kf;
-            kf.timeSec = std::max(0.0f, clampedTime - matchedTrack->beginTimeSec);
-            kf.value.assign(newValue);
-            kf.keySpline = matchedTrack->trackSpline;
-            if (matchedTrack->valueKind == XamlTrackValueKind::DiscreteObject) {
-                kf.interp = XamlKeyFrameInterpKind::Discrete;
-            } else if (IsSplineDefaultLinearOrUnset(matchedTrack->trackSpline)) {
-                kf.interp = XamlKeyFrameInterpKind::Linear;
-            } else {
-                kf.interp = XamlKeyFrameInterpKind::Spline;
-            }
-            matchedTrack->keyFrames.push_back(std::move(kf));
-            std::sort(matchedTrack->keyFrames.begin(), matchedTrack->keyFrames.end(),
-                [](const XamlAnimationKeyFrame& a, const XamlAnimationKeyFrame& b) {
-                    return a.timeSec < b.timeSec;
-                });
-        }
-    } else {
-        XamlStoryboardTrack tr;
-        tr.storyboardName = sbName;
-        tr.targetName = targetXName;
-        tr.targetProperty = animProp;
-        tr.valueKind = valKind;
-        tr.beginTimeSec = 0.0f;
-
-        XamlAnimationKeyFrame kf;
-        kf.timeSec = clampedTime;
-        kf.value.assign(newValue);
-        kf.keySpline = tr.trackSpline;
-        kf.interp = (valKind == XamlTrackValueKind::DiscreteObject)
-            ? XamlKeyFrameInterpKind::Discrete
-            : XamlKeyFrameInterpKind::Spline;
-        tr.keyFrames.push_back(std::move(kf));
-        targetSpec.tracks.push_back(std::move(tr));
-    }
-
-    return UpsertStoryboardInDom(dom, sbName, targetSpec.tracks, outError);
+    return true;
 }
 
-bool XamlVsmAndStoryboardCodec::RemoveStoryboardKeyframe(
-    aero::XamlDomDocument& dom,
-    std::string_view storyboardName,
-    std::int32_t targetElemId,
-    std::string_view propName,
-    float timeSec,
-    float epsilonSec,
-    std::string* outError) {
-    const std::string cleanProp = std::string(TrimSv(propName));
-    if (dom.RootElementId() < 0 || dom.GetElement(targetElemId) == nullptr || cleanProp.empty()) {
-        if (outError) *outError = "Invalid target element or property name for keyframe removal";
-        return false;
+enum class StoryEdit { Record, Remove, Commit, State };
+
+bool PatchTimeline(StoryDom& dom, std::int32_t timelineId, const XamlStoryboardTrack& input,
+                   StoryEdit edit, float eps, std::string* error) {
+    const auto& node = *dom.GetElement(timelineId);
+    const auto tag = TagOf(node);
+    const bool simple = tag == "DoubleAnimation" || tag == "ColorAnimation";
+    const bool color = tag == "ColorAnimation" || tag == "ColorAnimationUsingKeyFrames";
+    const bool discrete = tag == "ObjectAnimationUsingKeyFrames";
+    if (!simple && !color && !discrete && tag != "DoubleAnimationUsingKeyFrames") {
+        return StoryError(error, "Cannot safely edit this animation type");
+    }
+    if (edit != StoryEdit::Remove && (color != (input.valueKind == XamlTrackValueKind::Color) ||
+        discrete != (input.valueKind == XamlTrackValueKind::DiscreteObject))) {
+        return StoryError(error, "Keyframe type does not match the authored animation");
     }
 
-    std::string targetXName;
-    if (const auto xn = dom.GetAttributeValue(targetElemId, "x:Name"); xn && !xn->empty()) {
-        targetXName.assign(*xn);
-    } else if (const auto nn = dom.GetAttributeValue(targetElemId, "Name"); nn && !nn->empty()) {
-        targetXName.assign(*nn);
+    // UI keys are absolute. Keep BeginTime, authored precision and all
+    // unrelated attributes/children intact instead of round-tripping the wire model.
+    const auto beginLiteral = dom.GetAttributeValue(timelineId, "BeginTime").value_or("0");
+    const auto isTime = [](std::string_view s) {
+        return !s.empty() && s.find_first_not_of("0123456789.:") == std::string_view::npos;
+    };
+    if (!isTime(beginLiteral)) return StoryError(error, "Unsupported animation BeginTime");
+    const float begin = aero::ParseXamlDurationSeconds(beginLiteral);
+    struct Frame { std::int32_t id; float time; const char* attr; bool touched = false; };
+    std::vector<Frame> existing;
+    if (simple) {
+        const auto duration = dom.GetAttributeValue(timelineId, "Duration").value_or("0:0:0.25");
+        if (!isTime(duration) || !dom.FindAttribute(timelineId, "To") || dom.FindAttribute(timelineId, "By")) {
+            return StoryError(error, "Cannot safely edit an implicit animation endpoint");
+        }
+        const float span = aero::ParseXamlDurationSeconds(duration);
+        if (span > 1e-4f && dom.FindAttribute(timelineId, "From")) existing.push_back({timelineId, begin, "From"});
+        existing.push_back({timelineId, begin + span, "To"});
     } else {
-        if (outError) *outError = "Target element has no x:Name";
-        return false;
+        for (auto id : node.children) {
+            const auto* child = dom.GetElement(id);
+            const auto kt = dom.GetAttributeValue(id, "KeyTime");
+            if (!child || TagOf(*child).find("KeyFrame") == std::string_view::npos ||
+                !kt || !isTime(*kt) || !dom.FindAttribute(id, "Value")) {
+                return StoryError(error, "Cannot safely edit an implicit or complex keyframe");
+            }
+            existing.push_back({id, begin + aero::ParseXamlDurationSeconds(*kt), "Value"});
+        }
     }
 
-    const std::string reqSb = std::string(TrimSv(storyboardName));
-    const float clampedTime = std::max(0.0f, timeSec);
-    const float eps = std::max(0.001f, epsilonSec);
-
-    auto allSbs = ParseStoryboardsFromDom(dom);
-    for (auto& sb : allSbs) {
-        if (!reqSb.empty() && sb.name != reqSb) continue;
-        bool removedAny = false;
-        for (auto trIt = sb.tracks.begin(); trIt != sb.tracks.end();) {
-            if (trIt->targetName == targetXName &&
-                DoesTargetPropertyMatchAttr(trIt->targetProperty, cleanProp)) {
-                auto& kfs = trIt->keyFrames;
-                const auto prevSize = kfs.size();
-                kfs.erase(std::remove_if(kfs.begin(), kfs.end(), [&](const XamlAnimationKeyFrame& kf) {
-                    return std::fabs((trIt->beginTimeSec + kf.timeSec) - clampedTime) <= eps;
-                }), kfs.end());
-                if (kfs.size() != prevSize) {
-                    removedAny = true;
-                }
-                if (kfs.empty()) {
-                    trIt = sb.tracks.erase(trIt);
-                    continue;
-                }
+    std::vector<aero::XamlTextPatch> patches;
+    auto change = [&](std::int32_t id, const char* attr, const std::string& value) {
+        if (dom.GetAttributeValue(id, attr) == value) return true;
+        auto patch = dom.BuildSetAttributePatch(id, attr, value);
+        if (patch) patches.push_back(std::move(*patch));
+        return patch.has_value();
+    };
+    std::vector<XamlAnimationKeyFrame> insert;
+    for (std::size_t i = 0; i < input.keyFrames.size(); ++i) {
+        const auto& key = input.keyFrames[i];
+        const float time = input.beginTimeSec + key.timeSec;
+        Frame* match = nullptr;
+        if (edit == StoryEdit::State && !existing.empty()) {
+            match = &existing.back();
+        } else if (edit == StoryEdit::Commit && existing.size() == input.keyFrames.size()) {
+            match = &existing[i]; // Dope-sheet retiming preserves interpolation and easing nodes.
+        } else {
+            for (auto& frame : existing) {
+                if (std::fabs(frame.time - time) > eps) continue;
+                if (match) return StoryError(error, "Ambiguous keyframe time");
+                match = &frame;
             }
-            ++trIt;
         }
-        if (!removedAny) continue;
-
-        if (!sb.tracks.empty()) {
-            return UpsertStoryboardInDom(dom, sb.name, sb.tracks, outError);
+        if (edit == StoryEdit::Remove) {
+            if (!match) return StoryError(error, "No matching keyframe");
+            if (simple && existing.size() > 1) return StoryError(error, "Cannot remove one endpoint of a From/To animation");
+            return dom.RemoveElementInPlace(existing.size() == 1 ? timelineId : match->id, error);
         }
-
-        // All tracks in this storyboard were emptied: remove the `<Storyboard>` element cleanly
-        for (const auto& el : dom.Elements()) {
-            const std::string tag = el.localName.empty() ? el.rawName : el.localName;
-            if (tag != "Storyboard") continue;
-            const auto k = dom.GetAttributeValue(el.id, "x:Key");
-            const auto n = dom.GetAttributeValue(el.id, "x:Name");
-            if ((k && *k == sb.name) || (n && *n == sb.name)) {
-                return dom.RemoveElementInPlace(el.id, outError);
-            }
-            if (el.parentId >= 0) {
-                if (const auto* pEl = dom.GetElement(el.parentId)) {
-                    if ((pEl->localName.empty() ? pEl->rawName : pEl->localName) == "VisualState") {
-                        if (const auto vn = dom.GetAttributeValue(pEl->id, "x:Name"); vn && *vn == sb.name) {
-                            return dom.RemoveElementInPlace(el.id, outError);
-                        }
+        if (!match) {
+            if (time < begin - eps) return StoryError(error, "New key precedes this animation's BeginTime");
+            if (simple) {
+                // A third point needs keyframe syntax. Only promote plain, explicit
+                // linear endpoints: never discard easing functions, By or bindings.
+                if (!node.isSelfClosing || !node.prefix.empty() || !dom.FindAttribute(timelineId, "Duration") ||
+                    dom.FindAttribute(timelineId, "EasingFunction") || time > existing.back().time + eps) {
+                    return StoryError(error, "This From/To animation cannot be safely converted to keyframes");
+                }
+                std::string xml = "<" + node.rawName + "UsingKeyFrames";
+                for (const auto& attr : node.attributes) {
+                    if (attr.rawName == "From" || attr.rawName == "To") continue;
+                    xml += " " + dom.SourceText().substr(attr.fullSpan.startOffset, attr.fullSpan.Length());
+                }
+                xml += ">\n";
+                for (const auto& endpoint : existing) {
+                    XamlAnimationKeyFrame frame;
+                    frame.timeSec = endpoint.time - begin;
+                    frame.value = *dom.GetAttributeValue(timelineId, endpoint.attr);
+                    if (!frame.value.empty() && frame.value.front() == '{') {
+                        return StoryError(error, "Cannot promote a bound animation endpoint");
                     }
+                    frame.interp = XamlKeyFrameInterpKind::Linear;
+                    xml += EmitFrameXml(input.valueKind, frame, 0, existing.size());
                 }
+                xml += "</" + node.rawName + "UsingKeyFrames>";
+                auto text = dom.SourceText();
+                text.replace(node.fullSpan.startOffset, node.fullSpan.Length(), xml);
+                if (!StoryDom::Parse(text, dom, error)) return false;
+                return PatchTimeline(dom, timelineId, input, edit, eps, error);
             }
+            auto added = key;
+            added.timeSec = std::max(0.f, time - begin);
+            insert.push_back(std::move(added));
+            continue;
+        }
+        if (match->touched) return StoryError(error, "Duplicate key in storyboard data");
+        match->touched = true;
+        if (!change(match->id, match->attr, key.value)) return false;
+        if (edit != StoryEdit::Commit) continue;
+        if (std::fabs(time - match->time) > eps) {
+            if (simple || time < begin - eps) return StoryError(error, "Cannot retime this animation without changing its timing model");
+            if (!change(match->id, "KeyTime", FormatDurationTimeSpan(time - begin))) return false;
+        }
+    }
+    if (edit == StoryEdit::Commit) {
+        for (auto& frame : existing) {
+            if (frame.touched) continue;
+            if (simple || !insert.empty()) return StoryError(error, "Ambiguous bulk keyframe edit; apply one time change at a time");
+            const auto* el = dom.GetElement(frame.id);
+            patches.push_back({el->fullSpan.startOffset, el->fullSpan.Length(), {}});
+        }
+    }
+    if (!patches.empty()) {
+        auto text = StoryDom::ApplyPatches(dom.SourceText(), std::move(patches));
+        if (!StoryDom::Parse(text, dom, error)) return false;
+    }
+    for (const auto& key : insert) {
+        const auto* current = dom.GetElement(timelineId);
+        std::size_t pos = 0;
+        for (auto id : current->children) {
+            if (aero::ParseXamlDurationSeconds(dom.GetAttributeValue(id, "KeyTime").value_or("0")) > key.timeSec) break;
+            ++pos;
+        }
+        auto xml = EmitFrameXml(input.valueKind, key, pos, current->children.size() + 1);
+        if (!xaml_ops::InsertChildAtIndexInPlace(dom, timelineId, pos, TrimSv(xml), 4u, error)) return false;
+    }
+    return true;
+}
+
+bool WriteTrack(StoryDom& dom, std::int32_t storyboardId, const XamlStoryboardTrack& input,
+                StoryEdit edit, float epsilon, std::string* error) {
+    auto* sb = dom.GetElement(storyboardId);
+    if (!sb || input.keyFrames.empty()) return StoryError(error, "Invalid storyboard or empty track");
+    std::int32_t matched = -1;
+    for (auto id : sb->children) {
+        auto target = dom.GetAttributeValue(id, "Storyboard.TargetName").value_or(dom.GetAttributeValue(id, "TargetName").value_or(""));
+        auto prop = dom.GetAttributeValue(id, "Storyboard.TargetProperty").value_or(dom.GetAttributeValue(id, "TargetProperty").value_or(""));
+        if (target != input.targetName ||
+            !(Codec::DoesTargetPropertyMatchAttr(prop, input.targetProperty) ||
+              StripWpfParensPropertyPath(prop) == StripWpfParensPropertyPath(input.targetProperty))) continue;
+        if (matched >= 0) return StoryError(error, "Multiple timelines target this property");
+        matched = id;
+    }
+    if (matched >= 0) return PatchTimeline(dom, matched, input, edit, epsilon, error);
+    if (edit == StoryEdit::Remove) return StoryError(error, "No matching storyboard track");
+    return InsertMultilineChildClean(dom, storyboardId, EmitTrackXml(input), false, error);
+}
+
+bool WriteStoryboard(StoryDom& dom, const std::string& name, const std::vector<XamlStoryboardTrack>& tracks,
+                     std::int32_t scope, StoryEdit edit, float epsilon, std::string* error,
+                     bool resourceOnly = false) {
+    if (tracks.empty() || dom.RootElementId() < 0) return StoryError(error, "Empty storyboard or document");
+    std::int32_t sb = -1;
+    if (!LocateStoryboard(dom, name, scope, sb, error, resourceOnly)) return false;
+    if (sb >= 0) {
+        for (const auto& tr : tracks) {
+            if (!WriteTrack(dom, sb, tr, edit, epsilon, error)) return false;
         }
         return true;
     }
+    if (edit == StoryEdit::Remove) return StoryError(error, "No matching storyboard");
+    const auto rootId = scope < 0 ? dom.RootElementId() : scope;
+    const auto* rootEl = dom.GetElement(rootId);
+    if (!rootEl) return StoryError(error, "Invalid storyboard scope");
+    XamlStoryboardSpec spec;
+    spec.name = name;
+    spec.tracks = tracks;
+    const auto sbXml = Codec::EmitStoryboardXml(spec);
+    if (TagOf(*rootEl) == "ResourceDictionary") {
+        return InsertMultilineChildClean(dom, rootId, sbXml, false, error);
+    }
+    const std::string resPropTag = rootEl->rawName + ".Resources";
+    for (auto chId : rootEl->children) {
+        const auto* ch = dom.GetElement(chId);
+        if (!ch || ch->rawName != resPropTag) continue;
+        if (ch->children.size() == 1 && TagOf(*dom.GetElement(ch->children.front())) == "ResourceDictionary") {
+            chId = ch->children.front();
+            if (dom.FindAttribute(chId, "Source")) return StoryError(error, "Cannot add a storyboard to an external dictionary");
+        }
+        return InsertMultilineChildClean(dom, chId, sbXml, false, error);
+    }
+    const std::string block = "<" + resPropTag + ">\n    " + IndentSubsequentLines(sbXml, 4u) + "\n</" + resPropTag + ">";
+    return InsertMultilineChildClean(dom, rootId, block, true, error);
+}
 
-    if (outError) *outError = "No matching Storyboard keyframe found to remove";
-    return false;
+bool EditFrame(StoryDom& dom, std::string_view storyboardName, std::int32_t targetId,
+               std::string_view property, float time, std::string_view value,
+               StoryEdit edit, float epsilon, std::string* error, bool resourceOnly) {
+    const auto scope = xaml_ops::NameScopeOf(dom, targetId);
+    property = TrimSv(property);
+    if (scope < 0 || property.empty()) return StoryError(error, "Invalid storyboard target or property");
+    StoryDom working = dom;
+    XamlStoryboardTrack track;
+    track.targetName = NameOf(working, targetId);
+    if (track.targetName.empty()) {
+        if (edit == StoryEdit::Remove) return StoryError(error, "Target element has no name");
+        if (!EnsureElementHasTargetName(working, targetId, track.targetName, error)) return false;
+    }
+    track.storyboardName = TrimSv(storyboardName);
+    if (track.storyboardName.empty() && edit != StoryEdit::Remove) track.storyboardName = "Normal_Transition";
+    const bool color = IsColorPropertyOrValue(property, value);
+    float number = 0.f;
+    track.valueKind = color ? XamlTrackValueKind::Color : (TryParseStrictFloat(value, number)
+        ? XamlTrackValueKind::Double : XamlTrackValueKind::DiscreteObject);
+    track.targetProperty = ToAnimatablePropertyPath(property, color);
+    XamlAnimationKeyFrame key;
+    key.timeSec = std::max(0.f, time);
+    key.value = value;
+    if (property.find("CompositeTransform3D.") != std::string_view::npos)
+        key.interp = XamlKeyFrameInterpKind::Linear;
+    track.keyFrames.push_back(std::move(key));
+    for (const auto& node : working.Elements()) {
+        if (node.id != targetId && NameOf(working, node.id) == track.targetName &&
+            xaml_ops::NameScopeOf(working, node.id) == scope) {
+            return StoryError(error, "Duplicate storyboard target name in this scope");
+        }
+    }
+    if (!WriteStoryboard(working, track.storyboardName, {track}, scope, edit, std::max(0.001f, epsilon), error, resourceOnly)) return false;
+    dom = std::move(working);
+    return true;
+}
+
+} // namespace
+
+bool XamlVsmAndStoryboardCodec::UpsertStoryboardInDom(
+    aero::XamlDomDocument& dom, std::string_view storyboardName,
+    const std::vector<XamlStoryboardTrack>& tracks, std::string* outError, std::int32_t scope) {
+    const std::string name(TrimSv(storyboardName).empty() ? "Normal_Transition" : TrimSv(storyboardName));
+    auto working = dom;
+    if (!WriteStoryboard(working, name, tracks, scope, StoryEdit::Commit, 0.00051f, outError)) return false;
+    dom = std::move(working);
+    return true;
+}
+
+bool XamlVsmAndStoryboardCodec::CommitTimelineDraft(
+    StoryDom& dom, std::int32_t boardId, std::int32_t stateId,
+    std::string_view name, std::int32_t scope,
+    const std::vector<XamlStoryboardTrack>& changes,
+    const std::vector<std::int32_t>& removals, std::string* error) {
+    if (changes.empty() && removals.empty()) return StoryError(error, "No timeline changes");
+    auto working = dom;
+    if (boardId < 0) {
+        if (!removals.empty() || changes.empty()) return StoryError(error, "No authored timeline to remove");
+        if (stateId < 0) {
+            const std::string resourceName(TrimSv(name).empty() ? "Normal_Transition" : TrimSv(name));
+            if (!WriteStoryboard(working, resourceName, changes, scope, StoryEdit::Commit, 0.00051f, error, true)) return false;
+            dom = std::move(working);
+            return true;
+        }
+        const auto* state = working.GetElement(stateId);
+        if (!state || TagOf(*state) != "VisualState" || xaml_ops::NameScopeOf(working, stateId) != scope)
+            return StoryError(error, "The selected VisualState has changed");
+        for (auto childId : state->children) {
+            const auto* child = working.GetElement(childId);
+            if (child && (TagOf(*child) == "Storyboard" || TagOf(*child) == "VisualState.Storyboard"))
+                return StoryError(error, "The VisualState already owns a storyboard");
+        }
+        XamlStoryboardSpec spec;
+        spec.tracks = changes;
+        if (!InsertMultilineChildClean(working, stateId, EmitStoryboardXml(spec, false), false, error)) return false;
+        dom = std::move(working);
+        return true;
+    }
+
+    const auto* board = working.GetElement(boardId);
+    if (!board || TagOf(*board) != "Storyboard" || xaml_ops::NameScopeOf(working, boardId) != scope)
+        return StoryError(error, "The selected storyboard has changed");
+    const auto original = ParseStoryboardsFromDom(dom);
+    const auto match = std::find_if(original.begin(), original.end(),
+        [boardId](const auto& candidate) { return candidate.elementId == boardId; });
+    if (match == original.end()) return StoryError(error, "No editable storyboard at this selection");
+    const auto isEditableTrack = [&](std::int32_t id) {
+        return std::any_of(match->tracks.begin(), match->tracks.end(),
+                           [id](const auto& authored) { return authored.elementId == id; });
+    };
+
+    // Apply updates from later source positions first. Inserting/removing keys
+    // can change element IDs; earlier track IDs remain valid up to their patch.
+    std::vector<std::int32_t> affected = removals;
+    for (const auto& change : changes) if (change.elementId >= 0) affected.push_back(change.elementId);
+    std::sort(affected.begin(), affected.end(), std::greater<std::int32_t>());
+    if (std::adjacent_find(affected.begin(), affected.end()) != affected.end())
+        return StoryError(error, "A track was edited twice");
+    for (const auto id : affected) {
+        const auto* track = working.GetElement(id);
+        if (!track || track->parentId != boardId || !isEditableTrack(id))
+            return StoryError(error, "A changed track is missing or source-only");
+        const auto change = std::find_if(changes.begin(), changes.end(),
+                                         [id](const auto& entry) { return entry.elementId == id; });
+        if (change == changes.end()) {
+            if (!working.RemoveElementInPlace(id, error)) return false;
+        } else {
+            const auto authored = std::find_if(match->tracks.begin(), match->tracks.end(),
+                                              [id](const auto& entry) { return entry.elementId == id; });
+            const auto canUseDraftWire = [](const XamlAnimationKeyFrame& key) {
+                return key.value.find_first_of("{|;,") == std::string::npos;
+            };
+            if (authored == match->tracks.end() ||
+                !std::all_of(authored->keyFrames.begin(), authored->keyFrames.end(), canUseDraftWire)) {
+                return StoryError(error, "A bound or complex keyframe value requires XAML source editing.");
+            }
+            if (!PatchTimeline(working, id, *change, StoryEdit::Commit, 0.00051f, error)) return false;
+        }
+    }
+    for (const auto& change : changes) {
+        if (change.elementId >= 0) continue;
+        const auto current = ParseStoryboardsFromDom(working);
+        const auto updated = std::find_if(current.begin(), current.end(), [boardId](const auto& candidate) {
+            return candidate.elementId == boardId;
+        });
+        if (updated != current.end() && std::any_of(updated->tracks.begin(), updated->tracks.end(), [&](const auto& track) {
+                return track.targetName == change.targetName &&
+                    (DoesTargetPropertyMatchAttr(track.targetProperty, change.targetProperty) ||
+                     StripWpfParensPropertyPath(track.targetProperty) == StripWpfParensPropertyPath(change.targetProperty));
+            })) return StoryError(error, "This element already has an animation for that property");
+        if (!InsertMultilineChildClean(working, boardId, EmitTrackXml(change), false, error)) return false;
+    }
+    dom = std::move(working);
+    return true;
+}
+
+bool XamlVsmAndStoryboardCodec::RecordStoryboardKeyframe(
+    aero::XamlDomDocument& dom, std::string_view name, std::int32_t target,
+    std::string_view prop, float time, std::string_view value, float eps, std::string* error, bool resourceOnly) {
+    return EditFrame(dom, name, target, prop, time, value, StoryEdit::Record, eps, error, resourceOnly);
+}
+
+bool XamlVsmAndStoryboardCodec::RemoveStoryboardKeyframe(
+    aero::XamlDomDocument& dom, std::string_view name, std::int32_t target,
+    std::string_view prop, float time, float eps, std::string* error, bool resourceOnly) {
+    return EditFrame(dom, name, target, prop, time, {}, StoryEdit::Remove, eps, error, resourceOnly);
 }
 
 bool XamlVsmAndStoryboardCodec::DoesTargetPropertyMatchAttr(
@@ -1141,7 +1375,9 @@ std::vector<std::string> XamlVsmAndStoryboardCodec::CollectAnimatedPropertyPaths
         elName.assign(*nn);
     }
 
+    const auto scope = xaml_ops::NameScopeOf(dom, elemId);
     auto targetMatchesElem = [&](std::string_view tn, std::int32_t animNodeId) -> bool {
+        if (xaml_ops::NameScopeOf(dom, animNodeId) != scope) return false;
         if (!tn.empty()) {
             return (!elXName.empty() && tn == elXName) || (!elName.empty() && tn == elName);
         }
@@ -1248,97 +1484,56 @@ bool XamlVsmAndStoryboardCodec::RecordVisualStateProperty(
         return false;
     }
 
-    // 2. Ensure VisualStateGroup + VisualTransition + VisualState exist
-    if (!AddVisualState(dom, rootOrTemplateId, cleanGroup, cleanState, transitionSec, outError)) {
-        return false;
+    const auto scope = xaml_ops::NameScopeOf(dom, targetElemId);
+    if (scope != xaml_ops::NameScopeOf(dom, rootOrTemplateId < 0 ? dom.RootElementId() : rootOrTemplateId)) {
+        return StoryError(outError, "Target is outside the active visual-state scope");
     }
-
-    // 3. Locate the `<VisualState x:Name="cleanState">` inside `cleanGroup`
-    const std::int32_t hostId = ResolveVsmHostContainerId(dom, rootOrTemplateId);
-    std::int32_t targetStateElemId = -1;
-    for (const auto& el : dom.Elements()) {
-        if ((el.localName.empty() ? el.rawName : el.localName) != "VisualState") continue;
-        if (!IsDescendantOrSame(dom, el.id, hostId)) continue;
-        const auto sn = dom.GetAttributeValue(el.id, "x:Name");
-        const auto sn2 = dom.GetAttributeValue(el.id, "Name");
-        const std::string_view curStateName = sn ? *sn : (sn2 ? *sn2 : std::string_view{});
-        if (curStateName != cleanState) continue;
-
-        if (const auto* grpEl = dom.GetElement(el.parentId)) {
-            const auto gn = dom.GetAttributeValue(grpEl->id, "x:Name");
-            const auto gn2 = dom.GetAttributeValue(grpEl->id, "Name");
-            const std::string_view curGroupName = gn ? *gn : (gn2 ? *gn2 : std::string_view{});
-            if (curGroupName.empty() || curGroupName == cleanGroup) {
-                targetStateElemId = el.id;
-                break;
-            }
+    // Adding an already-existing state would also rewrite its transition duration.
+    auto findState = [&]() -> std::int32_t {
+        std::int32_t found = -1;
+        for (const auto& state : ListVisualStates(dom, scope)) {
+            if (state.groupName != cleanGroup || state.stateName != cleanState) continue;
+            if (found >= 0) return -2;
+            found = state.stateElementId;
         }
+        return found;
+    };
+    auto stateId = findState();
+    if (stateId == -1) {
+        if (!AddVisualState(dom, rootOrTemplateId, cleanGroup, cleanState, transitionSec, outError)) return false;
+        stateId = findState();
     }
-    if (targetStateElemId < 0) {
-        if (outError) *outError = "Failed to locate VisualState '" + cleanState + "'";
-        return false;
-    }
+    if (stateId < 0) return StoryError(outError, "Cannot locate a unique VisualState in this scope");
 
-    // 4. Build single-keyframe delta timeline for `(targetXName, cleanProp, newValue)`
-    const bool isColor = IsColorPropertyOrValue(cleanProp, newValue);
-    float numericVal = 0.0f;
-    const bool isNumeric = !isColor && TryParseStrictFloat(newValue, numericVal);
-    const std::string animProp = ToAnimatablePropertyPath(cleanProp, isColor);
-    const std::string escapedTarget = aero::EncodeXmlAttributeValue(targetXName, '"');
-    const std::string escapedProp = aero::EncodeXmlAttributeValue(animProp, '"');
-    const std::string escapedVal = aero::EncodeXmlAttributeValue(newValue, '"');
-
-    std::string timelineXml;
-    if (isColor) {
-        timelineXml =
-            "<ColorAnimationUsingKeyFrames Storyboard.TargetName=\"" + escapedTarget +
-            "\" Storyboard.TargetProperty=\"" + escapedProp + "\">\n"
-            "    <EasingColorKeyFrame KeyTime=\"0\" Value=\"" + escapedVal + "\"/>\n"
-            "</ColorAnimationUsingKeyFrames>";
-    } else if (isNumeric) {
-        timelineXml =
-            "<DoubleAnimationUsingKeyFrames Storyboard.TargetName=\"" + escapedTarget +
-            "\" Storyboard.TargetProperty=\"" + escapedProp + "\">\n"
-            "    <EasingDoubleKeyFrame KeyTime=\"0\" Value=\"" + escapedVal + "\"/>\n"
-            "</DoubleAnimationUsingKeyFrames>";
-    } else {
-        timelineXml =
-            "<ObjectAnimationUsingKeyFrames Storyboard.TargetName=\"" + escapedTarget +
-            "\" Storyboard.TargetProperty=\"" + escapedProp + "\">\n"
-            "    <DiscreteObjectKeyFrame KeyTime=\"0\" Value=\"" + escapedVal + "\"/>\n"
-            "</ObjectAnimationUsingKeyFrames>";
-    }
-
-    // 5. Find or create `<Storyboard>` inside `targetStateElemId`, replacing any prior timeline for same (target, prop)
-    const auto* stateEl = dom.GetElement(targetStateElemId);
-    if (!stateEl) return false;
-    std::int32_t sbId = -1;
-    for (std::int32_t chId : stateEl->children) {
-        const auto* ch = dom.GetElement(chId);
-        if (ch && (ch->localName.empty() ? ch->rawName : ch->localName) == "Storyboard") {
-            sbId = chId;
-            break;
+    std::int32_t sb = -1;
+    for (auto childId : dom.GetElement(stateId)->children) {
+        auto* child = dom.GetElement(childId);
+        if (TagOf(*child) == "VisualState.Storyboard") {
+            if (child->children.size() != 1) return StoryError(outError, "Cannot resolve VisualState.Storyboard");
+            child = dom.GetElement(child->children.front());
         }
+        if (TagOf(*child) != "Storyboard") continue;
+        if (sb >= 0) return StoryError(outError, "Ambiguous VisualState storyboard");
+        sb = child->id;
     }
-
-    if (sbId < 0) {
-        const std::string sbBlock = "<Storyboard>\n    " + IndentSubsequentLines(timelineXml, 4u) + "\n</Storyboard>";
-        return InsertMultilineChildClean(dom, targetStateElemId, sbBlock, /*atFront=*/false, outError);
-    }
-
-    if (const auto* sbEl = dom.GetElement(sbId)) {
-        for (std::int32_t tlId : sbEl->children) {
-            const auto tn = dom.GetAttributeValue(tlId, "Storyboard.TargetName");
-            const auto tp = dom.GetAttributeValue(tlId, "Storyboard.TargetProperty");
-            if (tn && *tn == targetXName && tp && (*tp == animProp || *tp == cleanProp)) {
-                (void)dom.RemoveElementInPlace(tlId, nullptr);
-                break;
-            }
-        }
-    }
-
-    return InsertMultilineChildClean(dom, sbId, timelineXml, /*atFront=*/false, outError);
+    XamlStoryboardTrack track;
+    track.targetName = targetXName;
+    const bool color = IsColorPropertyOrValue(cleanProp, newValue);
+    float numeric = 0;
+    track.targetProperty = ToAnimatablePropertyPath(cleanProp, color);
+    track.valueKind = color ? XamlTrackValueKind::Color : (TryParseStrictFloat(newValue, numeric)
+        ? XamlTrackValueKind::Double : XamlTrackValueKind::DiscreteObject);
+    XamlAnimationKeyFrame key;
+    key.value = newValue;
+    key.interp = XamlKeyFrameInterpKind::Linear;
+    track.keyFrames.push_back(std::move(key));
+    if (sb >= 0) return WriteTrack(dom, sb, track, StoryEdit::State, 0.f, outError);
+    XamlStoryboardSpec spec;
+    spec.tracks.push_back(std::move(track));
+    return InsertMultilineChildClean(dom, stateId, EmitStoryboardXml(spec, false), false, outError);
 }
+
+#include "XamlTimingAuthoring.inl"
 
 bool XamlVsmAndStoryboardCodec::AddVisualState(
     aero::XamlDomDocument& dom,
@@ -1433,7 +1628,10 @@ bool XamlVsmAndStoryboardCodec::AddVisualState(
             if (tag == "VisualStateGroup.Transitions") {
                 transitionsId = chId;
                 for (std::int32_t trId : ch->children) {
-                    if (const auto toAttr = dom.GetAttributeValue(trId, "To"); toAttr && *toAttr == cleanState) {
+                    const auto* transition = dom.GetElement(trId);
+                    const auto to = dom.GetAttributeValue(trId, "To").value_or("");
+                    if (transition && TagOf(*transition) == "VisualTransition" && to == cleanState &&
+                        dom.GetAttributeValue(trId, "From").value_or("").empty()) {
                         existingTransitionId = trId;
                         break;
                     }
@@ -1449,8 +1647,10 @@ bool XamlVsmAndStoryboardCodec::AddVisualState(
         }
     }
 
+    if (existingStateId >= 0) return true; // Duplicate Add is not a timing edit.
     if (existingTransitionId >= 0) {
-        (void)dom.SetAttributeInPlace(existingTransitionId, "GeneratedDuration", durStr, nullptr);
+        // An authored fallback already exists. Adding its destination state
+        // must not rewrite that transition's timing.
     } else if (transitionsId >= 0) {
         const std::string trSnippet = "<VisualTransition To=\"" + escState + "\" GeneratedDuration=\"" + durStr + "\"/>";
         (void)InsertMultilineChildClean(dom, transitionsId, trSnippet, /*atFront=*/false, nullptr);
@@ -1492,44 +1692,46 @@ bool XamlVsmAndStoryboardCodec::RemoveVisualState(
     std::string_view groupName,
     std::string_view stateName,
     std::string* outError) {
-    const std::string_view cleanGroup = TrimSv(groupName);
-    const std::string_view cleanState = TrimSv(stateName);
-    if (cleanState.empty()) return false;
-
-    const std::int32_t hostId = (rootOrTemplateId >= 0) ? ResolveVsmHostContainerId(dom, rootOrTemplateId) : -1;
-
-    // Remove matching `<VisualTransition To="stateName">` if present
-    for (const auto& el : dom.Elements()) {
-        if ((el.localName.empty() ? el.rawName : el.localName) != "VisualTransition") continue;
-        if (!IsDescendantOrSame(dom, el.id, hostId)) continue;
-        if (const auto toVal = dom.GetAttributeValue(el.id, "To"); toVal && *toVal == cleanState) {
-            (void)dom.RemoveElementInPlace(el.id, nullptr);
-            break;
+    const auto groupNameOrDefault = TrimSv(groupName).empty() ? std::string_view{"CommonStates"} : TrimSv(groupName);
+    const auto stateNameClean = TrimSv(stateName);
+    const auto scope = rootOrTemplateId < 0 ? dom.RootElementId() : xaml_ops::NameScopeOf(dom, rootOrTemplateId);
+    const auto states = ListVisualStates(dom, scope);
+    std::int32_t stateId = -1;
+    for (const auto& state : states) {
+        if (state.groupName != groupNameOrDefault || state.stateName != stateNameClean) continue;
+        if (stateId >= 0) return StoryError(outError, "Ambiguous VisualState in this scope.");
+        stateId = state.stateElementId;
+    }
+    const auto* state = dom.GetElement(stateId);
+    if (!state) return StoryError(outError, "VisualState not found in this group.");
+    const auto* group = dom.GetElement(state->parentId);
+    if (!group) return StoryError(outError, "VisualStateGroup not found.");
+    std::vector<aero::XamlTextPatch> patches;
+    auto remove = [&](const aero::XamlDomElement& element) {
+        patches.push_back({element.fullSpan.startOffset, element.fullSpan.Length(), {}});
+    };
+    for (const auto id : group->children) {
+        const auto* container = dom.GetElement(id);
+        if (!container || TagOf(*container) != "VisualStateGroup.Transitions") continue;
+        for (const auto trId : container->children) {
+            const auto* tr = dom.GetElement(trId);
+            if (!tr || TagOf(*tr) != "VisualTransition") continue;
+            const auto from = dom.GetAttributeValue(trId, "From").value_or("");
+            const auto to = dom.GetAttributeValue(trId, "To").value_or("");
+            if (from != stateNameClean && to != stateNameClean) continue;
+            const bool authored = !from.empty() || !tr->children.empty() || !TrimSv(tr->innerText).empty() ||
+                std::any_of(tr->attributes.begin(), tr->attributes.end(), [](const auto& attribute) {
+                    return attribute.rawName != "To" && attribute.rawName != "GeneratedDuration";
+                }) ||
+                std::any_of(dom.Comments().begin(), dom.Comments().end(), [&](const auto& comment) {
+                    return comment.span.startOffset >= tr->fullSpan.startOffset && comment.span.endOffset <= tr->fullSpan.endOffset;
+                });
+            if (authored) return StoryError(outError, "An authored transition references this state. Edit the transition in XAML before deleting its state.");
+            remove(*tr);
         }
     }
-
-    // Remove matching `<VisualState x:Name="stateName">`
-    for (const auto& el : dom.Elements()) {
-        if ((el.localName.empty() ? el.rawName : el.localName) != "VisualState") continue;
-        if (!IsDescendantOrSame(dom, el.id, hostId)) continue;
-        const auto sn = dom.GetAttributeValue(el.id, "x:Name");
-        const auto sn2 = dom.GetAttributeValue(el.id, "Name");
-        const std::string_view curS = sn ? *sn : (sn2 ? *sn2 : std::string_view{});
-        if (curS != cleanState) continue;
-
-        if (!cleanGroup.empty()) {
-            if (const auto* grpEl = dom.GetElement(el.parentId)) {
-                const auto gn = dom.GetAttributeValue(grpEl->id, "x:Name");
-                const auto gn2 = dom.GetAttributeValue(grpEl->id, "Name");
-                const std::string_view curG = gn ? *gn : (gn2 ? *gn2 : std::string_view{});
-                if (!curG.empty() && curG != cleanGroup) continue;
-            }
-        }
-        return dom.RemoveElementInPlace(el.id, outError);
-    }
-
-    if (outError) *outError = "VisualState '" + std::string(cleanState) + "' not found";
-    return false;
+    remove(*state);
+    return StoryDom::Parse(StoryDom::ApplyPatches(dom.SourceText(), std::move(patches)), dom, outError);
 }
 
 std::vector<XamlVisualStateInfo> XamlVsmAndStoryboardCodec::ListVisualStates(
@@ -1540,6 +1742,7 @@ std::vector<XamlVisualStateInfo> XamlVsmAndStoryboardCodec::ListVisualStates(
     for (const auto& grpEl : dom.Elements()) {
         if ((grpEl.localName.empty() ? grpEl.rawName : grpEl.localName) != "VisualStateGroup") continue;
         if (!IsDescendantOrSame(dom, grpEl.id, scopeRootId)) continue;
+        if (scopeRootId >= 0 && xaml_ops::NameScopeOf(dom, grpEl.id) != xaml_ops::NameScopeOf(dom, scopeRootId)) continue;
 
         std::string groupName = "CommonStates";
         if (const auto gn = dom.GetAttributeValue(grpEl.id, "x:Name"); gn && !gn->empty()) {
@@ -1603,7 +1806,8 @@ std::vector<XamlVisualStateInfo> XamlVsmAndStoryboardCodec::ListVisualStates(
 std::string XamlVsmAndStoryboardCodec::BuildPreviewXamlForVisualState(
     const aero::XamlDomDocument& dom,
     std::string_view groupName,
-    std::string_view stateName) {
+    std::string_view stateName,
+    std::int32_t scopeRootId) {
     const std::string_view cleanGroup = TrimSv(groupName);
     const std::string_view cleanState = TrimSv(stateName);
     if (cleanState.empty() || cleanState == "Normal") {
@@ -1612,31 +1816,19 @@ std::string XamlVsmAndStoryboardCodec::BuildPreviewXamlForVisualState(
 
     aero::XamlDomDocument previewDom = dom;
 
-    // Locate the matching `<VisualState>` in `previewDom`
+    // Use the same scope as the state panel and recorder. Reused part names
+    // in sibling templates are legal and must never be resolved globally.
+    const auto scope = scopeRootId < 0 ? dom.RootElementId() : xaml_ops::NameScopeOf(dom, scopeRootId);
+    if (scope < 0) return dom.SourceText();
     std::int32_t stateElemId = -1;
-    std::int32_t vsmHostId = previewDom.RootElementId();
-    for (const auto& el : previewDom.Elements()) {
-        if ((el.localName.empty() ? el.rawName : el.localName) != "VisualState") continue;
-        const auto sn = previewDom.GetAttributeValue(el.id, "x:Name");
-        const auto sn2 = previewDom.GetAttributeValue(el.id, "Name");
-        const std::string_view curS = sn ? *sn : (sn2 ? *sn2 : std::string_view{});
-        if (curS != cleanState) continue;
-
-        if (const auto* grpEl = previewDom.GetElement(el.parentId)) {
-            const auto gn = previewDom.GetAttributeValue(grpEl->id, "x:Name");
-            const auto gn2 = previewDom.GetAttributeValue(grpEl->id, "Name");
-            const std::string_view curG = gn ? *gn : (gn2 ? *gn2 : std::string_view{});
-            if (!cleanGroup.empty() && !curG.empty() && curG != cleanGroup) {
-                continue;
-            }
-            if (const auto* groupsProp = previewDom.GetElement(grpEl->parentId)) {
-                if (groupsProp->parentId >= 0) {
-                    vsmHostId = groupsProp->parentId;
-                }
-            }
-        }
-        stateElemId = el.id;
-        break;
+    std::int32_t vsmHostId = scope;
+    for (const auto& state : ListVisualStates(dom, scope)) {
+        if (state.stateName != cleanState || (!cleanGroup.empty() && state.groupName != cleanGroup)) continue;
+        if (stateElemId >= 0) return dom.SourceText(); // ambiguous in this scope
+        stateElemId = state.stateElementId;
+        const auto* group = dom.GetElement(dom.GetElement(stateElemId)->parentId);
+        if (const auto* groups = dom.GetElement(group->parentId); groups && groups->parentId >= 0)
+            vsmHostId = groups->parentId;
     }
 
     if (stateElemId < 0) {
@@ -1698,11 +1890,19 @@ std::string XamlVsmAndStoryboardCodec::BuildPreviewXamlForVisualState(
     }
 
     for (const auto& d : deltas) {
-        const std::int32_t targetId = d.targetName.empty()
-            ? vsmHostId
-            : previewDom.FindElementByName(d.targetName);
+        std::int32_t targetId = vsmHostId;
+        if (!d.targetName.empty()) {
+            targetId = -1;
+            for (const auto& node : previewDom.Elements()) {
+                if (NameOf(previewDom, node.id) != d.targetName ||
+                    xaml_ops::NameScopeOf(previewDom, node.id) != scope) continue;
+                if (targetId >= 0) { targetId = -1; break; }
+                targetId = node.id;
+            }
+        }
         if (targetId < 0) continue;
 
+        if (ApplyPreviewGradientStop(previewDom, targetId, d.propPath, d.finalValue)) continue;
         const std::string cleanProp = StripAnimColorSuffix(d.propPath);
         if (cleanProp == "ScaleX" || cleanProp == "ScaleY" || cleanProp == "Rotation" ||
             cleanProp == "TranslateX" || cleanProp == "TranslateY") {
@@ -1716,13 +1916,14 @@ std::string XamlVsmAndStoryboardCodec::BuildPreviewXamlForVisualState(
 
 std::string XamlVsmAndStoryboardCodec::BuildPreviewXamlForVisualStates(
     const aero::XamlDomDocument& dom,
-    const std::vector<std::pair<std::string, std::string>>& groupStates) {
+    const std::vector<std::pair<std::string, std::string>>& groupStates,
+    std::int32_t scopeRootId) {
     std::string curText = dom.SourceText();
     for (const auto& [grp, st] : groupStates) {
         if (st.empty() || st == "Base" || st == "Normal") continue;
         aero::XamlDomDocument stepDom;
         if (!aero::XamlDomDocument::Parse(curText, stepDom, nullptr)) break;
-        curText = BuildPreviewXamlForVisualState(stepDom, grp, st);
+        curText = BuildPreviewXamlForVisualState(stepDom, grp, st, scopeRootId);
     }
     return curText;
 }
@@ -1740,7 +1941,7 @@ namespace {
 
     auto collectFromTriggersProp = [&](std::int32_t propElemId) {
         const auto* pEl = dom.GetElement(propElemId);
-        if (!pEl) return;
+        if (!pEl || pEl->localName == "Interaction.Triggers") return;
         for (std::int32_t chId : pEl->children) {
             const auto* ch = dom.GetElement(chId);
             if (!ch) continue;
@@ -1807,6 +2008,8 @@ namespace {
         for (const auto& el : dom.Elements()) {
             const std::string t = el.localName.empty() ? el.rawName : el.localName;
             if (t == "Trigger" || t == "DataTrigger") {
+                const auto* parent = dom.GetElement(el.parentId);
+                if (parent && parent->localName == "Interaction.Triggers") continue;
                 triggerIds.push_back(el.id);
             }
         }

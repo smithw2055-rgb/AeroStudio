@@ -10,7 +10,8 @@
 #include "aero/render/SoftwareRasterizer.hpp"
 #include "aero/render/UIResourceStore.hpp"
 #include "aero/render/ImageAtlas.hpp"
-#include "aero/visual/UnifiedMotionRuntime.hpp"
+#include "aero/motion/MotionVisualExtension.hpp"
+#include "aero_studio/motion/MotionLiveEditSession.hpp"
 #include "aero/visual/VisualRenderAdapter.hpp"
 
 #include <algorithm>
@@ -1536,10 +1537,9 @@ void StudioWorkbenchSession::SyncMotionStructureEditorsToUi(int mode, std::uint3
                 "motion_set_nested_component", target + field("driverKind", 0));
             const aero::motion::MotionDocumentView* doc = nullptr;
             if (motionPreviewWorld_) {
-                auto* rt = motionPreviewWorld_->MotionRuntimeIfCreated();
-                const auto* n = motionPreviewWorld_->GetNode(motionPreviewNodeId_);
-                if (rt && n && n->motionInstanceIndex != 0xFFFFFFFFu)
-                    doc = rt->GetDocumentView({n->motionInstanceIndex, n->motionInstanceGen});
+                auto* rt = aero::motion::MotionRuntimeIfCreated(*motionPreviewWorld_);
+                const auto h = aero::motion::ResolveMotionEditorInstance(*motionPreviewWorld_, motionPreviewNodeId_);
+                if (rt && h.IsValid()) doc = rt->GetDocumentView(h);
             }
             if (doc && nested.artboardIndex < doc->artboards.size()) {
                 const auto& a = doc->artboards[nested.artboardIndex];
@@ -1578,7 +1578,7 @@ void StudioWorkbenchSession::SyncMotionScopeSelectorsToUi() {
 bool StudioWorkbenchSession::SetMotionScopeDocument(aero::VisualNodeId node,
     const std::shared_ptr<aero::motion::MotionDocumentOwner>& doc) {
     if (!motionPreviewWorld_ || !doc) return false;
-    return motionPreviewWorld_->SetMotionDocumentByIndex(node, doc,
+    return aero::motion::SetMotionDocumentByIndex(*motionPreviewWorld_, node, doc,
         motionEditor_.ActiveArtboardIndex(), motionEditor_.ActiveStateMachineIndex());
 }
 
@@ -1609,12 +1609,12 @@ void StudioWorkbenchSession::AttachMotionPreviewWorld() {
         motionPreviewWorld_ = std::make_unique<aero::VisualWorld>();
         motionPreviewRootId_ = motionPreviewWorld_->CreateNode(aero::VisualKind::Box);
         motionPreviewWorld_->SetRoot(motionPreviewRootId_);
-        motionPreviewNodeId_ = motionPreviewWorld_->CreateNode(aero::VisualKind::MotionScene);
+        motionPreviewNodeId_ = aero::motion::CreateMotionSceneNode(*motionPreviewWorld_);
         motionPreviewWorld_->AddChild(motionPreviewRootId_, motionPreviewNodeId_);
-        motionScrubNodeId_ = motionPreviewWorld_->CreateNode(aero::VisualKind::MotionScene);
+        motionScrubNodeId_ = aero::motion::CreateMotionSceneNode(*motionPreviewWorld_);
         motionPreviewWorld_->AddChild(motionPreviewRootId_, motionScrubNodeId_);
     } else if (!motionScrubNodeId_.IsValid()) {
-        motionScrubNodeId_ = motionPreviewWorld_->CreateNode(aero::VisualKind::MotionScene);
+        motionScrubNodeId_ = aero::motion::CreateMotionSceneNode(*motionPreviewWorld_);
         motionPreviewWorld_->AddChild(motionPreviewRootId_, motionScrubNodeId_);
     }
     // The fit already supplies exact size plus top/left offsets. Stretch
@@ -1623,17 +1623,17 @@ void StudioWorkbenchSession::AttachMotionPreviewWorld() {
     if (SetMotionScopeDocument(motionPreviewNodeId_, doc)) {
         (void)motionPreviewWorld_->SetAlignment(
             motionPreviewNodeId_, aero::HorizontalAlignment::Left, aero::VerticalAlignment::Top);
-        (void)motionPreviewWorld_->SetMotionStretch(
+        (void)aero::motion::SetMotionStretch(*motionPreviewWorld_,
             motionPreviewNodeId_, aero::Stretch::Uniform, aero::StretchDirection::Both);
         (void)motionEditor_.AttachToVisualNode(motionPreviewWorld_.get(), motionPreviewNodeId_);
     }
     if (motionScrubNodeId_.IsValid() && SetMotionScopeDocument(motionScrubNodeId_, doc)) {
         (void)motionPreviewWorld_->SetAlignment(
             motionScrubNodeId_, aero::HorizontalAlignment::Left, aero::VerticalAlignment::Top);
-        (void)motionPreviewWorld_->SetMotionStretch(
+        (void)aero::motion::SetMotionStretch(*motionPreviewWorld_,
             motionScrubNodeId_, aero::Stretch::Uniform, aero::StretchDirection::Both);
         motionPreviewWorld_->SetVisibility(motionScrubNodeId_, aero::Visibility::Collapsed);
-        (void)motionPreviewWorld_->SetMotionPaused(motionScrubNodeId_, true);
+        (void)aero::motion::SetMotionPaused(*motionPreviewWorld_, motionScrubNodeId_, true);
     }
     lastMotionScrubDocPatchRev_ = motionEditor_.GetSummary().patchRevision;
     lastMotionScrubClipIdx_ = 0xFFFFFFFFu;
@@ -1666,12 +1666,12 @@ bool StudioWorkbenchSession::SetMotionInteractivePreview(bool enabled) {
     if (!motionEditor_.ExportAmobBytes(bytes, nullptr) ||
         !DecodeAmobOwned(bytes.data(), bytes.size(), *doc, nullptr) ||
         !SetMotionScopeDocument(motionScrubNodeId_, doc)) return false;
-    if (auto* rt = motionPreviewWorld_->MotionRuntimeIfCreated()) rt->FlushDeferredDestroys();
-    (void)motionPreviewWorld_->SetMotionStretch(motionScrubNodeId_, aero::Stretch::Uniform, aero::StretchDirection::Both);
+    if (auto* rt = aero::motion::MotionRuntimeIfCreated(*motionPreviewWorld_)) rt->FlushDeferredDestroys();
+    (void)aero::motion::SetMotionStretch(*motionPreviewWorld_, motionScrubNodeId_, aero::Stretch::Uniform, aero::StretchDirection::Both);
     motionPreviewWorld_->SetVisibility(motionPreviewNodeId_, aero::Visibility::Collapsed);
     motionPreviewWorld_->SetVisibility(motionScrubNodeId_, aero::Visibility::Visible);
-    (void)motionPreviewWorld_->SetMotionPaused(motionPreviewNodeId_, true);
-    (void)motionPreviewWorld_->SetMotionPaused(motionScrubNodeId_, false);
+    (void)aero::motion::SetMotionPaused(*motionPreviewWorld_, motionPreviewNodeId_, true);
+    (void)aero::motion::SetMotionPaused(*motionPreviewWorld_, motionScrubNodeId_, false);
     motionInteractiveHover_ = motionInteractiveDown_ = MOTION_EDITOR_INVALID_INDEX;
     motionInteractiveStatus_.clear();
     motionInteractiveTraceLayers_.clear();
@@ -1684,10 +1684,9 @@ bool StudioWorkbenchSession::SetMotionInteractivePreview(bool enabled) {
 void StudioWorkbenchSession::TickMotionInteractivePreview(float dt) {
     using namespace aero::motion;
     if (!motionPreviewWorld_ || !motionInteractivePreview_) return;
-    auto* rt = motionPreviewWorld_->MotionRuntimeIfCreated();
-    const auto* node = motionPreviewWorld_->GetNode(motionScrubNodeId_);
-    if (!rt || !node || node->motionInstanceIndex == 0xFFFFFFFFu) return;
-    const MotionInstanceHandle h{node->motionInstanceIndex, node->motionInstanceGen};
+    auto* rt = aero::motion::MotionRuntimeIfCreated(*motionPreviewWorld_);
+    const auto h = ResolveMotionEditorInstance(*motionPreviewWorld_, motionScrubNodeId_);
+    if (!rt || !h.IsValid()) return;
     (void)rt->StepDeterministic(dt);
     rt->ClearEvents();
     std::string status = "Interactive";
@@ -1745,11 +1744,10 @@ void StudioWorkbenchSession::TickMotionInteractivePreview(float dt) {
 void StudioWorkbenchSession::RouteMotionInteractivePointer(float x, float y, int phase) {
     using namespace aero::motion;
     if (!motionInteractivePreview_ || !motionPreviewWorld_) return;
-    auto* rt = motionPreviewWorld_->MotionRuntimeIfCreated();
-    const auto* node = motionPreviewWorld_->GetNode(motionScrubNodeId_);
+    auto* rt = aero::motion::MotionRuntimeIfCreated(*motionPreviewWorld_);
+    const auto h = ResolveMotionEditorInstance(*motionPreviewWorld_, motionScrubNodeId_);
     const auto* surface = motionPreviewWorld_->GetNode(motionPreviewRootId_);
-    if (!rt || !node || !surface || node->motionInstanceIndex==0xFFFFFFFFu) return;
-    const MotionInstanceHandle h{node->motionInstanceIndex,node->motionInstanceGen};
+    if (!rt || !h.IsValid() || !surface) return;
     std::uint32_t hit=MOTION_EDITOR_INVALID_INDEX;
     if (phase!=3 && x>=0.0f && x<=1.0f && y>=0.0f && y<=1.0f) {
         // The preview surface is laid out at actual raster dimensions, including
@@ -1758,7 +1756,7 @@ void StudioWorkbenchSession::RouteMotionInteractivePointer(float x, float y, int
         if (rect.width>0.0f && rect.height>0.0f) {
             const auto pt=surface->layout.worldTransform.TransformPoint(
                 {rect.x+x*rect.width,rect.y+y*rect.height});
-            hit=motionPreviewWorld_->PickMotionListenerTarget(motionScrubNodeId_,pt);
+            hit=aero::motion::PickMotionListenerTarget(*motionPreviewWorld_, motionScrubNodeId_,pt);
         }
     }
     bool applied=false;
@@ -1806,8 +1804,8 @@ void StudioWorkbenchSession::SyncMotionScrubNodePlayback(bool forceSeek) {
         useScrubNode ? aero::Visibility::Visible : aero::Visibility::Collapsed);
 
     if (!useScrubNode) {
-        (void)motionPreviewWorld_->SetMotionPaused(motionScrubNodeId_, true);
-        (void)motionPreviewWorld_->SetMotionPaused(motionPreviewNodeId_, !motionEditor_.IsPlaying());
+        (void)aero::motion::SetMotionPaused(*motionPreviewWorld_, motionScrubNodeId_, true);
+        (void)aero::motion::SetMotionPaused(*motionPreviewWorld_, motionPreviewNodeId_, !motionEditor_.IsPlaying());
         lastMotionScrubWasPlaying_ = motionEditor_.IsPlaying();
         return;
     }
@@ -1819,7 +1817,7 @@ void StudioWorkbenchSession::SyncMotionScrubNodePlayback(bool forceSeek) {
             auto doc = std::make_shared<aero::motion::MotionDocumentOwner>();
             if (aero::motion::DecodeAmobOwned(amobBytes.data(), amobBytes.size(), *doc, nullptr) &&
                 SetMotionScopeDocument(motionScrubNodeId_, doc)) {
-                (void)motionPreviewWorld_->SetMotionStretch(
+                (void)aero::motion::SetMotionStretch(*motionPreviewWorld_,
                     motionScrubNodeId_, aero::Stretch::Uniform, aero::StretchDirection::Both);
                 lastMotionScrubDocPatchRev_ = patchRev;
                 docUpdated = true;
@@ -1836,37 +1834,29 @@ void StudioWorkbenchSession::SyncMotionScrubNodePlayback(bool forceSeek) {
                           (scrubClip != lastMotionScrubClipIdx_) ||
                           (!isPlaying && std::fabs(scrubT - lastMotionScrubTimeSec_) > 1e-4f);
 
-    (void)motionPreviewWorld_->SetMotionPaused(motionPreviewNodeId_, true);
+    (void)aero::motion::SetMotionPaused(*motionPreviewWorld_, motionPreviewNodeId_, true);
     if (needSeek) {
         std::uint32_t globalClip = aero::motion::kMotionInvalidIndex;
-        if (const auto* n = motionPreviewWorld_->GetNode(motionScrubNodeId_)) {
-            if (auto* rt = motionPreviewWorld_->MotionRuntimeIfCreated()) {
-                const aero::motion::MotionInstanceHandle h{n->motionInstanceIndex, n->motionInstanceGen};
-                if (const auto* doc = rt->GetDocumentView(h)) {
-                    const auto board = rt->GetArtboardIndex(h);
-                    if (board < doc->artboards.size() && scrubClip < doc->artboards[board].clipsRange.count)
-                        globalClip = doc->artboards[board].clipsRange.offset + scrubClip;
-                }
+        auto* rt = aero::motion::MotionRuntimeIfCreated(*motionPreviewWorld_);
+        const auto h = aero::motion::ResolveMotionEditorInstance(*motionPreviewWorld_, motionScrubNodeId_);
+        if (rt && h.IsValid()) {
+            if (const auto* doc = rt->GetDocumentView(h)) {
+                const auto board = rt->GetArtboardIndex(h);
+                if (board < doc->artboards.size() && scrubClip < doc->artboards[board].clipsRange.count)
+                    globalClip = doc->artboards[board].clipsRange.offset + scrubClip;
             }
         }
         if (globalClip != aero::motion::kMotionInvalidIndex &&
-            motionPreviewWorld_->PlayMotionClip(motionScrubNodeId_, globalClip, scrubT)) {
-            (void)motionPreviewWorld_->SetMotionPaused(motionScrubNodeId_, false);
-            if (auto* rt = motionPreviewWorld_->MotionRuntimeIfCreated()) {
+            aero::motion::PlayMotionClip(*motionPreviewWorld_, motionScrubNodeId_, globalClip, scrubT)) {
+            (void)aero::motion::SetMotionPaused(*motionPreviewWorld_, motionScrubNodeId_, false);
+            if (rt) {
                 (void)rt->StepDeterministic(0.0f);
                 rt->ClearEvents();
             }
         }
     }
-    if (auto* rt = motionPreviewWorld_->MotionRuntimeIfCreated()) {
-        if (const auto* vn = motionPreviewWorld_->GetNode(motionScrubNodeId_); vn && vn->motionInstanceIndex != 0xFFFFFFFFu) {
-            const aero::motion::MotionInstanceHandle sh{vn->motionInstanceIndex, vn->motionInstanceGen};
-            if (rt->IsAlive(sh)) {
-                (void)rt->SetSpeed(sh, motionEditor_.PlaybackSpeed());
-            }
-        }
-    }
-    (void)motionPreviewWorld_->SetMotionPaused(motionScrubNodeId_, !isPlaying);
+    (void)aero::motion::SetMotionSpeed(*motionPreviewWorld_, motionScrubNodeId_, motionEditor_.PlaybackSpeed());
+    (void)aero::motion::SetMotionPaused(*motionPreviewWorld_, motionScrubNodeId_, !isPlaying);
     lastMotionScrubClipIdx_ = scrubClip;
     lastMotionScrubTimeSec_ = scrubT;
     lastMotionScrubWasPlaying_ = isPlaying;
@@ -1898,18 +1888,14 @@ bool StudioWorkbenchSession::RenderMotionViewportAndPublishTexture() {
     std::vector<aero::motion::MotionEvaluatedNodePose> activeEvalNodes;
     const aero::motion::MotionDocumentView* activeDocView = nullptr;
     if (!motionEditor_.IsAnim2d() && motionPreviewWorld_) {
-        if (const auto* rt = motionPreviewWorld_->MotionRuntimeIfCreated()) {
+        if (const auto* rt = aero::motion::MotionRuntimeIfCreated(*motionPreviewWorld_)) {
             const aero::VisualNodeId activeVisualNodeId = useScrubNode ? motionScrubNodeId_ : motionPreviewNodeId_;
-            if (const aero::VisualNode* vn = motionPreviewWorld_->GetNode(activeVisualNodeId)) {
-                if (vn->motionInstanceIndex != 0xFFFFFFFFu) {
-                    const aero::motion::MotionInstanceHandle h{vn->motionInstanceIndex, vn->motionInstanceGen};
-                    if (rt->IsAlive(h)) {
-                        activeDocView = rt->GetDocumentView(h);
-                        rt->ComputeArtboardNodeWorldMatrices(h, activeWorldMats);
-                        const auto evalSpan = rt->GetEvaluatedNodes(h);
-                        activeEvalNodes.assign(evalSpan.begin(), evalSpan.end());
-                    }
-                }
+            const auto h = aero::motion::ResolveMotionEditorInstance(*motionPreviewWorld_, activeVisualNodeId);
+            if (h.IsValid()) {
+                activeDocView = rt->GetDocumentView(h);
+                rt->ComputeArtboardNodeWorldMatrices(h, activeWorldMats);
+                const auto evalSpan = rt->GetEvaluatedNodes(h);
+                activeEvalNodes.assign(evalSpan.begin(), evalSpan.end());
             }
         }
     }
@@ -2592,10 +2578,9 @@ bool StudioWorkbenchSession::RenderMotionViewportAndPublishTexture() {
             if (!motionInteractivePreview_ && drag.animated && drag.pressed && drag.dragging && useScrubNode &&
                 drag.keyClip == motionEditor_.ActiveClipIndex() &&
                 std::fabs(motionEditor_.CurrentTime() - drag.keyTime) <= 1e-4f) {
-                auto* rt = motionPreviewWorld_->MotionRuntimeIfCreated();
-                const auto* node = motionPreviewWorld_->GetNode(motionScrubNodeId_);
-                if (rt && node && node->motionInstanceIndex != 0xFFFFFFFFu) {
-                    const MotionInstanceHandle handle{node->motionInstanceIndex, node->motionInstanceGen};
+                auto* rt = aero::motion::MotionRuntimeIfCreated(*motionPreviewWorld_);
+                const auto handle = aero::motion::ResolveMotionEditorInstance(*motionPreviewWorld_, motionScrubNodeId_);
+                if (rt && handle.IsValid()) {
                     const auto poses = rt->GetEvaluatedNodes(handle);
                     const auto* doc = rt->GetDocumentView(handle);
                     const auto artboard = rt->GetArtboardIndex(handle);
@@ -2641,14 +2626,10 @@ bool StudioWorkbenchSession::RenderMotionViewportAndPublishTexture() {
                 }
             }
             aero::UIResourceStore* meshResources=nullptr;
-            const auto* meshRuntime=motionPreviewWorld_->MotionRuntimeIfCreated();
-            const auto* meshNode=motionPreviewWorld_->GetNode(useScrubNode?motionScrubNodeId_:motionPreviewNodeId_);
-            if (meshRuntime && meshNode && meshNode->motionInstanceIndex!=0xFFFFFFFFu) {
-                const MotionInstanceHandle meshHandle{meshNode->motionInstanceIndex,meshNode->motionInstanceGen};
-                const auto* meshDoc=meshRuntime->GetDocumentView(meshHandle);
-                const bool hasPaintedMask = meshDoc && std::any_of(meshDoc->clipRefs.begin(),meshDoc->clipRefs.end(),
+            if (activeDocView) {
+                const bool hasPaintedMask = std::any_of(activeDocView->clipRefs.begin(),activeDocView->clipRefs.end(),
                     [](const auto& ref) { return ref.enabled && ref.maskMode!=aero::motion::MotionMaskMode::Geometric; });
-                if (meshDoc && (!meshDoc->meshes.empty() || hasPaintedMask))
+                if (!activeDocView->meshes.empty() || hasPaintedMask)
                     meshResources=MotionMeshPreviewResources(assetDb_.ProjectRoot());
             }
             (void)adapter.BuildPagedRenderTree(*motionPreviewWorld_, nullptr, tree,meshResources);
@@ -3143,16 +3124,12 @@ void StudioWorkbenchSession::SetGameInputAction(std::string_view action, bool pr
     ActiveRuntimeBridge().SendInputAction(action, pressed);
 }
 
-void StudioWorkbenchSession::SetGameInputKey(std::uint16_t aeroKeyCode, bool pressed) {
+void StudioWorkbenchSession::SetGameInputKey(std::uint16_t aeroKeyCode, bool pressed, std::uint8_t modifiers) {
     if (xamlInlinePreviewActive_ && uiPreviewRunner_) {
-        uiPreviewRunner_->SendInputKey(aeroKeyCode, pressed);
+        uiPreviewRunner_->SendInputKey(aeroKeyCode, pressed, modifiers);
         return;
     }
-    if (HasExternalRuntimeConnected() && externalRuntimeBridge_) {
-        (void)externalRuntimeBridge_->SyncPatchProperty(
-            0u, "__input_key", std::to_string(aeroKeyCode) + "=" + (pressed ? "1" : "0"));
-    }
-    ActiveRuntimeBridge().SendInputKey(aeroKeyCode, pressed);
+    ActiveRuntimeBridge().SendInputKey(aeroKeyCode, pressed, modifiers);
 }
 
 void StudioWorkbenchSession::SetShadingMode(StudioShadingMode mode) {
@@ -7589,7 +7566,13 @@ bool StudioWorkbenchSession::SyncGameViewportSizeToLayout() {
     const bool externalGameOwnsSize = external && IsGameViewportVisible() &&
         (liveGameOwnsSize ||
             (!IsVisualNodeTreeVisible(sceneViewportNodeId_) && !xamlLiveBackdropEnabled_ && !motionLiveBackdrop_));
-    if (!layoutChanged && !(externalGameOwnsSize && !externalViewportUsesGameSize_)) return false;
+    // F5 and inline Live share the runner, but have separate layout caches.
+    // Reclaim the target on hand-off even if neither pane has changed size.
+    const auto* localHost = !external && !xamlInlinePreviewActive_ && uiPreviewRunner_
+        ? uiPreviewRunner_->SandboxUiHost() : nullptr;
+    const bool restoreLocalSize = localHost && (localHost->Config().viewportWidth != physW ||
+                                                localHost->Config().viewportHeight != physH);
+    if (!layoutChanged && !restoreLocalSize && !(externalGameOwnsSize && !externalViewportUsesGameSize_)) return false;
     gameViewportW_ = physW;
     gameViewportH_ = physH;
 
@@ -7616,11 +7599,13 @@ bool StudioWorkbenchSession::SyncGameViewportSizeToLayout() {
             previewVp->OnViewportResized(desc);
         }
     }
-    return layoutChanged;
+    return layoutChanged || restoreLocalSize;
 }
 
 bool StudioWorkbenchSession::SyncXamlPreviewViewportSizeToLayout() {
-    if (!uiPreviewRunner_) return false;
+    // The general layout pass also visits hidden surfaces. A collapsed inline
+    // editor must never overwrite the Game viewport's active render target.
+    if (!uiPreviewRunner_ || !xamlInlinePreviewActive_) return false;
     std::uint32_t targetW = config_.sceneViewportWidth;
     std::uint32_t targetH = config_.sceneViewportHeight;
     if (xamlPreviewSurfaceNodeId_.IsValid() && appHost_.World().IsAlive(xamlPreviewSurfaceNodeId_)) {
@@ -7636,7 +7621,9 @@ bool StudioWorkbenchSession::SyncXamlPreviewViewportSizeToLayout() {
         static_cast<std::uint32_t>(std::lround(static_cast<float>(targetW) * dpi)), 64u, 4096u);
     const std::uint32_t physH = std::clamp(
         static_cast<std::uint32_t>(std::lround(static_cast<float>(targetH) * dpi)), 64u, 4096u);
-    if (physW == xamlPreviewViewportW_ && physH == xamlPreviewViewportH_) {
+    const auto* localHost = uiPreviewRunner_->SandboxUiHost();
+    if (physW == xamlPreviewViewportW_ && physH == xamlPreviewViewportH_ && localHost &&
+        localHost->Config().viewportWidth == physW && localHost->Config().viewportHeight == physH) {
         return false;
     }
     xamlPreviewViewportW_ = physW;
@@ -8494,6 +8481,7 @@ void StudioWorkbenchSession::RenderGameViewportAndPublishTexture() {
 }
 
 void StudioWorkbenchSession::RenderGameViewportIfNeeded(bool forceRender) {
+    SyncXamlRenderDiagnosticsToUi(false, forceRender);
     const bool visible = IsGameViewportVisible();
     auto* previewVp = ActiveRuntimeBridge().PreviewViewportBridge();
     if (!previewVp) return;
@@ -8533,6 +8521,7 @@ void StudioWorkbenchSession::RenderGameViewportIfNeeded(bool forceRender) {
 
 void StudioWorkbenchSession::RenderXamlPreviewViewportIfNeeded(bool forceRender) {
     if (!xamlInlinePreviewActive_ || !uiPreviewRunner_) {
+        SyncXamlRenderDiagnosticsToUi(true, forceRender);
         return;
     }
     const bool visible = config_.headless ||
@@ -8552,6 +8541,101 @@ void StudioWorkbenchSession::RenderXamlPreviewViewportIfNeeded(bool forceRender)
             lastPublishedXamlPreviewRevision_ = frame.frameRevision;
             (void)PublishViewportFrameOutput(appHost_, "viewport://xaml_preview", frame, nullptr);
         }
+    }
+    SyncXamlRenderDiagnosticsToUi(true, forceRender);
+}
+
+#include "SessionXamlFocusGraphViewport.inl"
+
+void StudioWorkbenchSession::SyncXamlRenderDiagnosticsToUi(bool inlinePreview, bool force) {
+    SyncXamlFocusGraphToUi(inlinePreview, force);
+    const std::size_t slot = inlinePreview ? 0u : 1u;
+    const bool remotePlay = !inlinePreview && HasExternalRuntimeConnected();
+    const bool active = inlinePreview ? xamlInlinePreviewActive_ : !xamlInlinePreviewActive_ && IsGameViewportVisible();
+    const aero::AeroAppHost* sandbox = nullptr;
+    if (active && !remotePlay && uiPreviewRunner_ && uiPreviewRunner_->IsRunning()) {
+        sandbox = uiPreviewRunner_->SandboxUiHost();
+    }
+    // Push destruction/disable immediately, but cap inspection to ~20 Hz at 60 FPS.
+    const bool local = sandbox != nullptr;
+    if (!force && !xamlDiagnosticsHudOn_ && !xamlDiagnosticsBoundsOn_ && !xamlDiagnosticsSafeOn_) return;
+    if (!force && local && local == lastXamlDiagnosticsLocal_[slot] && frameCounter_ % 3u != 0u) return;
+
+    std::string hud;
+    std::string bounds;
+    if (xamlDiagnosticsHudOn_) {
+        if (sandbox) {
+            const auto& tree = sandbox->RenderTree();
+            // A count of recorded geometry, not RHI draw calls or hardware rasterization.
+            // Stencil/effect source geometry can be included; the compositor's work is not.
+            std::size_t triangles = 0u;
+            for (const auto& page : tree.Pages()) {
+                const auto& pageHeader = page.header;
+                triangles += pageHeader.IsTriangleList() ? pageHeader.vertexCount / 3u
+                                                         : (pageHeader.vertexCount / 4u) * 2u;
+            }
+            for (const auto& mesh : tree.DynamicMeshDraws()) triangles += mesh.indices.size() / 3u;
+            hud = "Visual nodes " + std::to_string(sandbox->World().LiveNodeCount())
+                + " | Render nodes " + std::to_string(tree.NodeCount())
+                + " | Recorded tri " + std::to_string(triangles);
+        } else if (active && remotePlay && ActiveRuntimeBridge().IsRunning()) {
+            hud = "UI counters unavailable for external Play";
+        }
+    }
+
+    if (sandbox && xamlDiagnosticsBoundsOn_) {
+        const auto& world = sandbox->World();
+        const auto& cfg = sandbox->Config();
+        const float vw = static_cast<float>(cfg.viewportWidth);
+        const float vh = static_cast<float>(cfg.viewportHeight);
+        if (vw > 0.0f && vh > 0.0f && world.Root().IsValid()) {
+            // Bound read/overlay work even when a data template created thousands of natives.
+            constexpr std::size_t kMaxBounds = 128u;
+            constexpr std::size_t kMaxVisited = 2048u;
+            std::vector<aero::VisualNodeId> pending{world.Root()};
+            pending.reserve(256u);
+            std::size_t count = 0u;
+            using Q = aero::VisualLayoutRectQuery;
+            for (std::size_t i = 0u; i < pending.size() && count < kMaxBounds; ++i) {
+                const auto id = pending[i];
+                const auto* node = world.GetNode(id);
+                if (!node || node->layout.visibility != aero::Visibility::Visible || node->layout.opacity <= 0.0f) continue;
+                for (const auto child : node->children) {
+                    if (pending.size() >= kMaxVisited) break;
+                    pending.push_back(child);
+                }
+                const float x = world.GetLayoutRectScalar(id, Q::ViewportX);
+                const float y = world.GetLayoutRectScalar(id, Q::ViewportY);
+                const float w = world.GetLayoutRectScalar(id, Q::ViewportWidth);
+                const float h = world.GetLayoutRectScalar(id, Q::ViewportHeight);
+                if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h) ||
+                    w <= 0.0f || h <= 0.0f || x + w <= 0.0f || y + h <= 0.0f || x >= vw || y >= vh ||
+                    std::max({std::abs(x), w}) > vw * 4096.0f || std::max({std::abs(y), h}) > vh * 4096.0f) continue;
+                for (const float value : {x / vw, y / vh, w / vw, h / vh}) {
+                    if (!bounds.empty()) bounds += ',';
+                    char decimal[32];
+                    const auto out = std::to_chars(decimal, decimal + sizeof(decimal), value, std::chars_format::fixed, 5);
+                    if (out.ec == std::errc{}) bounds.append(decimal, out.ptr);
+                    else bounds += '0'; // Finite bounded values always fit the buffer.
+                }
+                ++count;
+            }
+            if (count == kMaxBounds && !hud.empty()) {
+                hud += " | Bounds 128+ (capped)";
+            }
+        }
+    }
+
+    if (!force && local == lastXamlDiagnosticsLocal_[slot] &&
+        hud == lastXamlDiagnosticsHud_[slot] && bounds == lastXamlDiagnosticsBounds_[slot]) return;
+    if (const aero::ObjectRef root = appHost_.RootScriptObject(); root.valid() &&
+        appHost_.InvokeScriptMethod(root, "HostSetXamlRenderDiagnostics", {
+            aero::UnifiedValue{inlinePreview}, aero::UnifiedValue{local},
+            aero::UnifiedValue{aero::StringValue{std::string_view{hud}}},
+            aero::UnifiedValue{aero::StringValue{std::string_view{bounds}}}})) {
+        lastXamlDiagnosticsLocal_[slot] = local;
+        lastXamlDiagnosticsHud_[slot] = std::move(hud);
+        lastXamlDiagnosticsBounds_[slot] = std::move(bounds);
     }
 }
 

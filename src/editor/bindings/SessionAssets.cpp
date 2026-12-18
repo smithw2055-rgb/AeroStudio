@@ -1,5 +1,7 @@
 #include "SessionInternal.hpp"
 #include "SessionXamlTrace.hpp"
+#include "XamlDocumentSafety.hpp"
+#include "aero_studio/project/RecentProjectDisplay.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -30,29 +32,6 @@
 namespace aero_studio {
 
 using namespace detail;
-
-namespace {
-
-// The code editor can return LF for CRLF text loaded from disk. Ignore
-// that representation change only; whitespace and added/removed lines
-// still affect dirty state. Do not normalize or rewrite the saved file.
-bool ScriptTextMatchesSaved(std::string_view current, std::string_view saved) {
-    if (current == saved) return true;
-    const auto nextCharacter = [](std::string_view& text) {
-        if (text.size() >= 2u && text[0] == '\r' && text[1] == '\n') {
-            text.remove_prefix(1);
-        }
-        const char ch = text.front();
-        text.remove_prefix(1);
-        return ch;
-    };
-    while (!current.empty() && !saved.empty()) {
-        if (nextCharacter(current) != nextCharacter(saved)) return false;
-    }
-    return current.empty() && saved.empty();
-}
-
-} // namespace
 
 std::vector<realscript::compiler::SourceFile> StudioWorkbenchSession::GatherProjectScriptsAndGraphs() {
     std::vector<realscript::compiler::SourceFile> sources;
@@ -372,6 +351,11 @@ void StudioWorkbenchSession::PollBackgroundAssetChanges() {
         xamlVmBindingsCacheValid_ = false;
         const auto allSources = GatherProjectScriptsAndGraphs();
         lastReloadStats_ = uiPreviewRunner_->HotReloadScripts(allSources);
+        if (uiPreviewRunner_->IsRunning() && lastReloadStats_.succeeded) {
+            const std::string_view surface = xamlInlinePreviewActive_ ? "inline" : "game";
+            (void)InvokeShellMethod(appHost_, "HostLiveXamlPreviewChanged", {aero::StringValue{surface}});
+            if (xamlFocusGraphOn_) SyncXamlFocusGraphToUi(xamlInlinePreviewActive_, true);
+        }
         if (HasExternalRuntimeConnected()) {
             lastReloadStats_ = externalRuntimeBridge_->HotReloadScripts(allSources);
         }
@@ -392,8 +376,31 @@ void StudioWorkbenchSession::PollBackgroundAssetChanges() {
         SyncInspectorToUi();
     }
 
+    std::string diskXaml;
     if (activeXamlChanged) {
-        const std::string diskXaml = ReadFileUtf8(activeXamlPath_);
+        const auto saved = xamlSavedBuffersByPath_.find(ToUtf8GenericStr(activeXamlPath_));
+        if (!ReadXamlSnapshot(activeXamlPath_, diskXaml) || saved == xamlSavedBuffersByPath_.end() ||
+            diskXaml == saved->second) {
+            activeXamlChanged = false;
+        } else {
+            bool dirty = xamlController_.SourceText() != saved->second;
+            // Invalid or not-yet-debounced edits may only exist in the source editor.
+            const auto root = appHost_.RootScriptObject();
+            aero::UnifiedValue value{};
+            std::string editor;
+            if (!dirty && root.valid() && appHost_.InvokeScriptMethod(root, "HostGetXamlBuffer", {}, &value) &&
+                ReadUnifiedValueString(appHost_, value, editor)) {
+                dirty = !SourceTextMatchesSaved(editor, saved->second);
+            }
+            if (dirty) {
+                activeXamlChanged = false;
+                AppendConsoleLog(ConsoleSeverity::Warn, "Watcher", "External changes to " +
+                    ToUtf8GenericStr(activeXamlPath_.filename()) +
+                    "; kept your unsaved XAML. Use the tab's Reload from Disk, then Undo to restore local edits.");
+            }
+        }
+    }
+    if (activeXamlChanged) {
         const std::string xKey = ToUtf8GenericStr(activeXamlPath_);
         xamlBuffersByPath_[xKey] = diskXaml;
         xamlSavedBuffersByPath_[xKey] = diskXaml;
@@ -410,6 +417,11 @@ void StudioWorkbenchSession::PollBackgroundAssetChanges() {
                 std::string reloadError;
                 if (!ActiveRuntimeBridge().HotReloadXaml(relXaml, diskXaml, &reloadError)) {
                     AppendConsoleLog(ConsoleSeverity::Warn, "XAML", "HUD reload failed: " + relXaml + " " + reloadError);
+                }
+                if (uiPreviewRunner_ && &ActiveRuntimeBridge() == uiPreviewRunner_.get()) {
+                    const std::string_view surface = xamlInlinePreviewActive_ ? "inline" : "game";
+                    (void)InvokeShellMethod(appHost_, "HostLiveXamlPreviewChanged", {aero::StringValue{surface}});
+                    if (xamlFocusGraphOn_) SyncXamlFocusGraphToUi(xamlInlinePreviewActive_, true);
                 }
             }
         }
@@ -470,14 +482,15 @@ void StudioWorkbenchSession::OpenScriptInTab(const std::filesystem::path& absPat
     std::string extLow = ToUtf8GenericStr(absPath.extension());
     for (char& ch : extLow) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     const bool isCSharp = (extLow == ".cs");
-    const std::string langTag = isCSharp ? "cs" : "rs";
+    const bool isSampleData = XamlDesignDataSynthesizer::IsSampleDataJsonFile(assetDb_.ProjectRoot(), absPath);
+    const std::string langTag = isSampleData ? "json" : (isCSharp ? "cs" : "rs");
 
     std::vector<realscript::tooling::LanguageDiagnostic> diags;
-    if (!isCSharp && activatePane) {
+    if (!isCSharp && !isSampleData && activatePane) {
         diags = langBridge_.OpenOrUpdateDocument(key, code);
         scriptDiagnosticsDirty_ = false;
     } else {
-        scriptDiagnosticsDirty_ = !isCSharp;
+        scriptDiagnosticsDirty_ = !isCSharp && !isSampleData;
     }
     if (rootObj.valid()) {
         (void)appHost_.InvokeScriptMethod(
@@ -593,6 +606,27 @@ void StudioWorkbenchSession::SyncScriptTabsToUi() {
     (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitScriptTabs");
 }
 
+bool StudioWorkbenchSession::ApplyXamlBufferPatch(
+    const std::filesystem::path& owner, const std::string& expected, const std::string& replacement) {
+    if (owner.empty() || std::find(openXamlTabs_.begin(), openXamlTabs_.end(), owner) == openXamlTabs_.end()) {
+        AppendConsoleLog(ConsoleSeverity::Warn, "XAML", "Reopen the document before replaying this edit: " + ToUtf8GenericStr(owner));
+        return false;
+    }
+    const auto it = xamlBuffersByPath_.find(ToUtf8GenericStr(owner));
+    const bool active = owner == activeXamlPath_;
+    if (it == xamlBuffersByPath_.end() || (active ? xamlController_.SourceText() : it->second) != expected) {
+        AppendConsoleLog(ConsoleSeverity::Warn, "XAML", "History no longer matches " + ToUtf8GenericStr(owner.filename()));
+        return false;
+    }
+    if (active && !xamlController_.Session().ReplaceIfCurrent(expected, replacement)) return false;
+    it->second = replacement;
+    if (!active) {
+        SyncXamlTabsToUi();
+        SyncDocumentTabsToUi();
+    }
+    return true;
+}
+
 void StudioWorkbenchSession::OpenXamlInTab(const std::filesystem::path& absPath, bool activatePane) {
     if (absPath.empty()) return;
     XamlOpenTrace trace("open", activatePane);
@@ -600,6 +634,7 @@ void StudioWorkbenchSession::OpenXamlInTab(const std::filesystem::path& absPath,
 
     const bool switchingDifferentXaml = !activeXamlPath_.empty() && activeXamlPath_ != absPath;
     if (switchingDifferentXaml) {
+        xamlLiveSampleOverrides_.clear();
         xamlStoryboardRecEnabled_ = false;
     }
     if (switchingDifferentXaml && xamlInlinePreviewActive_) {
@@ -620,6 +655,11 @@ void StudioWorkbenchSession::OpenXamlInTab(const std::filesystem::path& absPath,
     xamlController_.ExitIsolationScope();
     activePreviewVsmGroup_.clear();
     activePreviewVsmState_.clear();
+    activePreviewVsmGroupStates_.clear();
+    xamlAuthoringResourceStoryboard_.clear();
+    xamlStoryboardRecEnabled_ = false;
+    xamlStoryboardPlaying_ = false;
+    if (rootObj.valid()) (void)appHost_.InvokeScriptMethod(rootObj, "HostResetXamlAnimationAuthoring");
 
     activeXamlPath_ = absPath;
     bool alreadyOpen = false;
@@ -634,9 +674,21 @@ void StudioWorkbenchSession::OpenXamlInTab(const std::filesystem::path& absPath,
     }
 
     const std::string key = ToUtf8GenericStr(absPath);
+    xamlController_.Session().BindPatchTarget(key, [this, owner = absPath](const auto& expected, const auto& next) {
+        return ApplyXamlBufferPatch(owner, expected, next);
+    });
     std::string xamlText;
     if (const auto it = xamlBuffersByPath_.find(key); it != xamlBuffersByPath_.end()) {
         xamlText = it->second;
+        // The watcher only reloads the mounted tab. Refresh clean inactive
+        // buffers on activation, but never discard their pending edits.
+        const auto saved = xamlSavedBuffersByPath_.find(key);
+        if (saved != xamlSavedBuffersByPath_.end() && xamlText == saved->second) {
+            std::string disk;
+            if (ReadXamlSnapshot(absPath, disk) && disk != saved->second) {
+                xamlText = it->second = saved->second = std::move(disk);
+            }
+        }
     } else {
         xamlText = ReadFileUtf8(absPath);
         xamlBuffersByPath_[key] = xamlText;
@@ -797,7 +849,7 @@ bool StudioWorkbenchSession::IsDocumentTabDirty(const OpenDocumentTab& tab) cons
             }
         }
         const auto savIt = scriptSavedBuffersByPath_.find(key);
-        return savIt != scriptSavedBuffersByPath_.end() && !ScriptTextMatchesSaved(cur, savIt->second);
+        return savIt != scriptSavedBuffersByPath_.end() && !SourceTextMatchesSaved(cur, savIt->second);
     }
     if (tab.assetKind == DocumentAssetKind::Motion) {
         std::vector<std::uint8_t> cur;
@@ -1077,6 +1129,14 @@ void StudioWorkbenchSession::OpenOrFocusDocumentTab(
         activeDocumentRelPath_ = found->relPath;
         if (activateStage && kind != DocumentAssetKind::Script && kind != DocumentAssetKind::AssetPreview) {
             lastVisualDocumentRelPath_ = found->relPath;
+            if (kind == DocumentAssetKind::Xaml && !assetDb_.ProjectRoot().empty() &&
+                !suppressingBreadcrumbReset_) {
+                const auto* indexed = assetDb_.FindByRelativePath(found->relPath);
+                if (indexed && indexed->kind == AssetKind::Xaml) {
+                    const auto path = assetDb_.ProjectRoot() / ".aerocache" / "last-xaml-designer-document";
+                    if (ReadFileUtf8(path) != indexed->relativePath) (void)WriteFileUtf8(path, indexed->relativePath);
+                }
+            }
         }
         if (!suppressingBreadcrumbReset_) {
             breadcrumbStack_.clear();
@@ -1695,22 +1755,25 @@ bool StudioWorkbenchSession::CloseDocumentTab(std::string_view relPath, bool for
             std::remove(openXamlTabs_.begin(), openXamlTabs_.end(), removed.absPath),
             openXamlTabs_.end());
         const std::string key = ToUtf8GenericStr(removed.absPath);
-        if (force) {
-            if (const auto savIt = xamlSavedBuffersByPath_.find(key); savIt != xamlSavedBuffersByPath_.end()) {
-                xamlBuffersByPath_[key] = savIt->second;
-            } else {
-                xamlBuffersByPath_.erase(key);
-            }
+        // Closing/discarding a tab must not resurrect a pre-conflict snapshot on reopen.
+        xamlBuffersByPath_.erase(key);
+        xamlSavedBuffersByPath_.erase(key);
+        for (auto draft = xamlDatasetDrafts_.begin(); draft != xamlDatasetDrafts_.end();) {
+            if (draft->first.rfind(key + "\n", 0u) == 0u) draft = xamlDatasetDrafts_.erase(draft);
+            else ++draft;
         }
+        xamlLocalePreviews_.erase(key);
         std::error_code eqEc;
         const bool removedIsActiveXaml = !activeXamlPath_.empty() &&
             (removed.absPath == activeXamlPath_ || std::filesystem::equivalent(removed.absPath, activeXamlPath_, eqEc));
         if (removedIsActiveXaml) {
             activeXamlPath_.clear();
+            xamlLiveSampleOverrides_.clear();
             xamlStoryboardRecEnabled_ = false;
             xamlController_.ExitIsolationScope();
             activePreviewVsmGroup_.clear();
             activePreviewVsmState_.clear();
+            activePreviewVsmGroupStates_.clear();
             lastSyncedXamlSource_.clear();
             lastValidatedXamlSource_.clear();
             CancelPendingXamlValidation();
@@ -1851,6 +1914,7 @@ bool StudioWorkbenchSession::CloseDocumentTab(std::string_view relPath, bool for
         CaptureSavedSceneContent();
         activeScriptPath_.clear();
         activeXamlPath_.clear();
+        xamlLiveSampleOverrides_.clear();
         activeGraphPath_.clear();
         activeSequencerPath_.clear();
         activeMotionPath_.clear();
@@ -1870,6 +1934,7 @@ bool StudioWorkbenchSession::CloseDocumentTab(std::string_view relPath, bool for
         xamlController_.ExitIsolationScope();
         activePreviewVsmGroup_.clear();
         activePreviewVsmState_.clear();
+        activePreviewVsmGroupStates_.clear();
         lastSyncedXamlSource_.clear();
         lastValidatedXamlSource_.clear();
         CancelPendingXamlValidation();
@@ -2053,6 +2118,36 @@ std::filesystem::path StudioWorkbenchSession::ResolvePairedXamlCodeBehindPath() 
 bool StudioWorkbenchSession::SaveAndHotReloadActiveScript(
     const std::string& newCode,
     ScriptReloadStats* outStats) {
+    if (XamlDesignDataSynthesizer::IsSampleDataJsonFile(assetDb_.ProjectRoot(), activeScriptPath_)) {
+        const std::string key = ToUtf8GenericStr(activeScriptPath_);
+        const auto saved = scriptSavedBuffersByPath_.find(key);
+        std::string error = "Reopen the sample dataset before saving.";
+        if (outStats) *outStats = ScriptReloadStats{};
+        if (saved == scriptSavedBuffersByPath_.end() ||
+            !XamlDesignDataSynthesizer::ReplaceSampleDataJson(
+                assetDb_.ProjectRoot(), activeScriptPath_, newCode, saved->second, &error)) {
+            AppendConsoleLog(ConsoleSeverity::Warn, "SampleData", error);
+            const auto root = appHost_.RootScriptObject();
+            if (root.valid()) {
+                (void)appHost_.InvokeScriptMethod(root, "HostShowToast",
+                    {aero::UnifiedValue{aero::StringValue{std::string_view{"warning"}}},
+                     aero::UnifiedValue{aero::StringValue{std::string_view{error}}}});
+            }
+            SyncStatusBarToUi();
+            return false;
+        }
+        scriptBuffersByPath_[key] = newCode;
+        scriptSavedBuffersByPath_[key] = newCode;
+        const auto relative = activeScriptPath_.lexically_relative(assetDb_.ProjectRoot());
+        if (!relative.empty()) sessionModifiedRelPaths_.insert(ToUtf8GenericStr(relative));
+        xamlBoundsDirty_ = true;
+        scriptDiagnosticsDirty_ = false;
+        SyncDocumentTabsToUi();
+        RefreshGitStatus();
+        AppendConsoleLog(ConsoleSeverity::Info, "SampleData", "Saved sample dataset: " + ToUtf8GenericStr(relative));
+        SyncStatusBarToUi();
+        return true;
+    }
     const bool wasWatching = assetDb_.IsWatcherRunning();
     if (wasWatching) assetDb_.StopBackgroundWatcher();
 
@@ -2142,6 +2237,11 @@ bool StudioWorkbenchSession::SaveAndHotReloadActiveScript(
         sources.push_back(realscript::compiler::SourceFile{"inline_live.rs", effectiveCode});
     }
     lastReloadStats_ = uiPreviewRunner_->HotReloadScripts(sources);
+    if (uiPreviewRunner_->IsRunning() && lastReloadStats_.succeeded) {
+        const std::string_view surface = xamlInlinePreviewActive_ ? "inline" : "game";
+        (void)InvokeShellMethod(appHost_, "HostLiveXamlPreviewChanged", {aero::StringValue{surface}});
+        if (xamlFocusGraphOn_) SyncXamlFocusGraphToUi(xamlInlinePreviewActive_, true);
+    }
     if (HasExternalRuntimeConnected()) {
         lastReloadStats_ = externalRuntimeBridge_->HotReloadScripts(sources);
     }
@@ -2182,7 +2282,31 @@ bool StudioWorkbenchSession::SaveActiveXaml(const std::string& newXaml, std::str
 
     const bool wasWatching = assetDb_.IsWatcherRunning();
     if (wasWatching) assetDb_.StopBackgroundWatcher();
-    const bool written = WriteFileUtf8(activeXamlPath_, newXaml);
+    // Always check disk here too: the watcher is asynchronous, and inactive
+    // tabs may never have received a change event.
+    const auto saved = xamlSavedBuffersByPath_.find(ToUtf8GenericStr(activeXamlPath_));
+    std::string disk;
+    if (saved == xamlSavedBuffersByPath_.end() || !ReadXamlSnapshot(activeXamlPath_, disk) ||
+        (disk != saved->second && disk != newXaml)) {
+        if (wasWatching) assetDb_.StartBackgroundWatcher();
+        const std::string message = "Save blocked: " + ToUtf8GenericStr(activeXamlPath_.filename()) +
+            " changed externally or is unreadable. Use the tab's Reload from Disk after checking the file.";
+        AppendConsoleLog(ConsoleSeverity::Error, "XAML", message);
+        if (outError) *outError = message;
+        return false;
+    }
+    // Reject stale source payloads even if their destination tab is clean.
+    const auto incoming = XamlAssetHeader(newXaml);
+    if (!incoming.empty() && !XamlAssetHeader(disk).empty() && incoming != XamlAssetHeader(disk)) {
+        if (wasWatching) assetDb_.StartBackgroundWatcher();
+        const std::string message = "Save blocked: XAML belongs to a different asset.";
+        AppendConsoleLog(ConsoleSeverity::Error, "XAML", message);
+        if (outError) *outError = message;
+        return false;
+    }
+    // An unchanged code editor can normalize CRLF. Do not rewrite a clean
+    // tab simply because it was active when Ctrl+S was pressed.
+    const bool written = SourceTextMatchesSaved(disk, newXaml) || WriteFileUtf8(activeXamlPath_, newXaml);
     std::string relXaml = ToUtf8GenericStr(activeXamlPath_.filename());
     std::string effectiveXaml = newXaml;
     if (written) {
@@ -2298,13 +2422,17 @@ bool StudioWorkbenchSession::SaveActiveXaml(const std::string& newXaml, std::str
 
     SyncProjectLanguageContext();
     UpdateUiPreviewRunnerContext();
-    if (ActiveRuntimeBridge().IsRunning() &&
-        (!HasExternalRuntimeConnected() || relXaml == projectSettings_.startupXamlPath)) {
-        std::string reloadError;
-        if (!ActiveRuntimeBridge().HotReloadXaml(relXaml, effectiveXaml, &reloadError)) {
-            AppendConsoleLog(ConsoleSeverity::Warn, "XAML", "HUD reload failed: " + relXaml + " " + reloadError);
-        }
-        RenderGameViewportAndPublishTexture();
+    const bool reloadHud = ActiveRuntimeBridge().IsRunning() &&
+        (!HasExternalRuntimeConnected() || relXaml == projectSettings_.startupXamlPath);
+    std::string reloadError;
+    const bool applied = reloadHud && ActiveRuntimeBridge().HotReloadXaml(relXaml, effectiveXaml, &reloadError);
+    if (applied) RenderGameViewportAndPublishTexture();
+    if (reloadHud && uiPreviewRunner_ && &ActiveRuntimeBridge() == uiPreviewRunner_.get()) {
+        const std::string_view surface = xamlInlinePreviewActive_ ? "inline" : "game";
+        (void)InvokeShellMethod(appHost_, "HostLiveXamlPreviewChanged", {aero::StringValue{surface}});
+        // A failed save reload may intentionally retain the old mounted UI.
+        // Re-read the real router instead of unconditionally blanking its graph.
+        if (xamlFocusGraphOn_) SyncXamlFocusGraphToUi(xamlInlinePreviewActive_, true);
     }
 
     if (reloadDesigner) SyncXamlDesignerToUi(true);
@@ -2312,12 +2440,12 @@ bool StudioWorkbenchSession::SaveActiveXaml(const std::string& newXaml, std::str
     RefreshGitStatus();
     SyncAssetBrowserToUi();
     SyncGameViewportHudToUi();
-    AppendConsoleLog(
-        parsedOk ? ConsoleSeverity::Info : ConsoleSeverity::Warn,
-        "XAML",
-        parsedOk
-            ? ("Saved & reloaded XAML: " + ToUtf8GenericStr(activeXamlPath_.filename()))
-            : ("Saved XAML with parse warning: " + parseErr));
+    // Save succeeded even if the running host kept its previous program.
+    std::string result = (applied ? "Saved & reloaded XAML: " : "Saved XAML: ") + relXaml;
+    if (!parsedOk) result += "; parse warning: " + parseErr;
+    if (reloadHud && !applied) result += "; HUD reload failed: " + reloadError;
+    AppendConsoleLog(parsedOk && (!reloadHud || applied) ? ConsoleSeverity::Info : ConsoleSeverity::Warn,
+                     "XAML", result);
     SyncStatusBarToUi();
     return true;
 }
@@ -3046,13 +3174,17 @@ void StudioWorkbenchSession::SyncProjectHubToUi() {
 
     // Listing the hub is read-only. Skip unavailable entries without modifying the MRU file.
     (void)appHost_.InvokeScriptMethod(rootObj, "HostClearRecentProjects");
-    for (const auto& r : projectHub_.RecentProjects()) {
-        if (ProjectHubService::FindProjectManifest(r.projectDir).empty()) continue;
+    const auto& recent = projectHub_.RecentProjects();
+    for (const auto& r : recent) {
+        const auto manifest = ProjectHubService::FindProjectManifest(r.projectDir);
+        if (manifest.empty()) continue;
         const std::string dirStr = ToUtf8GenericStr(r.projectDir);
+        const auto hint = RecentProjectDisplayHint(r, recent, manifest);
         (void)appHost_.InvokeScriptMethod(
             rootObj, "HostAddRecentProject",
             {aero::UnifiedValue{aero::StringValue{std::string_view{r.name}}},
-             aero::UnifiedValue{aero::StringValue{std::string_view{dirStr}}}});
+             aero::UnifiedValue{aero::StringValue{std::string_view{dirStr}}},
+             aero::UnifiedValue{aero::StringValue{std::string_view{hint}}}});
     }
     (void)appHost_.InvokeScriptMethod(rootObj, "HostCommitRecentProjects");
 

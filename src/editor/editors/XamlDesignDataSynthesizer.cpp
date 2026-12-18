@@ -1,13 +1,31 @@
 #include "aero_studio/editors/XamlDesignDataSynthesizer.hpp"
+#include "XamlIsolatedItemPreview.hpp"
+#include "XamlNameScope.hpp"
+#include "aero_studio/editors/XamlTemplateAndResourceService.hpp"
 #include "aero/compiler/XamlSchemaDef.hpp"
 #include "realscript/tooling/Json.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <cctype>
+#include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <unordered_set>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace aero_studio {
 
@@ -93,6 +111,7 @@ struct ParsedBindingClause {
     std::string converter;
     std::string converterParam;
     bool hasFallback = false;
+    bool hasExplicitSource = false;
 };
 
 [[nodiscard]] ParsedBindingClause TryParseBindingExpression(std::string_view rawVal) {
@@ -178,6 +197,8 @@ struct ParsedBindingClause {
             res.path = std::move(val);
         } else if (EqualsIgnoreCase(key, "ElementName")) {
             res.elementName = std::move(val);
+        } else if (EqualsIgnoreCase(key, "Source") || EqualsIgnoreCase(key, "RelativeSource")) {
+            res.hasExplicitSource = true;
         } else if (EqualsIgnoreCase(key, "FallbackValue")) {
             res.hasFallback = true;
             res.fallbackValue = std::move(val);
@@ -290,127 +311,46 @@ struct ParsedBindingClause {
     return val;
 }
 
-// Lightweight recursive JSON object reader flattening `"a": { "b": 1 }` -> `{"a.b": "1", "b": "1"}`
-class MiniJsonScanner {
-public:
-    explicit MiniJsonScanner(std::string_view src) noexcept : src_(src) {}
+using SampleJson = realscript::tooling::Json;
+std::string_view SkipSampleJsonBom(std::string_view bytes) {
+    if (bytes.substr(0, 3) == "\xef\xbb\xbf") bytes.remove_prefix(3);
+    return bytes;
+}
+using SampleMap = std::unordered_map<std::string, std::string>;
 
-    void ParseRoot(std::unordered_map<std::string, std::string>& outMap) {
-        SkipWs();
-        if (pos_ < src_.size() && src_[pos_] == '{') {
-            ParseObject({}, outMap);
-        }
-    }
+// The inspector needs scalar summaries, not individual list rows. Keep array
+// references into the parsed JSON until the preview has consumed the rows.
+struct SampleFields {
+    SampleMap values;
+    std::unordered_map<std::string, const SampleJson::Array*> collections;
 
-private:
-    void SkipWs() noexcept {
-        while (pos_ < src_.size() && std::isspace(static_cast<unsigned char>(src_[pos_]))) {
-            ++pos_;
-        }
-    }
-
-    std::string ParseString() {
-        if (pos_ >= src_.size() || src_[pos_] != '"') return {};
-        ++pos_;
-        std::string out;
-        while (pos_ < src_.size()) {
-            const char c = src_[pos_++];
-            if (c == '"') break;
-            if (c == '\\' && pos_ < src_.size()) {
-                const char esc = src_[pos_++];
-                switch (esc) {
-                    case '"': out.push_back('"'); break;
-                    case '\\': out.push_back('\\'); break;
-                    case '/': out.push_back('/'); break;
-                    case 'n': out.push_back('\n'); break;
-                    case 'r': out.push_back('\r'); break;
-                    case 't': out.push_back('\t'); break;
-                    default: out.push_back(esc); break;
+    void Read(const SampleJson& json, const std::string& path = {}) {
+        if (json.isObject()) {
+            for (const auto& [key, value] : json.objectValue()) {
+                const auto full = path.empty() ? key : path + "." + key;
+                Read(value, full);
+                if (!path.empty() && !value.isObject() && !value.isArray()) {
+                    values.try_emplace(key, values.at(full)); // legacy short-name lookup
                 }
+            }
+        } else if (json.isArray()) {
+            collections[path] = &json.arrayValue();
+            values[path] = "[" + std::to_string(json.arrayValue().size()) + " items]";
+        } else {
+            // A primitive item is the data context itself: Text="{Binding}".
+            auto& text = values[path.empty() ? "." : path];
+            if (json.isString()) text = json.stringValue();
+            else if (json.isBool()) text = json.boolValue() ? "True" : "False";
+            else if (json.isNumber()) {
+                // Json::dump uses 17 digits; display 0.1, not 0.10000000000000001.
+                char buf[64]{};
+                const auto result = std::to_chars(buf, buf + sizeof(buf), json.numberValue(), std::chars_format::fixed);
+                text = result.ec == std::errc{} ? std::string(buf, result.ptr) : json.dump();
             } else {
-                out.push_back(c);
-            }
-        }
-        return out;
-    }
-
-    void SkipArray(std::string& outSummary) {
-        if (pos_ >= src_.size() || src_[pos_] != '[') return;
-        ++pos_;
-        int depth = 1;
-        int count = 0;
-        SkipWs();
-        if (pos_ < src_.size() && src_[pos_] != ']') count = 1;
-        while (pos_ < src_.size() && depth > 0) {
-            const char c = src_[pos_++];
-            if (c == '"') {
-                --pos_;
-                (void)ParseString();
-            } else if (c == '[') {
-                ++depth;
-            } else if (c == ']') {
-                --depth;
-            } else if (c == ',' && depth == 1) {
-                ++count;
-            }
-        }
-        outSummary = "[" + std::to_string(count) + " items]";
-    }
-
-    void ParseObject(const std::string& prefix, std::unordered_map<std::string, std::string>& outMap) {
-        if (pos_ >= src_.size() || src_[pos_] != '{') return;
-        ++pos_;
-        for (;;) {
-            SkipWs();
-            if (pos_ >= src_.size()) break;
-            if (src_[pos_] == '}') {
-                ++pos_;
-                break;
-            }
-            if (src_[pos_] == ',') {
-                ++pos_;
-                continue;
-            }
-            if (src_[pos_] != '"') {
-                ++pos_;
-                continue;
-            }
-            const std::string key = ParseString();
-            SkipWs();
-            if (pos_ < src_.size() && src_[pos_] == ':') ++pos_;
-            SkipWs();
-            if (pos_ >= src_.size()) break;
-
-            const std::string fullKey = prefix.empty() ? key : (prefix + "." + key);
-            const char vCh = src_[pos_];
-            if (vCh == '{') {
-                ParseObject(fullKey, outMap);
-            } else if (vCh == '[') {
-                std::string arrSummary;
-                SkipArray(arrSummary);
-                outMap[fullKey] = arrSummary;
-            } else if (vCh == '"') {
-                const std::string sVal = ParseString();
-                outMap[fullKey] = sVal;
-                if (!prefix.empty() && outMap.count(key) == 0u) outMap[key] = sVal;
-            } else {
-                const std::size_t start = pos_;
-                while (pos_ < src_.size() && src_[pos_] != ',' && src_[pos_] != '}' &&
-                       !std::isspace(static_cast<unsigned char>(src_[pos_]))) {
-                    ++pos_;
-                }
-                std::string lit(src_.substr(start, pos_ - start));
-                if (lit == "true") lit = "True";
-                else if (lit == "false") lit = "False";
-                else if (lit == "null") lit.clear();
-                outMap[fullKey] = lit;
-                if (!prefix.empty() && outMap.count(key) == 0u) outMap[key] = lit;
+                text.clear();
             }
         }
     }
-
-    std::string_view src_;
-    std::size_t pos_ = 0u;
 };
 
 [[nodiscard]] std::string ToPascalCaseFromPrivateField(std::string_view fieldName) {
@@ -720,6 +660,204 @@ std::string XamlDesignDataSynthesizer::FormatBindingMarkupEx(
 // 2. Design-Time `d:*` Attributes & Sample Data JSON Synthesis / Preview XAML
 // ============================================================================
 
+std::optional<std::string> XamlDesignDataSynthesizer::PlainSampleBindingPath(std::string_view markup) {
+    const auto binding = TryParseBindingExpression(markup);
+    if (!binding.valid || binding.hasExplicitSource || !binding.elementName.empty() ||
+        !binding.converter.empty() || !binding.converterParam.empty() || binding.hasFallback ||
+        !binding.stringFormat.empty() || binding.path.empty()) return std::nullopt;
+    return binding.path;
+}
+
+std::string XamlDesignDataSynthesizer::ResolveBindingContextType(
+    const aero::XamlDomDocument& dom, std::int32_t id,
+    const std::vector<XamlBindingCandidate>& candidates) {
+    auto decodeType = [](std::string_view type) {
+        type = TrimSv(type);
+        if (type.substr(0, 8) == "{x:Type " && type.back() == '}') {
+            type = TrimSv(type.substr(8, type.size() - 9));
+        }
+        if (const auto colon = type.find(':'); colon != std::string_view::npos) type.remove_prefix(colon + 1);
+        return std::string(type);
+    };
+    std::vector<const aero::XamlDomElement*> parents;
+    for (auto* p = dom.GetElement(id); p; p = dom.GetElement(p->parentId)) parents.push_back(p);
+    std::string type;
+    for (auto it = parents.rbegin(); it != parents.rend(); ++it) {
+        const auto& node = **it;
+        const bool itemTemplate = node.localName == "DataTemplate" || node.localName == "HierarchicalDataTemplate";
+        if (itemTemplate || node.localName == "ControlTemplate" ||
+            node.localName == "ItemsPanelTemplate" || node.localName == "Style") type.clear();
+        if (const auto authored = dom.GetAttributeValue(node.id, "x:DataType")) {
+            type = decodeType(*authored);
+            continue;
+        }
+        if (const auto design = dom.GetAttributeValue(node.id, "d:DataContext")) {
+            auto markup = TrimSv(*design);
+            if (markup.substr(0, 18) == "{d:DesignInstance " && markup.back() == '}') {
+                markup = TrimSv(markup.substr(18, markup.size() - 19));
+                markup = TrimSv(markup.substr(0, markup.find(',')));
+                if (markup.substr(0, 5) == "Type=") markup.remove_prefix(5);
+                type = decodeType(markup);
+                continue;
+            }
+        }
+        if (itemTemplate) {
+            if (const auto dt = dom.GetAttributeValue(node.id, "DataType")) type = decodeType(*dt);
+        }
+        if (const auto dc = dom.GetAttributeValue(node.id, "DataContext")) {
+            const auto bind = TryParseBindingExpression(*dc);
+            if (!bind.valid || bind.hasExplicitSource || !bind.elementName.empty() || !bind.converter.empty()) {
+                type.clear();
+                continue;
+            }
+            auto path = std::string_view(bind.path);
+            while (!type.empty() && !path.empty() && path != ".") {
+                const auto dot = path.find('.');
+                const auto member = path.substr(0, dot);
+                const auto candidate = std::find_if(candidates.begin(), candidates.end(), [&](const auto& c) {
+                    return c.vmClassName == type && c.memberKind == "Property" && c.memberName == member;
+                });
+                if (candidate == candidates.end()) { type.clear(); break; }
+                type = decodeType(candidate->valueTypeName);
+                if (dot == std::string_view::npos) break;
+                path.remove_prefix(dot + 1);
+            }
+        } else if (HasPropertyElement(dom, node.id, "DataContext")) {
+            type.clear();
+        }
+    }
+    return type;
+}
+
+std::optional<std::string> XamlDesignDataSynthesizer::PatchBindingMarkup(
+    std::string_view original,
+    const std::unordered_map<std::string, std::string>& edits) {
+    constexpr std::string_view head = "{Binding";
+    const auto raw = TrimSv(original);
+    if (raw.size() < head.size() + 1u || raw.substr(0, head.size()) != head || raw.back() != '}' ||
+        (raw.size() != head.size() + 1u && !std::isspace(static_cast<unsigned char>(raw[head.size()])))) {
+        return std::nullopt;
+    }
+
+    struct Clause {
+        std::string_view segment;
+        std::size_t equal = std::string_view::npos;
+    };
+    std::vector<Clause> clauses;
+    const auto body = raw.substr(head.size(), raw.size() - head.size() - 1u);
+    std::size_t start = 0u;
+    std::size_t eq = std::string_view::npos;
+    std::string nesting;
+    char quote = '\0';
+    for (std::size_t i = 0u; i < body.size(); ++i) {
+        const char c = body[i];
+        if (c == '\\' && i + 1u < body.size()) { ++i; continue; }
+        if (quote != '\0') {
+            if (c == quote) quote = '\0';
+            continue;
+        }
+        if (c == '\'' || c == '"') quote = c;
+        else if (c == '{' || c == '[') nesting.push_back(c);
+        else if (c == '}' || c == ']') {
+            if (nesting.empty() || nesting.back() != (c == '}' ? '{' : '[')) return std::nullopt;
+            nesting.pop_back();
+        } else if (nesting.empty() && c == '=' && eq == std::string_view::npos) {
+            eq = i - start;
+        } else if (nesting.empty() && c == ',') {
+            clauses.push_back({body.substr(start, i - start), eq});
+            start = i + 1u;
+            eq = std::string_view::npos;
+        }
+    }
+    if (quote != '\0' || !nesting.empty()) return std::nullopt;
+    if (!TrimSv(body).empty()) clauses.push_back({body.substr(start), eq});
+    if (edits.empty()) return std::string(original);
+
+    auto quoteValue = [](std::string_view value, bool always) {
+        if (!always && value.find_first_of(", \t\r\n'\"") == std::string_view::npos) {
+            return std::string(value);
+        }
+        const char q = value.find('\'') == std::string_view::npos ? '\'' : '"';
+        std::string out(1, q);
+        for (const char c : value) {
+            if (c == q || c == '\\') out.push_back('\\');
+            out.push_back(c);
+        }
+        out.push_back(q);
+        return out;
+    };
+    auto encode = [&](std::string_view key, std::string_view value) -> std::string {
+        if (value.empty() || (key == "Mode" && value == "Default") ||
+            (key == "Path" && value == ".")) return {};
+        if (key == "RelativeSource" && value.front() != '{') return "{RelativeSource " + std::string(value) + "}";
+        if (key == "Converter" && value.front() != '{') return "{StaticResource " + std::string(value) + "}";
+        if (key == "StringFormat") {
+            const std::string format = value.front() == '{' && value.substr(0, 2) != "{}"
+                ? "{}" + std::string(value) : std::string(value);
+            return quoteValue(format, true);
+        }
+        if (key == "FallbackValue" || key == "ConverterParameter") {
+            if (value.front() == '{' && value.back() == '}') return std::string(value);
+            return quoteValue(value, false);
+        }
+        if (key == "Path" && value.find(',') != std::string_view::npos &&
+            value.find('[') == std::string_view::npos) return quoteValue(value, true);
+        return std::string(value);
+    };
+    std::vector<std::string> updated;
+    auto todo = edits;
+    for (const auto& clause : clauses) {
+        const auto seg = clause.segment;
+        if (TrimSv(seg).empty()) return std::nullopt;
+        const auto key = clause.equal == std::string_view::npos
+            ? std::string("Path") : std::string(TrimSv(seg.substr(0, clause.equal)));
+        const auto edit = todo.find(key);
+        if (edit == todo.end()) {
+            updated.emplace_back(seg);
+            continue;
+        }
+        const auto value = encode(key, edit->second);
+        todo.erase(edit);
+        if (value.empty()) continue;
+        const auto prior = TrimSv(clause.equal == std::string_view::npos ? seg : seg.substr(clause.equal + 1u));
+        if (prior.empty()) return std::nullopt;
+        const auto off = static_cast<std::size_t>(prior.data() - seg.data());
+        updated.push_back(std::string(seg.substr(0, off)) + value + std::string(seg.substr(off + prior.size())));
+    }
+    for (const std::string key : {"Path", "Mode", "Source", "ElementName", "RelativeSource", "Converter",
+                                  "ConverterParameter", "FallbackValue", "TargetNullValue", "StringFormat",
+                                  "UpdateSourceTrigger"}) {
+        const auto edit = todo.find(key);
+        if (edit == todo.end()) continue;
+        const auto value = encode(key, edit->second);
+        if (!value.empty()) updated.push_back(" " + key + "=" + value);
+    }
+    std::string out(original.substr(0, static_cast<std::size_t>(raw.data() - original.data())));
+    out += head;
+    for (std::size_t i = 0; i < updated.size(); ++i) {
+        if (i == 0u && !std::isspace(static_cast<unsigned char>(updated[i].front()))) out.push_back(' ');
+        else if (i > 0u) out.push_back(',');
+        out += updated[i];
+    }
+    out.push_back('}');
+    out += original.substr(static_cast<std::size_t>(raw.data() - original.data()) + raw.size());
+    return out;
+}
+
+bool XamlDesignDataSynthesizer::HasPropertyElement(
+    const aero::XamlDomDocument& dom, std::int32_t id, std::string_view property) {
+    const auto* owner = dom.GetElement(id);
+    if (!owner) return false;
+    for (const auto childId : owner->children) {
+        const auto* child = dom.GetElement(childId);
+        if (!child) continue;
+        const auto dot = child->localName.find('.');
+        if (dot == std::string::npos) continue;
+        if (child->localName == property || child->localName.substr(dot + 1) == property) return true;
+    }
+    return false;
+}
+
 XamlDesignTimeMetrics XamlDesignDataSynthesizer::ReadDesignMetrics(const aero::XamlDomDocument& dom) {
     XamlDesignTimeMetrics m{};
     const std::int32_t rootId = dom.RootElementId();
@@ -748,29 +886,48 @@ XamlDesignTimeMetrics XamlDesignDataSynthesizer::ReadDesignMetrics(const aero::X
 
 std::filesystem::path XamlDesignDataSynthesizer::ResolveSampleDataJsonPath(
     const std::filesystem::path& projectRoot,
-    std::string_view docStem) {
-    const std::string stem = TrimSv(docStem).empty() ? "SampleData" : std::string(TrimSv(docStem));
-    const std::string fileUtf8 = stem + ".json";
-    const std::filesystem::path filePath = std::filesystem::u8path(fileUtf8.begin(), fileUtf8.end());
-    if (projectRoot.empty()) {
-        return std::filesystem::path(".aerocache") / "sample_data" / filePath;
-    }
-
+    const std::filesystem::path& xamlPath,
+    std::string_view presetName) {
+    if (projectRoot.empty() || xamlPath.empty()) return {};
+    const auto relative = xamlPath.lexically_normal().lexically_relative(projectRoot.lexically_normal());
+    if (relative.empty() || relative.has_root_path() || *relative.begin() == "..") return {};
+    const auto preset = NormalizeDesignDataPresetName(presetName);
+    if (preset.empty() || preset.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") !=
+            std::string::npos) return {};
+    const auto entry = relative / (preset + ".json");
+    const auto authored = projectRoot / "ui" / "SampleData" / entry;
+    const auto cache = projectRoot / ".aerocache" / "sample_data" / entry;
     std::error_code ec;
-    const auto uiSamplePath = projectRoot / "ui" / "SampleData" / filePath;
-    if (std::filesystem::exists(uiSamplePath, ec)) {
-        return uiSamplePath;
+    if (std::filesystem::is_regular_file(authored, ec)) return authored;
+    ec.clear();
+    if (std::filesystem::is_regular_file(cache, ec)) return cache;
+    // Legacy flat JSON files belong only to the direct ui/Foo.xaml layout.
+    if (preset == "Default" && relative.parent_path() == "ui") {
+        auto legacy = relative.filename();
+        legacy.replace_extension(".json");
+        ec.clear();
+        // This directory historically also contained project-wide presets.
+        // A document called Default/Empty/etc. must not acquire write access
+        // to a shared preset merely because it has the same leaf name.
+        const auto name = relative.stem().generic_u8string();
+        const bool sharedPreset = EqualsIgnoreCase(name, "Default") || EqualsIgnoreCase(name, "Empty") ||
+            EqualsIgnoreCase(name, "Legendary") || EqualsIgnoreCase(name, "LocalizationLong");
+        const auto oldAuthored = projectRoot / "ui" / "SampleData" / legacy;
+        if (!sharedPreset && std::filesystem::is_regular_file(oldAuthored, ec)) return oldAuthored;
+        ec.clear();
+        const auto oldCache = projectRoot / ".aerocache" / "sample_data" / legacy;
+        if (std::filesystem::is_regular_file(oldCache, ec)) return oldCache;
     }
-    const auto cacheSamplePath = projectRoot / ".aerocache" / "sample_data" / filePath;
-    return cacheSamplePath;
+    return cache;
 }
 
 std::string XamlDesignDataSynthesizer::LoadSampleDataJson(
     const std::filesystem::path& projectRoot,
-    std::string_view docStem,
+    const std::filesystem::path& xamlPath,
     std::string* outDatasetName,
-    int* outFieldCount) {
-    const auto path = ResolveSampleDataJsonPath(projectRoot, docStem);
+    int* outFieldCount,
+    std::string_view presetName) {
+    const auto path = ResolveSampleDataJsonPath(projectRoot, xamlPath, presetName);
     if (outDatasetName) {
         const auto u8 = path.filename().generic_u8string();
         *outDatasetName = std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
@@ -782,41 +939,197 @@ std::string XamlDesignDataSynthesizer::LoadSampleDataJson(
     return json;
 }
 
-bool XamlDesignDataSynthesizer::SaveSampleDataJson(
+namespace {
+
+bool IsDatasetRelativePath(const std::filesystem::path& path) {
+    if (path.empty() || path.has_root_path() || !EqualsIgnoreCase(path.extension().generic_u8string(), ".json")) return false;
+    auto segment = path.begin();
+    if (segment == path.end()) return false;
+    const auto top = (segment++)->generic_u8string();
+    if (segment == path.end()) return false;
+    if (EqualsIgnoreCase(top, "sampledata")) return true;
+    const auto parent = (segment++)->generic_u8string();
+    if (segment == path.end()) return false;
+    return (EqualsIgnoreCase(top, "ui") && EqualsIgnoreCase(parent, "SampleData")) ||
+           (EqualsIgnoreCase(top, ".aerocache") && EqualsIgnoreCase(parent, "sample_data"));
+}
+
+std::optional<std::string> ReadRawDataset(const std::filesystem::path& path) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, ec))) return std::nullopt;
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return std::nullopt;
+    std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (in.bad()) return std::nullopt;
+    return data;
+}
+
+bool PublishDataset(
     const std::filesystem::path& projectRoot,
-    std::string_view docStem,
+    const std::filesystem::path& target,
+    std::string_view json,
+    std::optional<std::string_view> expected,
+    std::string* outError) {
+    auto fail = [&](std::string msg) {
+        if (outError) *outError = std::move(msg);
+        return false;
+    };
+    if (outError) outError->clear();
+    if (!XamlDesignDataSynthesizer::IsSampleDataJsonFile(projectRoot, target))
+        return fail("No sample dataset location in this project");
+    std::error_code ec;
+    const auto root = std::filesystem::canonical(projectRoot, ec);
+    if (ec) return fail("Cannot resolve the sample project directory: " + ec.message());
+    const auto parent = std::filesystem::weakly_canonical(target.parent_path(), ec);
+    const auto relative = target.lexically_normal().lexically_relative(projectRoot.lexically_normal());
+    if (ec || parent != root / relative.parent_path())
+        return fail("Sample dataset directory cannot be redirected outside its project location");
+    std::string_view source = json;
+    if (source.substr(0, 3) == "\xEF\xBB\xBF") source.remove_prefix(3);
+    std::string parseError;
+    const auto parsed = realscript::tooling::Json::parse(std::string(source), parseError);
+    if (!parsed || !parsed->isObject()) {
+        return fail("Sample dataset was not saved: expected a JSON object" +
+                    (parseError.empty() ? std::string{} : ". " + parseError));
+    }
+    if (expected) {
+        const auto disk = ReadRawDataset(target);
+        if (!disk || *disk != *expected)
+            return fail("Sample dataset changed on disk. Close and reopen it before saving; no data was replaced.");
+        if (json == *expected) return true;
+    } else {
+        const auto status = std::filesystem::symlink_status(target, ec);
+        if (std::filesystem::exists(status))
+            return fail("Sample dataset already exists. Use Edit Sample Data JSON to change it; nothing was overwritten.");
+    }
+
+    ec.clear();
+    std::filesystem::create_directories(parent, ec);
+    if (ec) return fail("Cannot create the sample dataset directory: " + ec.message());
+    static std::atomic<unsigned long long> nextId{0};
+    std::filesystem::path tmp;
+    bool opened = false;
+    bool written = false;
+#ifdef _WIN32
+    const auto pid = ::GetCurrentProcessId();
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        tmp = parent / (".aero-sample-" + std::to_string(pid) + "-" + std::to_string(nextId++) + ".tmp");
+        const HANDLE file = ::CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            if (::GetLastError() == ERROR_FILE_EXISTS || ::GetLastError() == ERROR_ALREADY_EXISTS) continue;
+            break;
+        }
+        opened = true;
+        std::size_t offset = 0;
+        while (offset < json.size()) {
+            constexpr std::size_t chunk = 1u << 20;
+            const DWORD bytes = static_cast<DWORD>(std::min(chunk, json.size() - offset));
+            DWORD actual = 0;
+            if (!::WriteFile(file, json.data() + offset, bytes, &actual, nullptr) || actual == 0) break;
+            offset += actual;
+        }
+        written = offset == json.size() && ::FlushFileBuffers(file);
+        if (!::CloseHandle(file)) written = false;
+        break;
+    }
+#else
+    const auto pid = ::getpid();
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        tmp = parent / (".aero-sample-" + std::to_string(pid) + "-" + std::to_string(nextId++) + ".tmp");
+        const int file = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0666);
+        if (file < 0) { if (errno == EEXIST) continue; break; }
+        opened = true;
+        std::size_t offset = 0;
+        while (offset < json.size()) {
+            constexpr std::size_t chunk = 1u << 20;
+            const auto bytes = ::write(file, json.data() + offset, std::min(chunk, json.size() - offset));
+            if (bytes < 0 && errno == EINTR) continue;
+            if (bytes <= 0) break;
+            offset += static_cast<std::size_t>(bytes);
+        }
+        written = offset == json.size() && ::fsync(file) == 0;
+        if (::close(file) != 0) written = false;
+        break;
+    }
+#endif
+    if (!opened) return fail("Could not create a temporary sample dataset. The original is unchanged.");
+    auto discard = [&] { std::error_code ignored; std::filesystem::remove(tmp, ignored); };
+    if (!written) {
+        discard();
+        return fail("Could not write the sample dataset. The original is unchanged.");
+    }
+    if (expected) {
+        // Check again just before replacing; the code tab's original bytes are
+        // the baseline, not a fresh read taken at the start of this save.
+        const auto disk = ReadRawDataset(target);
+        if (!disk || *disk != *expected) {
+            discard();
+            return fail("Sample dataset changed on disk. Close and reopen it before saving; no data was replaced.");
+        }
+    }
+#ifdef _WIN32
+    const DWORD flags = MOVEFILE_WRITE_THROUGH | (expected ? MOVEFILE_REPLACE_EXISTING : 0);
+    const bool ok = ::MoveFileExW(tmp.c_str(), target.c_str(), flags) != FALSE;
+    if (!ok) ec = std::error_code(static_cast<int>(::GetLastError()), std::system_category());
+#else
+    if (expected) {
+        std::filesystem::rename(tmp, target, ec);
+    } else {
+        // Link publishes a complete file while atomically refusing an existing
+        // destination, unlike an ordinary POSIX rename.
+        std::filesystem::create_hard_link(tmp, target, ec);
+    }
+    const bool ok = !ec;
+#endif
+    discard();
+    if (!ok) {
+        if (!expected) {
+            std::error_code statusError;
+            if (std::filesystem::exists(std::filesystem::symlink_status(target, statusError))) {
+                return fail("Sample dataset already exists. Use Edit Sample Data JSON to change it; nothing was overwritten.");
+            }
+        }
+        return fail("Could not publish the sample dataset; the original is unchanged. " + ec.message());
+    }
+    return true;
+}
+
+} // namespace
+
+bool XamlDesignDataSynthesizer::IsSampleDataJsonFile(
+    const std::filesystem::path& projectRoot, const std::filesystem::path& file) {
+    return !projectRoot.empty() && !file.empty() &&
+        IsDatasetRelativePath(file.lexically_normal().lexically_relative(projectRoot.lexically_normal()));
+}
+
+bool XamlDesignDataSynthesizer::CreateSampleDataJson(
+    const std::filesystem::path& projectRoot,
+    const std::filesystem::path& xamlPath,
     std::string_view jsonText,
     std::filesystem::path* outSavedPath,
-    std::string* outError) {
-    if (projectRoot.empty()) {
-        if (outError) *outError = "No active project root directory";
-        return false;
-    }
-    const std::string stem = TrimSv(docStem).empty() ? "SampleData" : std::string(TrimSv(docStem));
-    const std::string fileUtf8 = stem + ".json";
-    const std::filesystem::path filePath = std::filesystem::u8path(fileUtf8.begin(), fileUtf8.end());
-    std::error_code ec;
-    const auto uiSamplePath = projectRoot / "ui" / "SampleData" / filePath;
-    const std::filesystem::path targetPath = std::filesystem::exists(uiSamplePath, ec)
-        ? uiSamplePath
-        : (projectRoot / ".aerocache" / "sample_data" / filePath);
-
-    std::filesystem::create_directories(targetPath.parent_path(), ec);
-    std::ofstream ofs(targetPath, std::ios::binary | std::ios::trunc);
-    if (!ofs) {
-        if (outError) {
-            const auto u8 = targetPath.generic_u8string();
-            *outError = "Failed to open '" + std::string(reinterpret_cast<const char*>(u8.data()), u8.size()) + "' for writing";
-        }
-        return false;
-    }
-    ofs.write(jsonText.data(), static_cast<std::streamsize>(jsonText.size()));
-    if (!ofs.good()) {
-        if (outError) *outError = "Failed writing sample data JSON";
-        return false;
-    }
-    if (outSavedPath) *outSavedPath = targetPath;
+    std::string* outError,
+    std::string_view presetName) {
+    const auto target = ResolveSampleDataJsonPath(projectRoot, xamlPath, presetName);
+    if (!PublishDataset(projectRoot, target, jsonText, std::nullopt, outError)) return false;
+    if (outSavedPath) *outSavedPath = target;
     return true;
+}
+
+bool XamlDesignDataSynthesizer::CreateAuthoredSampleDataJson(
+    const std::filesystem::path& projectRoot,
+    const std::filesystem::path& target,
+    std::string_view jsonText,
+    std::string* outError) {
+    return PublishDataset(projectRoot, target, jsonText, std::nullopt, outError);
+}
+
+bool XamlDesignDataSynthesizer::ReplaceSampleDataJson(
+    const std::filesystem::path& projectRoot,
+    const std::filesystem::path& target,
+    std::string_view jsonText,
+    std::string_view expected,
+    std::string* outError) {
+    return PublishDataset(projectRoot, target, jsonText, expected, outError);
 }
 
 std::string XamlDesignDataSynthesizer::NormalizeDesignDataPresetName(std::string_view presetName) {
@@ -831,6 +1144,105 @@ std::string XamlDesignDataSynthesizer::NormalizeDesignDataPresetName(std::string
     }
     return std::string(TrimSv(presetName));
 }
+
+namespace {
+
+std::vector<std::pair<std::string, std::string>> MockCollectionFields(
+        const aero::XamlDomDocument& dom, std::string_view preset) {
+    std::vector<std::pair<std::string, std::string>> output;
+    std::unordered_set<std::string> seen;
+    for (const auto& el : dom.Elements()) {
+        const auto& tag = el.localName;
+        if (tag != "ListBox" && tag != "ListView" && tag != "ItemsControl" && tag != "ComboBox") continue;
+        const auto source = dom.GetAttributeValue(el.id, "ItemsSource");
+        if (!source) continue;
+        const auto binding = TryParseBindingExpression(*source);
+        if (!binding.valid || binding.path.empty() || binding.path == "." ||
+            binding.hasExplicitSource || !binding.elementName.empty() || !binding.converter.empty()) continue;
+
+        bool scopeIsDocument = true;
+        for (auto node = &el; node; node = dom.GetElement(node->parentId)) {
+            if (node->localName == "DataTemplate" || node->localName == "ControlTemplate" ||
+                node->localName == "ItemsPanelTemplate" || dom.FindAttribute(node->id, "DataContext") ||
+                XamlDesignDataSynthesizer::HasPropertyElement(dom, node->id, "DataContext")) {
+                scopeIsDocument = false;
+                break;
+            }
+        }
+        if (!scopeIsDocument || !seen.insert(binding.path).second) continue;
+        if (preset == "Empty") {
+            output.emplace_back(binding.path, "[]");
+            continue;
+        }
+
+        struct Field { std::string path; std::string value; };
+        std::vector<Field> fields;
+        std::unordered_set<std::string> uniquePaths;
+        const auto templateId = XamlTemplateAndResourceService::ResolveAuthoredTemplate(dom, el.id, true);
+        const auto* templ = dom.GetElement(templateId);
+        std::vector<std::int32_t> pending = templ ? templ->children : std::vector<std::int32_t>{};
+        while (!pending.empty() && fields.size() < 24u) {
+            const auto id = pending.back();
+            pending.pop_back();
+            const auto* part = dom.GetElement(id);
+            if (!part || part->localName == "DataTemplate" || part->localName == "ControlTemplate" ||
+                part->localName == "Style" || part->localName == "VisualStateGroup" ||
+                part->localName == "Interaction.Triggers" || dom.FindAttribute(id, "DataContext")) continue;
+            for (const auto& attr : part->attributes) {
+                const auto b = TryParseBindingExpression(attr.value);
+                if (!b.valid || b.path.empty() || b.path == "." || b.hasExplicitSource ||
+                    !b.elementName.empty() || uniquePaths.count(b.path) != 0u) continue;
+                const auto& p = attr.localName;
+                if (p != "Text" && p != "Content" && p != "Source" && p != "ImageSource" &&
+                    p != "ToolTip" && p != "Value" && p != "Visibility" && p != "IsChecked" &&
+                    p != "Width" && p != "Height" && p != "Opacity" && p != "Foreground" &&
+                    p != "Background") continue;
+                uniquePaths.insert(b.path);
+                std::string value;
+                if (p == "Source" || p == "ImageSource") {
+                    // Never invent a file URI or reuse an asset from an unrelated project.
+                    value = "\"\"";
+                } else if (aero::IsXamlBoolPropertyFor(part->localName, p) || p == "Visibility") {
+                    value = "true";
+                } else if (aero::IsXamlIntPropertyFor(part->localName, p) ||
+                    aero::IsXamlFloatPropertyFor(part->localName, p) ||
+                    b.stringFormat.find(":D") != std::string::npos ||
+                    b.stringFormat.find(":F") != std::string::npos) {
+                    value = p == "Opacity" ? "1" : (preset == "Legendary" ? "99" : "42");
+                } else if (aero::IsXamlBrushPropertyFor(part->localName, p)) {
+                    value = "\"#FF38BDF8\"";
+                }
+                fields.push_back({b.path, std::move(value)});
+            }
+            pending.insert(pending.end(), part->children.rbegin(), part->children.rend());
+        }
+
+        std::string rows = "[";
+        for (int i = 1; i <= 3; ++i) {
+            if (i != 1) rows += ',';
+            const std::string label = (preset == "Legendary" ? "Legendary item " :
+                preset == "LocalizationLong" ? "Extended localization sample item " : "Sample item ") +
+                std::to_string(i);
+            if (fields.empty()) {
+                rows += '"' + EscapeJsonString(label) + '"';
+                continue;
+            }
+            rows += '{';
+            for (std::size_t f = 0u; f < fields.size(); ++f) {
+                if (f != 0u) rows += ',';
+                const auto& field = fields[f];
+                rows += '"' + EscapeJsonString(field.path) + "\":";
+                rows += field.value.empty() ? '"' + EscapeJsonString(label) + '"' : field.value;
+            }
+            rows += '}';
+        }
+        rows += ']';
+        output.emplace_back(binding.path, std::move(rows));
+    }
+    return output;
+}
+
+} // namespace
 
 std::string XamlDesignDataSynthesizer::BuildPresetSampleJson(
     const aero::XamlDomDocument& dom,
@@ -849,8 +1261,12 @@ std::string XamlDesignDataSynthesizer::BuildPresetSampleJson(
         return parsed.has_value() && parsed->isObject();
     };
 
-    // 1. Check project sampledata/<Preset>.json or ui/SampleData/<Preset>.json on disk
-    if (!projectRoot.empty()) {
+    if (isValidJsonObject(baseSampleJson)) return std::string(baseSampleJson);
+    if (outInvalidDiskJson && !TrimSv(baseSampleJson).empty()) *outInvalidDiskJson = true;
+
+    // Project-level presets are defaults when this document has no dataset.
+    if (!projectRoot.empty() && !normPreset.empty() &&
+        normPreset.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == std::string::npos) {
         std::error_code ec;
         const std::filesystem::path candidates[] = {
             projectRoot / "sampledata" / (normPreset + ".json"),
@@ -869,12 +1285,7 @@ std::string XamlDesignDataSynthesizer::BuildPresetSampleJson(
         }
     }
 
-    if (normPreset == "Default") {
-        if (isValidJsonObject(baseSampleJson)) {
-            return std::string(baseSampleJson);
-        }
-        return GenerateDefaultSampleJson(dom, vmCandidates);
-    }
+    if (normPreset == "Default") return GenerateDefaultSampleJson(dom, vmCandidates);
 
     struct PresetField {
         std::string key;
@@ -882,6 +1293,10 @@ std::string XamlDesignDataSynthesizer::BuildPresetSampleJson(
     };
     std::vector<PresetField> fields;
     std::unordered_set<std::string> emittedKeys;
+    for (auto& [path, value] : MockCollectionFields(dom, normPreset)) {
+        emittedKeys.insert(path);
+        fields.push_back(PresetField{std::move(path), std::move(value)});
+    }
     std::unordered_map<std::string, std::string> vmTypesByMember;
     for (const auto& c : vmCandidates) {
         if (c.memberKind == "Property") {
@@ -905,7 +1320,8 @@ std::string XamlDesignDataSynthesizer::BuildPresetSampleJson(
 
         std::string val;
         if (normPreset == "Empty") {
-            if (isBool) val = "false";
+            if (targetProp == "ItemsSource") val = "[]";
+            else if (isBool) val = "false";
             else if (isInt) val = "0";
             else if (isFloat) val = "0.0";
             else if (isBrush) val = "\"#FF334155\"";
@@ -982,6 +1398,10 @@ std::string XamlDesignDataSynthesizer::GenerateDefaultSampleJson(
     };
     std::vector<MockField> fields;
     std::unordered_set<std::string> emittedKeys;
+    for (auto& [path, value] : MockCollectionFields(dom, "Default")) {
+        emittedKeys.insert(path);
+        fields.push_back(MockField{std::move(path), std::move(value)});
+    }
 
     std::unordered_map<std::string, std::string> vmTypesByMember;
     for (const auto& c : vmCandidates) {
@@ -1059,11 +1479,11 @@ std::string XamlDesignDataSynthesizer::GenerateDefaultSampleJson(
 
 std::unordered_map<std::string, std::string> XamlDesignDataSynthesizer::ParseSampleJsonValues(
     std::string_view sampleJsonText) {
-    std::unordered_map<std::string, std::string> map;
-    if (TrimSv(sampleJsonText).empty()) return map;
-    MiniJsonScanner scanner(sampleJsonText);
-    scanner.ParseRoot(map);
-    return map;
+    SampleFields fields;
+    std::string error;
+    const auto sample = SampleJson::parse(std::string(SkipSampleJsonBom(sampleJsonText)), error);
+    if (sample && sample->isObject()) fields.Read(*sample);
+    return std::move(fields.values);
 }
 
 std::string XamlDesignDataSynthesizer::MergeOverridesIntoSampleJson(
@@ -1097,18 +1517,11 @@ std::string XamlDesignDataSynthesizer::MergeOverridesIntoSampleJson(
     std::unordered_map<std::string, std::size_t> keyToIndex;
 
     std::string parseErr;
-    if (const auto parsed = realscript::tooling::Json::parse(std::string(baseSampleJson), parseErr);
+    if (const auto parsed = realscript::tooling::Json::parse(std::string(SkipSampleJsonBom(baseSampleJson)), parseErr);
         parsed.has_value() && parsed->isObject()) {
         for (const auto& [k, v] : parsed->objectValue()) {
             keyToIndex[k] = ordered.size();
             ordered.emplace_back(k, v.dump());
-        }
-    } else {
-        const auto flat = ParseSampleJsonValues(baseSampleJson);
-        for (const auto& [k, v] : flat) {
-            if (k.find('.') != std::string::npos) continue;
-            keyToIndex[k] = ordered.size();
-            ordered.emplace_back(k, formatJsonValueLiteral(v));
         }
     }
 
@@ -1142,23 +1555,84 @@ int XamlDesignDataSynthesizer::CountSampleJsonFields(std::string_view sampleJson
     return static_cast<int>(ParseSampleJsonValues(sampleJsonText).size());
 }
 
-std::string XamlDesignDataSynthesizer::BuildDesignTimePreviewXaml(
-    std::string_view rawXaml,
-    std::string_view sampleJsonText,
-    bool enableSampleData) {
-    aero::XamlDomDocument previewDom;
-    if (!aero::XamlDomDocument::Parse(rawXaml, previewDom, nullptr) || previewDom.RootElementId() < 0) {
-        return std::string(rawXaml);
+namespace {
+
+const SampleJson* ResolveSamplePath(const SampleJson* value, std::string_view path) {
+    path = TrimSv(path);
+    if (path.empty() || path == ".") return value;
+    while (value && !path.empty()) {
+        if (value->isObject()) {
+            const auto& fields = value->objectValue();
+            // Preserve compatibility with older flat sample keys.
+            if (const auto exact = fields.find(std::string(path)); exact != fields.end()) return &exact->second;
+            const auto next = path.find_first_of(".[");
+            if (next == std::string_view::npos || next == 0u) return nullptr;
+            const auto member = fields.find(std::string(path.substr(0, next)));
+            if (member == fields.end()) return nullptr;
+            value = &member->second;
+            path.remove_prefix(next);
+        } else if (value->isArray() && path.front() == '[') {
+            const auto end = path.find(']');
+            if (end == std::string_view::npos || end <= 1u) return nullptr;
+            std::size_t index = 0u;
+            const auto parsed = std::from_chars(path.data() + 1u, path.data() + end, index);
+            if (parsed.ec != std::errc{} || parsed.ptr != path.data() + end ||
+                index >= value->arrayValue().size()) return nullptr;
+            value = &value->arrayValue()[index];
+            path.remove_prefix(end + 1u);
+        } else {
+            return nullptr;
+        }
+        if (!path.empty() && path.front() == '.') {
+            path.remove_prefix(1u);
+            if (path.empty() || path.front() == '[') return nullptr;
+        } else if (!path.empty() && path.front() != '[') {
+            return nullptr;
+        }
     }
+    return value;
+}
 
-    const auto sampleMap = enableSampleData
-        ? ParseSampleJsonValues(sampleJsonText)
-        : std::unordered_map<std::string, std::string>{};
+std::vector<const SampleJson*> ResolveSampleScopes(const aero::XamlDomDocument& dom, const SampleJson* root) {
+    std::vector<const SampleJson*> scopes(dom.ElementCount(), nullptr);
+    for (const auto& el : dom.Elements()) {
+        auto& scope = scopes[static_cast<std::size_t>(el.id)];
+        scope = el.parentId >= 0 ? scopes[static_cast<std::size_t>(el.parentId)] : root;
+        if (el.localName == "DataTemplate" || el.localName == "HierarchicalDataTemplate" ||
+            el.localName == "ControlTemplate" || el.localName == "ItemsPanelTemplate" ||
+            el.localName == "ResourceDictionary" || el.localName == "Style" ||
+            XamlDesignDataSynthesizer::HasPropertyElement(dom, el.id, "DataContext")) {
+            scope = nullptr;
+            continue;
+        }
+        // Inline data context binds against the inherited context, not the
+        // context the binding itself will establish for the visual subtree.
+        if (const auto value = dom.GetAttributeValue(el.id, "DataContext")) {
+            const auto binding = TryParseBindingExpression(*value);
+            scope = binding.valid && !binding.hasExplicitSource && binding.elementName.empty() && binding.converter.empty()
+                ? ResolveSamplePath(scope, binding.path) : nullptr;
+        }
+    }
+    return scopes;
+}
 
+std::optional<std::string> ReadSampleScalar(const SampleJson* scope, std::string_view path) {
+    const auto* value = ResolveSamplePath(scope, path);
+    if (!value || value->isObject() || value->isArray()) return std::nullopt;
+    SampleFields scalar;
+    scalar.Read(*value);
+    return scalar.values.at(".");
+}
+
+void ResolvePreviewAttributes(
+    aero::XamlDomDocument& previewDom,
+    const SampleJson* sampleRoot,
+    bool enableSampleData) {
+    const auto scopes = ResolveSampleScopes(previewDom, sampleRoot);
     // Apply root `d:DesignWidth` / `d:DesignHeight` to preview root so responsive Artboard resize renders 1:1
     const std::int32_t rootId = previewDom.RootElementId();
     if (rootId >= 0) {
-        const auto metrics = ReadDesignMetrics(previewDom);
+        const auto metrics = XamlDesignDataSynthesizer::ReadDesignMetrics(previewDom);
         if (metrics.hasDesignWidth) {
             char b[32]{};
             std::snprintf(b, sizeof(b), "%.0f", static_cast<double>(metrics.designWidth));
@@ -1179,6 +1653,7 @@ std::string XamlDesignDataSynthesizer::BuildDesignTimePreviewXaml(
         if (!el) continue;
 
         std::vector<std::pair<std::string, std::string>> attrOverrides;
+        std::vector<std::pair<std::string, std::string>> designOverrides;
         std::vector<std::string> dAttrsToStrip;
         bool designHidden = false;
 
@@ -1195,7 +1670,7 @@ std::string XamlDesignDataSynthesizer::BuildDesignTimePreviewXaml(
                      dLocal == "Visibility" || dLocal == "Background" ||
                      dLocal == "Foreground" || dLocal == "Opacity" ||
                      dLocal == "Width" || dLocal == "Height" || dLocal == "IsChecked")) {
-                    attrOverrides.emplace_back(std::string(dLocal), attr.value);
+                    designOverrides.emplace_back(std::string(dLocal), attr.value);
                 }
                 continue;
             }
@@ -1210,15 +1685,17 @@ std::string XamlDesignDataSynthesizer::BuildDesignTimePreviewXaml(
                 const std::string_view targetLocal = attr.localName.empty()
                     ? std::string_view(attr.rawName)
                     : std::string_view(attr.localName);
-                if (bind.valid && bind.elementName.empty() && !bind.path.empty()) {
-                    if (const auto it = sampleMap.find(bind.path); it != sampleMap.end()) {
+                // ItemsSource cannot be assigned an inspector summary such as "[20 items]".
+                if (targetLocal == "ItemsSource" || targetLocal == "DataContext" || bind.hasExplicitSource) continue;
+                if (bind.valid && bind.elementName.empty()) {
+                    if (const auto value = ReadSampleScalar(scopes[idx], bind.path)) {
                         attrOverrides.emplace_back(
                             attr.rawName,
                             CoerceSampleForTargetAttr(
                                 targetLocal,
                                 bind.converter,
-                                ApplySimpleStringFormat(bind.stringFormat, it->second)));
-                    } else if (bind.hasFallback) {
+                                ApplySimpleStringFormat(bind.stringFormat, *value)));
+                    } else if (scopes[idx] != nullptr && bind.hasFallback) {
                         attrOverrides.emplace_back(
                             attr.rawName,
                             CoerceSampleForTargetAttr(
@@ -1231,34 +1708,26 @@ std::string XamlDesignDataSynthesizer::BuildDesignTimePreviewXaml(
                         ? std::string("Value")
                         : bind.path;
                     std::optional<std::string> resolvedElemVal;
-                    const std::string compoundSampleKey = bind.elementName + "." + elemPropPath;
-                    if (const auto csIt = sampleMap.find(compoundSampleKey); csIt != sampleMap.end()) {
-                        resolvedElemVal = csIt->second;
-                    } else if ((elemPropPath == "Value" || elemPropPath == "Text" || elemPropPath == "Content") &&
-                               sampleMap.count(bind.elementName) > 0u) {
-                        resolvedElemVal = sampleMap.at(bind.elementName);
-                    } else {
-                        const std::int32_t srcId = previewDom.FindElementByName(bind.elementName);
-                        if (srcId >= 0) {
-                            if (const auto sv = previewDom.GetAttributeValue(srcId, elemPropPath)) {
-                                const auto nestedBind = TryParseBindingExpression(*sv);
-                                if (nestedBind.valid && nestedBind.elementName.empty() && !nestedBind.path.empty()) {
-                                    if (const auto nsIt = sampleMap.find(nestedBind.path); nsIt != sampleMap.end()) {
-                                        resolvedElemVal = nsIt->second;
-                                    } else if (nestedBind.hasFallback) {
-                                        resolvedElemVal = nestedBind.fallbackValue;
-                                    }
-                                } else {
-                                    resolvedElemVal = std::string(*sv);
+                    const std::int32_t srcId = previewDom.FindElementByName(bind.elementName);
+                    if (srcId >= 0) {
+                        if (const auto sv = previewDom.GetAttributeValue(srcId, elemPropPath)) {
+                            const auto nestedBind = TryParseBindingExpression(*sv);
+                            if (nestedBind.valid && !nestedBind.hasExplicitSource && nestedBind.elementName.empty()) {
+                                if (const auto val = ReadSampleScalar(scopes[static_cast<std::size_t>(srcId)], nestedBind.path)) {
+                                    resolvedElemVal = *val;
+                                } else if (nestedBind.hasFallback) {
+                                    resolvedElemVal = nestedBind.fallbackValue;
                                 }
-                            } else if (elemPropPath == "ActualWidth") {
-                                if (const auto wv = previewDom.GetAttributeValue(srcId, "Width")) {
-                                    resolvedElemVal = std::string(*wv);
-                                }
-                            } else if (elemPropPath == "ActualHeight") {
-                                if (const auto hv = previewDom.GetAttributeValue(srcId, "Height")) {
-                                    resolvedElemVal = std::string(*hv);
-                                }
+                            } else {
+                                resolvedElemVal = std::string(*sv);
+                            }
+                        } else if (elemPropPath == "ActualWidth") {
+                            if (const auto wv = previewDom.GetAttributeValue(srcId, "Width")) {
+                                resolvedElemVal = std::string(*wv);
+                            }
+                        } else if (elemPropPath == "ActualHeight") {
+                            if (const auto hv = previewDom.GetAttributeValue(srcId, "Height")) {
+                                resolvedElemVal = std::string(*hv);
                             }
                         }
                     }
@@ -1273,17 +1742,6 @@ std::string XamlDesignDataSynthesizer::BuildDesignTimePreviewXaml(
                                 bind.converter,
                                 ApplySimpleStringFormat(bind.stringFormat, *resolvedElemVal)));
                     }
-                } else if (enableSampleData && elemId != rootId) {
-                    // Also allow sampleJson keyed by `<x:Name>` or `<x:Name>.<Prop>` (handy for unbound controls like HudWorkbench!)
-                    if (const auto xName = previewDom.GetAttributeValue(elemId, "x:Name"); xName && !xName->empty()) {
-                        const std::string compoundKey = std::string(*xName) + "." + attr.localName;
-                        if (const auto cit = sampleMap.find(compoundKey); cit != sampleMap.end()) {
-                            attrOverrides.emplace_back(attr.rawName, cit->second);
-                        } else if ((attr.localName == "Text" || attr.localName == "Content" || attr.localName == "Value") &&
-                                   sampleMap.count(std::string(*xName)) > 0u) {
-                            attrOverrides.emplace_back(attr.rawName, sampleMap.at(std::string(*xName)));
-                        }
-                    }
                 }
             }
         }
@@ -1292,6 +1750,9 @@ std::string XamlDesignDataSynthesizer::BuildDesignTimePreviewXaml(
             (void)previewDom.RemoveAttributeInPlace(elemId, dName, nullptr);
         }
         for (const auto& [propName, resolvedVal] : attrOverrides) {
+            (void)previewDom.SetAttributeInPlace(elemId, propName, resolvedVal, nullptr);
+        }
+        for (const auto& [propName, resolvedVal] : designOverrides) {
             (void)previewDom.SetAttributeInPlace(elemId, propName, resolvedVal, nullptr);
         }
         if (designHidden) {
@@ -1304,8 +1765,505 @@ std::string XamlDesignDataSynthesizer::BuildDesignTimePreviewXaml(
             }
         }
     }
+}
 
-    return previewDom.SourceText();
+// Materialize only in the temporary preview. Resolve rows before scalar
+// substitution so a page-level Title cannot overwrite an item's Title.
+struct PreviewList {
+    std::int32_t id;
+    std::int32_t inlineTemplate;
+    std::string rows;
+};
+
+std::vector<PreviewList> BuildPreviewLists(
+    const aero::XamlDomDocument& dom, const SampleJson* sampleRoot,
+    const XamlDesignDataSynthesizer::PreviewItemTemplateResolver& externalItemTemplate) {
+    std::vector<PreviewList> lists;
+    if (!sampleRoot) return lists;
+    const auto scopes = ResolveSampleScopes(dom, sampleRoot);
+    for (const auto& el : dom.Elements()) {
+        const auto& tag = el.localName;
+        if (tag != "ListBox" && tag != "ListView" && tag != "ItemsControl" && tag != "ComboBox") continue;
+        const auto source = dom.GetAttributeValue(el.id, "ItemsSource");
+        if (!source) continue;
+        const auto bind = TryParseBindingExpression(*source);
+        if (!bind.valid || bind.hasExplicitSource || !bind.elementName.empty() || !bind.converter.empty()) continue;
+        const auto* data = ResolveSamplePath(scopes[static_cast<std::size_t>(el.id)], bind.path);
+        if (!data || !data->isArray()) continue;
+
+        // Do not inject page-level rows into a different template data context,
+        // or combine sample data with an explicitly authored Items collection.
+        bool skip = false;
+        for (auto p = dom.GetElement(el.parentId); p; p = dom.GetElement(p->parentId)) {
+            if (p->localName == "DataTemplate" || p->localName == "ControlTemplate") skip = true;
+        }
+        PreviewList list{el.id, -1, {}};
+        for (const auto id : el.children) {
+            const auto* child = dom.GetElement(id);
+            if (!child) continue;
+            const auto& name = child->localName;
+            if (name.find('.') == std::string::npos || name == tag + ".Items") skip = true;
+            if (name == tag + ".ItemTemplate") list.inlineTemplate = id;
+        }
+        if (skip) continue;
+
+        const auto& items = data->arrayValue();
+        if (!items.empty()) {
+            const auto* tpl = dom.GetElement(
+                XamlTemplateAndResourceService::ResolveAuthoredTemplate(dom, el.id, true));
+            std::string snippet;
+            if (tpl) {
+                for (const auto id : tpl->children) {
+                    const auto* root = dom.GetElement(id);
+                    if (root && root->localName.find('.') == std::string::npos) {
+                        snippet = dom.SourceText().substr(root->fullSpan.startOffset, root->fullSpan.Length());
+                        break;
+                    }
+                }
+            } else if (externalItemTemplate && list.inlineTemplate < 0 &&
+                       dom.FindAttribute(el.id, "ItemTemplate")) {
+                snippet = externalItemTemplate(dom, el.id);
+            } else if (list.inlineTemplate < 0 && !dom.FindAttribute(el.id, "ItemTemplate") &&
+                       std::none_of(items.begin(), items.end(), [](const auto& item) {
+                           return item.isObject() || item.isArray();
+                       })) {
+                snippet = R"(<TextBlock Text="{Binding}"/>)";
+            }
+            aero::XamlDomDocument rowTemplate;
+            if (snippet.empty() || !aero::XamlDomDocument::Parse(snippet, rowTemplate)) continue;
+
+            // Keep the artboard bounded for large project sample files.
+            constexpr std::size_t kMaxPreviewRows = 100u;
+            for (std::size_t i = 0; i < std::min(items.size(), kMaxPreviewRows); ++i) {
+                auto visual = rowTemplate;
+                ResolvePreviewAttributes(visual, &items[i], true);
+                // These are edit-mode paint proxies, not live template instances.
+                // They have no row namescope and must not attach input or replay
+                // a namescoped storyboard once per sample row on the artboard.
+                std::vector<aero::XamlTextPatch> rowEdits;
+                const auto behavior = [](const auto& node) {
+                    return node.localName == "VisualStateManager.VisualStateGroups" ||
+                        node.localName == "Interaction.Triggers" || node.localName == "Interaction.Behaviors";
+                };
+                for (const auto& node : visual.Elements()) {
+                    bool insideRemoved = false;
+                    for (auto p = visual.GetElement(node.parentId); p; p = visual.GetElement(p->parentId)) {
+                        if (behavior(*p)) { insideRemoved = true; break; }
+                    }
+                    if (insideRemoved) continue;
+                    if (behavior(node)) {
+                        rowEdits.push_back({node.fullSpan.startOffset, node.fullSpan.Length(), {}});
+                        continue;
+                    }
+                    for (const char* attr : {"x:Name", "Name"}) {
+                        if (auto patch = visual.BuildRemoveAttributePatch(node.id, attr)) rowEdits.push_back(*patch);
+                    }
+                }
+                list.rows += aero::XamlDomDocument::ApplyPatches(visual.SourceText(), std::move(rowEdits));
+                list.rows += '\n';
+            }
+        }
+        lists.push_back(std::move(list));
+    }
+    return lists;
+}
+
+// Design-only interpretation: no converter execution, no implicit sources,
+// no fallback zero for missing data, and no lookups across XAML namescopes.
+const aero::XamlDomElement* PreviewScopedName(const aero::XamlDomDocument& dom,
+    std::int32_t scope, std::string_view name) {
+    if (name.empty() || scope < 0) return nullptr;
+    const aero::XamlDomElement* match = nullptr;
+    for (const auto& node : dom.Elements()) {
+        if (dom.GetAttributeValue(node.id, "x:Name").value_or(
+                dom.GetAttributeValue(node.id, "Name").value_or("")) != name ||
+            xaml_ops::NameScopeOf(dom, node.id) != scope) continue;
+        if (match != nullptr) return nullptr;
+        match = &node;
+    }
+    return match;
+}
+
+std::optional<double> ReadPreviewSum(const aero::XamlDomDocument& dom,
+    const std::vector<const SampleJson*>& scopes, std::int32_t owner,
+    const aero::XamlDomElement& multi) {
+    constexpr std::size_t kMaxInputs = 16;
+    constexpr double kMaxValue = 1e12;
+    if (multi.localName != "MultiBinding" || !multi.attributes.empty() ||
+        multi.children.size() < 2 || multi.children.size() > kMaxInputs + 1u) return std::nullopt;
+    const auto scope = xaml_ops::NameScopeOf(dom, owner);
+    const aero::XamlDomElement* converter = nullptr;
+    std::vector<double> values;
+    for (auto id : multi.children) {
+        const auto* input = dom.GetElement(id);
+        if (!input) return std::nullopt;
+        if (input->localName == "MultiBinding.Converter") {
+            if (converter || input->children.size() != 1u || !input->attributes.empty()) return std::nullopt;
+            converter = dom.GetElement(input->children.front());
+            if (!converter || converter->localName != "MathConverter" ||
+                converter->prefix.empty() || converter->attributes.size() != 1u || !converter->children.empty())
+                return std::nullopt;
+            const auto alias = "xmlns:" + converter->prefix;
+            std::string_view uri;
+            for (auto* node = converter; node; node = dom.GetElement(node->parentId)) {
+                const auto ns = dom.GetAttributeValue(node->id, alias);
+                if (ns) { uri = *ns; break; }
+            }
+            if (uri != "clr-namespace:AeroGUIExtensions") return std::nullopt;
+            continue;
+        }
+        if (input->localName != "Binding" || !input->prefix.empty() ||
+            !input->children.empty()) return std::nullopt;
+        for (const auto& attr : input->attributes) {
+            if (attr.rawName != "Path" && attr.rawName != "ElementName" &&
+                !(attr.rawName == "Mode" && attr.value == "OneWay")) return std::nullopt;
+        }
+        auto path = dom.GetAttributeValue(id, "Path").value_or("");
+        if (path.empty() || path.size() > 160u) return std::nullopt;
+        const auto name = dom.GetAttributeValue(id, "ElementName");
+        auto* source = scopes[static_cast<std::size_t>(owner)];
+        if (name) {
+            const auto* target = PreviewScopedName(dom, scope, *name);
+            constexpr std::string_view content = "Content.";
+            if (!target || path.substr(0, content.size()) != content ||
+                dom.FindAttribute(target->id, "d:Content")) return std::nullopt;
+            const auto bound = dom.GetAttributeValue(target->id, "Content");
+            const auto base = bound ? XamlDesignDataSynthesizer::PlainSampleBindingPath(*bound) : std::nullopt;
+            if (!base) return std::nullopt;
+            source = ResolveSamplePath(scopes[static_cast<std::size_t>(target->id)], *base);
+            path.remove_prefix(content.size());
+        }
+        const auto* value = ResolveSamplePath(source, path);
+        if (!value || !value->isNumber() || !std::isfinite(value->numberValue()) ||
+            std::fabs(value->numberValue()) > kMaxValue) return std::nullopt;
+        values.push_back(value->numberValue());
+    }
+    if (!converter || values.empty()) return std::nullopt;
+    auto expr = TrimSv(dom.GetAttributeValue(converter->id, "Expression").value_or(""));
+    if (expr.size() > 160u) return std::nullopt;
+    if (expr.substr(0, 2) == "{}") expr = TrimSv(expr.substr(2));
+    unsigned int seen = 0;
+    double sum = 0;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        expr = TrimSv(expr);
+        if (expr.empty() || expr.front() != '{') return std::nullopt;
+        const auto end = expr.find('}');
+        if (end == std::string_view::npos || end < 2u || end > 3u) return std::nullopt;
+        std::size_t index = 0;
+        const auto parsed = std::from_chars(expr.data() + 1, expr.data() + end, index);
+        if (parsed.ec != std::errc{} || parsed.ptr != expr.data() + end || index >= values.size() ||
+            (seen & (1u << index))) return std::nullopt;
+        seen |= 1u << index;
+        sum += values[index];
+        expr = TrimSv(expr.substr(end + 1u));
+        if (i + 1u < values.size()) {
+            if (expr.empty() || expr.front() != '+') return std::nullopt;
+            expr.remove_prefix(1u);
+        }
+    }
+    return expr.empty() && std::isfinite(sum) ? std::optional<double>{sum} : std::nullopt;
+}
+
+bool IsTemplatedNumericSource(std::string_view raw, std::string_view property) {
+    const auto binding = TryParseBindingExpression(raw);
+    return binding.valid && binding.hasExplicitSource && binding.elementName.empty() &&
+        binding.converter.empty() && binding.path == "(" + std::string(property) + ")" &&
+        raw.find("RelativeSource={RelativeSource TemplatedParent}") != std::string_view::npos;
+}
+
+bool IsAnimatedNumericText(const aero::XamlDomDocument& tpl, const ParsedBindingClause& text,
+                           std::string_view property) {
+    if (!text.valid || text.hasExplicitSource || !text.converter.empty() ||
+        text.path != "MaxHeight" || text.elementName.empty()) return false;
+    const auto root = tpl.RootElementId();
+    const auto* reference = PreviewScopedName(tpl, root, text.elementName);
+    if (!reference || reference->localName != "Decorator" ||
+        !IsTemplatedNumericSource(tpl.GetAttributeValue(reference->id, "MaxWidth").value_or(""), property))
+        return false;
+    unsigned int matching = 0;
+    for (const auto& track : tpl.Elements()) {
+        if (track.localName != "DoubleAnimationUsingKeyFrames" || track.children.empty() ||
+            xaml_ops::NameScopeOf(tpl, track.id) != root ||
+            tpl.GetAttributeValue(track.id, "Storyboard.TargetName") != text.elementName) continue;
+        const auto path = tpl.GetAttributeValue(track.id, "Storyboard.TargetProperty").value_or("");
+        if (path != "MaxHeight" && path != "(FrameworkElement.MaxHeight)") continue;
+        const auto to = TryParseBindingExpression(
+            tpl.GetAttributeValue(track.children.back(), "Value").value_or(""));
+        if (!to.valid || to.hasExplicitSource || !to.converter.empty() ||
+            to.elementName != text.elementName || to.path != "MaxWidth") return false;
+        ++matching;
+    }
+    return matching == 1u;
+}
+
+std::string BakeNumericReadout(std::string text, std::string_view property, double sum) {
+    aero::XamlDomDocument tpl;
+    if (!aero::XamlDomDocument::Parse(text, tpl)) return {};
+    const auto root = tpl.RootElementId();
+    const auto* node = tpl.GetElement(root);
+    if (!node || node->localName != "ControlTemplate") return {};
+    const aero::XamlDomElement* visual = nullptr;
+    for (const auto id : node->children) {
+        const auto* child = tpl.GetElement(id);
+        if (!child || child->localName.find('.') != std::string::npos) continue;
+        if (visual) return {};
+        visual = child;
+    }
+    if (!visual) return {};
+    const aero::XamlDomElement* display = nullptr;
+    if (visual->localName == "TextBlock") {
+        display = visual;
+    } else if (visual->localName == "Grid" && visual->attributes.empty()) {
+        for (const auto id : visual->children) {
+            const auto* child = tpl.GetElement(id);
+            if (!child) continue;
+            if (child->localName == "Interaction.Triggers") continue;
+            if (child->localName == "Decorator" && child->children.empty()) continue;
+            if (child->localName != "TextBlock" || display) return {};
+            display = child;
+        }
+    }
+    if (!display || !display->children.empty() || tpl.FindAttribute(display->id, "d:Text")) return {};
+    const auto raw = tpl.GetAttributeValue(display->id, "Text").value_or("");
+    const auto binding = TryParseBindingExpression(raw);
+    if (!IsTemplatedNumericSource(raw, property) && !IsAnimatedNumericText(tpl, binding, property))
+        return {};
+
+    char number[64]{};
+    const auto formatted = std::to_chars(number, number + sizeof(number), sum);
+    if (formatted.ec != std::errc{}) return {};
+    const auto scalar = std::string_view(number, static_cast<std::size_t>(formatted.ptr - number));
+    std::string value(scalar);
+    const auto& fmt = binding.stringFormat;
+    if (!fmt.empty()) {
+        if (fmt.size() != 2u || fmt.front() != 'F' || fmt.back() < '0' || fmt.back() > '6') return {};
+        value = ApplySimpleStringFormat("{0:" + fmt + "}", scalar);
+    }
+    // Clone the real presentation node without relying on a ControlTemplate
+    // instance or its runtime measuring-animation. Preserve the owner below.
+    aero::XamlDomDocument readout;
+    if (!aero::XamlDomDocument::Parse(text.substr(display->fullSpan.startOffset, display->fullSpan.Length()), readout))
+        return {};
+    for (const auto* field : {"x:Name", "Name"})
+        if (readout.FindAttribute(readout.RootElementId(), field))
+            (void)readout.RemoveAttributeInPlace(readout.RootElementId(), field, nullptr);
+    if (!readout.SetAttributeInPlace(readout.RootElementId(), "Text", value, nullptr)) return {};
+    return readout.SourceText();
+}
+
+struct PreviewScalarControl {
+    std::int32_t id;
+    std::string readout;
+};
+
+std::vector<PreviewScalarControl> BuildPreviewScalarControls(const aero::XamlDomDocument& dom,
+    const SampleJson* sampleRoot, const XamlDesignDataSynthesizer::PreviewItemTemplateResolver& projectTemplate) {
+    std::vector<PreviewScalarControl> result;
+    if (!sampleRoot || !projectTemplate) return result;
+    const auto scopes = ResolveSampleScopes(dom, sampleRoot);
+    for (const auto& owner : dom.Elements()) {
+        if (owner.localName != "Control" || !owner.prefix.empty() ||
+            !scopes[static_cast<std::size_t>(owner.id)]) continue;
+        if (result.size() >= 32u) break;
+        const aero::XamlDomElement* custom = nullptr;
+        bool ambiguous = false;
+        for (auto id : owner.children) {
+            const auto* child = dom.GetElement(id);
+            if (!child) continue;
+            if (child->localName.substr(0, 7) != "Custom.") { ambiguous = true; break; }
+            if (custom) { ambiguous = true; break; }
+            custom = child;
+        }
+        if (ambiguous || !custom || custom->children.size() != 1u ||
+            dom.FindAttribute(owner.id, custom->localName)) continue;
+        const auto* multi = dom.GetElement(custom->children.front());
+        if (!multi) continue;
+        const auto value = ReadPreviewSum(dom, scopes, owner.id, *multi);
+        if (!value) continue;
+        auto baked = BakeNumericReadout(projectTemplate(dom, owner.id), custom->localName, *value);
+        if (!baked.empty()) result.push_back({owner.id, std::move(baked)});
+    }
+    return result;
+}
+
+struct PreviewContent {
+    std::int32_t id;
+    std::string propertyElement;
+};
+
+std::vector<PreviewContent> BuildPreviewContents(const aero::XamlDomDocument& dom,
+    const SampleJson* sampleRoot, const XamlDesignDataSynthesizer::PreviewItemTemplateResolver& projectTemplate) {
+    std::vector<PreviewContent> contents;
+    if (!sampleRoot || !projectTemplate) return contents;
+    const auto scopes = ResolveSampleScopes(dom, sampleRoot);
+    for (const auto& owner : dom.Elements()) {
+        if (owner.localName != "ContentControl" || scopes[static_cast<std::size_t>(owner.id)] == nullptr) continue;
+        if (contents.size() >= 100u) break;
+        const auto content = dom.GetAttributeValue(owner.id, "Content");
+        if (!content || dom.FindAttribute(owner.id, "d:Content") ||
+            dom.FindAttribute(owner.id, "ContentTemplateSelector")) continue;
+        const auto bind = TryParseBindingExpression(*content);
+        if (!bind.valid || bind.hasExplicitSource || !bind.elementName.empty() || !bind.converter.empty()) continue;
+        const auto* data = ResolveSamplePath(scopes[static_cast<std::size_t>(owner.id)], bind.path);
+        if (!data || !data->isObject()) continue;
+        bool inlineContent = false;
+        for (const auto id : owner.children) {
+            const auto* child = dom.GetElement(id);
+            if (child && (child->localName == "ContentControl.Content" ||
+                          child->localName == "ContentControl.ContentTemplate" ||
+                          child->localName == "ContentControl.ContentTemplateSelector" ||
+                          child->localName.find('.') == std::string::npos)) inlineContent = true;
+        }
+        if (inlineContent) continue;
+
+        auto snippet = projectTemplate(dom, owner.id);
+        aero::XamlDomDocument tpl;
+        if (!aero::XamlDomDocument::Parse(snippet, tpl)) continue;
+        const auto* root = tpl.GetElement(tpl.RootElementId());
+        if (!root || root->localName != "DataTemplate") continue;
+        std::vector<aero::XamlTextPatch> changes;
+        for (const char* name : {"x:Key", "DataType", "x:DataType"})
+            if (auto patch = tpl.BuildRemoveAttributePatch(root->id, name)) changes.push_back(*patch);
+        for (const auto id : root->children) {
+            const auto* child = tpl.GetElement(id);
+            if (!child || child->localName.find('.') != std::string::npos) continue;
+            aero::XamlDomDocument visual;
+            if (!aero::XamlDomDocument::Parse(snippet.substr(child->fullSpan.startOffset, child->fullSpan.Length()), visual))
+                break;
+            ResolvePreviewAttributes(visual, data, true);
+            std::vector<aero::XamlTextPatch> inert;
+            for (const auto& node : visual.Elements()) {
+                if (node.localName != "VisualStateManager.VisualStateGroups" &&
+                    node.localName != "Interaction.Triggers" && node.localName != "Interaction.Behaviors") continue;
+                const auto offset = node.fullSpan.startOffset;
+                if (!inert.empty() && offset < inert.back().replaceStart + inert.back().replaceLength) continue;
+                inert.push_back({offset, node.fullSpan.Length(), {}});
+            }
+            auto baked = aero::XamlDomDocument::ApplyPatches(visual.SourceText(), std::move(inert));
+            changes.push_back({child->fullSpan.startOffset, child->fullSpan.Length(), std::move(baked)});
+            // Keep local Resources and inner names within the true DataTemplate namescope.
+            auto full = aero::XamlDomDocument::ApplyPatches(snippet, std::move(changes));
+            contents.push_back({owner.id, "<ContentControl.ContentTemplate>" + full + "</ContentControl.ContentTemplate>"});
+            break;
+        }
+    }
+    return contents;
+}
+
+} // namespace
+
+std::optional<std::string> xaml_ops::BuildIsolatedItemPreview(
+    std::string_view visual, const aero::XamlDomDocument& consumerDocument,
+    std::int32_t consumerId, std::string_view designJson) {
+    if (!consumerDocument.GetElement(consumerId)) return std::nullopt;
+    const auto source = consumerDocument.GetAttributeValue(consumerId, "ItemsSource");
+    if (!source) return std::nullopt;
+    const auto bind = TryParseBindingExpression(*source);
+    if (!bind.valid || bind.hasExplicitSource || !bind.elementName.empty() || !bind.converter.empty()) return std::nullopt;
+
+    std::string err;
+    const auto sample = SampleJson::parse(std::string(SkipSampleJsonBom(designJson)), err);
+    if (!sample || !sample->isObject()) return std::nullopt;
+    const auto scopes = ResolveSampleScopes(consumerDocument, &*sample);
+    const auto* scope = scopes[static_cast<std::size_t>(consumerId)];
+    const auto* list = ResolveSamplePath(scope, bind.path);
+    if (!list || !list->isArray()) return std::nullopt;
+    auto row = list->arrayValue().end();
+    if (const auto selected = consumerDocument.GetAttributeValue(consumerId, "SelectedIndex")) {
+        auto literal = TrimSv(*selected);
+        std::optional<std::string> boundIndex;
+        const auto indexBind = TryParseBindingExpression(literal);
+        if (indexBind.valid && !indexBind.hasExplicitSource && indexBind.elementName.empty() && indexBind.converter.empty()) {
+            boundIndex = ReadSampleScalar(scope, indexBind.path);
+            if (boundIndex) literal = TrimSv(*boundIndex);
+        }
+        std::size_t index = 0;
+        if (!literal.empty()) {
+            const auto conv = std::from_chars(literal.data(), literal.data() + literal.size(), index);
+            if (conv.ec == std::errc{} && conv.ptr == literal.data() + literal.size() &&
+                index < list->arrayValue().size() && !list->arrayValue()[index].isNull() && !list->arrayValue()[index].isArray())
+                row = list->arrayValue().begin() + static_cast<std::ptrdiff_t>(index);
+        }
+    }
+    if (row == list->arrayValue().end()) {
+        row = std::find_if(list->arrayValue().begin(), list->arrayValue().end(),
+            [](const auto& item) { return !item.isNull() && !item.isArray(); });
+    }
+    aero::XamlDomDocument dom;
+    if (!aero::XamlDomDocument::Parse(visual, dom) || dom.RootElementId() < 0) return std::nullopt;
+    // Empty really is empty: do not substitute fallback page-level fields into a row.
+    ResolvePreviewAttributes(dom, row == list->arrayValue().end() ? nullptr : &*row, true);
+    return dom.SourceText();
+}
+
+std::string XamlDesignDataSynthesizer::BuildDesignTimePreviewXaml(
+    std::string_view rawXaml,
+    std::string_view sampleJsonText,
+    bool enableSampleData) {
+    return BuildDesignTimePreviewXaml(rawXaml, sampleJsonText, enableSampleData, {});
+}
+
+std::string XamlDesignDataSynthesizer::BuildDesignTimePreviewXaml(
+    std::string_view rawXaml, std::string_view sampleJsonText, bool enableSampleData,
+    const PreviewItemTemplateResolver& externalItemTemplate) {
+    aero::XamlDomDocument dom;
+    if (!aero::XamlDomDocument::Parse(rawXaml, dom) || dom.RootElementId() < 0) return std::string(rawXaml);
+
+    std::string error;
+    const auto sample = enableSampleData ? SampleJson::parse(std::string(SkipSampleJsonBom(sampleJsonText)), error) : std::nullopt;
+    const auto* root = sample && sample->isObject() ? &*sample : nullptr;
+    const auto lists = BuildPreviewLists(dom, root, externalItemTemplate);
+    const auto contents = BuildPreviewContents(dom, root, externalItemTemplate);
+    const auto scalars = BuildPreviewScalarControls(dom, root, externalItemTemplate);
+    ResolvePreviewAttributes(dom, root, enableSampleData);
+    if (lists.empty() && contents.empty() && scalars.empty()) return dom.SourceText();
+
+    // Scalar changes preserve element IDs. Batch structural patches against
+    // refreshed spans, including removal of the template for explicit [] so
+    // the workbench's legacy three-item fallback won't re-populate the list.
+    std::vector<aero::XamlTextPatch> edits;
+    for (const auto& list : lists) {
+        if (!list.rows.empty()) {
+            auto insert = dom.BuildInsertChildPatch(list.id, list.rows);
+            if (!insert) continue;
+            edits.push_back(std::move(*insert));
+        }
+        for (const char* attr : {"ItemsSource", "ItemTemplate"}) {
+            if (auto patch = dom.BuildRemoveAttributePatch(list.id, attr)) edits.push_back(*patch);
+        }
+        if (const auto* prop = dom.GetElement(list.inlineTemplate)) {
+            edits.push_back({prop->fullSpan.startOffset, prop->fullSpan.Length(), {}});
+        }
+    }
+    for (const auto& scalar : scalars) {
+        const auto* owner = dom.GetElement(scalar.id);
+        aero::XamlDomDocument label;
+        if (!owner || !aero::XamlDomDocument::Parse(scalar.readout, label)) continue;
+        const auto id = label.RootElementId();
+        for (const auto& attr : owner->attributes) {
+            const auto& p = attr.rawName;
+            if (p == "x:Name" || p == "Name" || p == "Width" || p == "Height" ||
+                p == "MinWidth" || p == "MinHeight" || p == "MaxWidth" || p == "MaxHeight" ||
+                p == "Margin" || p == "HorizontalAlignment" || p == "VerticalAlignment" ||
+                p == "Visibility" || p == "Opacity" || p == "Foreground" ||
+                p == "FontSize" || p == "FontWeight" || p == "FontStyle" || p == "FontFamily" ||
+                p.rfind("Grid.", 0) == 0 || p.rfind("Canvas.", 0) == 0 || p == "Panel.ZIndex") {
+                (void)label.SetAttributeInPlace(id, p, attr.value, nullptr);
+            }
+        }
+        edits.push_back({owner->fullSpan.startOffset, owner->fullSpan.Length(), label.SourceText()});
+    }
+    for (const auto& content : contents) {
+        auto insert = dom.BuildInsertChildPatch(content.id, content.propertyElement);
+        if (!insert) continue;
+        edits.push_back(std::move(*insert));
+        // ContentPresenter realizes an explicit DataTemplate for null content.
+        // Only the temporary rendering tree discards the unresolved object Binding.
+        for (const char* name : {"Content", "ContentTemplate"}) {
+            if (auto patch = dom.BuildRemoveAttributePatch(content.id, name)) edits.push_back(*patch);
+        }
+    }
+    return aero::XamlDomDocument::ApplyPatches(dom.SourceText(), std::move(edits));
 }
 
 // ============================================================================

@@ -32,10 +32,10 @@ int TestMotionEditableTextPersistence() {
             view.ResolveString(view.texts[0].text)!=expected || view.texts[0].fontSize!=20.0f ||
             view.texts[0].argb!=0xFFEEAA44u) return false;
         VisualWorld world;
-        const auto root=world.CreateNode(VisualKind::MotionScene);
+        const auto root=aero::motion::CreateMotionSceneNode(world);
         world.SetRoot(root);
         world.SetSize(root,128.0f,64.0f);
-        if (!world.SetMotionDocument(root,owner)) return false;
+        if (!aero::motion::SetMotionDocument(world, root,owner)) return false;
         world.UpdateLayout(128.0f,64.0f);
         PagedRenderTree tree;
         VisualRenderAdapter renderer;
@@ -141,10 +141,10 @@ int TestMotionEditableTextPersistence() {
         auto pathDoc=std::make_shared<MotionDocumentOwner>();
         CHECK_TRUE(DecodeAmobOwned(pathBytes.data(),pathBytes.size(),*pathDoc,nullptr));
         VisualWorld pathWorld;
-        const auto pathRoot=pathWorld.CreateNode(VisualKind::MotionScene);
+        const auto pathRoot=aero::motion::CreateMotionSceneNode(pathWorld);
         pathWorld.SetRoot(pathRoot);
         pathWorld.SetSize(pathRoot,128.0f,64.0f);
-        CHECK_TRUE(pathWorld.SetMotionDocument(pathRoot,pathDoc));
+        CHECK_TRUE(aero::motion::SetMotionDocument(pathWorld, pathRoot,pathDoc));
         pathWorld.UpdateLayout(128.0f,64.0f);
         PagedRenderTree pathTree;
         VisualRenderAdapter pathRenderer;

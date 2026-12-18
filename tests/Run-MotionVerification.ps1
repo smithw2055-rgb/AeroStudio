@@ -42,9 +42,9 @@ if ($configuredGui -and $GuiBuild -ne (Resolve-Path -LiteralPath $configuredGui)
 
 if (!$SkipBuild) {
     Run-Checked $cmake @('--build', $GuiBuild, '--config', $Configuration, '--parallel', "$Parallel",
-        '--target', 'aerogui_app_dev_host', 'unified_motion_runtime_tests')
+        '--target', 'aerogui_app_dev_host', 'aerogui_motion', 'aerogui_pkg_motion', 'unified_motion_runtime_tests')
     Run-Checked $cmake @('--build', $StudioBuild, '--config', $Configuration, '--parallel', "$Parallel",
-        '--target', 'authoring_controllers_tests', 'studio_workbench_e2e_tests', 'motion_editor_c99_test',
+        '--target', 'bridge_spi_and_ipc_host_tests', 'authoring_controllers_tests', 'studio_workbench_e2e_tests', 'motion_editor_c99_test',
         'motion_vector_export_tests', 'motion_editor_live_patch_tests', 'motion_bundle_publisher_tests')
 }
 
@@ -54,4 +54,4 @@ if (!$SkipBuild) {
 Run-Checked $ctest @('--test-dir', $GuiBuild, '-C', $Configuration, '--output-on-failure',
     '--no-tests=error', '-R', '^unified_motion_runtime_tests$')
 Run-Checked $ctest @('--test-dir', $StudioBuild, '-C', $Configuration, '--output-on-failure',
-    '--no-tests=error', '-R', '^(authoring_controllers_tests|studio_workbench_e2e_tests\.(Motion|StudioShapeListenerPreview)|motion_(editor_c99_test|editor_live_patch_tests|vector_export_tests|bundle_publisher_tests))$')
+    '--no-tests=error', '-R', '^(bridge_spi_and_ipc_host_tests\.MotionPackageLive|authoring_controllers_tests|studio_workbench_e2e_tests\.(Motion.*|StudioShapeListenerPreview)|motion_(editor_c99_test|editor_live_patch_tests|vector_export_tests|bundle_publisher_tests))$')

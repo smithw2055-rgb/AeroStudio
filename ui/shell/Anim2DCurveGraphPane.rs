@@ -59,12 +59,31 @@ public partial class StudioShell {
         return false;
     }
 
+    internal float ValueCurveTimeStart() {
+        return this.IsAmobCurveSource() && this._animViewInitialized ? this._animViewStart : 0.0f;
+    }
+
+    internal float ValueCurveTimeSpan(float clipDuration) {
+        return this.IsAmobCurveSource() && this._animViewInitialized
+            ? Math.Maxf(0.008f, this._animViewEnd - this._animViewStart) : clipDuration;
+    }
+
+    internal float ValueCurveX(float time, float left, float width, float clipDuration) {
+        return left + ((time - this.ValueCurveTimeStart()) / this.ValueCurveTimeSpan(clipDuration)) * width;
+    }
+
+    internal float ValueCurveTimeAt(float x, float left, float width, float clipDuration) {
+        return Math.Clampf(this.ValueCurveTimeStart() + ((x - left) / width) * this.ValueCurveTimeSpan(clipDuration), 0.0f, clipDuration);
+    }
+
     internal bool BeginAmobCurveGroup(MouseButtonEventArgs e, float lx, float ly, float padL, float padT,
         float plotW, float plotH, float dur, float yMin, float ySpan) {
         int hit = -1;
         float nearest = 64.0f;
         for (int i = 0; i < this._a2CkChannel.Length; i += 1) {
-            float dx = lx - (padL + this._a2CkTime[i] / dur * plotW);
+            float x = this.ValueCurveX(this._a2CkTime[i], padL, plotW, dur);
+            if (x < padL || x > padL + plotW || lx < padL || lx > padL + plotW) { continue; }
+            float dx = lx - x;
             float dy = ly - (padT + (1.0f - (this._a2CkVal[i] - yMin) / ySpan) * plotH);
             float distance = dx * dx + dy * dy;
             if (distance < nearest) { nearest = distance; hit = i; }
@@ -354,8 +373,16 @@ public partial class StudioShell {
     internal Grid BuildAnim2dCurveGraphPanel() {
         var self = this;
         var root = new Grid();
+        root.Name = "MotionValueCurveGraph";
         root.SetColumnDefinitions("156,1,*");
         root.SetRowDefinitions("28,*");
+        root.SizeChanged += (object s, SizeChangedEventArgs e) => {
+            if (e == null || !e.WidthChanged) { return; }
+            float w = root.ActualWidth;
+            if (w < 10.0f) { return; }
+            int rail = EditorMath.RoundToInt(Math.Clampf(w * 0.28f, 72.0f, 156.0f));
+            root.SetColumnDefinitions(EditorMath.IntToStr(rail) + ",1,*");
+        };
         this.BindThemeBackground(root, "Theme.BgBase");
 
         // Top toolbar spanning right graph column
@@ -430,7 +457,12 @@ public partial class StudioShell {
         this.BindThemeForeground(this._a2CurveReadoutLbl, "Theme.TextMuted");
         tbRow.AddChild(this._a2CurveReadoutLbl);
 
-        topBar.Child = tbRow;
+        var tbScroll = new ScrollViewer();
+        tbScroll.ClipToBounds = true;
+        tbScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+        tbScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
+        tbScroll.Content = tbRow;
+        topBar.Child = tbScroll;
         root.AddChild(topBar);
 
         // Left channel selector rail
@@ -459,6 +491,7 @@ public partial class StudioShell {
             self.RenderAnim2dCurveGraph(dc);
         });
         this._a2CurveCanvas.Focusable = true;
+        this._a2CurveCanvas.MouseWheel += (object s, MouseWheelEventArgs e) => { self.OnAmobValueCurveWheel(e); };
         this._a2CurveCanvas.ClipToBounds = true;
         this._a2CurveCanvas.FlowDirection = "LeftToRight";
         this._a2CurveCanvas.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
@@ -575,10 +608,10 @@ public partial class StudioShell {
                 int interp = (this._a2CkDragMode >= 2 && i0 == this._a2CkDragFlatIdx) ? 5 : this._a2CkInterp[i0];
 
                 int steps = (interp == 1) ? 2 : 24;
-                float prevX = padL + (t0 / dur) * plotW;
+                float prevX = this.ValueCurveX(t0, padL, plotW, dur);
                 float prevY = padT + (1.0f - (v0 - yMin) / ySpan) * plotH;
                 if (interp == 1) {
-                    float endX = padL + (t1 / dur) * plotW;
+                    float endX = this.ValueCurveX(t1, padL, plotW, dur);
                     float endY = padT + (1.0f - (v1 - yMin) / ySpan) * plotH;
                     dc.DrawLine(prevX, prevY, endX, prevY, curveCol, thickness);
                     dc.DrawLine(endX, prevY, endX, endY, curveCol, thickness);
@@ -588,7 +621,7 @@ public partial class StudioShell {
                         float u = this.EvalAnim2dCurveSegment(interp, f, otx, oty, itx, ity);
                         float ct = t0 + (t1 - t0) * f;
                         float cv = v0 + (v1 - v0) * u;
-                        float cx = padL + (ct / dur) * plotW;
+                        float cx = this.ValueCurveX(ct, padL, plotW, dur);
                         float cy = padT + (1.0f - (cv - yMin) / ySpan) * plotH;
                         dc.DrawLine(prevX, prevY, cx, cy, curveCol, thickness);
                         prevX = cx;
@@ -641,17 +674,23 @@ public partial class StudioShell {
             dc.DrawLine(padL, py, padL + plotW, py, gy == 0 ? gridCol : subGridCol, 1.0f);
             dc.DrawText(this.FormatFixed2(val), 2.0f, py - 7.0f, padL - 6.0f, 14.0f, "", 9.5f, txtMut, HorizontalAlignment.Right, VerticalAlignment.Center);
         }
-        // Vertical time grid
-        for (int gx = 0; gx <= 5; gx += 1) {
-            float frac = (float)gx / 5.0f;
+        // Use the same unit as Keyframes, and spend at least 48 DIP per label.
+        int divisions = EditorMath.Clampi((int)EditorMath.Floorf(plotW / 48.0f), 1, 8);
+        float fps = this._animClipFps > 0.5f ? this._animClipFps : 60.0f;
+        for (int gx = 0; gx <= divisions; gx += 1) {
+            float frac = (float)gx / (float)divisions;
             float px = padL + frac * plotW;
-            float tTick = frac * dur;
+            float tTick = this.ValueCurveTimeStart() + frac * this.ValueCurveTimeSpan(dur);
             dc.DrawLine(px, padT, px, padT + plotH, subGridCol, 1.0f);
-            dc.DrawText(this.FormatFixed2(tTick) + "s", px - 18.0f, padT + plotH + 3.0f, 36.0f, 15.0f, "", 9.5f, txtMut, HorizontalAlignment.Center, VerticalAlignment.Center);
+            if (plotW < 40.0f && gx == divisions) { continue; }
+            string tLabel = this._animShowFrames
+                ? (EditorMath.IntToStr(EditorMath.RoundToInt(tTick * fps)) + "f") : (this.FormatFixed2(tTick) + "s");
+            dc.DrawText(tLabel, px - 18.0f, padT + plotH + 3.0f, 36.0f, 15.0f, "", 9.5f, txtMut, HorizontalAlignment.Center, VerticalAlignment.Center);
         }
         dc.DrawLine(padL, padT, padL, padT + plotH, gridCol, 1.0f);
         dc.DrawLine(padL, padT + plotH, padL + plotW, padT + plotH, gridCol, 1.0f);
 
+        dc.PushClip(padL, padT, plotW, plotH);
         // Gather active channel keys in sorted order
         int[] idxs = new int[0];
         for (int i = 0; i < this._a2CkChannel.Length; i += 1) {
@@ -678,7 +717,7 @@ public partial class StudioShell {
             uint referenceColor = this.CurvePlotColor(reference);
             if (referenceKeys.Length == 1) {
                 int onlyKey = referenceKeys[0];
-                float cx = padL + (this._a2CkTime[onlyKey] / dur) * plotW;
+                float cx = this.ValueCurveX(this._a2CkTime[onlyKey], padL, plotW, dur);
                 float cy = padT + (1.0f - (this._a2CkVal[onlyKey] - yMin) / ySpan) * plotH;
                 dc.FillRect(cx - 2.0f, cy - 2.0f, 4.0f, 4.0f, referenceColor);
             }
@@ -693,7 +732,7 @@ public partial class StudioShell {
                 if (this._a2CkChannel[k] == this._a2CurveActiveChannel && (!selected || this._a2CkDragMode != 4)) { continue; }
                 float previewT = this._a2CkTime[k];
                 if (selected && this._a2CkDragMode == 4) { previewT = Math.Clampf(previewT + this._amobGroupDelta, 0.0f, dur); }
-                float x = padL + previewT / dur * plotW;
+                float x = this.ValueCurveX(previewT, padL, plotW, dur);
                 float y = padT + (1.0f - (this._a2CkVal[k] - yMin) / ySpan) * plotH;
                 float size = selected ? 8.0f : 4.0f;
                 uint color = selected ? selectionColor : this.CurvePlotColor(this._a2CkChannel[k]);
@@ -707,7 +746,7 @@ public partial class StudioShell {
             bool isSel = (this._a2CkKeyIdx[i0] == this._a2CurveSelectedKeyIdx);
             float t0 = (this._a2CkDragMode == 1 && i0 == this._a2CkDragFlatIdx) ? this._a2CkDragTime : this._a2CkTime[i0];
             float v0 = (this._a2CkDragMode == 1 && i0 == this._a2CkDragFlatIdx) ? this._a2CkDragVal : this._a2CkVal[i0];
-            float kx = padL + (t0 / dur) * plotW;
+            float kx = this.ValueCurveX(t0, padL, plotW, dur);
             float ky = padT + (1.0f - (v0 - yMin) / ySpan) * plotH;
 
             if (isSel && k + 1 < idxs.Length) {
@@ -718,11 +757,11 @@ public partial class StudioShell {
                 float oty = (this._a2CkDragMode == 2 && i0 == this._a2CkDragFlatIdx) ? this._a2CkDragOutTy : this._a2CkOutTy[i0];
                 float itx = (this._a2CkDragMode == 3 && i0 == this._a2CkDragFlatIdx) ? this._a2CkDragInTx : this._a2CkInTx[i0];
                 float ity = (this._a2CkDragMode == 3 && i0 == this._a2CkDragFlatIdx) ? this._a2CkDragInTy : this._a2CkInTy[i0];
-                float hx1 = padL + ((t0 + (t1 - t0) * otx) / dur) * plotW;
+                float hx1 = this.ValueCurveX(t0 + (t1 - t0) * otx, padL, plotW, dur);
                 float hy1 = padT + (1.0f - ((v0 + (v1 - v0) * oty) - yMin) / ySpan) * plotH;
-                float kx1 = padL + (t1 / dur) * plotW;
+                float kx1 = this.ValueCurveX(t1, padL, plotW, dur);
                 float ky1 = padT + (1.0f - (v1 - yMin) / ySpan) * plotH;
-                float hx2 = padL + ((t0 + (t1 - t0) * itx) / dur) * plotW;
+                float hx2 = this.ValueCurveX(t0 + (t1 - t0) * itx, padL, plotW, dur);
                 float hy2 = padT + (1.0f - ((v0 + (v1 - v0) * ity) - yMin) / ySpan) * plotH;
                 dc.DrawLine(kx, ky, hx1, hy1, warnCol, 1.3f);
                 dc.FillEllipse(hx1, hy1, 4.5f, 4.5f, warnCol, -1);
@@ -739,8 +778,26 @@ public partial class StudioShell {
         }
 
         // Playhead line
-        float phX = padL + (Math.Clampf(this._animCurTime, 0.0f, dur) / dur) * plotW;
+        float phX = this.ValueCurveX(this._animCurTime, padL, plotW, dur);
         dc.DrawLine(phX, padT, phX, padT + plotH, phCol, 1.6f);
+        dc.PopClip();
+    }
+
+    internal void OnAmobValueCurveWheel(MouseWheelEventArgs e) {
+        if (e == null || !this.IsAmobCurveSource() || this._a2CurveCanvas == null || this._a2CkDragMode != 0) { return; }
+        bool ctrl = KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl());
+        bool shift = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
+        float dy = Math.Absf(e.DeltaY) >= 20.0f ? (e.DeltaY / 120.0f) : e.DeltaY;
+        float dx = Math.Absf(e.DeltaX) >= 20.0f ? (e.DeltaX / 120.0f) : e.DeltaX;
+        if (!ctrl && !shift && Math.Absf(dx) < 0.001f) { return; }
+        float lx = ParseUtil.IsValidHandle(this._a2CurveCanvas.__nativeHandle)
+            ? Visual_ScreenToLocal(this._a2CurveCanvas.__nativeHandle, e.X, e.Y, 0) : e.X;
+        float u = Math.Clampf((lx - 44.0f) / Math.Maxf(20.0f, this._a2CurveCanvas.ActualWidth - 60.0f), 0.0f, 1.0f);
+        float w = this._animTimelineDopeCanvas != null && this._animTimelineDopeCanvas.ActualWidth > 40.0f
+            ? this._animTimelineDopeCanvas.ActualWidth : 480.0f;
+        this.ApplyAnimTimelineWheelDeltaAt(dy, dx, ctrl, shift, 148.0f + u * Math.Maxf(40.0f, w - 162.0f), 25.0f);
+        this._a2CurveCanvas.InvalidateDraw();
+        e.Handled = true;
     }
 
     internal void OnAnim2dCurvePointerDown(MouseButtonEventArgs e) {
@@ -784,9 +841,9 @@ public partial class StudioShell {
             float v0 = this._a2CkVal[i0];
             float t1 = this._a2CkTime[i1];
             float v1 = this._a2CkVal[i1];
-            float hx1 = padL + ((t0 + (t1 - t0) * this._a2CkOutTx[i0]) / dur) * plotW;
+            float hx1 = this.ValueCurveX(t0 + (t1 - t0) * this._a2CkOutTx[i0], padL, plotW, dur);
             float hy1 = padT + (1.0f - ((v0 + (v1 - v0) * this._a2CkOutTy[i0]) - yMin) / ySpan) * plotH;
-            float hx2 = padL + ((t0 + (t1 - t0) * this._a2CkInTx[i0]) / dur) * plotW;
+            float hx2 = this.ValueCurveX(t0 + (t1 - t0) * this._a2CkInTx[i0], padL, plotW, dur);
             float hy2 = padT + (1.0f - ((v0 + (v1 - v0) * this._a2CkInTy[i0]) - yMin) / ySpan) * plotH;
             if (Math.Absf(lx - hx1) <= 9.0f && Math.Absf(ly - hy1) <= 9.0f) {
                 this._a2CkDragMode = 2;
@@ -821,7 +878,7 @@ public partial class StudioShell {
         // 2. Hit-test keyframe diamonds
         for (int k = 0; k < idxs.Length; k += 1) {
             int i0 = idxs[k];
-            float kx = padL + (this._a2CkTime[i0] / dur) * plotW;
+            float kx = this.ValueCurveX(this._a2CkTime[i0], padL, plotW, dur);
             float ky = padT + (1.0f - (this._a2CkVal[i0] - yMin) / ySpan) * plotH;
             if (Math.Absf(lx - kx) <= 9.0f && Math.Absf(ly - ky) <= 9.0f) {
                 this._a2CurveSelectedKeyIdx = this._a2CkKeyIdx[i0];
@@ -848,7 +905,7 @@ public partial class StudioShell {
 
         // 3. Shift+Click inside plot inserts a new key directly at (time, value)
         if (KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift()) && lx >= padL && lx <= padL + plotW && ly >= padT && ly <= padT + plotH) {
-            float nt = Math.Clampf(((lx - padL) / plotW) * dur, 0.0f, dur);
+            float nt = this.ValueCurveTimeAt(lx, padL, plotW, dur);
             float nv = yMin + (1.0f - (ly - padT) / plotH) * ySpan;
             string enc = this.EncodePayloadPair("extra.channel", this._a2CurveActiveChannel)
                        + this.EncodePayloadPair("extra.time", this.FloatToStr(nt))
@@ -859,7 +916,7 @@ public partial class StudioShell {
             return;
         }
         if (this.IsAmobCurveSource() && lx >= padL && lx <= padL + plotW) {
-            float time = Math.Clampf(((lx - padL) / plotW) * dur, 0.0f, dur);
+            float time = this.ValueCurveTimeAt(lx, padL, plotW, dur);
             this.DispatchCommand("motion_scrub", this.EncodePayloadPair("extra.timeSec", this.FloatToStr(time)));
             e.Handled = true;
         }
@@ -872,7 +929,7 @@ public partial class StudioShell {
                 x = Visual_ScreenToLocal(this._a2CurveCanvas.__nativeHandle, e.X, e.Y, 0);
             }
             float w = Math.Maxf(20.0f,this._a2CurveCanvas.ActualWidth - 60.0f);
-            this._amobGroupDelta = (x - this._amobGroupStartX) / w * this._animDuration;
+            this._amobGroupDelta = (x - this._amobGroupStartX) / w * this.ValueCurveTimeSpan(Math.Maxf(0.05f, this._animDuration));
             if (this._a2CurveReadoutLbl != null) { this._a2CurveReadoutLbl.Text = "Move selected keys: " + this.FormatFixed2(this._amobGroupDelta) + "s"; }
             this._a2CurveCanvas.InvalidateDraw();
             e.Handled = true;
@@ -901,7 +958,7 @@ public partial class StudioShell {
             mlX = Visual_ScreenToLocal(this._a2CurveCanvas.__nativeHandle, e.X, e.Y, 0);
             mlY = Visual_ScreenToLocal(this._a2CurveCanvas.__nativeHandle, e.X, e.Y, 1);
         }
-        float curT = Math.Clampf(((mlX - padL) / plotW) * dur, 0.0f, dur);
+        float curT = this.ValueCurveTimeAt(mlX, padL, plotW, dur);
         float curV = yMin + (1.0f - (mlY - padT) / plotH) * ySpan;
         string interpStr = (this._a2CkDragMode >= 2) ? "Bezier" : this.Anim2dInterpName(this._a2CkInterp[this._a2CkDragFlatIdx]);
 

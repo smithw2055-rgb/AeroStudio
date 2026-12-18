@@ -381,19 +381,27 @@ public partial class StudioShell {
         }
         this._miFile.AddItem(new Separator());
         this._miFile.AddItem(this.MakeMenuAction(this.BpLoc("MenuSaveDocument", "Save Active Document", "保存当前文档"), "Ctrl+S", "save_active_document"));
-        if (hasScene) {
-            this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveScene", "Save Scene"), "", "save_scene"));
-        }
-        if (this._capUi) {
-            this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveXaml", "Save XAML"), "", "save_xaml"));
-        }
         this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuSaveAll", "Save All"), "Ctrl+Shift+S", "save_all"));
-        this._miFile.AddItem(this.MakeMenuAction("Export Motion as Animated SVG", "", "motion_export_svg"));
-        this._miFile.AddItem(this.MakeMenuAction("Export Motion as Lottie JSON", "", "motion_export_lottie"));
-        this._miFile.AddItem(this.MakeMenuAction("Export Motion as Interactive AMOB Copy", "", "motion_export_interactive_copy"));
-        this._miFile.AddItem(this.MakeMenuAction("Publish Motion Runtime Bundle...", "", "motion_publish_runtime_bundle"));
+        if (hasScene || this._capUi) {
+            var targetedSave = this.MakeStudioSubmenuItem("save", this.BpLoc("SaveSpecificItem", "Save Specific Document", "保存指定文档"), "Theme.TextSecondary");
+            if (hasScene) {
+                targetedSave.AddItem(this.MakeMenuAction(this.LocText("MenuSaveScene", "Save Scene"), "", "save_scene"));
+            }
+            if (this._capUi) {
+                targetedSave.AddItem(this.MakeMenuAction(this.LocText("MenuSaveXaml", "Save XAML"), "", "save_xaml"));
+            }
+            this._miFile.AddItem(targetedSave);
+        }
         this._miFile.AddItem(new Separator());
-        this._miFile.AddItem(this.MakeMenuAction(this.LocText("BuildPublishTitle", "Build & Publish..."), "", "open_build_publish_modal"));
+        var delivery = this.MakeStudioSubmenuItem("package_export", this.BpLoc("MenuDelivery", "Deliver", "交付"), "Theme.Success");
+        delivery.AddItem(this.MakeMenuAction(this.LocText("BuildPublishTitle", "Build & Publish..."), "", "open_build_publish_modal"));
+        if (this._capMotion) {
+            delivery.AddItem(this.MakeMenuAction("Export Motion as Animated SVG", "", "motion_export_svg"));
+            delivery.AddItem(this.MakeMenuAction("Export Motion as Lottie JSON", "", "motion_export_lottie"));
+            delivery.AddItem(this.MakeMenuAction("Export Motion as Interactive AMOB Copy", "", "motion_export_interactive_copy"));
+            delivery.AddItem(this.MakeMenuAction("Publish Motion Runtime Bundle...", "", "motion_publish_runtime_bundle"));
+        }
+        this._miFile.AddItem(delivery);
         this._miFile.AddItem(new Separator());
         this._miFile.AddItem(this.MakeMenuAction(this.LocText("MenuQuickOpen", "Quick Open..."), "Ctrl+P", "open_quick_open"));
 
@@ -1953,11 +1961,13 @@ public partial class StudioShell {
     public void HostClearRecentProjects() {
         this._recentProjNames = new string[0];
         this._recentProjDirs = new string[0];
+        this._recentProjHints = new string[0];
     }
 
-    public void HostAddRecentProject(string name, string dirPath) {
+    public void HostAddRecentProject(string name, string dirPath, string hint) {
         this._recentProjNames.Push(name == null ? "Project" : name);
         this._recentProjDirs.Push(dirPath == null ? "" : dirPath);
+        this._recentProjHints.Push(hint == null ? "" : hint);
     }
 
     public void HostCommitRecentProjects() {
@@ -1990,7 +2000,9 @@ public partial class StudioShell {
             innerRow.AddChild(fIcon);
             var labels = this.HubColumn(1.0f);
             var nmTb = this.HubText(pName, 12.0f, "Theme.TextPrimary", "SemiBold");
-            var dirTb = this.HubText(pDir, 10.5f, "Theme.TextSecondary", "Normal");
+            string hint = (i < this._recentProjHints.Length && this._recentProjHints[i].Length > 0)
+                ? this._recentProjHints[i] : pDir;
+            var dirTb = this.HubText(hint, 10.5f, "Theme.TextSecondary", "Normal");
             nmTb.TextTrimming = TextTrimming.CharacterEllipsis;
             dirTb.TextTrimming = TextTrimming.CharacterEllipsis;
             dirTb.FlowDirection = "LeftToRight";

@@ -1,12 +1,16 @@
 #include "aero_studio/bridge/IRuntimeSessionBridge.hpp"
+#include "aero_engine/runtime/NativeHudGamepad.hpp"
 #include "aero_studio/debug/ScriptDebuggerSession.hpp"
 #include "aero_studio/lang/EngineScriptSdkManifest.hpp"
 #include "aero/compiler/AeroCompilerV3.hpp"
+#include "aero/compiler/XamlDom.hpp"
+#include "../editors/XamlProjectComponents.hpp"
 #include "aero/runtime/AssemblyRuntimeRegistry.hpp"
 #include "realscript/tooling/Json.h"
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -1003,9 +1007,8 @@ void StandaloneUiPreviewRunner::SetPreviewResolutionEx(
     if (sandboxHost_ && (dpiChanged || sizeChanged)) {
         const ScopedPreviewGlContext gl;
         if (!gl.Activate(previewGlDc_, previewGlContext_)) return;
-        if (dpiChanged) {
-            sandboxHost_->WindowHost().UpdateDpiScale(dpiScale_);
-        }
+        // Headless layout, render target and injected events share a single pixel space.
+        // The editor's DPI has already been applied when choosing width_ and height_.
         sandboxHost_->InjectResize(width_, height_);
         RenderSandboxFrame();
     }
@@ -1014,7 +1017,8 @@ void StandaloneUiPreviewRunner::SetPreviewResolutionEx(
 bool StandaloneUiPreviewRunner::BuildSandboxCompileInput(
     aero::AeroV3CompileInput& outInput,
     std::string& outEffectiveXaml,
-    std::string& outCacheKey) const {
+    std::string& outCacheKey,
+    std::string* outAuthoredXaml) const {
     std::string xamlSource = activeXamlText_;
     const std::filesystem::path relXamlFs = std::filesystem::u8path(entryXamlRelPath_.begin(), entryXamlRelPath_.end());
     std::filesystem::path xamlAbs = projectRoot_.empty()
@@ -1023,6 +1027,7 @@ bool StandaloneUiPreviewRunner::BuildSandboxCompileInput(
     if (xamlSource.empty() && std::filesystem::exists(xamlAbs)) {
         xamlSource = ReadUtf8File(xamlAbs);
     }
+    if (outAuthoredXaml) *outAuthoredXaml = xamlSource;
     if (xamlSource.empty()) {
         xamlSource =
             "<Border xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" "
@@ -1035,7 +1040,25 @@ bool StandaloneUiPreviewRunner::BuildSandboxCompileInput(
     std::string vmHint;
     std::string effectiveXaml = SanitizeXamlDesignAttrsForLiveCompile(xamlSource, vmHint);
     preferredVmClassShortName_ = vmHint;
-    if (effectiveXaml.find("<Window") == std::string::npos) {
+    // Keep a classed Page or UserControl as the program entry, just as a
+    // classed Window. Wrapping it as anonymous content discards x:Class,
+    // its code-behind constructor/handlers, and the model it installs.
+    std::string activeXamlClass;
+    bool classedContentRoot = false;
+    if (effectiveXaml.find("x:Class") != std::string::npos) {
+        aero::XamlDomDocument dom;
+        if (aero::XamlDomDocument::Parse(effectiveXaml, dom)) {
+            const auto* root = dom.GetElement(dom.RootElementId());
+            if (root && (root->localName == "Window" || root->localName == "UserControl" ||
+                         root->localName == "Page")) {
+                const auto cls = dom.GetAttributeValue(root->id, "x:Class").value_or("");
+                const auto dot = cls.rfind('.');
+                activeXamlClass = cls.substr(dot == std::string_view::npos ? 0u : dot + 1u);
+                classedContentRoot = root->localName != "Window" && !activeXamlClass.empty();
+            }
+        }
+    }
+    if (!classedContentRoot && effectiveXaml.find("<Window") == std::string::npos) {
         std::size_t firstTag = effectiveXaml.find('<');
         while (firstTag != std::string::npos && effectiveXaml.compare(firstTag, 4u, "<!--") == 0) {
             const std::size_t endComment = effectiveXaml.find("-->", firstTag + 4u);
@@ -1097,32 +1120,18 @@ bool StandaloneUiPreviewRunner::BuildSandboxCompileInput(
     const auto xamlU8 = xamlAbs.generic_u8string();
     input.xamlPath = std::string(reinterpret_cast<const char*>(xamlU8.data()), xamlU8.size());
     input.xamlContent = effectiveXaml;
-
-    auto extractRootXamlClassShortName = [](std::string_view xml) -> std::string {
-        std::size_t firstTag = xml.find('<');
-        while (firstTag != std::string_view::npos && xml.compare(firstTag, 4u, "<!--") == 0) {
-            const std::size_t endComment = xml.find("-->", firstTag + 4u);
-            if (endComment == std::string_view::npos) break;
-            firstTag = xml.find('<', endComment + 3u);
+    auto componentGraph = xaml_components::Collect(projectRoot_, effectiveXaml);
+    if (!componentGraph.diagnostic.empty()) {
+        outEffectiveXaml = std::move(componentGraph.diagnostic);
+        return false;
+    }
+    std::map<std::filesystem::path, bool> pairedScripts;
+    for (auto& component : componentGraph.components) {
+        if (const auto script = xaml_components::ScriptFor(component); !script.empty()) {
+            pairedScripts.emplace(script, false);
         }
-        if (firstTag == std::string_view::npos) return {};
-        const std::size_t tagEnd = xml.find('>', firstTag);
-        if (tagEnd == std::string_view::npos) return {};
-        const std::string_view rootOpenTag = xml.substr(firstTag, tagEnd - firstTag);
-        const std::size_t pos = rootOpenTag.find("x:Class");
-        if (pos == std::string_view::npos) return {};
-        const std::size_t eq = rootOpenTag.find('=', pos + 7u);
-        if (eq == std::string_view::npos) return {};
-        const std::size_t q1 = rootOpenTag.find_first_of("\"'", eq + 1u);
-        if (q1 == std::string_view::npos) return {};
-        const char quote = rootOpenTag[q1];
-        const std::size_t q2 = rootOpenTag.find(quote, q1 + 1u);
-        if (q2 == std::string_view::npos || q2 <= q1 + 1u) return {};
-        std::string full(rootOpenTag.substr(q1 + 1u, q2 - q1 - 1u));
-        const std::size_t dot = full.find_last_of('.');
-        return dot != std::string::npos ? full.substr(dot + 1u) : full;
-    };
-    const std::string activeXamlClass = extractRootXamlClassShortName(effectiveXaml);
+        input.additionalXamlSources.push_back(std::move(component.xaml));
+    }
 
     auto extractPartialClassName = [](std::string_view src) -> std::string {
         const std::size_t pPos = src.find("partial class ");
@@ -1141,6 +1150,18 @@ bool StandaloneUiPreviewRunner::BuildSandboxCompileInput(
 
     std::vector<std::pair<std::string, std::string>> nonUiScripts;
     auto processCandidateScript = [&](std::string pathStr, std::string content) {
+        if (!pairedScripts.empty()) {
+            std::error_code ec;
+            auto path = std::filesystem::u8path(pathStr.begin(), pathStr.end());
+            if (!path.is_absolute()) path = projectRoot_ / path;
+            const auto actual = std::filesystem::canonical(path, ec);
+            auto it = ec ? pairedScripts.end() : pairedScripts.find(actual);
+            if (it != pairedScripts.end()) {
+                if (!it->second) input.scriptSources.push_back({xaml_components::Utf8(actual), std::move(content)});
+                it->second = true;
+                return;
+            }
+        }
         if (content.find("import Aero.UI") == std::string::npos) {
             nonUiScripts.emplace_back(std::move(pathStr), std::move(content));
             return;
@@ -1176,6 +1197,12 @@ bool StandaloneUiPreviewRunner::BuildSandboxCompileInput(
                 }
             }
         }
+    }
+
+    for (const auto& [path, added] : pairedScripts) {
+        if (added) continue;
+        auto code = xaml_components::ReadBounded(path);
+        if (!code.empty()) input.scriptSources.push_back({xaml_components::Utf8(path), std::move(code)});
     }
 
     // Discover public ViewModel fields/properties from non-UI scripts and emit observable DataContext bridge
@@ -1363,6 +1390,10 @@ bool StandaloneUiPreviewRunner::BuildSandboxCompileInput(
     std::uint64_t h = 14695981039346656037ull;
     h = Fnv1aUpdate(h, input.xamlPath);
     h = Fnv1aUpdate(h, effectiveXaml);
+    for (const auto& component : input.additionalXamlSources) {
+        h = Fnv1aUpdate(h, component.path);
+        h = Fnv1aUpdate(h, component.content);
+    }
     for (const auto& s : input.scriptSources) {
         h = Fnv1aUpdate(h, s.path);
         h = Fnv1aUpdate(h, s.content);
@@ -1405,7 +1436,9 @@ bool StandaloneUiPreviewRunner::RebuildSandboxUi(std::string* outError) {
     aero::AeroV3CompileInput input{};
     std::string effectiveXaml;
     std::string cacheKey;
-    if (!BuildSandboxCompileInput(input, effectiveXaml, cacheKey)) {
+    std::string authoredXaml;
+    if (!BuildSandboxCompileInput(input, effectiveXaml, cacheKey, &authoredXaml)) {
+        if (outError) *outError = effectiveXaml.empty() ? "Invalid Live Preview input." : effectiveXaml;
         return false;
     }
 
@@ -1433,10 +1466,14 @@ bool StandaloneUiPreviewRunner::RebuildSandboxUi(std::string* outError) {
     }
 
     aero::AeroAppHostConfig hc{};
-    hc.viewportWidth = logicalWidth_;
-    hc.viewportHeight = logicalHeight_;
-    hc.enableHighDpi = (dpiScale_ > 1.01f);
-    hc.dpiScale = dpiScale_;
+    // AeroAppHost::StepFrame uses a 1x root for headless views. Mirror its
+    // resize path on first mount/restart: use the selected texture extent,
+    // not the editor pane's DIPs. NativeWindowHost otherwise divides every
+    // pointer position by the editor's DPI *again*, unlike Live Tree picking.
+    hc.viewportWidth = width_;
+    hc.viewportHeight = height_;
+    hc.enableHighDpi = false;
+    hc.dpiScale = 1.0f;
     hc.headless = true;
     hc.requestedBackend = previewRenderBackend_;
     hc.preferSoftwareRasterizer = hc.requestedBackend == aero::RequestedBackend::Software;
@@ -1488,22 +1525,24 @@ bool StandaloneUiPreviewRunner::RebuildSandboxUi(std::string* outError) {
         return false;
     }
 
+    // A failed candidate must not discard the previous mounted program/tree.
+    if (!restoreEditorGl.Activate(nextGlDc, nextGlContext)) {
+        if (outError) *outError = "Could not activate preview's owned OpenGL context";
+        nextHost->Shutdown();
+        return false;
+    }
     if (sandboxHost_) {
         sandboxHost_->Domains().setUiDebugger({});
         sandboxHost_->Shutdown();
     }
+    hudGamepads_ = {};
     sandboxHost_ = std::move(nextHost);
     previewTracedNativeReadback_ = false;
     previewGlDc_ = nextGlDc;
     previewGlContext_ = nextGlContext;
-    if (!restoreEditorGl.Activate(previewGlDc_, previewGlContext_)) {
-        if (outError) *outError = "Could not activate preview's owned OpenGL context";
-        sandboxHost_->Shutdown();
-        sandboxHost_.reset();
-        previewGlDc_ = nullptr;
-        previewGlContext_ = nullptr;
-        return false;
-    }
+    mountedXamlPath_ = input.xamlPath;
+    mountedXamlText_ = std::move(authoredXaml);
+    IndexMountedXamlSource();
     (void)AttachSandboxUiDebugger();
     lastSyncedVmValues_.clear();
     if (hasLiveVmBridge_ && sandboxHost_->RootScriptObject().valid()) {
@@ -1649,6 +1688,9 @@ void StandaloneUiPreviewRunner::Stop(bool keepChanges) {
     }
     previewGlDc_ = nullptr;
     previewGlContext_ = nullptr;
+    liveXamlOrigins_.clear();
+    mountedXamlPath_.clear();
+    mountedXamlText_.clear();
     state_ = RuntimeSessionState::Stopped;
 }
 
@@ -1785,51 +1827,52 @@ bool StandaloneUiPreviewRunner::HotReloadXaml(
     std::string_view assetRelPath,
     std::string_view xamlText,
     std::string* outError) {
-    if (!assetRelPath.empty()) {
-        entryXamlRelPath_ = std::string(assetRelPath);
-    }
+    const auto previousPath = entryXamlRelPath_;
+    const auto previousText = activeXamlText_;
+    if (!assetRelPath.empty()) entryXamlRelPath_ = std::string(assetRelPath);
     activeXamlText_ = std::string(xamlText);
-    if (state_ == RuntimeSessionState::Stopped) {
-        return true;
+    if (state_ == RuntimeSessionState::Stopped) return true;
+    if (!RebuildSandboxUi(outError)) {
+        entryXamlRelPath_ = previousPath;
+        activeXamlText_ = previousText;
+        return false;
     }
-    const bool ok = RebuildSandboxUi(outError);
-    if (ok) {
-        pendingLogs_.push_back({0, "Hot-reloaded XAML live in UI Play Mode: " + entryXamlRelPath_});
-    }
-    return ok;
+    pendingLogs_.push_back({0, "Reloaded XAML by rebuilding the UI sandbox: " + entryXamlRelPath_});
+    return true;
 }
+
+#include "StandaloneLiveXaml.inl"
 
 void StandaloneUiPreviewRunner::SendPointerEvent(const ViewportInputEvent& ev) {
     if (state_ != RuntimeSessionState::Running || !sandboxHost_) return;
     ExecuteSandboxFrame([this, ev] {
-        const float vpW = static_cast<float>(std::max<std::uint32_t>(sandboxHost_->Config().viewportWidth, 1u));
-        const float vpH = static_cast<float>(std::max<std::uint32_t>(sandboxHost_->Config().viewportHeight, 1u));
-        const float px = std::clamp(ev.normX, 0.0f, 1.0f) * vpW;
-        const float py = std::clamp(ev.normY, 0.0f, 1.0f) * vpH;
+        const auto point = SandboxPointer(ev.normX, ev.normY);
+        const auto mods = static_cast<std::uint8_t>(ev.modifiers);
+        const float px = point.x;
+        const float py = point.y;
         const auto btn = ev.button == 1
             ? aero::PointerButton::Right
             : (ev.button == 2 ? aero::PointerButton::Middle : aero::PointerButton::Left);
 
         switch (ev.kind) {
             case ViewportInputEvent::Kind::PointerMove:
-                sandboxHost_->InjectPointerMove(px, py);
+                sandboxHost_->InjectPointerMove(px, py, mods);
                 break;
             case ViewportInputEvent::Kind::PointerDown:
-                sandboxHost_->InjectPointerButton(px, py, btn, true);
+                sandboxHost_->InjectPointerButton(px, py, btn, true, mods);
                 ++interactionCount_;
                 break;
             case ViewportInputEvent::Kind::PointerUp:
-                sandboxHost_->InjectPointerButton(px, py, btn, false);
+                sandboxHost_->InjectPointerButton(px, py, btn, false, mods);
                 ++interactionCount_;
                 break;
             case ViewportInputEvent::Kind::Wheel:
-                sandboxHost_->InjectMouseWheel(px, py, 0.0f, ev.wheelDelta);
+                sandboxHost_->InjectMouseWheel(px, py, 0.0f, ev.wheelDelta, mods);
                 break;
             case ViewportInputEvent::Kind::KeyDown:
-                sandboxHost_->InjectKey(static_cast<aero::KeyCode>(ev.keyCode), true);
-                break;
             case ViewportInputEvent::Kind::KeyUp:
-                sandboxHost_->InjectKey(static_cast<aero::KeyCode>(ev.keyCode), false);
+                sandboxHost_->InjectKey(static_cast<aero::KeyCode>(ev.keyCode),
+                    ev.kind == ViewportInputEvent::Kind::KeyDown, static_cast<std::uint8_t>(ev.modifiers));
                 break;
             default:
                 break;
@@ -1847,13 +1890,32 @@ void StandaloneUiPreviewRunner::SendInputAction(std::string_view action, bool pr
     }
 }
 
-void StandaloneUiPreviewRunner::SendInputKey(std::uint16_t aeroKeyCode, bool pressed) {
+void IRuntimeSessionBridge::PollHudGamepads(bool active) {
+#ifdef _WIN32
+    aero_bridge::PollHudGamepads(hudGamepads_, active && State() == RuntimeSessionState::Running,
+        [this](std::uint32_t index, aero::GamepadButton button, bool down) {
+            SendGamepadButton(index, button, down);
+        });
+#else
+    (void)active;
+#endif
+}
+
+void StandaloneUiPreviewRunner::SendGamepadButton(std::uint32_t index, aero::GamepadButton button, bool down) {
     if (state_ != RuntimeSessionState::Running || !sandboxHost_) return;
-    ExecuteSandboxFrame([this, aeroKeyCode, pressed] {
-        sandboxHost_->InjectKey(static_cast<aero::KeyCode>(aeroKeyCode), pressed);
+    ExecuteSandboxFrame([this, index, button, down] {
+        aero_bridge::DispatchHudGamepad(*sandboxHost_, index, button, down);
         pendingFrameCaptures_ = std::max<std::uint32_t>(pendingFrameCaptures_, 2u);
         RenderSandboxFrame();
     });
+}
+
+void StandaloneUiPreviewRunner::SendInputKey(std::uint16_t aeroKeyCode, bool pressed, std::uint8_t modifiers) {
+    ViewportInputEvent event{};
+    event.kind = pressed ? ViewportInputEvent::Kind::KeyDown : ViewportInputEvent::Kind::KeyUp;
+    event.keyCode = aeroKeyCode;
+    event.modifiers = modifiers;
+    SendPointerEvent(event);
 }
 
 std::vector<RuntimeLogItem> StandaloneUiPreviewRunner::DrainLogs() {
@@ -1922,7 +1984,11 @@ void StandaloneUiPreviewRunner::OnViewportResized(const ViewportResizeDesc& desc
     const std::uint32_t lh = desc.logicalHeight > 0u
         ? desc.logicalHeight
         : (desc.physicalHeight > 0u ? static_cast<std::uint32_t>(std::lround(static_cast<float>(desc.physicalHeight) / nextDpi)) : logicalHeight_);
-    if (lw >= 64u && lh >= 64u) {
+    // The compositor has already selected the exact texture (including
+    // letterboxed 720p/1080p and rounding at fractional monitor scales).
+    if (desc.physicalWidth && desc.physicalHeight) {
+        SetPreviewResolutionEx(desc.physicalWidth, desc.physicalHeight, 1.0f);
+    } else if (lw >= 64u && lh >= 64u) {
         SetPreviewResolutionEx(lw, lh, nextDpi);
     }
 }
@@ -2404,6 +2470,10 @@ bool ExternalProcessRuntimeBridge::AttachToPipe(
         DisconnectAndTerminate();
         return false;
     }
+    const auto* keyboard = parsed->find("hudKeyboard");
+    supportsHudKeyboard_ = keyboard && keyboard->isBool() && keyboard->boolValue();
+    const auto* gamepad = parsed->find("hudGamepad");
+    supportsHudGamepad_ = gamepad && gamepad->isBool() && gamepad->boolValue();
     if (const auto* eng = parsed->find("engine"); eng && eng->isString()) remoteEngineName_ = eng->stringValue();
     if (const auto* rhi = parsed->find("rhiBackend"); rhi && rhi->isString()) remoteRhiBackend_ = rhi->stringValue();
     if (const auto* amb = parsed->find("ambientStubs"); amb && amb->isString()) remoteAmbientStubs_ = amb->stringValue();
@@ -2834,6 +2904,7 @@ bool ExternalProcessRuntimeBridge::Start(std::string* outError) {
 }
 
 void ExternalProcessRuntimeBridge::SetPlayRunning() noexcept {
+    hudGamepads_ = {};
     state_ = RuntimeSessionState::Running;
     cameraEjected_ = false;
     keptPlaySceneText_.clear();
@@ -3046,8 +3117,39 @@ bool ExternalProcessRuntimeBridge::SetTilemapRenderOptions(bool dimInactive, int
     return resp.find("\"ok\":true") != std::string::npos;
 }
 
+void ExternalProcessRuntimeBridge::SendInputKey(std::uint16_t key, bool down, std::uint8_t modifiers) {
+    if (!connected_ || key == 0u) return;
+    if (!supportsHudKeyboard_) {
+        (void)SyncPatchProperty(0u, "__input_key", std::to_string(key) + (down ? "=1" : "=0"));
+        return;
+    }
+    (void)SendRpcRequest("{\"id\":" + std::to_string(++nextRpcId_) +
+        ",\"method\":\"input_key\",\"aeroKeyCode\":" + std::to_string(key) +
+        ",\"modifiers\":" + std::to_string(modifiers & 7u) +
+        ",\"down\":" + (down ? "true" : "false") + "}");
+}
+
+void ExternalProcessRuntimeBridge::SendGamepadButton(std::uint32_t index, aero::GamepadButton button, bool down) {
+    if (!connected_ || !supportsHudGamepad_ || !IsRunning() || IsStartingPlay()) return;
+    (void)SendRpcRequest("{\"id\":" + std::to_string(++nextRpcId_) +
+        ",\"method\":\"input_gamepad\",\"index\":" + std::to_string(index) +
+        ",\"buttonMask\":" + std::to_string(aero_bridge::HudGamepadEdges::Mask(button)) +
+        ",\"down\":" + (down ? "true" : "false") + "}");
+}
+
+void ExternalProcessRuntimeBridge::ReleaseInputKeys() {
+    PollHudGamepads(false);
+    if (!SupportsHudKeyboard() || !IsRunning()) return;
+    (void)SendRpcRequest("{\"id\":" + std::to_string(++nextRpcId_) +
+        ",\"method\":\"input_key\",\"releaseAll\":true}");
+}
+
 void ExternalProcessRuntimeBridge::SendPointerEvent(const ViewportInputEvent& ev) {
     if (!connected_) return;
+    if (ev.kind == ViewportInputEvent::Kind::KeyDown || ev.kind == ViewportInputEvent::Kind::KeyUp) {
+        SendInputKey(ev.keyCode, ev.kind == ViewportInputEvent::Kind::KeyDown, static_cast<std::uint8_t>(ev.modifiers));
+        return;
+    }
     if (ev.kind == ViewportInputEvent::Kind::PointerDown ||
         ev.kind == ViewportInputEvent::Kind::PointerUp) {
         lastPieNormX_ = ev.normX;
@@ -3113,7 +3215,23 @@ bool ExternalProcessRuntimeBridge::HotReloadXaml(
     const std::string resp = SendRpcRequest(
         "{\"id\":" + std::to_string(++nextRpcId_) + ",\"method\":\"hot_reload_xaml\",\"path\":\"" +
         JsonEscapeSimple(assetRelPath) + "\",\"xamlText\":\"" + JsonEscapeSimple(xamlText) + "\"}");
-    return resp.find("\"ok\":true") != std::string::npos;
+    std::string parseError;
+    const auto parsed = realscript::tooling::Json::parse(resp, parseError);
+    const auto* ok = parsed && parsed->isObject() ? parsed->find("ok") : nullptr;
+    if (ok && ok->isBool() && ok->boolValue()) {
+        if (outError) outError->clear();
+        return true;
+    }
+    if (outError) {
+        const auto* error = parsed && parsed->isObject() ? parsed->find("error") : nullptr;
+        *outError = error && error->isString() && !error->stringValue().empty()
+            ? error->stringValue() : "No successful HUD reload response from external runtime";
+        const auto* gen = parsed && parsed->isObject() ? parsed->find("xamlReloadGeneration") : nullptr;
+        if (gen && gen->isNumber()) {
+            *outError += " (HUD generation " + std::to_string(gen->integerValue(0)) + " unchanged)";
+        }
+    }
+    return false;
 }
 
 std::vector<RuntimeLogItem> ExternalProcessRuntimeBridge::DrainLogs() {

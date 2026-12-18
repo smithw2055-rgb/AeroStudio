@@ -5223,13 +5223,13 @@ public partial class StudioShell {
 
             bool isMeta = (nodeKind == "AnimationPlayer" || nodeKind == "AnimationTree");
             if (!isMeta) {
-                MenuItem visItem = this.MakeStudioMenuItem(isVis ? "eye" : "eye_off", this.LocText("MenuToggleVis", "Toggle Visibility"), "", true, isVis, "Theme.TextSecondary");
+                MenuItem visItem = this.MakeStudioMenuItem(isVis ? "eye" : "eye_off", this.LocText("MenuToggleVis", "Toggle Visibility"), "", false, false, isVis ? "Theme.TextSecondary" : "Theme.Warning");
                 visItem.Click += (object s, RoutedEventArgs e) => {
                     self.DispatchCommand("anim2d_toggle_part_visible", self.EncodePayloadPair("extra.partIndex", EditorMath.IntToStr(nodeIndex)));
                 };
                 menu.AddItem(visItem);
 
-                MenuItem lockItem = this.MakeStudioMenuItem(isLock ? "unlock" : "lock", this.LocText("MenuToggleLock", "Toggle Lock"), "", true, isLock, "Theme.Warning");
+                MenuItem lockItem = this.MakeStudioMenuItem(isLock ? "lock" : "unlock", this.LocText("MenuToggleLock", "Toggle Lock"), "", false, false, isLock ? "Theme.Warning" : "Theme.TextSecondary");
                 lockItem.Click += (object s, RoutedEventArgs e) => {
                     self.DispatchCommand("anim2d_toggle_part_locked", self.EncodePayloadPair("extra.partIndex", EditorMath.IntToStr(nodeIndex)));
                 };

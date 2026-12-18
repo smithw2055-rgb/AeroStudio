@@ -111,6 +111,7 @@ target_link_libraries(unified_e2e_driver PRIVATE
     RealScript::Extensibility
     RealScript::AotSupport
     AeroGUI::aerogui_app
+    AeroGUI::aerogui_motion
     AeroGUI::aerogui_compiler
 )
 

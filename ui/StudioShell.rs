@@ -130,6 +130,10 @@ public partial class StudioShell : Window {
     private bool _gameMaxOnPlayUi = false;
     private bool _maximizedByPlay = false;
     private string _prePlayMaximizedPaneId = "";
+    private UIElement _previewReturnFocus;
+    private string _previewReturnPane = "";
+    private bool _previewReturnPending = false;
+    private int _preInlinePreviewSplitMode = -1;
     public Border CameraPipOverlay;
     public TextBlock CameraPipTitleText;
     public Image CameraPipImage;
@@ -483,6 +487,7 @@ public partial class StudioShell : Window {
     public TextBox HubProjectDirBox;
     private string[] _recentProjNames;
     private string[] _recentProjDirs;
+    private string[] _recentProjHints;
     public Popup ProjectSettingsPopup;
     public Popup EditorPreferencesPopup;
     public Popup SaveCustomLayoutPopup;
@@ -881,6 +886,7 @@ public partial class StudioShell : Window {
         this._seqEventNames = new string[0];
         this._recentProjNames = new string[0];
         this._recentProjDirs = new string[0];
+        this._recentProjHints = new string[0];
         this._pluginMenuPaths = new string[0];
         this._pluginMenuShortcuts = new string[0];
         this._pluginToolbarIds = new string[0];
@@ -1119,9 +1125,7 @@ public partial class StudioShell : Window {
             if (e != null && e.Key == KeyCode.Space) {
                 self._motionSpaceHeld = false;
             }
-            if (self._isPlayMode) {
-                self.OnGameViewportKey(e, false);
-            }
+            // Runtime releases belong to the focused runtime surface, not the editor shell.
             self.OnViewportKeyUp(e);
         };
         this.MouseMove += (object s, MouseEventArgs e) => {
@@ -1137,6 +1141,12 @@ public partial class StudioShell : Window {
                 self.TickViewportToastTimer(dt);
                 self.TickGlobalToastStack(dt);
                 self.TickDocumentTabReveal();
+                self.TickXamlOutlineSelection();
+                self.TickXamlDataReveal(dt);
+                self.SyncXamlTimelineDraftChrome();
+                self.SyncXamlStageFitAfterLayout();
+                self.SyncXamlAnimationNavigatorWidth();
+                self.TickTemplateHierarchyRestore();
             });
         }
         this.RefreshLocalizedDynamicUi();
@@ -1463,7 +1473,7 @@ public partial class StudioShell : Window {
         if (this.GraphShaderPreviewImage != null) { this.GraphShaderPreviewImage.FlowDirection = "LeftToRight"; }
         if (this.CodeWorkbench != null) { this.CodeWorkbench.FlowDirection = "LeftToRight"; }
         if (this.XamlSplitPane != null) { this.XamlSplitPane.FlowDirection = "LeftToRight"; }
-        if (this.XamlLiveCanvasHost != null) { this.XamlLiveCanvasHost.FlowDirection = "LeftToRight"; }
+        this.ApplyXamlLocalePreviewFlow();
         if (this.XamlAdornerCanvas != null) { this.XamlAdornerCanvas.FlowDirection = "LeftToRight"; }
         if (this.StateMachineGraph != null) { this.StateMachineGraph.FlowDirection = "LeftToRight"; }
         if (this.GraphOverlayCanvas != null) { this.GraphOverlayCanvas.FlowDirection = "LeftToRight"; }
@@ -1588,6 +1598,15 @@ public partial class StudioShell : Window {
 
     public void DispatchCommand(string cmd, string encodedPayload) {
         if (cmd == null || cmd.Length == 0) { return; }
+        if (this._activeStageDocKind == "xaml" && this._timingTrackDraftDirty &&
+            (cmd == "select_document_tab" || cmd == "open_asset" || cmd == "close_document_tab" ||
+             cmd == "close_other_document_tabs" || cmd == "close_all_document_tabs" || cmd == "close_saved_document_tabs" ||
+             cmd == "breadcrumb_pop" || cmd == "breadcrumb_pop_to" || cmd == "xaml_enter_template_scope" ||
+             cmd == "xaml_exit_template_scope" || cmd == "xaml_open_template_original" ||
+             cmd == "xaml_edit_template_copy" || cmd == "xaml_edit_data_template_copy" ||
+             cmd == "toggle_play" || cmd.StartsWith("hub_open_") || cmd.StartsWith("hub_create_"))) {
+            if (!this.CanLeaveStoryboardDraft()) { return; }
+        }
         if (cmd == "layout_preset_wide_shelf") {
             this.HostApplyLayoutPreset("wide_shelf");
             return;
@@ -2316,6 +2335,46 @@ public partial class StudioShell : Window {
         return this.MainDock != null ? this.MainDock.MaximizedPaneId : "";
     }
 
+    public bool IsPreviewStopChord(KeyEventArgs e) {
+        if (e == null) { return false; }
+        bool shift = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
+        bool ctrl = KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl());
+        bool alt = KeyModifiers.Has(e.Modifiers, KeyModifiers.Alt());
+        return !ctrl && !alt && ((shift && e.Key == KeyCode.Escape) || (!shift && e.Key == KeyCode.F5));
+    }
+
+    public bool HasRuntimeSurfaceKeyboardFocus() {
+        UIElement f = InputDispatcher.FocusedElement();
+        if (this._xamlInlinePreviewOn && this.IsElementInside(f, this.XamlInlinePreviewSurface)) { return true; }
+        return this._inPlacePlayActive && !this._pieEjected && this.IsElementInside(f, this.GameViewport);
+    }
+
+    public void HostRememberPreviewEditFocus() {
+        if (this._previewReturnPending) { return; }
+        this._previewReturnPending = true;
+        this._previewReturnFocus = InputDispatcher.FocusedElement();
+        this._previewReturnPane = this._lastInteractedPaneId;
+    }
+
+    public void HostRestorePreviewEditFocus() {
+        if (!this._previewReturnPending) { return; }
+        this._previewReturnPending = false;
+        UIElement previous = this._previewReturnFocus;
+        this._previewReturnFocus = null;
+        if (this._previewReturnPane != null && this._previewReturnPane.Length > 0) {
+            this._lastInteractedPaneId = this._previewReturnPane;
+        }
+        this._previewReturnPane = "";
+        if (previous != null && previous.Focusable && this.IsElementAttachedToWindow(previous)) {
+            previous.Focus();
+        } else if (this._activeStageDocKind == "xaml" && this.XamlAdornerCanvas != null &&
+                   this.IsElementAttachedToWindow(this.XamlAdornerCanvas)) {
+            this.XamlAdornerCanvas.Focus();
+        } else {
+            this.RecoverDetachedFocus(null);
+        }
+    }
+
     public void OnShellPreviewKeyDown(KeyEventArgs e) {
         bool ctrl = KeyModifiers.Has(e.Modifiers, KeyModifiers.Ctrl());
         bool shift = KeyModifiers.Has(e.Modifiers, KeyModifiers.Shift());
@@ -2344,6 +2403,48 @@ public partial class StudioShell : Window {
                 e.Handled = true;
                 return;
             }
+        }
+
+        if (this._xamlPreviewEnvMenu != null && this._xamlPreviewEnvMenu.IsOpen) {
+            if (e.Key == KeyCode.Escape) {
+                this._xamlPreviewEnvMenu.IsOpen = false;
+                if (this._btnXamlPreviewEnvMenu != null) { this._btnXamlPreviewEnvMenu.Focus(); }
+            }
+            // The ContextMenu is an overlay. Do not send its navigation keys to
+            // the artboard underneath even if the popup has not taken focus.
+            e.Handled = true;
+            return;
+        }
+        bool ownsRuntimeInput = this.HasRuntimeSurfaceKeyboardFocus();
+        bool previewActive = this._xamlInlinePreviewOn || this._inPlacePlayActive || this._isPlayStarting;
+        if (!ctrl && !alt && shift && e.Key == KeyCode.Escape && previewActive) {
+            if (!e.IsRepeat) { this.DispatchCommand("stop", ""); }
+            e.Handled = true;
+            return;
+        }
+        if (!ctrl && !alt && !shift && e.Key == KeyCode.F5 &&
+            (this._activeStageDocKind == "xaml" || previewActive) && !this.IsAnyModalOpen()) {
+            if (!e.IsRepeat) { this.DispatchCommand("toggle_play", ""); }
+            e.Handled = true;
+            return;
+        }
+        // Let the focused runtime receive ordinary keys, including Escape, before
+        // editor navigation, tool shortcuts, or any document-level mutation.
+        if (ownsRuntimeInput) { return; }
+        if (this.XamlDataOwnsShortcut(e, ctrl, shift, alt)) { e.Handled = true; return; }
+        if (e.Key == KeyCode.Escape && this._dndKind == "xaml_data_field" &&
+            (this._dndCandidate || this._dndActive)) {
+            this.ClearDragVisuals();
+            this.ReleaseMouseCapture();
+            e.Handled = true;
+            return;
+        }
+
+        // A captured timeline gesture owns Esc before template breadcrumbs.
+        if (e.Key == KeyCode.Escape && this._activeStageDocKind == "xaml" &&
+            this._sbTimelineDragKeySpecs != null) {
+            this.OnStoryboardDopeKeyDown(e);
+            if (e.Handled) { return; }
         }
 
         if (e.Key == KeyCode.Escape) {
@@ -2590,7 +2691,7 @@ public partial class StudioShell : Window {
             e.Handled = true;
             return;
         }
-        if (this._activeStageDocKind == "xaml" &&
+        if (this._activeStageDocKind == "xaml" && !previewActive &&
             (this._lastInteractedPaneId == "document_stage" ||
              this._lastInteractedPaneId == "hierarchy" ||
              this._lastInteractedPaneId == "animation" ||
@@ -3062,7 +3163,9 @@ public partial class StudioShell : Window {
             spec = "aero-dock-v2:S(H,600,G(C,document_stage,document_stage),S(H,520,S(V,480,G(L,hierarchy,hierarchy,project),G(B,diagnostics," + bottomTabs + ")),G(R,inspector,inspector)))";
             active = "document_stage";
         } else if (p == "ui" || p == "xaml") {
-            spec = "aero-dock-v2:S(H,195,S(V,540,G(L,hierarchy,hierarchy),G(LB,project,project)),S(H,736,S(V,700,G(C,document_stage,document_stage),G(B,animation," + bottomTabs + ")),G(R,inspector,inspector)))";
+            // Keep a single left function surface in the UI authoring preset.
+            // Hierarchy and Project (Assets/Resources/Data) switch as peers.
+            spec = "aero-dock-v2:S(H,195,G(L,hierarchy,hierarchy,project),S(H,736,S(V,700,G(C,document_stage,document_stage),G(B,animation," + bottomTabs + ")),G(R,inspector,inspector)))";
             active = "document_stage";
         } else if (p == "wide_shelf" || p == "wideshelf" || p == "unity" || p == "layout_preset_wide_shelf") {
             string wideBottomTabs = "project," + bottomTabs;
@@ -3082,6 +3185,9 @@ public partial class StudioShell : Window {
             this.ApplyProjectViewModeVisuals();
             if (p == "wide_shelf" || p == "wideshelf" || p == "unity" || p == "layout_preset_wide_shelf") {
                 this.RebuildAssetTree();
+            }
+            if (this._activeStageDocKind == "xaml" && this.MainDock != null) {
+                this.MainDock.SetBottomZoneCollapsed(this._xamlWorkspaceMode != "Animate");
             }
         }
         return ok;
@@ -3143,8 +3249,9 @@ public partial class StudioShell : Window {
         if (this._xamlStatusSelCount > 0 && this._xamlStatusPrimarySel != null && this._xamlStatusPrimarySel.Length > 0) {
             selPart = selPart + " " + this._xamlStatusPrimarySel;
         }
-        string recPart = this._xamlVsmRecording ? ("  |  ● REC [" + this._xamlActiveVsmState + "]") : "";
-        return "XAML: " + doc + "  |  Elems: " + EditorMath.IntToStr(this._xamlStatusElemCount) + " (" + selPart + ")" + recPart;
+        string modeLbl = (this._xamlWorkspaceMode == "Animate") ? "Animate Mode" : "Design Mode";
+        string recPart = this._xamlVsmRecording ? ("  |  ● REC [" + this.BuildRecordingStateLabel() + "]") : "";
+        return "XAML: " + doc + "  ·  " + modeLbl + "  |  Elems: " + EditorMath.IntToStr(this._xamlStatusElemCount) + " (" + selPart + ")" + recPart;
     }
 
     public void HostSetXamlStatusSummary(string docName, int elemCount, int selCount, string primarySelLabel) {
@@ -3838,7 +3945,109 @@ public partial class StudioShell : Window {
         this._dndDropHighlight.Visibility = Visibility.Visible;
     }
 
+    private void PositionXamlDataDropHighlight(int index, bool allowed) {
+        var canvas = this.XamlAdornerCanvas;
+        var overlay = this._dndOverlayCanvas;
+        var outline = this._dndDropHighlight;
+        if (canvas == null || overlay == null || outline == null || !ParseUtil.IsValidHandle(overlay.__nativeHandle)) { return; }
+        float zoom = this._xamlArtboardZoom > 0.05f ? this._xamlArtboardZoom : 1.0f;
+        float x = Visual_ScreenToLocal(overlay.__nativeHandle, canvas.ViewportX, canvas.ViewportY, 0);
+        float y = Visual_ScreenToLocal(overlay.__nativeHandle, canvas.ViewportX, canvas.ViewportY, 1);
+        UIElement.SetCanvasLeft(outline, x + this._xamlPanX + this._xamlElXs[index] * zoom);
+        UIElement.SetCanvasTop(outline, y + this._xamlPanY + this._xamlElYs[index] * zoom);
+        outline.Width = Math.Maxf(2.0f, this._xamlElWs[index] * zoom);
+        outline.Height = Math.Maxf(2.0f, this._xamlElHs[index] * zoom);
+        outline.BorderBrush = this.ThemeBrush(allowed ? "Theme.AccentHover" : "Theme.BorderSubtle");
+        outline.Background = this.ThemeBrush(allowed ? "Theme.AccentSubtle" : "Theme.Transparent");
+        outline.Visibility = Visibility.Visible;
+    }
+
+    public int _dndBrushDropElemId = -1;
+    public float _dndDataDropArtX = 0.0f;
+    public float _dndDataDropArtY = 0.0f;
     private void EvaluateDragTargetAt(float screenX, float screenY, bool forceSend) {
+        if (this._dndKind == "xaml_data_field") {
+            this._dndBrushDropElemId = -1;
+            this._dndLastTargetPath = "";
+            if (this.EvaluateXamlDataReorderAt(screenX, screenY)) {
+                if (this._dndStatusText != null) {
+                    this._dndStatusText.Text = "Reorder row in this array";
+                    this._dndStatusText.Foreground = this.ThemeBrush("Theme.AccentHover");
+                }
+                return;
+            }
+            this.PositionHighlightForElement(null, false);
+            string hint = "Drop onto a compatible design control";
+            bool ok = false;
+            if (this.XamlAdornerCanvas != null && this.IsPointInElement(this.XamlAdornerCanvas, screenX, screenY)) {
+                float clx = Visual_ScreenToLocal(this.XamlAdornerCanvas.__nativeHandle, screenX, screenY, 0);
+                float cly = Visual_ScreenToLocal(this.XamlAdornerCanvas.__nativeHandle, screenX, screenY, 1);
+                float lx = this.XamlScreenToArtboardX(clx);
+                float ly = this.XamlScreenToArtboardY(cly);
+                this._dndDataDropArtX = lx;
+                this._dndDataDropArtY = ly;
+                int artIdx = this.FindDeepestArtboardElemIndexAt(lx, ly);
+                if (this._dndAssetKind == "Object" || this._dndAssetKind == "Null") {
+                    hint = "Drag a compatible field from the record";
+                } else if (!this.XamlDataBindingScopeMatches(this._dndEntityId)) {
+                    hint = "This field needs its matching ItemTemplate";
+                } else if (artIdx >= 0 && artIdx < this._xamlElIds.Length) {
+                    string tag = this._xamlElTags[artIdx];
+                    string property = this.XamlDataDropProperty(tag, this._dndAssetKind, this._dndEntityId);
+                    ok = property.Length > 0;
+                    if (ok) {
+                        this._dndBrushDropElemId = this._xamlElIds[artIdx];
+                        this._dndLastTargetPath = property;
+                        hint = this._dndAssetPath + " → " + tag + "." + property;
+                    } else if (this.XamlDataIsInsertContainer(tag) && this._dndAssetKind != "Object") {
+                        hint = "Alt+drop to insert a bound control";
+                    } else {
+                        hint = "No compatible field on " + tag;
+                    }
+                    this.PositionXamlDataDropHighlight(artIdx, ok);
+                }
+            }
+            if (this._dndStatusText != null) {
+                this._dndStatusText.Text = hint;
+                this._dndStatusText.Foreground = this.ThemeBrush(ok ? "Theme.AccentHover" : "Theme.TextMuted");
+            }
+            return;
+        }
+        if (this._dndKind == "xaml_brush_resource" || this._dndKind == "xaml_style_resource") {
+            bool isStyleDrag = (this._dndKind == "xaml_style_resource");
+            this._dndBrushDropElemId = this._dndEntityId;
+            int hit = isStyleDrag ? -1 : this.FindXamlBrushDropSlot(screenX, screenY, this._dndEntityId, this._dndAssetKind);
+            if (hit >= 0) {
+                this._dndLastTargetPath = this._xamlBrushDropProps[hit];
+                this.PositionHighlightForElement(this._xamlBrushDropSlots[hit], true);
+            } else if (this.XamlAdornerCanvas != null && this.IsPointInElement(this.XamlAdornerCanvas, screenX, screenY)) {
+                float clx = Visual_ScreenToLocal(this.XamlAdornerCanvas.__nativeHandle, screenX, screenY, 0);
+                float cly = Visual_ScreenToLocal(this.XamlAdornerCanvas.__nativeHandle, screenX, screenY, 1);
+                float lx = this.XamlScreenToArtboardX(clx);
+                float ly = this.XamlScreenToArtboardY(cly);
+                int artIdx = this.FindDeepestArtboardElemIndexAt(lx, ly);
+                if (artIdx >= 0 && artIdx < this._xamlElIds.Length) {
+                    this._dndBrushDropElemId = this._xamlElIds[artIdx];
+                    string tag = this._xamlElTags[artIdx];
+                    this._dndLastTargetPath = isStyleDrag ? "Style"
+                        : ((tag == "Rectangle" || tag == "Ellipse" || tag == "Path" || tag == "Polygon") ? "Fill" : "Background");
+                    this.PositionHighlightForElement(this.XamlAdornerCanvas, true);
+                    hit = 0;
+                } else {
+                    this._dndLastTargetPath = "";
+                    this.PositionHighlightForElement(null, false);
+                }
+            } else {
+                this._dndLastTargetPath = "";
+                this.PositionHighlightForElement(null, false);
+            }
+            if (this._dndStatusText != null) {
+                this._dndStatusText.Text = hit >= 0 ? this.LocText("XamlBrushDropApplyTo", "Apply to") + " " + this._dndLastTargetPath
+                    : (isStyleDrag ? "Drop on a XAML element to apply Style" : this.LocText("XamlBrushDropHint", "Drop on an Inspector Brush slot or Artboard element"));
+                this._dndStatusText.Foreground = this.ThemeBrush(hit >= 0 ? "Theme.AccentHover" : "Theme.TextMuted");
+            }
+            return;
+        }
         if (this._dndKind == "xaml_dom_node") {
             this._dndXamlDropParentId = -1;
             this._dndXamlDropInsertIdx = 0;
@@ -4265,7 +4474,7 @@ public partial class StudioShell : Window {
             if (this._dndGhostText != null) { this._dndGhostText.Text = this._dndLabel; }
             if (this._dndOverlayCanvas != null) { this._dndOverlayCanvas.Visibility = Visibility.Visible; }
 
-            if (this._dndKind != "xaml_dom_node") {
+            if (this._dndKind != "xaml_dom_node" && this._dndKind != "xaml_brush_resource" && this._dndKind != "xaml_style_resource" && this._dndKind != "xaml_data_field") {
                 string beginEnc = this.EncodePayloadPair("extra.kind", this._dndKind) +
                                   this.EncodePayloadPair("extra.sourcePane", this._dndSourcePane) +
                                   this.EncodePayloadPair("entityId", EditorMath.IntToStr(this._dndEntityId)) +
@@ -4358,6 +4567,54 @@ public partial class StudioShell : Window {
                 this.HostSelectAssetPath(pendingAsset);
                 this.DispatchCommand("select_asset", this.EncodePayloadPair("assetPath", pendingAsset));
             }
+            return;
+        }
+        if (this._dndKind == "xaml_data_field") {
+            if (e != null) {
+                this.EvaluateDragTargetAt(e.X, e.Y, true);
+                int target = this._dndBrushDropElemId;
+                bool insert = false;
+                // Inserting a new XAML node is explicit; an ordinary drop on
+                // an empty/unsupported control never rewrites the page.
+                if (target < 0 && this._dataDragToIndex < 0 &&
+                    KeyModifiers.Has(e.Modifiers, KeyModifiers.Alt()) && this.XamlAdornerCanvas != null &&
+                    this.IsPointInElement(this.XamlAdornerCanvas, e.X, e.Y) &&
+                    this.XamlDataBindingScopeMatches(this._dndEntityId) &&
+                    this._dndAssetKind != "Object" && this._dndAssetKind != "Null") {
+                    int index = this.FindDeepestArtboardElemIndexAt(this._dndDataDropArtX, this._dndDataDropArtY);
+                    if (index >= 0 && index < this._xamlElIds.Length && this.XamlDataIsInsertContainer(this._xamlElTags[index])) {
+                        target = this._xamlElIds[index];
+                        insert = true;
+                    }
+                }
+                if (target < 0 && this._dataDragToIndex < 0 && this.XamlAdornerCanvas != null &&
+                    this.IsPointInElement(this.XamlAdornerCanvas, e.X, e.Y)) {
+                    this.HostShowViewportToast(this._dndStatusText != null ? this._dndStatusText.Text : "No compatible binding target");
+                } else {
+                    this.CommitXamlDataGesture(this._dndEntityId, target, this._dndAssetKind,
+                        insert, this._dndDataDropArtX, this._dndDataDropArtY);
+                }
+                e.Handled = true;
+            }
+            this._dndBrushDropElemId = -1;
+            this.ClearDragVisuals();
+            this.ReleaseMouseCapture();
+            return;
+        }
+        if (this._dndKind == "xaml_brush_resource" || this._dndKind == "xaml_style_resource") {
+            if (e != null) { this.EvaluateDragTargetAt(e.X, e.Y, true); }
+            string resource = this._dndAssetPath;
+            string docToken = this._dndAssetKind;
+            bool onArtboard = this._dndBrushDropElemId >= 0 && this._dndBrushDropElemId != this._dndEntityId;
+            int element = this._dndBrushDropElemId >= 0 ? this._dndBrushDropElemId : this._dndEntityId;
+            string prop = this._dndLastTargetPath;
+            this._dndBrushDropElemId = -1;
+            this.ClearDragVisuals();
+            this.ReleaseMouseCapture();
+            if (e != null && prop != null && prop.Length > 0) {
+                this.ApplyXamlResourceRowEx(resource, docToken, element, prop, onArtboard || this._dndKind == "xaml_style_resource");
+            }
+            if (e != null) { e.Handled = true; }
             return;
         }
         if (this._dndKind == "xaml_dom_node") {

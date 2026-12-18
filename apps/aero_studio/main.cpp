@@ -1,3 +1,4 @@
+#include "aero/motion/MotionVisualExtension.hpp"
 #include "aero_studio/assets/AssetDatabase.hpp"
 #include "aero_studio/bindings/StudioWorkbenchSession.hpp"
 #include "aero_studio/bridge/IRuntimeSessionBridge.hpp"
@@ -663,6 +664,8 @@ void PrintCliUsage() {
         "  --preset <debug|profile|release>  AOT export preset (default: release)\n"
         "  --program-name <name>         Override exported executable/program stem\n"
         "  --export-mod <outDir>         Headless Workshop Mod bundle export\n"
+        "  --compile-svg <in.svg> <out.amob>  Compile SVG (with rig groups & blend modes) to .amob\n"
+        "  --compile-riv <in.riv> <out.amob>  Compile Rive v7 .riv binary to .amob\n"
         "  --mod-id <id>                 Workshop Mod identifier for --export-mod\n"
         "  --mod-entry <module>          Workshop Mod entry module for --export-mod\n"
         "  --dap-port <port>             Start embedded TCP DAP server on launch (0 = ephemeral)\n"
@@ -672,6 +675,7 @@ void PrintCliUsage() {
 } // namespace
 
 int main(int argc, char** argv) {
+    aero::motion::RegisterMotionExtension();
     aero_studio::WorkbenchConfig cfg{};
     std::filesystem::path projectDir;
     bool explicitProjectArg = false;
@@ -702,6 +706,11 @@ int main(int argc, char** argv) {
     std::filesystem::path exportModDir;
     std::string exportModId;
     std::string exportModEntry;
+
+    bool runCompileSvg = false;
+    bool runCompileRiv = false;
+    std::filesystem::path compileMotionIn;
+    std::filesystem::path compileMotionOut;
 
     bool startDapServer = false;
     std::uint16_t dapPort = 0u;
@@ -842,6 +851,14 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--export-mod") == 0 && i + 1 < argc) {
             runExportMod = true;
             exportModDir = argv[++i];
+        } else if (std::strcmp(argv[i], "--compile-svg") == 0 && i + 2 < argc) {
+            runCompileSvg = true;
+            compileMotionIn = std::filesystem::u8path(argv[++i]);
+            compileMotionOut = std::filesystem::u8path(argv[++i]);
+        } else if (std::strcmp(argv[i], "--compile-riv") == 0 && i + 2 < argc) {
+            runCompileRiv = true;
+            compileMotionIn = std::filesystem::u8path(argv[++i]);
+            compileMotionOut = std::filesystem::u8path(argv[++i]);
         } else if (std::strcmp(argv[i], "--mod-id") == 0 && i + 1 < argc) {
             exportModId = argv[++i];
         } else if (std::strcmp(argv[i], "--mod-entry") == 0 && i + 1 < argc) {
@@ -870,6 +887,22 @@ int main(int argc, char** argv) {
 
     if (runLspStdio) {
         return RunLspStdioMode(explicitProjectArg ? projectDir : std::filesystem::path{});
+    }
+    if (runCompileSvg || runCompileRiv) {
+        std::string compileErr;
+        std::vector<std::string> diags;
+        const bool ok = runCompileSvg
+            ? aero_studio::CompileSvgFileToAmob(compileMotionIn, compileMotionOut, &compileErr, &diags)
+            : aero_studio::CompileRivFileToAmob(compileMotionIn, compileMotionOut, &compileErr, &diags);
+        for (const auto& d : diags) {
+            std::fprintf(stderr, "[AeroStudio] %s\n", d.c_str());
+        }
+        if (!ok) {
+            std::fprintf(stderr, "[AeroStudio] Motion compile FAILED: %s\n", compileErr.c_str());
+            return 1;
+        }
+        std::printf("[AeroStudio] Compiled %s -> %s\n", compileMotionIn.string().c_str(), compileMotionOut.string().c_str());
+        return 0;
     }
     if (projectDir.empty() && (runExport || runExportMod || !attachPipeArg.empty() || startDapServer ||
         !expectedSmokeScene.empty() || minSmokeSceneNodes.has_value() || !openAssetTarget.empty() ||

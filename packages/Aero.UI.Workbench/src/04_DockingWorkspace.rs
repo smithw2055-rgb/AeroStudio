@@ -401,6 +401,15 @@ public class DockSplitNode : Control {
     private UIElement _second;
     private Grid _grid;
     private Thumb _splitter;
+    private bool _secondCollapsed = false;
+
+    public bool IsSecondCollapsed { get { return _secondCollapsed; } }
+
+    internal void SetSecondCollapsed(bool collapsed) {
+        if (_secondCollapsed == collapsed) { return; }
+        _secondCollapsed = collapsed;
+        UpdateStarWeights();
+    }
 
     public DockSplitNode() : base() {
         _splitSeqId = _nextSplitSeqId;
@@ -513,15 +522,37 @@ public class DockSplitNode : Control {
         if (_grid == null) { return; }
         float r0 = Math.Maxf(0.05f, _splitRatio);
         float r1 = Math.Maxf(0.05f, 1.0f - _splitRatio);
+        if (_splitter != null) {
+            _splitter.Visibility = _secondCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (_second != null) {
+            _second.Visibility = _secondCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        }
         if (_orientation == Orientation.Horizontal) {
             if (_grid.ColumnDefinitions.Count() == 3) {
-                _grid.ColumnDefinitions.Get(0).Width = GridLength.FromStar(r0);
-                _grid.ColumnDefinitions.Get(2).Width = GridLength.FromStar(r1);
+                if (_secondCollapsed) {
+                    _grid.ColumnDefinitions.Get(0).Width = GridLength.FromStar(1.0f);
+                    _grid.ColumnDefinitions.Get(1).Width = GridLength.FromPixel(0.0f);
+                    _grid.ColumnDefinitions.Get(2).Width = GridLength.FromPixel(0.0f);
+                } else {
+                    _grid.ColumnDefinitions.Get(0).Width = GridLength.FromStar(r0);
+                    _grid.ColumnDefinitions.Get(1).Width = GridLength.FromPixel(4.0f);
+                    _grid.ColumnDefinitions.Get(2).Width = GridLength.FromStar(r1);
+                }
+                _grid.SyncGridTracks();
             }
         } else {
             if (_grid.RowDefinitions.Count() == 3) {
-                _grid.RowDefinitions.Get(0).Height = GridLength.FromStar(r0);
-                _grid.RowDefinitions.Get(2).Height = GridLength.FromStar(r1);
+                if (_secondCollapsed) {
+                    _grid.RowDefinitions.Get(0).Height = GridLength.FromStar(1.0f);
+                    _grid.RowDefinitions.Get(1).Height = GridLength.FromPixel(0.0f);
+                    _grid.RowDefinitions.Get(2).Height = GridLength.FromPixel(0.0f);
+                } else {
+                    _grid.RowDefinitions.Get(0).Height = GridLength.FromStar(r0);
+                    _grid.RowDefinitions.Get(1).Height = GridLength.FromPixel(4.0f);
+                    _grid.RowDefinitions.Get(2).Height = GridLength.FromStar(r1);
+                }
+                _grid.SyncGridTracks();
             }
         }
     }
@@ -557,6 +588,9 @@ public class DockSplitNode : Control {
             UIElement.SetGridRow(_splitter, 1); UIElement.SetGridColumn(_splitter, 0);
             _grid.AddChild(_splitter);
             if (_second != null) { UIElement.SetGridRow(_second, 2); UIElement.SetGridColumn(_second, 0); _grid.AddChild(_second); }
+        }
+        if (_secondCollapsed) {
+            UpdateStarWeights();
         }
     }
 }
@@ -1169,12 +1203,44 @@ public class DockingWorkspace : Control {
         return true;
     }
 
+    private DockSplitNode ResolveCollapsibleBottomSplit() {
+        if (_centerBottomSplit != null && IsNodeInTree(_rootNode, _centerBottomSplit)) {
+            return _centerBottomSplit;
+        }
+        // A restored five-slot layout has a nested left split, so the
+        // standard four-zone topology rebinder cannot find the center split.
+        // Collapse only the actual bottom tab group below the document Stage,
+        // never unrelated panes in an arbitrary custom or floating layout.
+        if (_bottomGroup == null || _centerGroup == null) { return null; }
+        DockSplitNode parent = FindParentSplit(_rootNode, _bottomGroup);
+        if (parent != null && parent.Orientation == Orientation.Vertical &&
+            NodeIsGroup(parent.Second, _bottomGroup) && IsNodeInTree(parent.First, _centerGroup)) {
+            return parent;
+        }
+        return null;
+    }
+
+    public bool IsBottomZoneCollapsed {
+        get {
+            DockSplitNode split = ResolveCollapsibleBottomSplit();
+            return split != null && split.IsSecondCollapsed;
+        }
+    }
+
+    public void SetBottomZoneCollapsed(bool collapsed) {
+        DockSplitNode split = ResolveCollapsibleBottomSplit();
+        if (split != null) { split.SetSecondCollapsed(collapsed); }
+    }
+
     public bool ActivatePane(string paneId) {
         if (paneId == null || paneId.Length == 0) { return false; }
         DockTabGroup[] groups = CollectAllTabGroups();
         for (int i = 0; i < groups.Length; i += 1) {
             if (groups[i].SelectPaneById(paneId)) {
                 _lastActivatedPaneId = paneId;
+                if (_bottomGroup != null && SameGroup(groups[i], _bottomGroup) && IsBottomZoneCollapsed) {
+                    SetBottomZoneCollapsed(false);
+                }
                 return true;
             }
         }

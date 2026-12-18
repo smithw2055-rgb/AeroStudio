@@ -1,3 +1,4 @@
+#include "MotionXaml.hpp"
 #include "aero_studio/core/ProjectValidator.hpp"
 
 #include "aero/compiler/XamlDom.hpp"
@@ -248,12 +249,9 @@ ValidationReport ProjectValidator::Validate(
             } else {
                 const std::filesystem::path xamlParent = U8Path(rec.relativePath).parent_path();
                 for (const auto& el : dom.Elements()) {
-                    const std::string tag = el.localName.empty() ? el.rawName : el.localName;
-                    if (tag != "MotionView") continue;
-                    const auto srcOpt = dom.GetAttributeValue(el.id, "Source");
-                    if (!srcOpt || srcOpt->empty()) continue;
-                    const std::string srcVal(*srcOpt);
-                    if (srcVal.front() == '{') continue;
+                    const auto* src = detail::MotionViewSource(dom, el);
+                    if (!src) continue;
+                    const auto& srcVal = src->value;
                     bool resolved = (assetDb.FindByRelativePath(srcVal) != nullptr);
                     if (!resolved && !xamlParent.empty()) {
                         const auto relU8 = (xamlParent / U8Path(srcVal)).lexically_normal().generic_u8string();

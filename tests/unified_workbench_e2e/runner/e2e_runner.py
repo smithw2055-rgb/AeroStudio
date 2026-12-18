@@ -382,8 +382,6 @@ def _run_single_test(
             for a in s.get("assertions") or []:
                 if a.get("type") == "file_not_modified_in_repo":
                     repo_paths_to_watch.extend(a.get("paths") or [])
-        dedup_watch = list(dict.fromkeys(repo_paths_to_watch))
-        ws.snapshot_repo_paths(dedup_watch)
 
         vars_map = {
             "WORKSPACE": str(ws.ws_dir),
@@ -395,6 +393,9 @@ def _run_single_test(
             "TEST_DIR": str(manifest_path.parent),
             "TEMP_DIR": str(ws.scratch_dir),
         }
+
+        dedup_watch = list(dict.fromkeys(resolve_placeholders(repo_paths_to_watch, vars_map)))
+        ws.snapshot_repo_paths(dedup_watch)
 
         last_stdout = ""
         last_stderr = ""
@@ -603,6 +604,9 @@ def _run_single_test(
         blocked = any(step["status"] == "blocked" for step in test_result["steps"])
         if not blocked:
             for a in top_assertions:
+                # Already collected in dedup_watch; verify once below, even on blocked runs.
+                if a["type"] == "file_not_modified_in_repo":
+                    continue
                 all_errors.extend(
                     evaluate_assertion(a, ws, vars_map, last_stdout, last_stderr, last_state, last_exit_code)
                 )

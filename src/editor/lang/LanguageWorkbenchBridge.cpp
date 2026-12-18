@@ -989,8 +989,54 @@ bool XamlSplitDesignerSession::LoadSource(std::string xamlText, std::string* out
     return aero::XamlDomDocument::Parse(xamlText, dom_, outError);
 }
 
-void XamlSplitDesignerSession::ApplyTextWithoutHistory(const std::string& nextText) {
-    (void)aero::XamlDomDocument::Parse(nextText, dom_, nullptr);
+namespace {
+class XamlTextPatch final : public IEditorCommand {
+public:
+    XamlTextPatch(std::string label, std::string document, std::string before, std::string after,
+                  std::string mergeKey, XamlSplitDesignerSession::PatchTarget apply)
+        : label_(std::move(label)), document_(std::move(document)), before_(std::move(before)),
+          after_(std::move(after)), mergeKey_(std::move(mergeKey)), apply_(std::move(apply)) {}
+
+    bool Execute() override { return apply_(before_, after_); }
+    bool TryUndo() override { return apply_(after_, before_); }
+    void Undo() override { (void)TryUndo(); }
+    std::string Description() const override { return label_; }
+    std::string MergeKey() const override { return mergeKey_; }
+    bool TryMergeWith(const IEditorCommand& next) override {
+        const auto* patch = dynamic_cast<const XamlTextPatch*>(&next);
+        if (!patch || mergeKey_.empty() || patch->mergeKey_ != mergeKey_ ||
+            patch->document_ != document_ || patch->before_ != after_) return false;
+        after_ = patch->after_;
+        return true;
+    }
+private:
+    std::string label_, document_, before_, after_, mergeKey_;
+    XamlSplitDesignerSession::PatchTarget apply_;
+};
+} // namespace
+
+void XamlSplitDesignerSession::BindPatchTarget(std::string documentKey, PatchTarget target) {
+    if (documentKey_ != documentKey) transactionBus_.BreakCoalesceChain();
+    documentKey_ = std::move(documentKey);
+    patchTarget_ = std::move(target);
+}
+
+bool XamlSplitDesignerSession::ReplaceIfCurrent(const std::string& expected, const std::string& replacement) {
+    if (dom_.SourceText() != expected) return false;
+    aero::XamlDomDocument next;
+    if (!aero::XamlDomDocument::Parse(replacement, next, nullptr)) return false;
+    dom_ = std::move(next);
+    return true;
+}
+
+bool XamlSplitDesignerSession::CommitPatch(std::string description, std::string replacement, std::string mergeKey) {
+    auto target = patchTarget_;
+    if (!target) {
+        target = [this](const auto& expected, const auto& text) { return ReplaceIfCurrent(expected, text); };
+    }
+    return transactionBus_.Commit(std::make_unique<XamlTextPatch>(
+        std::move(description), documentKey_, dom_.SourceText(), std::move(replacement),
+        std::move(mergeKey), std::move(target)));
 }
 
 std::int32_t XamlSplitDesignerSession::SyncSelectionFromCodeCursor(
@@ -1005,52 +1051,32 @@ bool XamlSplitDesignerSession::SetAttributeFromDesigner(
     std::string_view attrName,
     std::string_view newValue,
     std::string mergeKey) {
-    const std::string beforeText = dom_.SourceText();
     aero::XamlDomDocument working = dom_;
     if (!working.SetAttributeInPlace(elementId, attrName, newValue, nullptr)) {
         return false;
     }
-    const std::string afterText = working.SourceText();
-    return transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
-        "Set XAML " + std::string(attrName),
-        beforeText,
-        afterText,
-        [this](const std::string& txt) { ApplyTextWithoutHistory(txt); },
-        std::move(mergeKey)));
+    return CommitPatch("Set XAML " + std::string(attrName), working.SourceText(), std::move(mergeKey));
 }
 
 bool XamlSplitDesignerSession::RemoveAttributeFromDesigner(
     std::int32_t elementId,
     std::string_view attrName,
     std::string mergeKey) {
-    const std::string beforeText = dom_.SourceText();
     aero::XamlDomDocument working = dom_;
     if (!working.RemoveAttributeInPlace(elementId, attrName, nullptr)) {
         return false;
     }
-    const std::string afterText = working.SourceText();
-    return transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
-        "Reset XAML " + std::string(attrName),
-        beforeText,
-        afterText,
-        [this](const std::string& txt) { ApplyTextWithoutHistory(txt); },
-        std::move(mergeKey)));
+    return CommitPatch("Reset XAML " + std::string(attrName), working.SourceText(), std::move(mergeKey));
 }
 
 bool XamlSplitDesignerSession::InsertChildControlFromPalette(
     std::int32_t parentElementId,
     std::string_view childTagSnippet) {
-    const std::string beforeText = dom_.SourceText();
     aero::XamlDomDocument working = dom_;
     if (!working.InsertChildInPlace(parentElementId, childTagSnippet, 4u, nullptr)) {
         return false;
     }
-    const std::string afterText = working.SourceText();
-    return transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
-        "Insert XAML Control",
-        beforeText,
-        afterText,
-        [this](const std::string& txt) { ApplyTextWithoutHistory(txt); }));
+    return CommitPatch("Insert XAML Control", working.SourceText());
 }
 
 bool XamlSplitDesignerSession::InsertChildAtIndexFromDesigner(
@@ -1058,35 +1084,21 @@ bool XamlSplitDesignerSession::InsertChildAtIndexFromDesigner(
     std::size_t childIndex,
     std::string_view childTagSnippet,
     std::string mergeKey) {
-    const std::string beforeText = dom_.SourceText();
     aero::XamlDomDocument working = dom_;
     if (!xaml_ops::InsertChildAtIndexInPlace(working, parentElementId, childIndex, childTagSnippet, 4u, nullptr)) {
         return false;
     }
-    const std::string afterText = working.SourceText();
-    return transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
-        "Insert XAML Control at Slot",
-        beforeText,
-        afterText,
-        [this](const std::string& txt) { ApplyTextWithoutHistory(txt); },
-        std::move(mergeKey)));
+    return CommitPatch("Insert XAML Control at Slot", working.SourceText(), std::move(mergeKey));
 }
 
 bool XamlSplitDesignerSession::RemoveElementFromDesigner(
     std::int32_t elementId,
     std::string mergeKey) {
-    const std::string beforeText = dom_.SourceText();
     aero::XamlDomDocument working = dom_;
     if (!working.RemoveElementInPlace(elementId, nullptr)) {
         return false;
     }
-    const std::string afterText = working.SourceText();
-    return transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
-        "Delete XAML Element",
-        beforeText,
-        afterText,
-        [this](const std::string& txt) { ApplyTextWithoutHistory(txt); },
-        std::move(mergeKey)));
+    return CommitPatch("Delete XAML Element", working.SourceText(), std::move(mergeKey));
 }
 
 bool XamlSplitDesignerSession::WrapElementsFromDesigner(
@@ -1094,18 +1106,11 @@ bool XamlSplitDesignerSession::WrapElementsFromDesigner(
     std::string_view wrapperTag,
     std::string_view wrapperAttributes,
     std::string mergeKey) {
-    const std::string beforeText = dom_.SourceText();
     aero::XamlDomDocument working = dom_;
     if (!xaml_ops::WrapElementsInPlace(working, elementIds, wrapperTag, wrapperAttributes, 4u, nullptr)) {
         return false;
     }
-    const std::string afterText = working.SourceText();
-    return transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
-        "Wrap in <" + std::string(wrapperTag) + ">",
-        beforeText,
-        afterText,
-        [this](const std::string& txt) { ApplyTextWithoutHistory(txt); },
-        std::move(mergeKey)));
+    return CommitPatch("Wrap in <" + std::string(wrapperTag) + ">", working.SourceText(), std::move(mergeKey));
 }
 
 bool XamlSplitDesignerSession::ApplySourcePatchFromDesigner(
@@ -1118,12 +1123,7 @@ bool XamlSplitDesignerSession::ApplySourcePatchFromDesigner(
     if (!aero::XamlDomDocument::Parse(nextText, probe, nullptr)) {
         return false;
     }
-    return transactionBus_.Commit(std::make_unique<LambdaTextPatchCommand>(
-        std::move(description),
-        beforeText,
-        nextText,
-        [this](const std::string& txt) { ApplyTextWithoutHistory(txt); },
-        std::move(mergeKey)));
+    return CommitPatch(std::move(description), nextText, std::move(mergeKey));
 }
 
 LanguageWorkbenchBridge::LanguageWorkbenchBridge() {

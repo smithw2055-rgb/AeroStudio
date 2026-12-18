@@ -49,6 +49,7 @@ struct XamlStoryboardTrack {
     bool repeatForever = false;
     XamlKeySpline trackSpline{};
     std::vector<XamlAnimationKeyFrame> keyFrames;
+    std::int32_t elementId = -1;
 };
 
 struct XamlStoryboardSpec {
@@ -56,6 +57,14 @@ struct XamlStoryboardSpec {
     bool autoReverse = false;
     bool repeatForever = false;
     std::vector<XamlStoryboardTrack> tracks;
+    std::int32_t scopeElementId = -1;
+    std::string visualStateGroup;
+    std::string visualStateName;
+    bool resourceStoryboard = false;
+    std::int32_t elementId = -1;
+    std::int32_t visualStateElementId = -1;
+    float explicitDurationSec = 0.f;
+    float durationSec = 0.f;
 };
 
 struct XamlVisualStateInfo {
@@ -104,7 +113,16 @@ public:
         aero::XamlDomDocument& dom,
         std::string_view storyboardName,
         const std::vector<XamlStoryboardTrack>& tracks,
-        std::string* outError = nullptr);
+        std::string* outError = nullptr,
+        std::int32_t scopeElementId = -1);
+
+    // Staged changes against IDs in this exact DOM snapshot. Unmentioned nodes
+    // never pass through the timeline codec.
+    static bool CommitTimelineDraft(
+        aero::XamlDomDocument& dom, std::int32_t storyboardId, std::int32_t stateId,
+        std::string_view storyboardName, std::int32_t scope,
+        const std::vector<XamlStoryboardTrack>& changes,
+        const std::vector<std::int32_t>& removals, std::string* error = nullptr);
 
     // Single-keyframe Storyboard Recorder & Removal (never mutates base Local attributes)
     static bool RecordStoryboardKeyframe(
@@ -115,7 +133,8 @@ public:
         float timeSec,
         std::string_view newValue,
         float epsilonSec = 0.015f,
-        std::string* outError = nullptr);
+        std::string* outError = nullptr,
+        bool resourceOnly = false);
 
     static bool RemoveStoryboardKeyframe(
         aero::XamlDomDocument& dom,
@@ -124,7 +143,8 @@ public:
         std::string_view propName,
         float timeSec,
         float epsilonSec = 0.015f,
-        std::string* outError = nullptr);
+        std::string* outError = nullptr,
+        bool resourceOnly = false);
 
     // Accurate VSM + Storyboard Animated Property Detection (Inspector sourceKind == 5)
     [[nodiscard]] static bool DoesTargetPropertyMatchAttr(
@@ -188,11 +208,13 @@ public:
     [[nodiscard]] static std::string BuildPreviewXamlForVisualState(
         const aero::XamlDomDocument& dom,
         std::string_view groupName,
-        std::string_view stateName);
+        std::string_view stateName,
+        std::int32_t scopeRootId = -1);
 
     [[nodiscard]] static std::string BuildPreviewXamlForVisualStates(
         const aero::XamlDomDocument& dom,
-        const std::vector<std::pair<std::string, std::string>>& groupStates);
+        const std::vector<std::pair<std::string, std::string>>& groupStates,
+        std::int32_t scopeRootId = -1);
 
     // 3. Real DOM Triggers & No-Code Interaction Actions (<Style.Triggers> / <ControlTemplate.Triggers>) CRUD
     [[nodiscard]] static std::vector<XamlTriggerInfo> ListTriggers(

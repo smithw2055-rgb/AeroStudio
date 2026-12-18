@@ -43,7 +43,7 @@
     {
       "name": "add_motionview_to_hudworkbench_xaml",
       "type": "python_check",
-      "code": "import os, pathlib\np = pathlib.Path(os.environ['AERO_WORKSPACE']) / 'ui' / 'HudWorkbench.xaml'\ntxt = p.read_text(encoding='utf-8')\nmv = '                <MotionView x:Name=\"BoostOrb\" Source=\"animations/BoostOrb.amob\" StateMachine=\"SkillOrbSM\" Width=\"120\" Height=\"120\"/>\\n'\ntarget = '                </StackPanel>'\nassert target in txt\np.write_text(txt.replace(target, mv + target, 1), encoding='utf-8')\n",
+      "code": "import os, pathlib\np = pathlib.Path(os.environ['AERO_WORKSPACE']) / 'ui' / 'HudWorkbench.xaml'\ntxt = p.read_text(encoding='utf-8')\nmv = '                <fx:MotionView xmlns:fx=\"clr-namespace:Aero.UI.Motion;assembly=Aero.UI.Motion\" x:Name=\"BoostOrb\" Source=\"animations/BoostOrb.amob\" StateMachine=\"SkillOrbSM\" Width=\"120\" Height=\"120\"/>\\n'\ntarget = '                </StackPanel>'\nassert target in txt\np.write_text(txt.replace(target, mv + target, 1), encoding='utf-8')\n",
       "expected_exit_code": 0
     },
     {
@@ -75,7 +75,7 @@
       "assertions": [
         { "type": "state_equals", "json_path": "ok", "expected": true },
         { "type": "xml_utf8_valid", "path": "ui/HudWorkbench.xaml" },
-        { "type": "text_contains", "path": "ui/HudWorkbench.xaml", "value": "<MotionView" },
+        { "type": "text_contains", "path": "ui/HudWorkbench.xaml", "value": "<fx:MotionView" },
         { "type": "text_contains", "path": "ui/HudWorkbench.xaml", "value": "Value=\"{Binding ShieldCapacity" },
         { "type": "text_contains", "path": "ui/HudWorkbench.xaml", "value": "Click=\"OnScen02Boost\"" },
         { "type": "text_contains", "path": "scripts/HudWorkbench.rs", "value": "void OnScen02Boost" },

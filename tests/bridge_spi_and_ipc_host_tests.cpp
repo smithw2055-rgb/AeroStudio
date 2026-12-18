@@ -1,8 +1,11 @@
+#include "aero/motion/MotionVisualExtension.hpp"
 #include "aero_studio/bindings/StudioWorkbenchSession.hpp"
+#include "aero/compiler/AeroCompilerV3.hpp"
 #include "aero_studio/bridge/IAssetPreviewProvider.hpp"
 #include "aero_studio/bridge/IRuntimeSessionBridge.hpp"
 #include "aero_studio/bridge/ISchemaInspector.hpp"
 #include "aero_studio/bridge/IViewportSurfaceBridge.hpp"
+#include "aero_studio/publish/ProjectAotPackager.hpp"
 
 #include <cmath>
 #include <chrono>
@@ -83,6 +86,389 @@ int TestStageBackdropAndAssetPreviewRegistry() {
         CHECK_TRUE(previewReg.InspectAsset(inspRoot / "audio/Beep440.wav", "audio/Beep440.wav", gltfOut));
         CHECK_TRUE(!gltfOut.gltfDocument);
     }
+    return 0;
+}
+
+int TestUserControlClick(bool publish = false, const std::filesystem::path& engineBuild = {},
+                         bool keepFixture = false, bool keyboardFixture = false, bool dpiFixture = false) {
+    using namespace aero_studio::bridge;
+    aero::AeroV3CompileInput input{};
+    input.xamlPath = "ui/Inventory.xaml";
+    input.xamlContent = R"XML(<!-- inventory page -->
+<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Shop.Inventory">
+    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8">
+        <Button x:Name="Equip" Width="120" Height="36" Content="Equip" Click="OnEquip"/>
+        <TextBlock x:Name="HitCount" Text="Hits: 0" FontSize="22" Foreground="#FFFFFF"/>
+    </StackPanel>
+</UserControl>)XML";
+    input.scriptSources.push_back({"ui/Inventory.rs", R"RS(module Shop;
+import Aero.UI;
+public partial class Inventory : UserControl {
+    public int Hits = 0;
+    public Inventory() { this.InitializeComponent(); }
+    public void OnEquip(object sender, RoutedEventArgs e) {
+        this.Hits = this.Hits + 1;
+        this.HitCount.Text = "Hits: " + this.Hits;
+    }
+})RS"});
+    input.stdlibRootDir = AERO_STDLIB_DIR;
+    input.allowDiskCache = false;
+
+    if (keyboardFixture) {
+        // Three distinct increments distinguish backward traversal from forward or no movement.
+        input.xamlContent.insert(input.xamlContent.find("<TextBlock"), R"XML(<Button x:Name="Use" Width="120" Height="36" Content="Use +10" Click="OnUse"/>
+        <Button x:Name="Drop" Width="120" Height="36" Content="Drop +100" Click="OnDrop"/>
+        )XML");
+        auto& script = input.scriptSources.front().content;
+        script.insert(script.rfind('}'), R"RS(    public void OnUse(object sender, RoutedEventArgs e) {
+        this.Hits = this.Hits + 10;
+        this.HitCount.Text = "Hits: " + this.Hits;
+    }
+    public void OnDrop(object sender, RoutedEventArgs e) {
+        this.Hits = this.Hits + 100;
+        this.HitCount.Text = "Hits: " + this.Hits;
+    }
+)RS");
+    }
+
+    auto checkClick = [keyboardFixture](aero::AeroAppHost& host, StandaloneUiPreviewRunner* live,
+                                        int previousHits = 0) -> int {
+        const auto button = host.FindVisualByOwnerName("Equip");
+        CHECK_TRUE(button.IsValid() && host.World().IsAlive(button));
+        auto rect = [&](aero::VisualLayoutRectQuery field) { return host.World().GetLayoutRectScalar(button, field); };
+        const float x = rect(aero::VisualLayoutRectQuery::ViewportX) + rect(aero::VisualLayoutRectQuery::ViewportWidth) * 0.5f;
+        const float y = rect(aero::VisualLayoutRectQuery::ViewportY) + rect(aero::VisualLayoutRectQuery::ViewportHeight) * 0.5f;
+        auto hits = [&] {
+            aero::UnifiedValue value{};
+            std::int64_t count = -1;
+            if (host.ReadScriptMember(host.RootScriptObject(), "Hits", value)) (void)value.tryGetInt64(count);
+            return count;
+        };
+        auto hitLabel = [&] {
+            const auto* node = host.World().GetNode(host.FindVisualByOwnerName("HitCount"));
+            return node ? node->Text().text : std::string{};
+        };
+        CHECK_TRUE(hits() == previousHits && hitLabel() == "Hits: " + std::to_string(previousHits));
+        for (const bool down : {true, false}) {
+            if (live) {
+                ViewportInputEvent event{};
+                event.kind = down ? ViewportInputEvent::Kind::PointerDown : ViewportInputEvent::Kind::PointerUp;
+                event.normX = x / static_cast<float>(host.Config().viewportWidth);
+                event.normY = y / static_cast<float>(host.Config().viewportHeight);
+                event.button = 0;
+                if (down) {
+                    const auto pick = live->PickLiveXaml(live->LiveXamlWorldId(), event.normX, event.normY);
+                    CHECK_TRUE(pick.has_value());
+                    ViewportInputEvent move = event;
+                    move.kind = ViewportInputEvent::Kind::PointerMove;
+                    live->SendPointerEvent(move);
+                    CHECK_TRUE(host.InputRouter().HoveredNode() == pick->id);
+                }
+                live->SendPointerEvent(event);
+            } else {
+                host.InjectPointerButton(x, y, aero::PointerButton::Left, down);
+                host.StepFrame(0.016f, true);
+            }
+        }
+        CHECK_TRUE(hits() == previousHits + 1 && hitLabel() == "Hits: " + std::to_string(previousHits + 1));
+        if (keyboardFixture) {
+            auto press = [&](aero::KeyCode key, std::uint8_t mods = aero::KeyMod_None) {
+                for (const bool down : {true, false}) {
+                    if (live) {
+                        live->SendInputKey(static_cast<std::uint16_t>(key), down, mods);
+                    } else {
+                        host.InjectKey(key, down, mods);
+                    }
+                }
+                if (!live) host.StepFrame(0.016f, true);
+            };
+            CHECK_TRUE(host.InputRouter().SetFocus({}));
+            press(aero::KeyCode::Tab);
+            press(aero::KeyCode::Enter);
+            CHECK_TRUE(hits() == 2 && hitLabel() == "Hits: 2");
+            press(aero::KeyCode::Tab);
+            press(aero::KeyCode::Space);
+            CHECK_TRUE(hits() == 12 && hitLabel() == "Hits: 12");
+            press(aero::KeyCode::Tab, aero::KeyMod_Shift);
+            press(aero::KeyCode::Enter);
+            if (hits() != 13) std::cerr << "Shift+Tab, Enter: expected Hits: 13, got " << hitLabel() << '\n';
+            CHECK_TRUE(hits() == 13 && hitLabel() == "Hits: 13");
+            press(aero::KeyCode::Tab, aero::KeyMod_Shift);
+            press(aero::KeyCode::Space);
+            CHECK_TRUE(hits() == 113 && hitLabel() == "Hits: 113");
+            if (live) {
+                for (auto padButton : {aero::GamepadButton::DPadUp, aero::GamepadButton::Accept}) {
+                    live->SendGamepadButton(1, padButton, true);
+                    live->SendGamepadButton(1, padButton, false);
+                }
+                CHECK_TRUE(hits() == 123 && hitLabel() == "Hits: 123");
+            }
+        }
+        return 0;
+    };
+
+    // Like PlayerMain, do not pass a compiler-side root class hint. The bytes
+    // alone must preserve the authored x:Class and the button's event handler.
+    auto checkImage = [&](const std::uint8_t* data, std::size_t size) -> int {
+        aero::AeroAppHostConfig cfg{};
+        cfg.headless = true;
+        cfg.preferSoftwareRasterizer = true;
+        cfg.requestedBackend = aero::RequestedBackend::Software;
+        cfg.viewportWidth = 320u;
+        cfg.viewportHeight = 180u;
+        aero::AeroAppHost host(cfg);
+        CHECK_TRUE(host.InitializeRuntime());
+        CHECK_TRUE(host.LoadProgramImageBytes(data, size));
+        host.StepFrame(0.016f, true);
+        return checkClick(host, nullptr);
+    };
+    if (!publish) {
+        const auto compiled = aero::AeroCompilerV3{}.Compile(input);
+        if (!compiled.succeeded) {
+            for (const auto& d : compiled.diagnostics) std::cerr << d << '\n';
+        }
+        CHECK_TRUE(compiled.succeeded && !compiled.programImageBytes.empty());
+        CHECK_TRUE(checkImage(compiled.programImageBytes.data(), compiled.programImageBytes.size()) == 0);
+    } else {
+        // Opt-in integration gate. Boot the actual exports, then independently
+        // exercise their HUD bytes in a headless host, not a Win32 input test.
+        using namespace aero_studio;
+        namespace fs = std::filesystem;
+        const auto root = fs::path(AEROSTUDIO_BUILD_DIR) / "temp" /
+            ("hud_parity_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        CHECK_TRUE(fs::create_directories(root));
+        const auto project = root / "fixture";
+        CHECK_TRUE(fs::create_directories(project / "ui"));
+        CHECK_TRUE(fs::create_directories(project / "scenes"));
+        auto write = [&](const fs::path& rel, const std::string& text) {
+            std::ofstream out(project / rel, std::ios::binary);
+            out << text;
+            out.close();
+            return out.good();
+        };
+        CHECK_TRUE(write(input.xamlPath, input.xamlContent));
+        CHECK_TRUE(write(input.scriptSources.front().path, input.scriptSources.front().content));
+        CHECK_TRUE(write("project.aeroproj", R"JSON({
+            "format":"aeroproj-v2", "projectName":"InventoryParity", "defaultRenderMode":"2D",
+            "startupScenePath":"scenes/Inventory.ascene", "startupXamlPath":"ui/Inventory.xaml",
+            "targetWidth":640, "targetHeight":360, "capabilities":["scene2d","ui","script"]
+        })JSON"));
+        CHECK_TRUE(write("scenes/Inventory.ascene", R"SCENE(@aero-scene guid=7d431031-8c06-4d1f-9f47-85ca33d51728 version=2 name="Inventory"
+
+[entity id=1]
+name="Camera"
+parent=0
+active=true
+locked=false
+card.add="Transform"
+prop.Transform.Position="0.0000,0.0000,10.0000"
+card.add="CameraComponent"
+prop.CameraComponent.IsPrimary="true"
+prop.CameraComponent.Projection="Orthographic2D"
+)SCENE"));
+        AssetDatabase db;
+        CHECK_TRUE(db.OpenProjectRoot(project));
+        const auto* scene = db.FindByRelativePath("scenes/Inventory.ascene");
+        CHECK_TRUE(scene);
+        const auto entry = scene->guid;
+        ProjectAotPackager packager(db);
+        auto checkPak = [&](const fs::path& path) -> int {
+            AeroPakReader reader;
+            CHECK_TRUE(reader.OpenFile(path) && reader.VerifyIntegrity());
+            const auto hud = reader.ReadView("ui/hud.arbc");
+            CHECK_TRUE(hud && !hud->empty());
+            CHECK_TRUE(checkImage(hud->data, hud->size) == 0);
+            std::cout << "[PASS] " << path << " HUD host click: Hits 0 -> 1\n";
+            return 0;
+        };
+        PrebuiltPlayerExportOptions prebuilt{};
+        if (!engineBuild.empty()) {
+            // Test both executables from the requested SDK; never silently mix versions.
+            prebuilt.prebuiltPlayerExe = engineBuild / "Release/aero_player.exe";
+            if (!fs::is_regular_file(prebuilt.prebuiltPlayerExe))
+                prebuilt.prebuiltPlayerExe = engineBuild / "aero_player.exe";
+        }
+        const auto player = packager.ExportPrebuiltPlayerBundle(entry, root / "player", prebuilt);
+        if (!player.succeeded) for (const auto& d : player.diagnostics) std::cerr << d << '\n';
+        std::cout << player.smokeOutput;
+        CHECK_TRUE(player.succeeded && player.smokeRunSucceeded);
+        CHECK_TRUE(checkPak(player.pakPath) == 0);
+        const auto native = packager.CookAndExportNativeAot(entry, root / "native", "Inventory");
+        if (!native.succeeded) for (const auto& d : native.diagnostics) std::cerr << d << '\n';
+        CHECK_TRUE(native.succeeded);
+        ShipBuildOptions opts{};
+        opts.cmakeExecutable = AEROSTUDIO_CMAKE_EXE;
+        opts.aeroEngineBuildDir = engineBuild;
+        const auto ship = ProjectAotPackager::BuildShippableExecutable(root / "native", opts);
+        if (!ship.smokeRunSucceeded) std::cerr << ship.error << '\n' << ship.buildLog;
+        std::cout << ship.smokeOutput;
+        CHECK_TRUE(ship.buildSucceeded && ship.smokeRunSucceeded);
+        CHECK_TRUE(checkPak(ship.executablePath.parent_path() / "cooked_assets/game.aeropak") == 0);
+        if (keepFixture) {
+            std::cout << "Windowed input check: click Equip and verify Hits: 0 -> 1.\n"
+                      << "Player: " << player.executablePath << "\nNative: " << ship.executablePath << '\n';
+        } else {
+            std::error_code ec;
+            fs::remove_all(root, ec);
+            CHECK_TRUE(!ec);
+        }
+    }
+    StandaloneUiPreviewRunner live({}, AERO_STDLIB_DLL_PATH);
+    live.SetPreviewResolution(320u, 180u);
+    live.SetProjectContext({}, input.xamlPath, input.xamlContent);
+    CHECK_TRUE(live.HotReloadScripts(input.scriptSources).succeeded);
+    std::string error;
+    if (dpiFixture) {
+        // Reproduce Live -> fixed Game -> F5 restart on a 200% editor. Check
+        // the displayed target and callback, not merely interactionCount_.
+        auto checkFrame = [&](unsigned w, unsigned h, int previousHits) -> int {
+            auto* host = live.SandboxUiHost();
+            CHECK_TRUE(host && host->Config().viewportWidth == w && host->Config().viewportHeight == h);
+            ViewportFrameOutput frame{};
+            CHECK_TRUE(live.PollFrameOutput(frame));
+            CHECK_TRUE(frame.gpuTexture.width == w && frame.gpuTexture.height == h);
+            CHECK_TRUE(frame.cpuFallback.size() == static_cast<std::size_t>(w) * h * 4u);
+            CHECK_TRUE(checkClick(*host, &live, previousHits) == 0);
+            return 0;
+        };
+        live.SetPreviewResolutionEx(320u, 180u, 1.5f);
+        CHECK_TRUE(live.Start(&error));
+        CHECK_TRUE(checkFrame(480u, 270u, 0) == 0);
+        live.SetPreviewResolutionEx(320u, 180u, 2.0f);
+        CHECK_TRUE(checkFrame(640u, 360u, 1) == 0);
+        ViewportResizeDesc fixed{};
+        fixed.logicalWidth = 456u;
+        fixed.logicalHeight = 256u;
+        fixed.physicalWidth = 1280u;
+        fixed.physicalHeight = 720u;
+        fixed.dpiScale = 2.0f;
+        live.OnViewportResized(fixed);
+        CHECK_TRUE(checkFrame(1280u, 720u, 2) == 0);
+        live.Stop(false);
+        CHECK_TRUE(live.Start(&error));
+        CHECK_TRUE(checkFrame(1280u, 720u, 0) == 0);
+        live.Stop(false);
+        std::cout << "[PASS] PreviewDpi: pick, hover and Equip agree at 150%, 200%, fixed 720p and restart.\n";
+        return 0;
+    }
+    if (!live.Start(&error)) std::cerr << "UserControl Live start: " << error << '\n';
+    CHECK_TRUE(live.IsRunning() && live.SandboxUiHost());
+    CHECK_TRUE(checkClick(*live.SandboxUiHost(), &live) == 0);
+    live.Stop(false);
+    return 0;
+}
+
+
+int TestClassedPagePreview() {
+    using namespace aero_studio::bridge;
+    constexpr char page[] = R"XML(<Page x:Class="Shop.InventoryPage"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+        <Page.Resources>
+            <LinearGradientBrush x:Key="TitleDivider" StartPoint="0,0" EndPoint="1,0">
+                <GradientStop Offset="0" Color="#00EAC067"/>
+                <GradientStop Offset="0.75" Color="#CCEAC067"/>
+                <GradientStop Offset="1" Color="#00EAC067"/>
+            </LinearGradientBrush>
+        </Page.Resources>
+        <Grid>
+            <Grid.RowDefinitions><RowDefinition Height="4"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+            <Border x:Name="TitleRule" Background="{StaticResource TitleDivider}"/>
+            <StackPanel Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <TextBlock x:Name="LifeText" Text="{Binding Life}"/>
+                <Button x:Name="Equip" Width="120" Height="36" Content="Equip" Click="OnEquip"/>
+            </StackPanel>
+        </Grid>
+    </Page>)XML";
+    constexpr char script[] = R"RS(module Shop;
+import Aero.UI;
+[Observable]
+public class InventoryStats : ViewModelBase {
+    public int Life { get; set; } = 1423;
+}
+public partial class InventoryPage : Page {
+    public InventoryStats Model { get; set; } = null;
+    public InventoryPage() {
+        this.InitializeComponent();
+        this.Model = new InventoryStats();
+        this.DataContext = this.Model;
+        BindingEngine.Flush();
+    }
+    public void OnEquip(object sender, RoutedEventArgs e) {
+        this.Model.Life = this.Model.Life + 8;
+        BindingEngine.Flush();
+    }
+})RS";
+    StandaloneUiPreviewRunner live({}, AERO_STDLIB_DLL_PATH);
+    live.SetPreviewResolution(320u, 180u);
+    live.SetProjectContext({}, "ui/InventoryPage.xaml", page);
+    CHECK_TRUE(live.HotReloadScripts({{"ui/InventoryPage.rs", script}}).succeeded);
+    std::string error;
+    if (!live.Start(&error)) std::cerr << "Classed Page start: " << error << '\n';
+    CHECK_TRUE(live.IsRunning() && live.SandboxUiHost());
+    auto& host = *live.SandboxUiHost();
+    aero::UnifiedValue model{};
+    CHECK_TRUE(host.ReadScriptMember(host.RootScriptObject(), "Model", model));
+    const auto* bound = host.World().GetNode(host.FindVisualByOwnerName("LifeText"));
+    const auto* divider = host.World().GetNode(host.FindVisualByOwnerName("TitleRule"));
+    CHECK_TRUE(bound && bound->Text().text == "1423");
+    CHECK_TRUE(divider && divider->box.bgGradId >= 0);
+    const auto button = host.FindVisualByOwnerName("Equip");
+    CHECK_TRUE(button.IsValid());
+    const auto rect = [&](aero::VisualLayoutRectQuery field) {
+        return host.World().GetLayoutRectScalar(button, field);
+    };
+    ViewportInputEvent input{};
+    input.normX = (rect(aero::VisualLayoutRectQuery::ViewportX) +
+        rect(aero::VisualLayoutRectQuery::ViewportWidth) * 0.5f) / host.Config().viewportWidth;
+    input.normY = (rect(aero::VisualLayoutRectQuery::ViewportY) +
+        rect(aero::VisualLayoutRectQuery::ViewportHeight) * 0.5f) / host.Config().viewportHeight;
+    input.kind = ViewportInputEvent::Kind::PointerDown;
+    live.SendPointerEvent(input);
+    input.kind = ViewportInputEvent::Kind::PointerUp;
+    live.SendPointerEvent(input);
+    bound = host.World().GetNode(host.FindVisualByOwnerName("LifeText"));
+    CHECK_TRUE(bound && bound->Text().text == "1431");
+    live.Stop(false);
+
+    live.SetProjectContext({}, "ui/AnonymousPage.xaml", R"XML(
+<Page xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <TextBlock x:Name="StillVisible" Text="Unclassed Page"/>
+</Page>)XML");
+    if (!live.Start(&error)) std::cerr << "Unclassed Page start: " << error << '\n';
+    CHECK_TRUE(live.IsRunning() && live.SandboxUiHost());
+    const auto& plain = *live.SandboxUiHost();
+    const auto* text = plain.World().GetNode(plain.FindVisualByOwnerName("StillVisible"));
+    CHECK_TRUE(text && text->Text().text == "Unclassed Page");
+    live.Stop(false);
+    std::cout << "[PASS] Classed Page preserves the view model, gradient resource, click handler, and unclassed fallback.\n";
+    return 0;
+}
+
+int TestMotionPackageLive() {
+    using namespace aero_studio::bridge;
+    const auto root = std::filesystem::path(AERO_STDLIB_DIR).parent_path() / "Samples/MotionGameDemo/Data";
+    CHECK_TRUE(std::filesystem::is_regular_file(root / "hero_knight.amob"));
+    StandaloneUiPreviewRunner live({}, AERO_STDLIB_DLL_PATH);
+    live.SetPreviewResolution(320u, 180u);
+    live.SetProjectContext(root, "MotionPreview.xaml", R"XML(
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:fx="clr-namespace:Aero.UI.Motion;assembly=Aero.UI.Motion">
+    <fx:MotionView x:Name="PreviewHero" Width="120" Height="120" Source="hero_knight.amob"/>
+</Window>)XML");
+    std::string error;
+    if (!live.Start(&error)) std::cerr << "Motion package Live start: " << error << '\n';
+    CHECK_TRUE(live.IsRunning() && live.SandboxUiHost());
+    auto& host = *live.SandboxUiHost();
+    const auto hero = host.FindVisualByOwnerName("PreviewHero");
+    float w = 0.0f, h = 0.0f;
+    CHECK_TRUE(hero.IsValid() && aero::motion::GetMotionNaturalSize(host.World(), hero, w, h));
+    CHECK_TRUE(w > 0.0f && h > 0.0f);
+    live.Stop(false);
     return 0;
 }
 
@@ -234,7 +620,7 @@ int TestStandaloneUiPreviewRunnerLiveMvvmBindingAndHiDpi() {
     CHECK_TRUE(runner.PollFrameOutput(f1));
     CHECK_TRUE(f1.frameRevision > f0.frameRevision);
 
-    // Verify HiDPI pointer hit-testing scales normalized coords against logical 800x450 viewport
+    // The headless view consumes the same pixel extent used by frame capture.
     auto* host = runner.SandboxUiHost();
     CHECK_TRUE(host != nullptr);
     const auto btnNode = host->FindVisualByOwnerName("TestClickBtn");
@@ -245,8 +631,8 @@ int TestStandaloneUiPreviewRunnerLiveMvvmBindingAndHiDpi() {
     const float bh = host->World().GetLayoutRectScalar(btnNode, aero::VisualLayoutRectQuery::ViewportHeight);
     ViewportInputEvent ev{};
     ev.kind = ViewportInputEvent::Kind::PointerDown;
-    ev.normX = (bx + bw * 0.5f) / 800.0f;
-    ev.normY = (by + bh * 0.5f) / 450.0f;
+    ev.normX = (bx + bw * 0.5f) / static_cast<float>(f0.gpuTexture.width);
+    ev.normY = (by + bh * 0.5f) / static_cast<float>(f0.gpuTexture.height);
     ev.button = 0;
     runner.SendPointerEvent(ev);
     ev.kind = ViewportInputEvent::Kind::PointerUp;
@@ -274,10 +660,13 @@ int TestExternalAeroEngineProcessIpcBridge() {
     const std::filesystem::path projRoot =
         std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/inspector_session";
 
+    // Exercise desktop discovery rather than bypassing it with a test-only SDK path.
+    const auto discovered = aero_studio::StudioWorkbenchSession::DiscoverOfficialRuntimeHostExe(AEROSTUDIO_ROOT_DIR);
+    CHECK_TRUE(!discovered.empty());
     ComponentSchemaRegistry schemaReg;
     ExternalProcessRuntimeBridge extBridge;
     std::string launchErr;
-    if (!extBridge.LaunchHostProcess(hostExe, projRoot, {}, &schemaReg, &launchErr)) {
+    if (!extBridge.LaunchHostProcess(discovered, projRoot, {}, &schemaReg, &launchErr)) {
         std::cerr << "[FAIL] LaunchHostProcess failed: " << launchErr << "\n";
         return 1;
     }
@@ -323,6 +712,19 @@ int TestExternalAeroEngineProcessIpcBridge() {
     CHECK_TRUE(extBridge.Start(&playErr));
     CHECK_TRUE(extBridge.IsRunning());
     extBridge.Tick(1.0f / 60.0f);
+    CHECK_TRUE(extBridge.SupportsHudKeyboard());
+    std::string reloadDiagnostic;
+    CHECK_TRUE(!extBridge.HotReloadXaml("ui/External.xaml",
+        R"(<Button xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Click="MissingExternalClick"/>)",
+        &reloadDiagnostic));
+    CHECK_TRUE(reloadDiagnostic.find("MissingExternalClick") != std::string::npos);
+    CHECK_TRUE(reloadDiagnostic.find("HUD generation") != std::string::npos);
+    CHECK_TRUE(extBridge.HotReloadXaml("ui/External.xaml",
+        R"(<Button xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Content="Retry"/>)",
+        &reloadDiagnostic));
+    CHECK_TRUE(reloadDiagnostic.empty());
+    extBridge.SendInputKey(static_cast<std::uint16_t>(aero::KeyCode::Tab), true, aero::KeyMod_Shift);
+    extBridge.ReleaseInputKeys();
 
     std::vector<LiveRuntimeEntityNode> liveNodes;
     CHECK_TRUE(extBridge.EnumerateLiveSceneTree(liveNodes));
@@ -570,7 +972,21 @@ int TestHardwareVectorGizmosMultiPivotAndPieWorkbench() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    aero::motion::RegisterMotionExtension();
+    if (argc == 2 && std::string_view(argv[1]) == "ClassedPagePreview") return TestClassedPagePreview();
+    if (argc == 2 && std::string_view(argv[1]) == "MotionPackageLive") return TestMotionPackageLive();
+    if (argc >= 2 && std::string_view(argv[1]) == "PublishedUserControlEvent") {
+        const bool keyboard = std::string_view(argv[argc - 1]) == "--keyboard-fixture";
+        const bool keep = keyboard || std::string_view(argv[argc - 1]) == "--keep-fixture";
+        const int count = argc - (keep ? 1 : 0);
+        if (count > 3 || (count == 3 && std::string_view(argv[2]).substr(0, 2) == "--")) return 2;
+        return TestUserControlClick(true, count == 3 ? std::filesystem::absolute(argv[2]) : std::filesystem::path{}, keep, keyboard);
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "UserControlKeyboard") return TestUserControlClick(false, {}, false, true);
+    if (argc == 2 && std::string_view(argv[1]) == "PreviewDpi") return TestUserControlClick(false, {}, false, false, true);
+    if (argc == 2 && std::string_view(argv[1]) == "UserControlEvent") return TestUserControlClick();
+    if (int rc = TestUserControlClick(); rc != 0) return rc;
     if (int rc = TestStageBackdropAndAssetPreviewRegistry(); rc != 0) return rc;
     if (int rc = TestStandaloneUiPreviewRunnerLiveInteraction(); rc != 0) return rc;
     if (int rc = TestStandaloneUiPreviewRunnerLiveMvvmBindingAndHiDpi(); rc != 0) return rc;

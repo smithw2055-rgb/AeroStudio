@@ -1,4 +1,5 @@
 #include "aero_studio/assets/AssetDatabase.hpp"
+#include "../core/MotionXaml.hpp"
 #include "realscript/tooling/Json.h"
 
 #include <algorithm>
@@ -847,41 +848,11 @@ void AssetDatabase::ResolvePathDependencies(
         };
 
         if (rec.kind == AssetKind::Xaml) {
-            // Scan <MotionView ... Source="..."> tags in XAML
-            std::size_t pos = 0u;
-            while (pos < text.size()) {
-                const std::size_t lt = text.find("<MotionView", pos);
-                if (lt == std::string::npos) break;
-                const std::size_t nextAfterTag = lt + 11u;
-                if (nextAfterTag < text.size() &&
-                    !std::isspace(static_cast<unsigned char>(text[nextAfterTag])) &&
-                    text[nextAfterTag] != '>' && text[nextAfterTag] != '/') {
-                    pos = nextAfterTag;
-                    continue;
+            aero::XamlDomDocument dom;
+            if (text.find("MotionView") != std::string::npos && aero::XamlDomDocument::Parse(text, dom)) {
+                for (const auto& el : dom.Elements()) {
+                    if (const auto* src = detail::MotionViewSource(dom, el)) addResolved(src->value);
                 }
-                const std::size_t gt = text.find('>', lt);
-                const std::size_t tagEnd = (gt == std::string::npos) ? text.size() : gt;
-                const std::string_view tagView(text.data() + lt, tagEnd - lt);
-                for (std::size_t s = 0u; s < tagView.size(); ++s) {
-                    if (tagView.compare(s, 6u, "Source") == 0) {
-                        const bool prevOk = (s == 0u) || std::isspace(static_cast<unsigned char>(tagView[s - 1u]));
-                        if (!prevOk) continue;
-                        std::size_t eq = s + 6u;
-                        while (eq < tagView.size() && std::isspace(static_cast<unsigned char>(tagView[eq]))) ++eq;
-                        if (eq >= tagView.size() || tagView[eq] != '=') continue;
-                        ++eq;
-                        while (eq < tagView.size() && std::isspace(static_cast<unsigned char>(tagView[eq]))) ++eq;
-                        if (eq >= tagView.size() || (tagView[eq] != '"' && tagView[eq] != '\'')) continue;
-                        const char q = tagView[eq];
-                        const std::size_t valStart = eq + 1u;
-                        const std::size_t valEnd = tagView.find(q, valStart);
-                        if (valEnd != std::string_view::npos) {
-                            addResolved(tagView.substr(valStart, valEnd - valStart));
-                            break;
-                        }
-                    }
-                }
-                pos = (gt == std::string::npos) ? text.size() : gt + 1u;
             }
             continue;
         }
@@ -1325,57 +1296,23 @@ bool AssetDatabase::UpdateAssetPathReferences(
             continue;
         }
         if (ext == ".xaml" || ext == ".axaml") {
-            // Rewrite <MotionView ... Source="..."> matching normOld (direct or relative to XAML dir)
-            std::string updated = orig;
-            bool changed = false;
-            const std::filesystem::path xamlDir = U8Path(relFileStr).parent_path();
-            std::size_t pos = 0u;
-            while (pos < updated.size()) {
-                const std::size_t lt = updated.find("<MotionView", pos);
-                if (lt == std::string::npos) break;
-                const std::size_t gt = updated.find('>', lt);
-                const std::size_t tagEnd = (gt == std::string::npos) ? updated.size() : gt;
-                std::size_t s = lt;
-                bool matchedTag = false;
-                while (s < tagEnd) {
-                    if (updated.compare(s, 6u, "Source") == 0 && s > lt &&
-                        std::isspace(static_cast<unsigned char>(updated[s - 1u]))) {
-                        std::size_t eq = s + 6u;
-                        while (eq < tagEnd && std::isspace(static_cast<unsigned char>(updated[eq]))) ++eq;
-                        if (eq < tagEnd && updated[eq] == '=') {
-                            ++eq;
-                            while (eq < tagEnd && std::isspace(static_cast<unsigned char>(updated[eq]))) ++eq;
-                            if (eq < tagEnd && (updated[eq] == '"' || updated[eq] == '\'')) {
-                                const char q = updated[eq];
-                                const std::size_t valStart = eq + 1u;
-                                const std::size_t valEnd = updated.find(q, valStart);
-                                if (valEnd != std::string::npos && valEnd < tagEnd) {
-                                    const std::string curVal = updated.substr(valStart, valEnd - valStart);
-                                    std::string curNorm = realscript::text::AssetGuid::normalizeAssetPath(curVal);
-                                    bool matches = (curNorm == normOld);
-                                    if (!matches && !xamlDir.empty()) {
-                                        const std::string joinedNorm = realscript::text::AssetGuid::normalizeAssetPath(
-                                            ToUtf8GenericStr((xamlDir / U8Path(curNorm)).lexically_normal()));
-                                        matches = (joinedNorm == normOld);
-                                    }
-                                    if (matches) {
-                                        updated.replace(valStart, valEnd - valStart, normNew);
-                                        changed = true;
-                                        pos = valStart + normNew.size();
-                                        matchedTag = true;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    ++s;
-                }
-                if (!matchedTag) {
-                    pos = (gt == std::string::npos) ? updated.size() : gt + 1u;
-                }
+            aero::XamlDomDocument dom;
+            if (orig.find("MotionView") == std::string::npos || !aero::XamlDomDocument::Parse(orig, dom)) continue;
+            const auto xamlDir = U8Path(relFileStr).parent_path();
+            std::vector<aero::XamlTextPatch> patches;
+            for (const auto& el : dom.Elements()) {
+                const auto* src = detail::MotionViewSource(dom, el);
+                if (!src) continue;
+                const auto curNorm = realscript::text::AssetGuid::normalizeAssetPath(src->value);
+                if (curNorm != normOld && (xamlDir.empty() ||
+                    realscript::text::AssetGuid::normalizeAssetPath(
+                        ToUtf8GenericStr((xamlDir / U8Path(curNorm)).lexically_normal())) != normOld)) continue;
+                patches.push_back({src->valueInnerSpan.startOffset, src->valueInnerSpan.Length(),
+                                   aero::EncodeXmlAttributeValue(normNew, src->quoteChar)});
             }
-            if (changed) writes.push_back({entry.path(), {}, {}, std::move(updated)});
+            if (!patches.empty()) {
+                writes.push_back({entry.path(), {}, {}, aero::XamlDomDocument::ApplyPatches(orig, std::move(patches))});
+            }
             continue;
         }
         if (orig.find(normOld) == std::string::npos) {

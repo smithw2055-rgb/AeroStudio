@@ -26,11 +26,12 @@ struct XamlResourceEntry {
     std::string key;
     std::string kind;
     std::string previewValue;
-    std::string scopeLabel; // "Local", "App", "Merged"
+    std::string scopeLabel; // "Local", "App", "Merged", or discovery-only "Project"
     std::string absPath;
     std::string relPath;
     int line1Based = 1;
     std::int32_t elementId = -1;
+    std::string sourceIdentity; // Canonical file, dictionary span, definition span, and source revision.
 };
 
 struct XamlGradientStop {
@@ -67,9 +68,15 @@ public:
         const std::filesystem::path& absPath = {},
         const std::filesystem::path& projectRoot = {});
 
+    // The project browser sees all entries; lookup and diagnostics only see
+    // reachable resources when a document is active.
     [[nodiscard]] const std::vector<XamlResourceEntry>& Entries() const noexcept { return entries_; }
     [[nodiscard]] std::vector<std::string> AllKeys() const;
     [[nodiscard]] const XamlResourceEntry* FindByKey(std::string_view key) const noexcept;
+    [[nodiscard]] const XamlResourceEntry* FindByIdentity(std::string_view identity) const noexcept;
+    [[nodiscard]] static std::string DocumentIdentity(const std::filesystem::path& path, std::string_view source);
+    [[nodiscard]] static std::string DefinitionIdentity(const std::filesystem::path& path,
+        const aero::XamlDomDocument& dom, std::int32_t id, std::string_view documentIdentity = {});
 
 private:
     void IndexParsedDocument(
@@ -87,6 +94,7 @@ private:
         const aero::XamlDomDocument* overrideDom = nullptr);
 
     std::vector<XamlResourceEntry> entries_;
+    bool hasActiveDocument_ = false;
 };
 
 class XamlTemplateAndResourceService {
@@ -98,22 +106,30 @@ public:
         std::string_view controlTag,
         std::string_view styleKey = {});
 
-    // Injects synthesized Style+ControlTemplate into <Root.Resources>, binds Style="{StaticResource ...}"
-    // on targetControlElemId, and optionally outputs the newly inserted <ControlTemplate> element ID.
+    // Resolve an authored template without synthesizing a replacement. Only
+    // follow references provably visible to this element in the active DOM.
+    [[nodiscard]] static std::int32_t ResolveAuthoredTemplate(
+        const aero::XamlDomDocument& dom, std::int32_t targetId,
+        bool itemTemplate, std::string* outError = nullptr);
+
+    enum class TemplateEdit { Copy, Create };
+
+    // Copy preserves authored markup; Create is explicit and never overwrites an existing template.
     static bool InjectControlTemplateCopy(
         aero::XamlDomDocument& dom,
         std::int32_t targetControlElemId,
         std::string_view styleKey = {},
         std::int32_t* outTemplateElemId = nullptr,
-        std::string* outError = nullptr);
+        std::string* outError = nullptr,
+        TemplateEdit mode = TemplateEdit::Copy);
 
-    // Synthesizes ItemTemplate (<DataTemplate>) for ItemsControl / ListBox / ComboBox into <Root.Resources>
     static bool InjectDataTemplateCopy(
         aero::XamlDomDocument& dom,
         std::int32_t targetItemsControlId,
         std::string_view templateKey = {},
         std::int32_t* outTemplateElemId = nullptr,
-        std::string* outError = nullptr);
+        std::string* outError = nullptr,
+        TemplateEdit mode = TemplateEdit::Copy);
 
     // Configures <Tag.ItemsPanel><ItemsPanelTemplate> (StackPanel / WrapPanel / UniformGrid)
     static bool SetItemsPanelKind(
@@ -129,6 +145,18 @@ public:
         std::string_view componentName,
         std::string& outUserControlXaml,
         std::string* outError = nullptr);
+
+    // Verify the selected row is the lexical winner for an ordinary visual.
+    // This never mutates the project dictionary or the active DOM.
+    static bool ValidateScopedBrushReference(const aero::XamlDomDocument& dom, std::int32_t target,
+        const XamlResourceEntry& resource, const std::filesystem::path& root, const std::filesystem::path& active,
+        const std::unordered_map<std::string, std::string>& unsaved,
+        const XamlResourceGraphIndex& index, std::string* outError = nullptr);
+
+    // Resolve a row against current bytes, without treating a matching key in another file as the same definition.
+    static bool ValidateResourceRow(const XamlResourceEntry& row, const aero::XamlDomDocument& activeDom,
+        const std::filesystem::path& projectRoot, const std::filesystem::path& active,
+        const std::unordered_map<std::string, std::string>& unsaved, std::string* outError = nullptr);
 
     // 2. PART_* Contract Validation & Auto-Fix
     [[nodiscard]] static std::string ResolveTemplateTargetType(
@@ -172,7 +200,8 @@ public:
         aero::XamlDomDocument& dom,
         std::string_view resourceKey,
         std::string_view newValue,
-        std::string* outError = nullptr);
+        std::string* outError = nullptr,
+        std::int32_t exactElementId = -1);
 
     [[nodiscard]] static int CountResourceUsagesInDom(
         const aero::XamlDomDocument& dom,

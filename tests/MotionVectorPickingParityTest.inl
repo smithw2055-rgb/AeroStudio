@@ -139,15 +139,14 @@ int TestMotionVectorPickingParity() {
     auto owner=std::make_shared<MotionDocumentOwner>();
     CHECK_TRUE(DecodeAmobOwned(bytes.data(),bytes.size(),*owner,&error));
     VisualWorld world;
-    const auto view=world.CreateNode(VisualKind::MotionScene);
+    const auto view=aero::motion::CreateMotionSceneNode(world);
     world.SetRoot(view);
     CHECK_TRUE(world.SetSize(view,192.0f,128.0f));
-    CHECK_TRUE(world.SetMotionDocument(view,owner));
+    CHECK_TRUE(aero::motion::SetMotionDocument(world, view,owner));
     world.UpdateLayout(192.0f,128.0f);
-    auto* runtime=world.MotionRuntimeIfCreated();
-    const auto* node=world.GetNode(view);
-    CHECK_TRUE(runtime && node);
-    const MotionInstanceHandle h{node->motionInstanceIndex,node->motionInstanceGen};
+    auto* runtime=aero::motion::MotionRuntimeIfCreated(world);
+    const auto h = aero::motion::ResolveMotionEditorInstance(world, view);
+    CHECK_TRUE(runtime && h.IsValid());
     // Keep the state machine active: PlayMotionClip switches to standalone playback.
     const auto pose = [&](float dt) {
         (void)runtime->StepDeterministic(dt);
@@ -158,7 +157,7 @@ int TestMotionVectorPickingParity() {
         runtime->ComputeArtboardNodeWorldMatrices(h,transforms);
         const auto studio=MotionAuthoringController::PickEvaluatedVectorNodeAtArtboardPoint(
             p.x,p.y,0.0f,owner->View(),0u,runtime->GetEvaluatedNodes(h),transforms,0u);
-        const auto native=world.PickMotionListenerTarget(view,p);
+        const auto native=aero::motion::PickMotionListenerTarget(world, view,p);
         if (studio!=expected||native!=expected) {
             std::cerr<<"[parity] point=("<<p.x<<","<<p.y<<") expected="<<expected
                      <<" studio="<<studio<<" motionView="<<native<<"\n";
@@ -198,17 +197,17 @@ int TestMotionVectorPickingParity() {
     CHECK_TRUE(hit({78.0f,26.0f},4u) && hit({110.0f,26.0f},4u) && hit({95.0f,26.0f},kMotionInvalidIndex)); // Animated offset wraps.
     CHECK_TRUE(world.SetSize(view,384.0f,256.0f));
     world.UpdateLayout(384.0f,256.0f);
-    CHECK_TRUE(world.PickMotionListenerTarget(view,{336.0f,156.0f})==6u);
-    CHECK_TRUE(world.PickMotionListenerTarget(view,{290.0f,156.0f})==kMotionInvalidIndex);
-    CHECK_TRUE(world.SetMotionStretch(view,Stretch::Uniform,StretchDirection::DownOnly));
+    CHECK_TRUE(aero::motion::PickMotionListenerTarget(world, view,{336.0f,156.0f})==6u);
+    CHECK_TRUE(aero::motion::PickMotionListenerTarget(world, view,{290.0f,156.0f})==kMotionInvalidIndex);
+    CHECK_TRUE(aero::motion::SetMotionStretch(world, view,Stretch::Uniform,StretchDirection::DownOnly));
     world.UpdateLayout(384.0f,256.0f);
-    CHECK_TRUE(world.PickMotionListenerTarget(view,{264.0f,142.0f})==6u);
-    CHECK_TRUE(world.PickMotionListenerTarget(view,{336.0f,156.0f})==kMotionInvalidIndex);
+    CHECK_TRUE(aero::motion::PickMotionListenerTarget(world, view,{264.0f,142.0f})==6u);
+    CHECK_TRUE(aero::motion::PickMotionListenerTarget(world, view,{336.0f,156.0f})==kMotionInvalidIndex);
     CHECK_TRUE(world.SetSize(view,160.0f,112.0f));
-    CHECK_TRUE(world.SetMotionStretch(view,Stretch::Uniform,StretchDirection::UpOnly));
+    CHECK_TRUE(aero::motion::SetMotionStretch(world, view,Stretch::Uniform,StretchDirection::UpOnly));
     world.UpdateLayout(160.0f,112.0f);
-    CHECK_TRUE(world.PickMotionListenerTarget(view,{152.0f,70.0f})==6u);
-    CHECK_TRUE(world.PickMotionListenerTarget(view,{165.0f,70.0f})==kMotionInvalidIndex);
+    CHECK_TRUE(aero::motion::PickMotionListenerTarget(world, view,{152.0f,70.0f})==6u);
+    CHECK_TRUE(aero::motion::PickMotionListenerTarget(world, view,{165.0f,70.0f})==kMotionInvalidIndex);
 
     EditorTransactionBus bus;
     MotionAuthoringController editor(bus);

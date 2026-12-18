@@ -36,15 +36,14 @@ int TestMotionShapeListeners() {
     auto owner = std::make_shared<MotionDocumentOwner>();
     CHECK_TRUE(DecodeAmobFromFile(asset, *owner, &error));
     VisualWorld world;
-    const auto view = world.CreateNode(VisualKind::MotionScene);
+    const auto view = aero::motion::CreateMotionSceneNode(world);
     world.SetRoot(view);
     CHECK_TRUE(world.SetSize(view, 512.0f, 512.0f));
-    CHECK_TRUE(world.SetMotionDocument(view, owner));
+    CHECK_TRUE(aero::motion::SetMotionDocument(world, view, owner));
     world.UpdateLayout(512.0f, 512.0f);
-    auto* runtime = world.MotionRuntimeIfCreated();
-    const auto* node = world.GetNode(view);
-    CHECK_TRUE(runtime && node);
-    const MotionInstanceHandle handle{node->motionInstanceIndex, node->motionInstanceGen};
+    auto* runtime = aero::motion::MotionRuntimeIfCreated(world);
+    const auto handle = aero::motion::ResolveMotionEditorInstance(world, view);
+    CHECK_TRUE(runtime && handle.IsValid());
     CHECK_TRUE(runtime->IsAlive(handle));
     const auto advance = [&]() {
         for (int i = 0; i < 16; ++i) (void)runtime->StepDeterministic(1.0f/60.0f);

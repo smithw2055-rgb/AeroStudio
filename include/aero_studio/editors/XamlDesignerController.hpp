@@ -37,6 +37,17 @@ struct SelectionAdornerRect {
     std::array<DesignerHandleRect, 8> handles{};
 };
 
+struct DesignerCanvasProjection {
+    // Layout coords are untransformed, absolute DIPs. Canvas coords exclude the editor's zoom/pan.
+    aero::Rect layoutRect{};
+    aero::Matrix4x4 layoutToCanvas{};
+    aero::Rect bounds{};
+    aero::Rect adornerBounds{};
+    // Present only when an actual scrolling ancestor cuts this element. The
+    // full layout rect/transform remain authoritative for edits and gizmos.
+    std::optional<aero::Rect> scrollVisibleLayoutRect;
+};
+
 struct DesignerElementBounds {
     std::int32_t elementId = -1;
     std::string tagName;
@@ -48,6 +59,12 @@ struct DesignerElementBounds {
     int depth = 0;
     int zOrder = 0;
     aero::VisualNodeId visualNodeId{};
+    std::optional<DesignerCanvasProjection> canvas;
+};
+
+struct XamlCanvasCloneOffset {
+    float x = 0.0f;
+    float y = 0.0f;
 };
 
 struct PaletteControlTemplate {
@@ -336,13 +353,14 @@ public:
         float localX,
         float localY) const;
 
-    // Hierarchy Drag Reparent / Reorder & x:Name Rename
+    // Hierarchy drop slots are indices in the destination before removal.
     bool ReparentOrReorderElement(
         std::int32_t elemId,
         std::int32_t newParentId,
         int insertIndex = -1,
         float canvasW = 800.0f,
-        float canvasH = 600.0f);
+        float canvasH = 600.0f,
+        std::string* outError = nullptr);
     bool RenameElementXName(
         std::int32_t elemId,
         std::string_view newName);
@@ -385,13 +403,16 @@ public:
         std::int32_t explicitParentId = -1,
         SingleChildConflictMode conflictMode = SingleChildConflictMode::AutoWrapInGrid,
         float canvasW = 800.0f,
-        float canvasH = 600.0f);
+        float canvasH = 600.0f,
+        bool lineRising = false,
+        std::string_view authoredSnippet = {});
     bool WrapSelectedInContainer(
         std::string_view wrapperTag = "Grid",
         float canvasW = 800.0f,
         float canvasH = 600.0f);
     bool UnwrapSelectedContainer();
-    bool DuplicateSelectedElement();
+    bool DuplicateSelectedElement(std::optional<XamlCanvasCloneOffset> canvasOffset = std::nullopt);
+    bool DeleteSelectedElements();
     bool ReorderSelectedElement(int siblingDelta);
 
     // Snap Grid & Design-Time Element Hidden / Lock (d:IsHidden / d:IsLocked)
@@ -422,7 +443,6 @@ private:
     std::vector<std::int32_t> selectedElementIds_;
     std::int32_t keyObjectElementId_ = -1;
     std::int32_t isolatedScopeElementId_ = -1;
-    std::unordered_set<std::int32_t> lockedElementIds_;
     float snapGridStep_ = 1.0f;
     std::vector<DesignerElementBounds> elementBounds_;
     std::vector<XamlAlignmentGuide> activeGuides_;

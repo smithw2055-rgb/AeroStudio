@@ -814,11 +814,14 @@ public partial class StudioShell {
         gameBar.AddItem(this.MakeToolbarSeparator());
         gameBar.AddItem(this._btnGameMute);
         gameBar.AddItem(this._btnGameStats);
+        this._btnGameXamlLiveTree = this.MakeLiveXamlTreeButton("game");
+        gameBar.AddItem(this._btnGameXamlLiveTree);
         gameBar.AddItem(this._btnGameMaxOnPlay);
         gameBar.AddItem(this.MakeToolbarSeparator());
         gameBar.AddItem(this._btnGameSplitView);
         gameBar.AddItem(this._btnGamePopOut);
         gameBar.AddItem(this.GamePresetResolutionText);
+        this.BuildGameXamlDiagnosticsButton(gameBar);
         outer.AddChild(gameBar);
 
         this.GameViewportStage = new Grid();
@@ -834,6 +837,7 @@ public partial class StudioShell {
         this.GameViewport.HorizontalAlignment = HorizontalAlignment.Stretch;
         this.GameViewport.VerticalAlignment = VerticalAlignment.Stretch;
         this.GameViewport.ViewportPointerDown += (object s, ViewportInputEventArgs e) => {
+            if (self.InterceptLiveXamlPointer("game", "down", e)) { return; }
             string pl = self.EncodePayloadPair("pointerX", self.FloatToStr(e.NormalizedX))
                 + self.EncodePayloadPair("pointerY", self.FloatToStr(e.NormalizedY))
                 + self.EncodePayloadPair("button", EditorMath.IntToStr(e.Button))
@@ -842,6 +846,7 @@ public partial class StudioShell {
             self.DispatchCommand("game_viewport_pointer_down", pl);
         };
         this.GameViewport.ViewportPointerMove += (object s, ViewportInputEventArgs e) => {
+            if (self.InterceptLiveXamlPointer("game", "move", e)) { return; }
             string pl = self.EncodePayloadPair("pointerX", self.FloatToStr(e.NormalizedX))
                 + self.EncodePayloadPair("pointerY", self.FloatToStr(e.NormalizedY))
                 + self.EncodePayloadPair("modifiers", EditorMath.IntToStr(e.Modifiers))
@@ -855,6 +860,7 @@ public partial class StudioShell {
             self.DispatchCommand("game_viewport_pointer_move", pl);
         };
         this.GameViewport.ViewportPointerUp += (object s, ViewportInputEventArgs e) => {
+            if (self.InterceptLiveXamlPointer("game", "up", e)) { return; }
             string pl = self.EncodePayloadPair("pointerX", self.FloatToStr(e.NormalizedX))
                 + self.EncodePayloadPair("pointerY", self.FloatToStr(e.NormalizedY))
                 + self.EncodePayloadPair("button", EditorMath.IntToStr(e.Button))
@@ -863,6 +869,7 @@ public partial class StudioShell {
             self.DispatchCommand("game_viewport_pointer_up", pl);
         };
         this.GameViewport.ViewportWheel += (object s, ViewportInputEventArgs e) => {
+            if (self.InterceptLiveXamlPointer("game", "wheel", e)) { return; }
             string pl = self.EncodePayloadPair("pointerX", self.FloatToStr(e.NormalizedX))
                 + self.EncodePayloadPair("pointerY", self.FloatToStr(e.NormalizedY))
                 + self.EncodePayloadPair("wheelDelta", self.FloatToStr(e.WheelDelta))
@@ -870,11 +877,22 @@ public partial class StudioShell {
                 + self.EncodePayloadPair("extra.hasPointer", "1");
             self.DispatchCommand("game_viewport_wheel", pl);
         };
+        this.GameViewport.LostFocus += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("game_input_blur", "");
+        };
         this.GameViewport.KeyDown += (object s, KeyEventArgs e) => {
+            if (e != null && e.Key == KeyCode.Escape && self.CancelLiveXamlPick("game")) {
+                e.Handled = true;
+                return;
+            }
             self.OnGameViewportKey(e, true);
         };
         this.GameViewport.KeyUp += (object s, KeyEventArgs e) => {
+            if (self.IsPreviewStopChord(e)) { e.Handled = true; return; }
             self.OnGameViewportKey(e, false);
+        };
+        this.GameViewport.GizmoRenderCallback = (DrawingContext dc) => {
+            self.DrawXamlRuntimeDiagnostics(dc, false);
         };
         this.GameViewportStage.AddChild(this.GameViewport);
 
@@ -1152,7 +1170,7 @@ public partial class StudioShell {
     }
 
     public void OnGameViewportKey(KeyEventArgs e, bool isDown) {
-        if (e.Key == KeyCode.F8 && isDown) {
+        if (e.Key == KeyCode.F8 && isDown && this._inPlacePlayExternal && !this._xamlInlinePreviewOn) {
             this.DispatchCommand("eject_camera", "");
             e.Handled = true;
             return;
@@ -1161,6 +1179,7 @@ public partial class StudioShell {
         string act = this.MapKeyToGameAction(e.Key);
         if (kc == 0 && act.Length == 0) { return; }
         string payload = this.EncodePayloadPair("keyCode", EditorMath.IntToStr(kc))
+            + this.EncodePayloadPair("modifiers", EditorMath.IntToStr(e.Modifiers))
             + this.EncodePayloadPair("inputAction", act);
         this.DispatchCommand(isDown ? "game_input_down" : "game_input_up", payload);
         e.Handled = true;

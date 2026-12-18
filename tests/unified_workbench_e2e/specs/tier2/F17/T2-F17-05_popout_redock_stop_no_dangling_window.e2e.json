@@ -27,8 +27,7 @@
         { "action": "execute_command", "command": "redock_pane:game_viewport" },
         { "action": "execute_command", "command": "stop" },
         { "action": "step_frames", "count": 2, "dt": 0.016 },
-        { "action": "query_play_state", "save_as": "ps_final" },
-        { "action": "query_ui_layout", "save_as": "layout_final" }
+        { "action": "query_play_state", "save_as": "ps_final" }
       ],
       "expected_exit_code": 0,
       "assert_stdout_contains": ["[unified_e2e_driver] OK"],

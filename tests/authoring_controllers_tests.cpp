@@ -1,4 +1,7 @@
 #include "aero_studio/core/EditorTransactionBus.hpp"
+#include "aero/app/AeroAppHost.hpp"
+#include "aero/compiler/AeroCompilerV3.hpp"
+#include "aero_studio/bindings/StudioWorkbenchSession.hpp"
 #include "aero_studio/core/ProjectValidator.hpp"
 #include "aero_studio/assets/AssetDatabase.hpp"
 #include "aero_studio/editors/MotionAuthoringController.hpp"
@@ -7,6 +10,7 @@
 #include "aero_studio/editors/SpriteSheetSlicer.hpp"
 #include "aero_studio/editors/VisualGraphEditorController.hpp"
 #include "aero_studio/editors/XamlDesignDataSynthesizer.hpp"
+#include "../src/editor/editors/XamlDatasetText.hpp"
 #include "aero_studio/editors/XamlDesignerController.hpp"
 #include "aero_studio/editors/XamlLanguageService.hpp"
 #include "aero_studio/editors/XamlTemplateAndResourceService.hpp"
@@ -129,6 +133,109 @@ int TestXamlDomEditorOpsAndDesignerController() {
     CHECK_TRUE(ctrl.SourceText().find("<Border") != std::string::npos);
     CHECK_TRUE(bus.Undo());
     CHECK_TRUE(bus.Redo());
+    return 0;
+}
+
+int TestXamlDesignerProjectedViewbox() {
+    using namespace aero_studio;
+    aero::AeroAppHostConfig config{};
+    config.headless = true;
+    config.preferSoftwareRasterizer = true;
+    config.viewportWidth = 800;
+    config.viewportHeight = 450;
+    aero::AeroAppHost host(config);
+    CHECK_TRUE(host.InitializeRuntime());
+    aero::AeroV3CompileInput in{};
+    in.includeStdlib = true;
+    in.useStdlibDll = true;
+    in.stdlibDllPath = AERO_STDLIB_DLL_PATH;
+    in.allowDiskCache = false;
+    in.xamlPath = "ViewboxPick.xaml";
+    in.xamlContent = R"XAML(<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Viewbox>
+    <Canvas Width="1280" Height="720">
+      <Border x:Name="Target" Width="200" Height="100" Canvas.Left="640" Canvas.Top="320" Background="#FF009CDC"/>
+    </Canvas>
+  </Viewbox>
+</Window>)XAML";
+    std::string error;
+    if (!host.CompileAndLoad(in, &error)) {
+        std::cerr << error << "\n";
+        return 1;
+    }
+    host.StepFrame(0.0f, true);
+    EditorTransactionBus bus;
+    XamlDesignerController ctrl(bus);
+    CHECK_TRUE(ctrl.LoadSource(in.xamlContent, &error));
+    CHECK_TRUE(ctrl.SyncVisualBoundsFromAppHost(host, host.RootVisualNode()) == 4u);
+    const auto id = ctrl.Dom().FindElementByName("Target");
+    std::int32_t hit = -1;
+    CHECK_TRUE(ctrl.HitTestCanvasPoint(455.0f, 217.0f, hit) && hit == id);
+    (void)ctrl.HitTestCanvasPoint(690.0f, 340.0f, hit);
+    CHECK_TRUE(hit != id);
+    ctrl.SelectElement(id);
+    const auto r = ctrl.GetSelectionAdorner();
+    CHECK_TRUE(r && std::fabs(r->x - 400.0f) < 1.0f && std::fabs(r->w - 125.0f) < 1.0f);
+    CHECK_TRUE(ctrl.ResizeOrMoveSelectedElement(25.0f, 0.0f, -1, {}, false, 800, 450));
+    CHECK_TRUE(ctrl.Dom().GetAttributeValue(id, "Canvas.Left").value_or("") == "680");
+    std::cout << "[PASS] Canvas picking, adorner and drag use Viewbox projection.\n";
+    return 0;
+}
+
+int TestXamlDesignerScrollViewportSelection() {
+    using namespace aero_studio;
+    aero::AeroAppHostConfig config{};
+    config.headless = true;
+    config.preferSoftwareRasterizer = true;
+    config.viewportWidth = 800;
+    config.viewportHeight = 450;
+    aero::AeroAppHost host(config);
+    CHECK_TRUE(host.InitializeRuntime());
+    aero::AeroV3CompileInput in{};
+    in.includeStdlib = true;
+    in.useStdlibDll = true;
+    in.stdlibDllPath = AERO_STDLIB_DLL_PATH;
+    in.allowDiskCache = false;
+    in.xamlPath = "ScrollPick.xaml";
+    in.xamlContent = R"X(<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+      <Viewbox>
+        <Canvas Width="1280" Height="720">
+          <ScrollViewer Canvas.Left="120" Canvas.Top="60" Width="180" Height="100"
+              HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Hidden">
+            <Border x:Name="Tall" Width="170" Height="340" Background="#FFFF9900"/>
+          </ScrollViewer>
+          <Border x:Name="Below" Canvas.Left="120" Canvas.Top="175" Width="170" Height="40" Background="#FF009CDC"/>
+        </Canvas>
+      </Viewbox>
+    </Window>)X";
+    std::string error;
+    CHECK_TRUE(host.CompileAndLoad(in, &error));
+    host.StepFrame(0.0f, true);
+    EditorTransactionBus bus;
+    XamlDesignerController ctrl(bus);
+    CHECK_TRUE(ctrl.LoadSource(in.xamlContent, &error));
+    CHECK_TRUE(ctrl.SyncVisualBoundsFromAppHost(host, host.RootVisualNode()) >= 6u);
+    const auto tall = ctrl.Dom().FindElementByName("Tall");
+    const auto below = ctrl.Dom().FindElementByName("Below");
+    const auto* bounds = ctrl.FindElementBounds(tall);
+    CHECK_TRUE(bounds && bounds->canvas && bounds->canvas->scrollVisibleLayoutRect);
+    CHECK_TRUE(std::fabs(bounds->canvas->layoutRect.height - 340.0f) < 1.0f &&
+        std::fabs(bounds->canvas->scrollVisibleLayoutRect->height - 100.0f) < 1.0f);
+    ctrl.SelectElement(tall);
+    const auto frame = ctrl.GetSelectionAdorner();
+    CHECK_TRUE(frame && std::fabs(frame->h - 62.5f) < 1.0f);
+    std::int32_t hit=-1;
+    CHECK_TRUE(ctrl.HitTestCanvasPoint(frame->x+20.0f,frame->y+20.0f,hit) && hit == tall);
+    CHECK_TRUE(ctrl.HitTestCanvasPoint(100.0f,120.0f,hit) && hit == below);
+    CHECK_TRUE(ctrl.HitTestAdornerHandle(frame->x + frame->w*0.5f, frame->y + frame->h) < 0);
+    ctrl.SelectElement(below);
+    const auto outside=ctrl.GetSelectionAdorner();
+    CHECK_TRUE(outside && outside->handles.front().handleIndex == 0);
+    CHECK_TRUE(ctrl.HitTestAdornerHandle(outside->x,outside->y) == 0);
+    CHECK_TRUE(ctrl.SourceText() == in.xamlContent && bus.UndoCount() == 0u);
+    std::cout << "[PASS] ScrollViewport visible selection and picking; full layout and unclipped grips preserved." << std::endl;
     return 0;
 }
 
@@ -723,7 +830,13 @@ int TestXamlInspectorPropertyAuditAndFiltering() {
     CHECK_TRUE(findProp(textSchema, "LineHeight") != nullptr && findProp(textSchema, "CharacterSpacing") != nullptr);
     CHECK_TRUE(findProp(buttonSchema, "CommandParameter") != nullptr && findProp(buttonSchema, "CommandParameter")->inspectorVisible);
     CHECK_TRUE(findProp(borderSchema, "BlendMode") != nullptr && findProp(borderSchema, "BlendMode")->kindStr == "Enum");
-    CHECK_TRUE(findProp(borderSchema, "NineSlice") != nullptr && findProp(borderSchema, "NineSlice")->kindStr == "Thickness");
+    const auto imageSchema = lang.InspectTypeSchema("Image");
+    CHECK_TRUE(findProp(borderSchema, "BorderThickness") != nullptr &&
+               findProp(borderSchema, "BorderThickness")->kindStr == "Thickness");
+    CHECK_TRUE(findProp(imageSchema, "Source") != nullptr && findProp(imageSchema, "Source")->inspectorVisible);
+    // Sprite atlas slicing is independent; Image/Border XAML has no runtime NineSlice property.
+    CHECK_TRUE(findProp(borderSchema, "NineSlice") == nullptr);
+    CHECK_TRUE(findProp(imageSchema, "NineSlice") == nullptr);
 
     // 6. Verify inline Grid track append helper (implicit 1-track -> 2-track + subsequent append)
     {
@@ -1138,9 +1251,9 @@ int TestM3DesignDataPresetsAssetDepsAndMotionUndo() {
             "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"\n"
             "        xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\">\n"
             "    <StackPanel>\n"
-            "        <TextBlock x:Name=\"TitleText\" Text=\"MAINWORLD COMMAND HUD\"/>\n"
-            "        <TextBlock x:Name=\"ScoreLabel\" Text=\"Energy: 40 / 100\"/>\n"
-            "        <ProgressBar x:Name=\"EnergyBar\" Value=\"40\"/>\n"
+            "        <TextBlock x:Name=\"TitleText\" Text=\"Energy: 40 / 100\"/>\n"
+            "        <TextBlock x:Name=\"ScoreLabel\" Text=\"{Binding TitleText}\"/>\n"
+            "        <ProgressBar x:Name=\"EnergyBar\" Value=\"{Binding EnergyBar}\"/>\n"
             "        <MotionView x:Name=\"BoostOrb\" Source=\"animations/BoostOrb.amob\" StateMachine=\"SkillOrbSM\"/>\n"
             "    </StackPanel>\n"
             "</Window>\n";
@@ -1181,6 +1294,9 @@ int TestM3DesignDataPresetsAssetDepsAndMotionUndo() {
             if (ev == "MotionEvent") hasEvent = true;
         }
         CHECK_TRUE(hasSource && hasSm && hasSpeed && hasEvent);
+        const auto stage = langSvc.InspectTypeSchema("fx:MotionStage");
+        CHECK_TRUE(std::any_of(stage.properties.begin(), stage.properties.end(),
+            [](const auto& prop) { return prop.name == "CameraZoom"; }));
     }
 
     // 3. AssetDatabase two-pass .ascene/.xaml -> .amob dependency resolution, path rewrite & ProjectValidator <MotionView>
@@ -1213,9 +1329,11 @@ int TestM3DesignDataPresetsAssetDepsAndMotionUndo() {
             out << "<!-- @aero-asset guid=22222222-2222-4222-8222-222222222222 -->\n"
                 << "<Window xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\"\n"
                 << "        xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\">\n"
-                << "    <StackPanel>\n"
-                << "        <MotionView x:Name=\"GoodOrb\" Source=\"animations/Orb.amob\"/>\n"
-                << "        <MotionView x:Name=\"BrokenOrb\" Source=\"animations/MissingOrb.amob\"/>\n"
+                << "    <StackPanel xmlns:fx=\"clr-namespace:Aero.UI.Motion;assembly=Aero.UI.Motion\">\n"
+                << "        <fx:MotionView x:Name=\"GoodOrb\" Source='animations/Orb.amob'/>\n"
+                << "        <fx:MotionView x:Name=\"BrokenOrb\" Source=\"animations/MissingOrb.amob\"/>\n"
+                << "        <fx:MotionView xmlns:fx=\"using:Other\" Source=\"animations/Orb.amob\"/>\n"
+                << "        <!-- <MotionView Source=\"animations/Orb.amob\"/> -->\n"
                 << "    </StackPanel>\n"
                 << "</Window>\n";
         }
@@ -1246,6 +1364,11 @@ int TestM3DesignDataPresetsAssetDepsAndMotionUndo() {
         std::vector<std::string> updatedFiles;
         CHECK_TRUE(db.UpdateAssetPathReferences("animations/Orb.amob", "animations/OrbRenamed.amob", &updatedFiles));
         CHECK_TRUE(updatedFiles.size() >= 2u);
+        std::ifstream renamed(tmpProj / "ui/Hud.xaml", std::ios::binary);
+        const std::string updated((std::istreambuf_iterator<char>(renamed)), std::istreambuf_iterator<char>());
+        CHECK_TRUE(updated.find("GoodOrb\" Source='animations/OrbRenamed.amob'") != std::string::npos);
+        CHECK_TRUE(updated.find("using:Other\" Source=\"animations/Orb.amob\"") != std::string::npos);
+        CHECK_TRUE(updated.find("<!-- <MotionView Source=\"animations/Orb.amob\"/> -->") != std::string::npos);
     }
 
     // 4. MotionAuthoringController ClampSelectionAndIndices synchronous eval refresh on Undo
@@ -1402,6 +1525,85 @@ int TestXamlResourceIndexWithParsedDocument() {
     resources.RebuildFromProject({}, {}, newMarkup, {}, &dom);
     CHECK_TRUE(resources.FindByKey("Hud.Primary") == nullptr);
     CHECK_TRUE(resources.FindByKey("NewBrush") != nullptr);
+
+    // The browser inventories the entire project; validation, hover and
+    // navigation must resolve only the active page's actual dependencies.
+    ScopedTempDir fixture("xaml_resource_scopes");
+    const auto& root = fixture.path;
+    const auto ui = root / "ui";
+    std::filesystem::create_directories(ui / "Themes");
+    std::filesystem::create_directories(root / "Themes");
+    const auto write = [](const std::filesystem::path& path, std::string_view text) {
+        std::ofstream out(path, std::ios::binary);
+        out << text;
+        return out.good();
+    };
+    constexpr std::string_view page = R"xml(<Grid xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+      <Grid.Resources><ResourceDictionary>
+        <ResourceDictionary.MergedDictionaries>
+          <ResourceDictionary Source="Themes/First.xaml"/>
+          <ResourceDictionary Source="Themes/Last.xaml"/>
+          <ResourceDictionary Source="Themes/Missing.xaml"/>
+          <ResourceDictionary Source="pack://application:,,,/ui/Packed.xaml"/>
+        </ResourceDictionary.MergedDictionaries>
+        <SolidColorBrush x:Key="Primary" Color="Blue"/>
+      </ResourceDictionary></Grid.Resources>
+      <Button Background="{StaticResource Missing}" Foreground="{StaticResource Accent}"/>
+    </Grid>)xml";
+    CHECK_TRUE(write(ui / "Page.xaml", page));
+    CHECK_TRUE(write(ui / "Themes/First.xaml", R"xml(<ResourceDictionary xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+      <SolidColorBrush x:Key="Primary" Color="Red"/><SolidColorBrush x:Key="Accent" Color="Red"/>
+    </ResourceDictionary>)xml"));
+    CHECK_TRUE(write(ui / "Themes/Last.xaml", R"xml(<ResourceDictionary xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+      <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="../Base.xaml"/></ResourceDictionary.MergedDictionaries>
+      <SolidColorBrush x:Key="Accent" Color="Green"/>
+    </ResourceDictionary>)xml"));
+    CHECK_TRUE(write(ui / "Base.xaml", R"xml(<ResourceDictionary xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><SolidColorBrush x:Key="Stale" Color="White"/></ResourceDictionary>)xml"));
+    CHECK_TRUE(write(ui / "Packed.xaml", R"xml(<ResourceDictionary xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><SolidColorBrush x:Key="Pack" Color="Gold"/></ResourceDictionary>)xml"));
+    CHECK_TRUE(write(root / "App.xaml", R"xml(<Application xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><Application.Resources><ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="AppBase.xaml"/></ResourceDictionary.MergedDictionaries>
+      <SolidColorBrush x:Key="Accent" Color="Purple"/><SolidColorBrush x:Key="Surface" Color="Purple"/>
+    </ResourceDictionary></Application.Resources></Application>)xml"));
+    CHECK_TRUE(write(root / "AppBase.xaml", R"xml(<ResourceDictionary xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+      <SolidColorBrush x:Key="Surface" Color="Black"/><SolidColorBrush x:Key="Global" Color="Silver"/>
+    </ResourceDictionary>)xml"));
+    // Same relative filename under the *wrong* directory. Neither this file
+    // nor its transitive imports should satisfy an unresolved page reference.
+    CHECK_TRUE(write(root / "Themes/Missing.xaml", R"xml(<ResourceDictionary xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+      <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="../Hidden.xaml"/></ResourceDictionary.MergedDictionaries>
+      <SolidColorBrush x:Key="Missing" Color="Orange"/>
+    </ResourceDictionary>)xml"));
+    CHECK_TRUE(write(root / "Hidden.xaml", R"xml(<ResourceDictionary xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"><SolidColorBrush x:Key="Hidden" Color="Red"/></ResourceDictionary>)xml"));
+    const auto base = (ui / "Base.xaml").generic_u8string();
+    const std::string baseKey(reinterpret_cast<const char*>(base.data()), base.size());
+    const std::string buffer = R"xml(<ResourceDictionary xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+      <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="Themes/Last.xaml"/></ResourceDictionary.MergedDictionaries>
+      <SolidColorBrush x:Key="Accent" Color="Teal"/><SolidColorBrush x:Key="Pending" Color="Violet"/>
+    </ResourceDictionary>)xml";
+    resources.RebuildFromProject(root, ui / "Page.xaml", page, {{baseKey, buffer}});
+    const auto resolves = [&](std::string_view key, std::string_view color) {
+        const auto* entry = resources.FindByKey(key);
+        return entry && entry->previewValue == color;
+    };
+    CHECK_TRUE(resolves("Primary", "Blue") && resolves("Accent", "Green"));
+    CHECK_TRUE(resolves("Surface", "Purple") && resolves("Global", "Silver") && resolves("Pack", "Gold"));
+    CHECK_TRUE(resolves("Pending", "Violet") && !resources.FindByKey("Stale"));
+    CHECK_TRUE(!resources.FindByKey("Missing") && !resources.FindByKey("Hidden"));
+    int discoverable = 0;
+    for (const auto& entry : resources.Entries()) {
+        if ((entry.key == "Missing" || entry.key == "Hidden") && entry.scopeLabel == "Project") ++discoverable;
+    }
+    CHECK_TRUE(discoverable == 2);
+    const XamlLanguageService language;
+    int unresolved = 0;
+    for (const auto& diagnostic : language.ValidateXaml(page, resources.AllKeys())) {
+        if (diagnostic.code != "XAML006") continue;
+        CHECK_TRUE(diagnostic.message.find("Missing") != std::string::npos);
+        ++unresolved;
+    }
+    CHECK_TRUE(unresolved == 1);
+    resources.RebuildFromProject(root);
+    CHECK_TRUE(resolves("Missing", "Orange") && resolves("Hidden", "Red"));
     return 0;
 }
 
@@ -1503,7 +1705,8 @@ int TestXamlDesigner5ProfessionalAuthoring() {
     std::int32_t curListId = tplDom.FindElementByName("InventoryList");
     CHECK_TRUE(curListId >= 0);
     std::int32_t dtElemId = -1;
-    CHECK_TRUE(XamlTemplateAndResourceService::InjectDataTemplateCopy(tplDom, curListId, "ItemCardTpl", &dtElemId, &err));
+    CHECK_TRUE(XamlTemplateAndResourceService::InjectDataTemplateCopy(
+        tplDom, curListId, "ItemCardTpl", &dtElemId, &err, XamlTemplateAndResourceService::TemplateEdit::Create));
     CHECK_TRUE(dtElemId >= 0);
     curListId = tplDom.FindElementByName("InventoryList");
     CHECK_TRUE(XamlTemplateAndResourceService::SetItemsPanelKind(tplDom, curListId, "WrapPanel", &err));
@@ -2252,11 +2455,115 @@ int TestMotionPenGeometryAndPersistence() {
     return 0;
 }
 
+int TestXamlPreviewIndexedGradientStops() {
+    constexpr auto source = R"GRAD(<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+      <VisualStateManager.VisualStateGroups>
+        <VisualStateGroup x:Name="Common">
+          <VisualState x:Name="Hover">
+            <Storyboard>
+              <ColorAnimationUsingKeyFrames Storyboard.TargetName="Bg" Storyboard.TargetProperty="(Panel.Background).(GradientBrush.GradientStops)[1].(GradientStop.Color)">
+                <LinearColorKeyFrame KeyTime="0" Value="#78DA9858"/>
+              </ColorAnimationUsingKeyFrames>
+              <DoubleAnimationUsingKeyFrames Storyboard.TargetName="Bg" Storyboard.TargetProperty="(Panel.Background).(GradientBrush.GradientStops)[0].(GradientStop.Offset)">
+                <DiscreteDoubleKeyFrame KeyTime="0" Value="0.125"/>
+              </DoubleAnimationUsingKeyFrames>
+              <ColorAnimationUsingKeyFrames Storyboard.TargetName="Bg" Storyboard.TargetProperty="(Panel.Background).(GradientBrush.GradientStops)[8].(GradientStop.Color)">
+                <LinearColorKeyFrame KeyTime="0" Value="#FFCC0000"/>
+              </ColorAnimationUsingKeyFrames>
+            </Storyboard>
+          </VisualState>
+        </VisualStateGroup>
+      </VisualStateManager.VisualStateGroups>
+      <Border x:Name="Bg">
+        <Border.Background>
+          <RadialGradientBrush>
+            <RadialGradientBrush.GradientStops>
+              <GradientStop Offset="0" Color="#3FDA9858"/>
+              <GradientStop Offset="1" Color="#3FDA9858"/>
+            </RadialGradientBrush.GradientStops>
+          </RadialGradientBrush>
+        </Border.Background>
+      </Border>
+      <Border x:Name="Sibling">
+        <Border.Background>
+          <LinearGradientBrush>
+            <GradientStop Offset="0" Color="#3FDA9858"/>
+            <GradientStop Offset="1" Color="#3FDA9858"/>
+          </LinearGradientBrush>
+        </Border.Background>
+      </Border>
+    </Grid>)GRAD";
+    aero::XamlDomDocument authored, preview;
+    CHECK_TRUE(aero::XamlDomDocument::Parse(source, authored));
+    const std::string shown = aero_studio::XamlVsmAndStoryboardCodec::BuildPreviewXamlForVisualState(
+        authored, "Common", "Hover", authored.RootElementId());
+    CHECK_TRUE(aero::XamlDomDocument::Parse(shown, preview));
+    const auto stopColors = [&](std::string_view name) {
+        std::vector<std::pair<std::string, std::string>> values;
+        const auto owner = preview.FindElementByName(name);
+        for (const auto& el : preview.Elements()) {
+            if (el.localName != "GradientStop") continue;
+            for (auto parent = preview.GetElement(el.parentId); parent; parent = preview.GetElement(parent->parentId)) {
+                if (parent->id != owner) continue;
+                values.emplace_back(*preview.GetAttributeValue(el.id, "Color"),
+                                    *preview.GetAttributeValue(el.id, "Offset"));
+                break;
+            }
+        }
+        return values;
+    };
+    const auto bg = stopColors("Bg");
+    CHECK_TRUE(bg.size() == 2u && bg[0].first == "#3FDA9858" && bg[0].second == "0.125" &&
+               bg[1].first == "#78DA9858" && bg[1].second == "1");
+    const auto sibling = stopColors("Sibling");
+    CHECK_TRUE(sibling.size() == 2u && sibling[0].first == "#3FDA9858" && sibling[1].first == "#3FDA9858");
+    CHECK_TRUE(shown.find("Fill.Stop1Color=") == std::string::npos &&
+               shown.find("Unsupported.GradientStop=") == std::string::npos);
+    CHECK_TRUE(authored.SourceText() == source);
+    CHECK_TRUE(aero_studio::XamlVsmAndStoryboardCodec::BuildPreviewXamlForVisualState(
+        authored, "Common", "Base", authored.RootElementId()) == source);
+    return 0;
+}
+
 #include "MotionVectorTopologyTest.inl"
+#include "xaml_scoped_rename_tests.inl"
+#include "xaml_canvas_safety_tests.inl"
+#include "xaml_binding_safety_tests.inl"
+#include "xaml_focus_navigation_tests.inl"
+#include "xaml_round_trip_tests.inl"
+#include "xaml_resource_mutation_tests.inl"
+#include "xaml_value_curve_native_tests.inl"
 
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string_view(argv[1]) == "--xaml-value-curve")
+        return TestXamlValueCurveSampling(argc > 2 ? std::filesystem::path(argv[2]) : std::filesystem::path{});
+    if (argc > 1 && std::string_view(argv[1]) == "--xaml-preview-gradient") {
+        const int result = TestXamlPreviewIndexedGradientStops();
+        if (!result) std::cout << "[PASS] exact indexed VSM gradient preview and source preservation.\n";
+        return result;
+    }
+    if (argc > 1 && std::string_view(argv[1]) == "--xaml-scroll-selection") return TestXamlDesignerScrollViewportSelection();
+    if (argc > 1 && std::string_view(argv[1]) == "--xaml-project-viewbox") {
+        if (const int rc = TestXamlDesignerScrollViewportSelection(); rc != 0) return rc;
+        return TestXamlDesignerProjectedViewbox();
+    }
+    if (argc > 1 && std::string_view(argv[1]) == "--xaml-canvas-safety") return TestXamlCanvasPropertySafety();
+    if (argc > 1 && std::string_view(argv[1]) == "--xaml-binding-safety") return TestXamlBindingSafety();
+    if (argc > 1 && std::string_view(argv[1]) == "--xaml-imported-design-data")
+        return TestImportedXamlDesignData();
+    if (argc > 1 && std::string_view(argv[1]) == "--xaml-static-stats")
+        return TestStaticAnimatedStatPreview();
+    if (argc > 1 && std::string_view(argv[1]) == "--xaml-round-trip") {
+        if (int rc = TestXamlVsmStoryboardRecordingAndAnimatedSourceKind(); rc != 0) return rc;
+        return TestXamlTemplateAndStoryboardRoundTrip();
+    }
+    if (argc > 1 && std::string_view(argv[1]) == "--xaml-scoped-rename") return TestXamlScopedRename();
+    if (argc > 1 && std::string_view(argv[1]) == "--xaml-focus") {
+        if (int rc = TestXamlFocusNavigation(); rc != 0) return rc;
+        return TestXamlFocusRuntime();
+    }
     if (argc > 1 && std::string_view(argv[1]) == "--motion-topology") return TestMotionVectorTopology();
     if (int rc = TestMotionVectorTopology(); rc != 0) return rc;
     if (argc > 1 && std::string_view(argv[1]) == "--motion-pen") {
@@ -2276,6 +2583,7 @@ int main(int argc, char** argv) {
         return result;
     }
     if (argc > 1 && std::string_view(argv[1]) == "--xaml-resource-index") {
+        if (int rc = TestXamlResourceMutations(); rc != 0) return rc;
         if (int rc = TestXamlResourceIndexWithParsedDocument(); rc != 0) return rc;
         std::cout << "[PASS] XAML resource index checks.\n";
         return 0;
@@ -2292,9 +2600,16 @@ int main(int argc, char** argv) {
         std::cout << "[PASS] authoring_controllers_tests (--motion-only) passed all checks.\n";
         return 0;
     }
+    if (int rc = TestXamlResourceMutations(); rc != 0) return rc;
     if (int rc = TestXamlResourceIndexWithParsedDocument(); rc != 0) return rc;
     if (int rc = TestXamlDomEditorOpsAndDesignerController(); rc != 0) return rc;
+    if (int rc = TestXamlScopedRename(); rc != 0) return rc;
+    if (int rc = TestXamlFocusNavigation(); rc != 0) return rc;
+    if (int rc = TestXamlPreviewIndexedGradientStops(); rc != 0) return rc;
+    if (int rc = TestXamlTemplateAndStoryboardRoundTrip(); rc != 0) return rc;
     if (int rc = TestXamlCanvasBoundsVisibilityAndLayoutConstraints(); rc != 0) return rc;
+    if (int rc = TestXamlCanvasPropertySafety(); rc != 0) return rc;
+    if (int rc = TestXamlBindingSafety(); rc != 0) return rc;
     if (int rc = TestLanguageGraphSequencerAndSlicer(); rc != 0) return rc;
     if (int rc = TestXamlVsmStoryboardRecordingAndAnimatedSourceKind(); rc != 0) return rc;
     if (int rc = TestXamlInspectorPropertyAuditAndFiltering(); rc != 0) return rc;

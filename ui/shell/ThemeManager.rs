@@ -875,7 +875,7 @@ public partial class StudioShell {
         }
     }
 
-    public void PolishStudioTreeItemRecursive(TreeViewItem tvi, float rowPadV, float indentPx, float rowSpacing) {
+    public void PolishStudioTreeItemRecursive(TreeViewItem tvi, float rowPadV, float indentPx, float rowSpacing, int outlineDepth = -1) {
         if (tvi == null) { return; }
         UIElement[] tviCh = tvi.Children();
         if (tviCh == null || tviCh.Length == 0) {
@@ -889,6 +889,7 @@ public partial class StudioShell {
         float capPadV = rowPadV;
         float capIndent = indentPx;
         float capSpace = rowSpacing;
+        int childOutlineDepth = outlineDepth < 0 ? -1 : outlineDepth + 1;
 
         if (tviCh != null && tviCh.Length > 0) {
             StackPanel root = tviCh[0] as StackPanel;
@@ -943,9 +944,16 @@ public partial class StudioShell {
                     }
                     root.RemoveChild(ip);
                     guideWrap = new Border();
-                    guideWrap.Margin = new Thickness(9.5f, 0.0f, 0.0f, 0.0f);
-                    guideWrap.Padding = new Thickness(Math.Maxf(4.0f, indentPx - 9.5f), 0.0f, 0.0f, 0.0f);
-                    guideWrap.BorderThickness = new Thickness(1.0f, 0.0f, 0.0f, 0.0f);
+                    if (outlineDepth >= 0) {
+                        // XAML outline only. Leave scene and asset tree indent behavior unchanged.
+                        guideWrap.Margin = new Thickness(outlineDepth < 3 ? 4.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+                        guideWrap.Padding = new Thickness(outlineDepth < 3 ? 3.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+                        guideWrap.BorderThickness = new Thickness(outlineDepth < 3 ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+                    } else {
+                        guideWrap.Margin = new Thickness(9.5f, 0.0f, 0.0f, 0.0f);
+                        guideWrap.Padding = new Thickness(Math.Maxf(4.0f, indentPx - 9.5f), 0.0f, 0.0f, 0.0f);
+                        guideWrap.BorderThickness = new Thickness(1.0f, 0.0f, 0.0f, 0.0f);
+                    }
                     this.BindThemeBorder(guideWrap, "Theme.BorderSubtle");
                     guideWrap.Child = ip;
                     root.AddChild(guideWrap);
@@ -967,7 +975,7 @@ public partial class StudioShell {
                         for (int ki = 0; ki < kc; ki += 1) {
                             DependencyObject kbox = capTvi.GetItemBoxAt(ki);
                             if (kbox is TreeViewItem) {
-                                self.PolishStudioTreeItemRecursive(kbox as TreeViewItem, capPadV, capIndent, capSpace);
+                                self.PolishStudioTreeItemRecursive(kbox as TreeViewItem, capPadV, capIndent, capSpace, childOutlineDepth);
                             }
                         }
                     };
@@ -996,7 +1004,7 @@ public partial class StudioShell {
             for (int ci = 0; ci < subCount; ci += 1) {
                 DependencyObject cbox = tvi.GetItemBoxAt(ci);
                 if (cbox is TreeViewItem) {
-                    this.PolishStudioTreeItemRecursive(cbox as TreeViewItem, rowPadV, indentPx, rowSpacing);
+                    this.PolishStudioTreeItemRecursive(cbox as TreeViewItem, rowPadV, indentPx, rowSpacing, childOutlineDepth);
                 }
             }
         }

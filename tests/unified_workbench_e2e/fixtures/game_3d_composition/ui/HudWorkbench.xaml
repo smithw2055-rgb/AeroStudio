@@ -37,7 +37,7 @@
 
         <Border Grid.Row="1" x:Name="StatsCard" Margin="0,16,0,0" HorizontalAlignment="Right" VerticalAlignment="Bottom" Width="280" Background="#E0111827" CornerRadius="10" Padding="16" BorderBrush="#FF334155" BorderThickness="1">
             <StackPanel Orientation="Vertical" Spacing="12">
-                <MotionView x:Name="BoostOrb" Source="animations/BoostOrb.amob" StateMachine="SkillOrbSM" Width="180" Height="180" HorizontalAlignment="Center"/>
+                <motion:MotionView xmlns:motion="clr-namespace:Aero.UI.Motion;assembly=Aero.UI.Motion" x:Name="BoostOrb" Source="animations/BoostOrb.amob" StateMachine="SkillOrbSM" Width="180" Height="180" HorizontalAlignment="Center"/>
                 <ProgressBar x:Name="EnergyBar" Minimum="0" Maximum="100" Value="40" Height="12"/>
                 <Button x:Name="BoostButton" Content="Activate Boost" Height="34" Background="#FF0284C7" Foreground="#FFFFFFFF"/>
             </StackPanel>

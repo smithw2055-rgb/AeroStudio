@@ -1,7 +1,7 @@
 #include "aero_studio/editors/MotionAuthoringController.hpp"
 #include "aero_studio/motion/MotionLiveEditSession.hpp"
 #include "aero_studio/motion/RiveToMotionCompiler.hpp"
-#include "aero/visual/VisualTree.hpp"
+#include "aero/motion/MotionVisualExtension.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -384,19 +384,20 @@ void TestLiveAttachToVisualWorldAndSwap() {
         std::filesystem::path(AERO_SAMPLES_DIR) / "MotionGameDemo" / "Data" / "slime_boss.amob";
 
     VisualWorld world;
-    const VisualNodeId rootId = world.CreateNode(VisualKind::MotionStage);
+    const VisualNodeId rootId = aero::motion::CreateMotionStageNode(world);
     world.SetRoot(rootId);
-    const VisualNodeId heroId = world.CreateNode(VisualKind::MotionScene);
+    const VisualNodeId heroId = aero::motion::CreateMotionSceneNode(world);
     world.AddChild(rootId, heroId);
 
-    Check(world.SetMotionSource(heroId, heroPath.string()), "VisualWorld::SetMotionSource loaded hero_knight.amob");
-    Check(world.SetMotionNumber(heroId, "MoveSpeed", 0.80f), "Set live MoveSpeed=0.80 on VisualWorld");
+    Check(aero::motion::SetMotionSource(world, heroId, heroPath.string()), "SetMotionSource loaded hero_knight.amob");
+    Check(aero::motion::SetMotionNumber(world, heroId, "MoveSpeed", 0.80f), "Set live MoveSpeed=0.80 on VisualWorld");
     world.UpdateLayout(800.0f, 600.0f);
-    Check(world.MotionRuntime().StepDeterministic(0.05f), "Step live VisualWorld MotionRuntime");
+    Check(aero::motion::MotionRuntime(world).StepDeterministic(0.05f), "Step live VisualWorld MotionRuntime");
 
     // Attach MotionEditor live session directly to VisualWorld's MotionScene node
     motion_editor_session_t sess = MotionEditor_CreateSession();
     Check(sess != nullptr, "Created MotionEditor session");
+    Check(!AttachMotionEditorToVisualNode(sess, &world, rootId), "A Motion stage cannot be attached as a scene");
     Check(AttachMotionEditorToVisualNode(sess, &world, heroId), "AttachMotionEditorToVisualNode succeeded");
 
     motion_editor_summary_t sum{};
@@ -423,7 +424,7 @@ void TestLiveAttachToVisualWorldAndSwap() {
               wcount == 2u && std::fabs(wcols[0].half_w - 72.0f) < 0.5f,
           "Live VisualWorld world-space collider immediately reflects half_w = 72");
 
-    // Add a new Trigger collider via structural LivePatch and verify VisualWorld::QueryMotionPointHit sees it
+    // Add a new Trigger collider via structural LivePatch and verify QueryMotionPointHit sees it
     motion_editor_collider_t trig{};
     trig.bone_node_index = 0u; // HeroRoot at (120, 148)
     trig.shape = 2u;           // Circle
@@ -457,10 +458,17 @@ void TestLiveAttachToVisualWorldAndSwap() {
     DetachMotionEditor(sess);
     MotionEditor_DestroySession(sess);
 
-    const VisualNode* vn = world.GetNode(heroId);
-    Check(vn != nullptr && world.MotionRuntime().IsAlive(MotionInstanceHandle{vn->motionInstanceIndex, vn->motionInstanceGen}),
+    const auto live = ResolveMotionEditorInstance(world, heroId);
+    Check(live.IsValid() && aero::motion::MotionRuntime(world).IsAlive(live),
           "Detaching and destroying MotionEditor session leaves live VisualWorld MotionInstance alive");
-    Check(world.MotionRuntime().StepDeterministic(0.016f), "VisualWorld MotionRuntime continues stepping cleanly after detach");
+    Check(aero::motion::MotionRuntime(world).StepDeterministic(0.016f), "VisualWorld MotionRuntime continues stepping cleanly after detach");
+
+    world.DestroyNode(heroId);
+    const auto replacement = CreateMotionSceneNode(world);
+    Check(SetMotionSource(world, replacement, heroPath.string()) &&
+          ResolveMotionEditorInstance(world, replacement).IsValid() &&
+          !ResolveMotionEditorInstance(world, heroId).IsValid(),
+          "A stale visual node must not resolve to the replacement Motion instance");
 }
 
 } // namespace

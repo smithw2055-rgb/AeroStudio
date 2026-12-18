@@ -42,7 +42,7 @@ if ($GuiBuild -ne (Resolve-Path -LiteralPath $configuredGui).Path) {
 }
 if (!$SkipBuild) {
     Invoke-Checked $cmake @('--build', $GuiBuild, '--config', $Configuration, '--parallel', "$Parallel",
-        '--target', 'aero-viewer', 'aerogui_app_dev_host')
+        '--target', 'aero-viewer', 'aerogui_app_dev_host', 'aerogui_pkg_motion')
     Invoke-Checked $cmake @('--build', $StudioBuild, '--config', $Configuration, '--parallel', "$Parallel",
         '--target', 'studio_workbench_e2e_tests')
 }

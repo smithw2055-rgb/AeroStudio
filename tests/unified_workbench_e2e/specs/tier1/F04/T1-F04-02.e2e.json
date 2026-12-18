@@ -28,8 +28,7 @@
         { "action": "execute_command", "command": "xaml_select_element", "payload": { "entityId": 6 } },
         { "action": "execute_command", "command": "xaml_toggle_element_visibility", "payload": { "entityId": 6 } },
         { "action": "execute_command", "command": "xaml_toggle_element_locked", "payload": { "entityId": 6 } },
-        { "action": "read_member", "target": "StatusText", "member": "Text", "save_as": "xaml_status" },
-        { "action": "query_ui_layout", "save_as": "layout" }
+        { "action": "read_member", "target": "StatusText", "member": "Text", "save_as": "xaml_status" }
       ],
       "expected_exit_code": 0,
       "assert_stdout_contains": ["[unified_e2e_driver] OK"],

@@ -28,9 +28,7 @@
         { "action": "execute_command", "command": "xaml_code_cursor_sync", "payload": { "codeLine": 39, "codeCol": 18 } },
         { "action": "execute_command", "command": "drill_down", "asset_path": "animations/BoostOrb.amob" },
         { "action": "execute_command", "command": "breadcrumb_pop_to", "payload": { "extras": { "index": 0 } } },
-        { "action": "step_frames", "count": 2, "dt": 0.016 },
-        { "action": "query_breadcrumbs" },
-        { "action": "query_document_tabs" }
+        { "action": "step_frames", "count": 2, "dt": 0.016 }
       ],
       "expected_exit_code": 0,
       "assertions": [

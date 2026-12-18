@@ -25,6 +25,7 @@ public partial class StudioShell {
     public bool _xamlDesignDataCardExpanded = false;
     public bool _xamlDesignDataUserToggled = false;
     public bool _xamlDesignDataHasOverrides = false;
+    public string _xamlDesignDataScope = "";
     public string[] _xamlDesignDataKeys;
     public string[] _xamlDesignDataKinds;
     public string[] _xamlDesignDataVals;
@@ -56,13 +57,38 @@ public partial class StudioShell {
     public bool _suppressGradStopSync = false;
 
     public bool _xamlSchemaPropsExpanded = false;
+    public bool _xamlTransformCardExpanded = false;
+    public bool _xamlTransformCardUserToggled = false;
+    public bool _xamlEffectsCardExpanded = false;
+    public bool _xamlEffectsCardUserToggled = false;
     public bool _xamlPaddingExpanded4 = false;
     public bool _xamlRadiusExpanded4 = false;
     public bool _xamlBorderExpanded4 = false;
-    public bool _xamlNineSliceExpanded4 = false;
     public bool _xamlScaleUniformLock = true;
     public string _xamlBindSourceKind = "DataContext"; // DataContext | ElementName | RelativeSource
     public string _xamlBindRelSource = "TemplatedParent";
+    public string _xamlBindOriginalValue = "";
+    public string[] _xamlBindInitialFields;
+    public string[] _xamlPropertyElementNames;
+    public TextBlock _xamlBindGuardText;
+    public string _xamlBindContextType = "";
+
+    public void HostSetXamlBindingContextType(string typeName) {
+        this._xamlBindContextType = typeName == null ? "" : typeName;
+    }
+    public Button _xamlBindApplyButton;
+
+    public void HostSetXamlPropertyElementNames(string names) {
+        this._xamlPropertyElementNames = names == null ? new string[0] : names.Split("|");
+    }
+
+    public bool XamlPropertyHasObjectSyntax(string prop) {
+        if (this._xamlPropertyElementNames == null) { return false; }
+        for (int i = 0; i < this._xamlPropertyElementNames.Length; i += 1) {
+            if (this._xamlPropertyElementNames[i] == prop) { return true; }
+        }
+        return false;
+    }
     public TextBox _xamlBindElemNameBox;
     public TextBox _xamlBindConverterBox;
     public TextBox _xamlBindConvParamBox;
@@ -185,6 +211,10 @@ public partial class StudioShell {
         this._xamlSampleFieldCount = 0;
         this._xamlDesignDataCardExpanded = false;
         this._xamlDesignDataUserToggled = false;
+        this._xamlTransformCardExpanded = false;
+        this._xamlTransformCardUserToggled = false;
+        this._xamlEffectsCardExpanded = false;
+        this._xamlEffectsCardUserToggled = false;
 
         this._xamlPropNames = new string[0];
         this._xamlPropVals = new string[0];
@@ -304,7 +334,9 @@ public partial class StudioShell {
         this._xamlDesignDataBound.Push(isBound);
     }
 
-    public void HostCommitXamlDesignDataFields(bool enabled, string activePreset, bool hasOverrides) {
+    public void HostCommitXamlDesignDataFields(bool enabled, string activePreset, bool hasOverrides, string scope) {
+        this._xamlDesignDataScope = scope == null ? "" : scope;
+        this.HostCheckXamlDataPanelScope(this._xamlDesignDataScope);
         this._xamlSampleDataOn = enabled;
         this._designDataEnabledUi = enabled;
         if (activePreset != null && activePreset.Length > 0) {
@@ -400,33 +432,6 @@ public partial class StudioShell {
         this._xamlCodeBehindMethodLines.Push(scriptLine1);
     }
 
-    public void HostSetXamlActiveGradientState(string propName, bool isRadial, float angleDeg, string stopsSpec) {
-        if (propName != null && propName.Length > 0 && propName == this._xamlInspBrushTarget) {
-            this._xamlInspBrushMode = isRadial ? "Radial" : "Linear";
-        }
-        this._xamlGradAngleDeg = angleDeg;
-        if (stopsSpec != null && stopsSpec.Length > 0) {
-            var offs = new float[0];
-            var cols = new string[0];
-            string[] items = stopsSpec.Split(";");
-            for (int i = 0; i < items.Length; i += 1) {
-                string it = items[i].Trim();
-                int ci = it.IndexOf(":");
-                if (ci > 0 && ci + 1 < it.Length) {
-                    float o = Math.Clampf(ParseUtil.ParseFloat(it.Substring(0, ci).Trim(), 0.0f), 0.0f, 1.0f);
-                    string c = it.Substring(ci + 1).Trim();
-                    offs.Push(o);
-                    cols.Push(c);
-                }
-            }
-            if (offs.Length >= 2) {
-                this._xamlGradStopOffsets = offs;
-                this._xamlGradStopColors = cols;
-                this._xamlGradSelectedStop = EditorMath.Clampi(this._xamlGradSelectedStop, 0, offs.Length - 1);
-            }
-        }
-    }
-
     public void HostSetXamlMarginAnchors(
         bool hasAnchors,
         bool leftLock, bool topLock, bool rightLock, bool bottomLock,
@@ -520,40 +525,26 @@ public partial class StudioShell {
     // ========================================================================
     public string BuildVsmRecordingExtraPayload() {
         if (!this._xamlVsmRecording) { return ""; }
-        string grp = (this._xamlActiveVsmGroup != null && this._xamlActiveVsmGroup.Length > 0)
-            ? this._xamlActiveVsmGroup
-            : "CommonStates";
-        string st = (this._xamlActiveVsmState != null && this._xamlActiveVsmState.Length > 0)
-            ? this._xamlActiveVsmState
-            : "Normal";
-        string tr = (this._xamlVsmTransitionSec != null && this._xamlVsmTransitionSec.Length > 0)
-            ? this._xamlVsmTransitionSec
-            : "0.25s";
-        string sbNm = (this._xamlSbName != null && this._xamlSbName.Length > 0)
-            ? this._xamlSbName
-            : (st + "_Transition");
-        string sbTime = this.FormatFixed2(this._xamlSbPlayheadSec);
-        return this.EncodePayloadPair("extra.vsmRecording", "1") +
-               this.EncodePayloadPair("extra.vsmGroup", grp) +
-               this.EncodePayloadPair("extra.vsmState", st) +
-               this.EncodePayloadPair("extra.vsmTransitionSec", tr) +
-               this.EncodePayloadPair("extra.sbRecording", "1") +
-               this.EncodePayloadPair("extra.sbName", sbNm) +
-               this.EncodePayloadPair("extra.sbTime", sbTime);
+        if (this._xamlAnimationTarget == "VisualState") {
+            return this.EncodePayloadPair("extra.authoringTarget", "VisualState") +
+                this.EncodePayloadPair("extra.vsmRecording", "1") +
+                this.EncodePayloadPair("extra.vsmGroup", this._xamlActiveVsmGroup) +
+                this.EncodePayloadPair("extra.vsmState", this._xamlActiveVsmState) +
+                this.EncodePayloadPair("extra.vsmTransitionSec", this._xamlVsmTransitionSec);
+        }
+        if (this._xamlAnimationTarget == "Storyboard") {
+            return this.EncodePayloadPair("extra.authoringTarget", "Storyboard") +
+                this.EncodePayloadPair("extra.vsmRecording", "0") +
+                this.EncodePayloadPair("extra.sbRecording", "1") +
+                this.EncodePayloadPair("extra.sbName", this._xamlSbName) +
+                this.EncodePayloadPair("extra.sbTime", this.FormatStoryboardTime(this._xamlSbPlayheadSec));
+        }
+        return "";
     }
 
     public void CommitXamlAttrEdit(int elemId, string attrName, string nextVal) {
-        if (this._suppressAnimInspectorSync) { return; }
+        if (this._suppressAnimInspectorSync || !this.CanLeaveStoryboardDraft()) { return; }
         string safeVal = nextVal == null ? "" : nextVal;
-        if (this._xamlVsmRecording && this.IsAnimatableXamlProp(attrName)) {
-            string selNm = this.GetSelectedXamlElementName();
-            string activeSt = (this._xamlActiveVsmState != null && this._xamlActiveVsmState.Length > 0)
-                ? this._xamlActiveVsmState
-                : "Normal";
-            if (activeSt == "Normal" || this.FindActiveStoryboardTrackIndex(selNm, attrName) >= 0) {
-                this.UpsertLocalStoryboardTrackKeyframe(selNm, attrName, safeVal, this._xamlSbPlayheadSec);
-            }
-        }
         string enc = this.EncodePayloadPair("entityId", EditorMath.IntToStr(elemId)) +
                      this.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(elemId)) +
                      this.EncodePayloadPair("propPath", attrName) +
@@ -566,6 +557,10 @@ public partial class StudioShell {
     }
 
     public void RemoveXamlAttrEdit(int elemId, string attrName) {
+        if (this._xamlVsmRecording) {
+            this.HostShowToast("warning", "Return to Base to reset the local property. Edit animation keys in the timeline.");
+            return;
+        }
         string enc = this.EncodePayloadPair("entityId", EditorMath.IntToStr(elemId)) +
                      this.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(elemId)) +
                      this.EncodePayloadPair("propPath", attrName);
@@ -1119,9 +1114,10 @@ public partial class StudioShell {
             if (self._xamlBindModeMenu == null) {
                 var cm = new ContextMenu();
                 self.PrepareCleanContextMenu(cm);
-                string[] bms = new string[3];
-                bms[0] = "OneWay"; bms[1] = "TwoWay"; bms[2] = "OneTime";
-                for (int mi = 0; mi < 3; mi += 1) {
+                string[] bms = new string[5];
+                bms[0] = "Default"; bms[1] = "OneWay"; bms[2] = "TwoWay";
+                bms[3] = "OneTime"; bms[4] = "OneWayToSource";
+                for (int mi = 0; mi < bms.Length; mi += 1) {
                     string capM = bms[mi];
                     var item = new MenuItem(capM);
                     item.Click += (object s2, RoutedEventArgs e2) => { self.SelectXamlBindMode(capM); };
@@ -1185,13 +1181,17 @@ public partial class StudioShell {
         convRow.AddChild(this._xamlBindConvParamBox);
         col.AddChild(convRow);
 
+        this._xamlBindGuardText = new TextBlock("");
+        this._xamlBindGuardText.TextWrapping = TextWrapping.Wrap;
+        this.BindThemeForeground(this._xamlBindGuardText, "Theme.TextMuted");
+        col.AddChild(this._xamlBindGuardText);
         var btnApply = this.MakeInspectorActionButton("apply", "Apply Binding", "Write {Binding ...} Markup Extension", "Theme.Accent", "Theme.TextOnAccent", "");
+        this._xamlBindApplyButton = btnApply;
         btnApply.Height = 24.0f;
         this.MarkButtonLocalChrome(btnApply);
         btnApply.Click += (object s, RoutedEventArgs e) => {
             string path = self._xamlBindPathBox != null && self._xamlBindPathBox.Text != null ? self._xamlBindPathBox.Text.Trim() : "";
-            if (path.Length == 0 && self._xamlBindSourceKind == "DataContext") { return; }
-            if (path.Length == 0) { path = "."; }
+            if (path.Length == 0 && self._xamlBindTargetKind != "xaml") { return; }
             string fb = self._xamlBindFallbackBox != null && self._xamlBindFallbackBox.Text != null ? self._xamlBindFallbackBox.Text.Trim() : "";
             string sf = self._xamlBindFormatBox != null && self._xamlBindFormatBox.Text != null ? self._xamlBindFormatBox.Text.Trim() : "";
             string elNm = (self._xamlBindSourceKind == "ElementName" && self._xamlBindElemNameBox != null && self._xamlBindElemNameBox.Text != null)
@@ -1216,18 +1216,25 @@ public partial class StudioShell {
                 self.XamlBindingBuilderPopup.IsOpen = false;
                 return;
             }
+            if (self._xamlBindSourceKind == "ElementName" && elNm.Length == 0) {
+                self._xamlBindGuardText.Text = "Enter the source element name.";
+                return;
+            }
             string enc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(self._xamlBindTargetElemId)) +
                          self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(self._xamlBindTargetElemId)) +
                          self.EncodePayloadPair("propPath", self._xamlBindTargetProp) +
-                         self.EncodePayloadPair("textPayload", path) +
-                         self.EncodePayloadPair("extra.path", path) +
-                         self.EncodePayloadPair("extra.mode", self._xamlBindMode) +
-                         self.EncodePayloadPair("extra.fallbackValue", fb) +
-                         self.EncodePayloadPair("extra.stringFormat", sf) +
-                         self.EncodePayloadPair("extra.elementName", elNm) +
-                         self.EncodePayloadPair("extra.relativeSource", relSrc) +
-                         self.EncodePayloadPair("extra.converter", conv) +
-                         self.EncodePayloadPair("extra.converterParam", convP);
+                         self.EncodePayloadPair("extra.bindingPatch", "true") +
+                         self.EncodePayloadPair("extra.originalBinding", self._xamlBindOriginalValue);
+            string[] now = self.CaptureXamlBindingFields(path, fb, sf, elNm, relSrc, conv, convP);
+            string[] fieldNames = new string[9];
+            fieldNames[0] = "path"; fieldNames[1] = "mode"; fieldNames[2] = "fallbackValue";
+            fieldNames[3] = "stringFormat"; fieldNames[4] = "elementName"; fieldNames[5] = "relativeSource";
+            fieldNames[6] = "converter"; fieldNames[7] = "converterParam"; fieldNames[8] = "sourceKind";
+            for (int i = 0; i < fieldNames.Length; i += 1) {
+                if (self._xamlBindInitialFields == null || now[i] != self._xamlBindInitialFields[i]) {
+                    enc += self.EncodePayloadPair("extra." + fieldNames[i], now[i]);
+                }
+            }
             self.DispatchCommand("xaml_apply_binding", enc);
             self.XamlBindingBuilderPopup.IsOpen = false;
         };
@@ -1235,6 +1242,14 @@ public partial class StudioShell {
 
         card.Child = col;
         this.XamlBindingBuilderPopup.Child = card;
+    }
+
+    public string[] CaptureXamlBindingFields(string path, string fb, string sf, string el, string rel, string conv, string param) {
+        string[] fields = new string[9];
+        fields[0] = path; fields[1] = this._xamlBindMode; fields[2] = fb;
+        fields[3] = sf; fields[4] = el; fields[5] = rel;
+        fields[6] = conv; fields[7] = param; fields[8] = this._xamlBindSourceKind;
+        return fields;
     }
 
     public void RefreshXamlBindRelSourceButtons() {
@@ -1252,6 +1267,7 @@ public partial class StudioShell {
     public void SelectXamlBindSourceTab(string srcKind) {
         this._xamlBindSourceKind = (srcKind == null || srcKind.Length == 0) ? "DataContext" : srcKind;
         bool isVm = (this._xamlBindSourceKind == "DataContext");
+        this.RebuildXamlBindingCandidatesList();
         bool isEl = (this._xamlBindSourceKind == "ElementName");
         bool isRel = (this._xamlBindSourceKind == "RelativeSource");
         if (this._btnBindSrcVm != null) { this.StyleRestrainedTogglePill(this._btnBindSrcVm, isVm, true); }
@@ -1270,9 +1286,6 @@ public partial class StudioShell {
         if (this._xamlBindElemNameBox != null) {
             this._xamlBindElemNameBox.Text = pickedName == null ? "" : pickedName;
         }
-        if (this._xamlBindPathBox != null && (this._xamlBindPathBox.Text == null || this._xamlBindPathBox.Text.Length == 0)) {
-            this._xamlBindPathBox.Text = "ActualWidth";
-        }
         if (this.XamlBindingBuilderPopup != null) {
             this.XamlBindingBuilderPopup.PlacementTarget = this._xamlLastBindAnchor != null ? this._xamlLastBindAnchor : this._xamlCtxPanel;
             this.XamlBindingBuilderPopup.IsOpen = true;
@@ -1280,7 +1293,7 @@ public partial class StudioShell {
     }
 
     public void SelectXamlBindMode(string mode) {
-        this._xamlBindMode = (mode == null || mode.Length == 0) ? "OneWay" : mode;
+        this._xamlBindMode = (mode == null || mode.Length == 0) ? "Default" : mode;
         if (this._btnBindModeDrop != null) {
             this.SetDropdownButtonLabel(this._btnBindModeDrop, this._xamlBindMode, "Theme.TextPrimary");
         }
@@ -1304,15 +1317,78 @@ public partial class StudioShell {
     public void RebuildXamlBindingCandidatesList() {
         if (this._xamlBindCandidatesPanel == null) { return; }
         this.ClearPanelChildrenSafely(this._xamlBindCandidatesPanel);
+        if (this._xamlBindSourceKind != "DataContext") { return; }
         var self = this;
+        string contextType = this._xamlBindTargetKind == "xaml" ? this._xamlBindContextType : "";
+        if (this._xamlBindTargetKind == "xaml") {
+            var scope = new TextBlock(contextType.Length > 0 ? "DataContext: " + contextType
+                : "Unknown DataContext. Project-wide suggestions only.");
+            scope.FontSize = 10.5f;
+            scope.TextWrapping = TextWrapping.Wrap;
+            this.BindThemeForeground(scope, "Theme.TextMuted");
+            this._xamlBindCandidatesPanel.AddChild(scope);
+        }
         string flt = (this._xamlBindFilterBox != null && this._xamlBindFilterBox.Text != null)
             ? this._xamlBindFilterBox.Text.Trim().ToLower()
             : "";
 
         int total = this._xamlBindMemberNames != null ? this._xamlBindMemberNames.Length : 0;
         int shown = 0;
+
+        // 0. Surface active Design Data (Sample JSON) fields first so designers can bind without C# ViewModels!
+        if (this._xamlDataPanelNames != null && this._xamlDataPanelNames.Length > 1) {
+            bool addedDataHdr = false;
+            for (int di = 1; di < this._xamlDataPanelNames.Length; di += 1) {
+                string dk = this._xamlDataPanelKinds[di];
+                if (dk == "Object" || dk == "Null") { continue; }
+                string dPath = this.BuildXamlDataPanelBindingPath(di);
+                if (dPath.Length == 0) { continue; }
+                string dVal = this._xamlDataPanelValues[di];
+                if (flt.Length > 0 && !(dPath + " " + dk + " " + dVal).ToLower().Contains(flt)) { continue; }
+                if (!addedDataHdr) {
+                    var dh = new TextBlock("DESIGN DATA (SAMPLE JSON)");
+                    dh.FontSize = 10.0f;
+                    dh.FontWeight = "SemiBold";
+                    this.BindThemeForeground(dh, "Theme.Success");
+                    this._xamlBindCandidatesPanel.AddChild(dh);
+                    addedDataHdr = true;
+                }
+                string capDPath = dPath;
+                string shortV = dVal.Length > 18 ? (dVal.Substring(0, 18) + "…") : dVal;
+                var dBtn = new Button();
+                var dRow = new StackPanel();
+                dRow.Orientation = Orientation.Horizontal;
+                dRow.Spacing = 5.0f;
+                dRow.VerticalAlignment = VerticalAlignment.Center;
+                dRow.IsHitTestVisible = false;
+                dRow.AddChild(this.MakeVectorIcon("sym_prop", 11.5f, "Theme.Success"));
+                var dLbl = new TextBlock(dPath + " : " + dk + (shortV.Length > 0 ? ("  (" + shortV + ")") : ""));
+                dLbl.FontSize = 11.5f;
+                dLbl.VerticalAlignment = VerticalAlignment.Center;
+                this.BindThemeForeground(dLbl, "Theme.TextPrimary");
+                dRow.AddChild(dLbl);
+                dBtn.SetContent(dRow);
+                dBtn.Height = 24.0f;
+                dBtn.HorizontalContentAlignment = HorizontalAlignment.Left;
+                dBtn.Padding = new Thickness(5.0f, 1.0f, 5.0f, 1.0f);
+                dBtn.CornerRadius = new CornerRadius(3.0f);
+                dBtn.BorderThickness = new Thickness(1.0f);
+                this.BindThemeBackground(dBtn, "Theme.BgInput");
+                this.BindThemeBorder(dBtn, "Theme.BorderSubtle");
+                this.MarkButtonLocalChrome(dBtn);
+                dBtn.Click += (object s, RoutedEventArgs e) => {
+                    if (self._xamlBindPathBox != null) {
+                        self._xamlBindPathBox.Text = capDPath;
+                    }
+                };
+                this._xamlBindCandidatesPanel.AddChild(dBtn);
+                shown += 1;
+            }
+        }
+
         for (int i = 0; i < total; i += 1) {
             string vmCls = this._xamlBindVmClasses[i];
+            if (contextType.Length > 0 && vmCls != contextType) { continue; }
             string mName = this._xamlBindMemberNames[i];
             string mKind = this._xamlBindMemberKinds[i];
             string vType = this._xamlBindValueTypes[i];
@@ -1356,16 +1432,27 @@ public partial class StudioShell {
         }
         if (shown == 0) {
             var hint = new TextBlock(total == 0
-                ? "No reflected ViewModel symbols cached yet — enter any Binding Path below."
-                : "No ViewModel members match filter.");
+                ? "No ViewModel or Design Data fields loaded yet — open the Data tab to add fields or type any Binding Path below."
+                : "No matching members. Enter a binding path below.");
             hint.FontSize = 11.5f;
             hint.TextWrapping = TextWrapping.Wrap;
             this.BindThemeForeground(hint, "Theme.TextMuted");
             this._xamlBindCandidatesPanel.AddChild(hint);
+            var openDataBtn = this.MakeTinyButton("+ Open Design Data Tab", "Author sample fields and drag/bind them to controls", "Theme.AccentSubtle", "Theme.AccentHover", "");
+            openDataBtn.Height = 22.0f;
+            openDataBtn.Click += (object s, RoutedEventArgs e) => {
+                if (self.XamlBindingBuilderPopup != null) { self.XamlBindingBuilderPopup.IsOpen = false; }
+                self.OpenDockedXamlDataTab();
+            };
+            this._xamlBindCandidatesPanel.AddChild(openDataBtn);
         }
     }
 
     public void OpenXamlBindingBuilderPopup(UIElement anchor, int elemId, string attrName, string curVal) {
+        if (this._xamlVsmRecording) {
+            this.HostShowToast("warning", "Return to Base to change the element's bindings.");
+            return;
+        }
         this.OpenCustomBindingBuilderPopup(anchor, "xaml", elemId, attrName, curVal);
     }
 
@@ -1373,19 +1460,25 @@ public partial class StudioShell {
         var clauses = new string[0];
         if (body == null || body.Length == 0) { return clauses; }
         int braceDepth = 0;
+        int indexDepth = 0;
         string quoteChar = "";
         int segStart = 0;
         for (int i = 0; i < body.Length; i += 1) {
             string ch = body.Substring(i, 1);
             if (quoteChar.Length > 0) {
-                if (ch == quoteChar) { quoteChar = ""; }
+                if (ch == "\\" && i + 1 < body.Length) { i += 1; }
+                else if (ch == quoteChar) { quoteChar = ""; }
             } else if (ch == "'" || ch == "\"") {
                 quoteChar = ch;
             } else if (ch == "{") {
                 braceDepth += 1;
             } else if (ch == "}") {
                 if (braceDepth > 0) { braceDepth -= 1; }
-            } else if (ch == "," && braceDepth == 0) {
+            } else if (ch == "[") {
+                indexDepth += 1;
+            } else if (ch == "]") {
+                if (indexDepth > 0) { indexDepth -= 1; }
+            } else if (ch == "," && braceDepth == 0 && indexDepth == 0) {
                 clauses.Push(body.Substring(segStart, i - segStart).Trim());
                 segStart = i + 1;
             }
@@ -1423,10 +1516,9 @@ public partial class StudioShell {
         this._xamlBindTargetElemId = targetId;
         this._xamlBindTargetProp = propName == null ? "" : propName;
 
-        string initPath = this._xamlBindTargetProp;
-        string initMode = (propName == "Text" || propName == "Value" || propName == "IsChecked" || propName == "SelectedItem")
-            ? "TwoWay"
-            : "OneWay";
+        this._xamlBindOriginalValue = curVal == null ? "" : curVal;
+        string initPath = resolvedKind == "xaml" ? "" : this._xamlBindTargetProp;
+        string initMode = "Default";
         string initFb = "";
         string initFmt = "";
         string initSrcKind = "DataContext";
@@ -1435,11 +1527,13 @@ public partial class StudioShell {
         string initConv = "";
         string initConvParam = "";
 
-        if (curVal != null && curVal.StartsWith("{Binding")) {
-            string inner = curVal.Substring(8);
+        string trimmedBinding = this._xamlBindOriginalValue.Trim();
+        bool simpleBinding = trimmedBinding == "{Binding}" || trimmedBinding.StartsWith("{Binding ") ||
+            trimmedBinding.StartsWith("{Binding\t") || trimmedBinding.StartsWith("{Binding\n");
+        if (simpleBinding && trimmedBinding.EndsWith("}")) {
+            string inner = trimmedBinding.Substring(8);
             if (inner.EndsWith("}")) { inner = inner.Substring(0, inner.Length - 1); }
             string[] clauses = this.SplitBindingMarkupClauses(inner.Trim());
-            bool gotExplicitPath = false;
             for (int ci = 0; ci < clauses.Length; ci += 1) {
                 string cl = clauses[ci];
                 if (cl.Length == 0) { continue; }
@@ -1464,7 +1558,6 @@ public partial class StudioShell {
                 if (eqIdx < 0) {
                     if (ci == 0) {
                         initPath = this.UnquoteBindingClauseVal(cl);
-                        gotExplicitPath = true;
                     }
                     continue;
                 }
@@ -1472,7 +1565,6 @@ public partial class StudioShell {
                 string kVal = this.UnquoteBindingClauseVal(cl.Substring(eqIdx + 1));
                 if (kName == "Path") {
                     initPath = kVal;
-                    gotExplicitPath = true;
                 } else if (kName == "Mode") {
                     initMode = kVal;
                 } else if (kName == "FallbackValue") {
@@ -1485,6 +1577,8 @@ public partial class StudioShell {
                 } else if (kName == "ElementName") {
                     initElemName = kVal;
                     initSrcKind = "ElementName";
+                } else if (kName == "Source") {
+                    initSrcKind = "ExplicitSource";
                 } else if (kName == "RelativeSource") {
                     string relBody = kVal;
                     if (relBody.StartsWith("{RelativeSource") && relBody.EndsWith("}")) {
@@ -1505,9 +1599,6 @@ public partial class StudioShell {
                     initConvParam = kVal;
                 }
             }
-            if (!gotExplicitPath && initSrcKind != "DataContext") {
-                initPath = ".";
-            }
         }
 
         this._xamlBindRelSource = initRelSrc;
@@ -1520,7 +1611,23 @@ public partial class StudioShell {
         if (this._xamlBindFilterBox != null) { this._xamlBindFilterBox.Text = ""; }
         this.SelectXamlBindSourceTab(initSrcKind);
         this.SelectXamlBindMode(initMode);
+        this._xamlBindInitialFields = this.CaptureXamlBindingFields(initPath.Trim(), initFb.Trim(), initFmt.Trim(),
+            initElemName.Trim(), initSrcKind == "RelativeSource" ? initRelSrc : "", initConv.Trim(), initConvParam.Trim());
+        bool propertyElement = resolvedKind == "xaml" && this.XamlPropertyHasObjectSyntax(this._xamlBindTargetProp);
+        bool complex = resolvedKind == "xaml" && !simpleBinding &&
+            (trimmedBinding.StartsWith("{MultiBinding") || trimmedBinding.StartsWith("{PriorityBinding") ||
+             trimmedBinding.StartsWith("{x:Bind") || trimmedBinding.StartsWith("{Binding"));
+        this._xamlBindApplyButton.IsEnabled = !(propertyElement || complex);
+        this._xamlBindGuardText.Text = propertyElement || complex ? "Edit this binding in XAML code to preserve its object syntax."
+            : (initSrcKind == "ExplicitSource" ? "The explicit Source is preserved unless you choose a different source." : "");
         this.RebuildXamlBindingCandidatesList();
+        if (resolvedKind == "xaml" && this._xamlDesignDataScope != null && this._xamlDesignDataScope.Length > 0 &&
+            (this._xamlDataPanelScope != this._xamlDesignDataScope || this._xamlDataPanelNames == null || this._xamlDataPanelNames.Length == 0)) {
+            this._xamlDataPanelEmbeddedOnly = true;
+            this.DispatchCommand("xaml_data_panel",
+                this.EncodePayloadPair("extra.operation", "open") +
+                this.EncodePayloadPair("extra.sampleScope", this._xamlDesignDataScope));
+        }
 
         this.XamlBindingBuilderPopup.PlacementTarget = anchor != null ? anchor : this._xamlCtxPanel;
         this.XamlBindingBuilderPopup.IsOpen = true;
@@ -1691,7 +1798,8 @@ public partial class StudioShell {
         }
 
         // 5. Per-property Resource Extraction (element-level Style/Template actions live on Element Header & Objects tree)
-        if (capAttr != "x:Name" && capAttr != "Name") {
+        if (sourceKind == 1 && capVal.Length > 0 && !capVal.Trim().StartsWith("{") &&
+            !capAttr.Contains(":") && !capAttr.Contains(".") && capAttr != "Name" && capAttr != "Style") {
             cm.AddItem(new Separator());
             var miExtRes = new MenuItem("Extract Value to Resource...");
             miExtRes.Click += (object s, RoutedEventArgs e) => {
@@ -1903,9 +2011,9 @@ public partial class StudioShell {
         int evalState = this.TryEvalActiveStoryboardProperty(selName, propName, ref evalVal, ref sbName);
 
         int nextMode = 0; // 0=State A (Base), 1=State B (Interpolated), 2=State C (Exact Keyframe), 3=RecReady (no track yet)
-        if (liveActive && evalState == 2) { nextMode = 2; }
-        else if (liveActive && evalState == 1) { nextMode = 1; }
-        else if (this._xamlVsmRecording && this.IsAnimatableXamlProp(propName)) { nextMode = 3; }
+        if (this._xamlWorkspaceMode == "Animate" && liveActive && evalState == 2) { nextMode = 2; }
+        else if (this._xamlWorkspaceMode == "Animate" && liveActive && evalState == 1) { nextMode = 1; }
+        else if ((this._xamlVsmRecording || this._xamlWorkspaceMode == "Animate") && this.IsAnimatableXamlProp(propName)) { nextMode = 3; }
 
         int visKey = nextMode * 4 + evalState;
         int prevKey = (this._animBindLastVisualMode != null && bi < this._animBindLastVisualMode.Length)
@@ -1962,7 +2070,9 @@ public partial class StudioShell {
         }
 
         if (diam != null && nextMode != 0) {
-            if (nextMode == 2) {
+            if (this._xamlAnimationTarget == "VisualState") {
+                diam.SetToolTip(propName + " — Record value in state " + this._xamlActiveVsmState);
+            } else if (nextMode == 2) {
                 diam.SetToolTip(propName + " — Keyframe (" + evalVal + ") @ " + tStr + " (Click to remove Keyframe)");
             } else if (nextMode == 1) {
                 diam.SetToolTip(propName + " — Interpolated (" + evalVal + ") @ " + tStr + " (Click to insert Keyframe)");
@@ -2160,6 +2270,7 @@ public partial class StudioShell {
     }
 
     public bool IsBindableXamlProp(string attrName) {
+        if (this.IsExposedXamlComponentString(attrName)) { return true; }
         return attrName == "Text" || attrName == "Content" || attrName == "Header" || attrName == "Title" ||
                attrName == "Value" || attrName == "Minimum" || attrName == "Maximum" ||
                attrName == "ItemsSource" || attrName == "SelectedItem" || attrName == "SelectedIndex" ||
@@ -3224,6 +3335,7 @@ public partial class StudioShell {
         if (hitIdx >= 0) {
             this._xamlGradSelectedStop = hitIdx;
             this._xamlGradStopDragging = true;
+            this._xamlInspectorGradientDragX = pt.X;
             this.SyncSelectedGradientStopControls();
             this._xamlGradPreviewBar.CaptureMouse();
             this._xamlGradPreviewBar.InvalidateDraw();
@@ -3231,7 +3343,8 @@ public partial class StudioShell {
             return;
         }
 
-        // Click on empty gradient space -> insert a new stop with sampled color!
+        if (this._xamlInspectorGradientState == "edit") { e.Handled = true; return; }
+        // For a new brush only, click empty space to add a sampled stop.
         string sampledHex = this.SampleGradientStopsAt(norm);
         float snapped = (float)EditorMath.RoundToInt(norm * 100.0f) * 0.01f;
         this._xamlGradStopOffsets.Push(snapped);
@@ -3250,6 +3363,7 @@ public partial class StudioShell {
         float w = this._xamlGradPreviewBar.ActualWidth > 40.0f ? this._xamlGradPreviewBar.ActualWidth : 220.0f;
         float padX = 8.0f;
         float barW = Math.Maxf(24.0f, w - padX * 2.0f);
+        if (Math.Absf(pt.X - this._xamlInspectorGradientDragX) < 1.0f) { return; }
         float norm = (float)EditorMath.RoundToInt(Math.Clampf((pt.X - padX) / barW, 0.0f, 1.0f) * 100.0f) * 0.01f;
         int idx = EditorMath.Clampi(this._xamlGradSelectedStop, 0, this._xamlGradStopOffsets.Length - 1);
         this._xamlGradStopOffsets[idx] = norm;
@@ -3269,32 +3383,33 @@ public partial class StudioShell {
     // Top Inspector Mode & Sample Data Strip
     // ========================================================================
     public void SetXamlInspTopMode(string mode) {
-        this._xamlInspTopMode = (mode == "Events") ? "Events" : "Properties";
+        this._xamlInspTopMode = (mode == "Events" || mode == "Interactions") ? "Events" : "Properties";
     }
 
     public Border BuildXamlInspectorTopHeaderCard(string safeTag, int elemId, int line1) {
         var self = this;
         var card = this.MakeCtxCardBorder();
-        card.Padding = new Thickness(4.0f, 4.0f, 4.0f, 4.0f);
+        card.Padding = new Thickness(4.0f, 3.0f, 4.0f, 3.0f);
         var stack = new StackPanel();
         stack.Orientation = Orientation.Vertical;
         stack.Spacing = 4.0f;
 
-        // Single sleek top bar: [Props | Events] + [d:Data icon] [+Mock JSON icon]
+        // Clean 2-tab Inspector Bar: [ Properties | Interactions ] (Noesis Studio / Blend)
         var topRow = new Grid();
-        topRow.SetColumnDefinitions("*,*,Auto,Auto");
-        topRow.ColumnSpacing = 3.0f;
+        topRow.SetColumnDefinitions("*,*");
+        topRow.ColumnSpacing = 4.0f;
         bool isProps = (this._xamlInspTopMode != "Events");
         bool isEvents = (this._xamlInspTopMode == "Events");
 
         var btnProps = this.MakeTinyButton("", "Inspect & Edit Element Properties",
             "Theme.Transparent",
             isProps ? "Theme.TextPrimary" : "Theme.TextMuted", "");
+        btnProps.Name = "XamlInspectorPropertiesTab";
         btnProps.Height = 24.0f;
         btnProps.CornerRadius = new CornerRadius(0.0f);
         btnProps.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 2.0f);
         this.BindThemeBorder(btnProps, isProps ? "Theme.Accent" : "Theme.Transparent");
-        this.SetIconChipContent(btnProps, "sliders", "Props",
+        this.SetIconChipContent(btnProps, "sliders", this.LocText("TabInspProperties", "Properties"),
             isProps ? "Theme.AccentHover" : "Theme.TextMuted",
             isProps ? "Theme.TextPrimary" : "Theme.TextMuted", 11.5f);
         this.MarkButtonLocalChrome(btnProps);
@@ -3304,14 +3419,15 @@ public partial class StudioShell {
         };
         UIElement.SetGridColumn(btnProps, 0);
 
-        var btnEvents = this.MakeTinyButton("", "Inspect Routed Events & Generate .rs Handlers",
+        var btnEvents = this.MakeTinyButton("", "Inspect Triggers, Behaviors & Routed Events",
             "Theme.Transparent",
             isEvents ? "Theme.TextPrimary" : "Theme.TextMuted", "");
+        btnEvents.Name = "XamlInspectorInteractionsTab";
         btnEvents.Height = 24.0f;
         btnEvents.CornerRadius = new CornerRadius(0.0f);
         btnEvents.BorderThickness = new Thickness(0.0f, 0.0f, 0.0f, 2.0f);
         this.BindThemeBorder(btnEvents, isEvents ? "Theme.Accent" : "Theme.Transparent");
-        this.SetIconChipContent(btnEvents, "bolt", "Events",
+        this.SetIconChipContent(btnEvents, "bolt", this.LocText("TabInspInteractions", "Interactions"),
             isEvents ? "Theme.AccentHover" : "Theme.TextMuted",
             isEvents ? "Theme.TextPrimary" : "Theme.TextMuted", 11.5f);
         this.MarkButtonLocalChrome(btnEvents);
@@ -3321,40 +3437,13 @@ public partial class StudioShell {
         };
         UIElement.SetGridColumn(btnEvents, 1);
 
-        this._btnXamlSampleDataChip = this.MakeIconButton(
-            "database",
-            "Toggle Design-Time Sample Data (d:Data)",
-            "Theme.Transparent",
-            this._xamlSampleDataOn ? "Theme.AccentHover" : "Theme.TextMuted",
-            "");
-        this._btnXamlSampleDataChip.Width = 22.0f;
-        this._btnXamlSampleDataChip.Height = 22.0f;
-        this.ApplyFlatIconToggleVisualWithColor(this._btnXamlSampleDataChip, "database", this._xamlSampleDataOn, "Theme.AccentHover", "Theme.TextMuted", 12.0f);
-        this._btnXamlSampleDataChip.Click += (object s, RoutedEventArgs e) => {
-            self._xamlSampleDataOn = !self._xamlSampleDataOn;
-            self.RefreshXamlSampleDataBadgeVisuals();
-            string enc = self.EncodePayloadPair("boolVal", self._xamlSampleDataOn ? "true" : "false") +
-                         self.EncodePayloadPair("extra.enabled", self._xamlSampleDataOn ? "1" : "0");
-            self.DispatchCommand("xaml_toggle_sample_data", enc);
-        };
-        UIElement.SetGridColumn(this._btnXamlSampleDataChip, 2);
-
-        var btnGenJson = this.MakeIconButton("add", "Generate Mock JSON Sample Data from ViewModel & {Binding} Paths", "Theme.Transparent", "Theme.TextSecondary", "");
-        btnGenJson.Width = 22.0f;
-        btnGenJson.Height = 22.0f;
-        this.MarkButtonLocalChrome(btnGenJson);
-        btnGenJson.Click += (object s, RoutedEventArgs e) => {
-            self.DispatchCommand("xaml_generate_sample_data", "");
-        };
-        UIElement.SetGridColumn(btnGenJson, 3);
-
+        // Kept non-null & detached so legacy sample-data badge refreshers remain safe
+        this._btnXamlSampleDataChip = this.MakeIconButton("database", "", "Theme.Transparent", "Theme.TextMuted", "");
         this._xamlSampleDatasetBadge = new TextBlock("");
         this._xamlSampleDatasetBadge.Visibility = Visibility.Collapsed;
 
         topRow.AddChild(btnProps);
         topRow.AddChild(btnEvents);
-        topRow.AddChild(this._btnXamlSampleDataChip);
-        topRow.AddChild(btnGenJson);
         stack.AddChild(topRow);
         this.RefreshXamlSampleDataBadgeVisuals();
 
@@ -3458,7 +3547,20 @@ public partial class StudioShell {
         var self = this;
         int capId = elemId;
         string fq = this._xamlInspFilterQuery == null ? "" : this._xamlInspFilterQuery.Trim().ToLower();
-        string catInteractivity = this.LocText("XamlCatInteractivity", "Bindings & Triggers");
+
+        // 1. Unified Triggers & Behaviors Card (moved here from bottom Animation dock!)
+        this._xamlPropsPanel.AddChild(this.MakeCtxSectionTitle(this.LocText("XamlCatTriggersBehaviors", "Triggers & Behaviors")));
+        var trigCard = this.MakeCtxCardBorder();
+        this._xamlTriggersBody = new StackPanel();
+        this._xamlTriggersBody.Orientation = Orientation.Vertical;
+        this._xamlTriggersBody.Spacing = 4.0f;
+        this._xamlTriggersBody.Visibility = Visibility.Visible;
+        trigCard.Child = this._xamlTriggersBody;
+        this._xamlPropsPanel.AddChild(trigCard);
+        this.RebuildXamlTriggersUi();
+
+        // 2. Routed Events (Code-Behind) Card
+        string catInteractivity = this.LocText("XamlCatEventsCodeBehind", "Events (Code-Behind)");
         this._xamlPropsPanel.AddChild(this.MakeCtxSectionTitle(
             fq.Length > 0
                 ? (catInteractivity + " — \"" + fq + "\"")
@@ -4092,7 +4194,6 @@ public partial class StudioShell {
             if (capToggle == "padding") { self._xamlPaddingExpanded4 = !show4; }
             else if (capToggle == "radius") { self._xamlRadiusExpanded4 = !show4; }
             else if (capToggle == "border") { self._xamlBorderExpanded4 = !show4; }
-            else if (capToggle == "slice") { self._xamlNineSliceExpanded4 = !show4; }
             if (show4 && asym) {
                 string u0 = self.ParseThicknessSide(safeVal, 0);
                 self.CommitXamlAttrEdit(capId, capProp, u0);
@@ -4658,6 +4759,8 @@ public partial class StudioShell {
 
         if (this.SupportsPaddingXamlTag(safeTag) && pn == "Padding") { return true; }
         if (this.SupportsBorderChromeXamlTag(safeTag) && (pn == "CornerRadius" || pn == "BorderThickness")) { return true; }
+        // Keep legacy unsupported Image/Border attributes in source only;
+        // do not surface editable generic rows for them either.
         if ((safeTag == "Image" || safeTag == "Border") && pn == "NineSlice") { return true; }
 
         bool isBrushless = (safeTag == "Image" || safeTag == "RenderTargetView" || safeTag == "Viewbox");
@@ -4786,6 +4889,7 @@ public partial class StudioShell {
     // Main Inspector Rebuild Entrypoint (builds detached, mounts ONCE)
     // ========================================================================
     public void RebuildBlendXamlInspector(string tagName, int elemId, int line1) {
+        this.ClearXamlBrushDropSlots(elemId);
         if (this._xamlPropsPanel == null) { return; }
         this._btnXamlSolidEye = null;
         this._btnXamlGradEye = null;
@@ -4816,6 +4920,7 @@ public partial class StudioShell {
 
     public void PopulateBlendXamlInspector(string tagName, int elemId, int line1) {
         this.ClearAnimInspectorBindings();
+        this._xamlTriggersBody = null;
         this._xamlLastInspectedTag = tagName == null ? "" : tagName;
         this._xamlLastInspectedLine1 = line1;
 
@@ -4855,10 +4960,7 @@ public partial class StudioShell {
                 }
             }
             string initBv = this.FindStagedXamlPropVal(this._xamlInspBrushTarget, "");
-            if (initBv.StartsWith("{")) { this._xamlInspBrushMode = "Resource"; }
-            else if (initBv.Contains("RadialGradient")) { this._xamlInspBrushMode = "Radial"; }
-            else if (initBv.Contains("LinearGradient")) { this._xamlInspBrushMode = "Linear"; }
-            else { this._xamlInspBrushMode = "Solid"; }
+            this._xamlInspBrushMode = initBv.StartsWith("{") ? "Resource" : "Solid";
         }
 
         // ====================================================================
@@ -4976,9 +5078,16 @@ public partial class StudioShell {
             };
             cm.AddItem(miExtStyle);
 
-            MenuItem miTplCopy = self.MakeStudioMenuItem("template", "Edit ControlTemplate / ItemTemplate Copy...", "", false, false, "Theme.Purple");
+            var originalTemplate = self.MakeStudioMenuItem("template", "Edit Original Template…", "", false, false, "Theme.AccentHover");
+            originalTemplate.Click += (object s2, RoutedEventArgs e2) => {
+                bool item = safeTag == "ItemsControl" || safeTag == "ListBox" || safeTag == "ListView" || safeTag == "ComboBox" || safeTag == "TabControl";
+                self.DispatchCommand("xaml_open_template_original", self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId)) +
+                    self.EncodePayloadPair("extra.itemTemplate", item ? "1" : "0") + self.EncodePayloadPair("extra.autoTemplate", "1"));
+            };
+            cm.AddItem(originalTemplate);
+            MenuItem miTplCopy = self.MakeStudioMenuItem("template", "Edit a Template Copy…", "", false, false, "Theme.Purple");
             miTplCopy.Click += (object s2, RoutedEventArgs e2) => {
-                if (safeTag == "ItemsControl" || safeTag == "ListBox" || safeTag == "ListView") {
+                if (safeTag == "ItemsControl" || safeTag == "ListBox" || safeTag == "ListView" || safeTag == "ComboBox") {
                     string dtEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
                                    self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId));
                     self.DispatchCommand("xaml_edit_data_template_copy", dtEnc);
@@ -4991,12 +5100,25 @@ public partial class StudioShell {
             };
             cm.AddItem(miTplCopy);
 
+            MenuItem miTplNew = self.MakeStudioMenuItem("template", "Create New ControlTemplate / ItemTemplate...", "", false, false, "Theme.TextSecondary");
+            miTplNew.Click += (object s2, RoutedEventArgs e2) => {
+                string enc = self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId)) +
+                             self.EncodePayloadPair("extra.createNew", "1");
+                if (safeTag == "ItemsControl" || safeTag == "ListBox" || safeTag == "ListView" || safeTag == "ComboBox") {
+                    self.DispatchCommand("xaml_edit_data_template_copy", enc);
+                } else {
+                    self.DispatchCommand("xaml_edit_template_copy", enc);
+                }
+            };
+            cm.AddItem(miTplNew);
+
             MenuItem miMakeUc = self.MakeStudioMenuItem("prefab", "Make Into Reusable UserControl...", "", false, false, "Theme.Info");
             miMakeUc.Click += (object s2, RoutedEventArgs e2) => {
                 string ucNm = self.GetSelectedXamlElementName();
                 if (ucNm.Length == 0) { ucNm = safeTag + "Card"; }
                 string ucEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
                                self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId)) +
+                               self.EncodePayloadPair("extra.uniqueName", "1") +
                                self.EncodePayloadPair("textPayload", ucNm);
                 self.DispatchCommand("xaml_make_user_control", ucEnc);
             };
@@ -5026,7 +5148,7 @@ public partial class StudioShell {
         string[] visVals = new string[3];
         visVals[0] = "Visible"; visVals[1] = "Hidden"; visVals[2] = "Collapsed";
         string[] visLbls = new string[3];
-        visLbls[0] = "Visible"; visLbls[1] = "Hidden"; visLbls[2] = "Collapsed";
+        visLbls[0] = "Vis"; visLbls[1] = "Hid"; visLbls[2] = "Col";
         idStack.AddChild(this.MakeSegmentedEnumRow(elemId, "Visibility", "Visibility", visVals, visLbls, "Visible"));
         idStack.AddChild(this.MakeDualBoolToggleRow(elemId, "Enabled", "IsEnabled", true, "HitTest", "IsHitTestVisible", true));
 
@@ -5065,14 +5187,8 @@ public partial class StudioShell {
         this._xamlPropsPanel.AddChild(idCard);
 
         // ====================================================================
-        // Collapsible Design Data Live Simulation Card (Smart Auto-Collapse)
-        // ====================================================================
-        if (this._xamlInspTopMode != "Events" && !this._xamlIsResourceDict) {
-            this.AppendXamlDesignDataInspectorCard(safeTag, elemId, line1);
-        }
-
-        // ====================================================================
-        // Events ⚡ Mode Branch
+        // Interactions ⚡ Mode Branch (Triggers + Behaviors + Routed Events)
+        // Note: Design Data now lives cleanly in Left-Bottom [Assets | Resources | Data]
         // ====================================================================
         if (this._xamlInspTopMode == "Events") {
             this.AppendXamlEventsTabCards(safeTag, elemId);
@@ -5095,6 +5211,7 @@ public partial class StudioShell {
             if (this._xamlSchemaPropNames != null) {
                 for (int si = 0; si < this._xamlSchemaPropNames.Length; si += 1) {
                     string sn = this._xamlSchemaPropNames[si];
+                    if (sn == "NineSlice" && (safeTag == "Image" || safeTag == "Border")) { continue; }
                     string sk = this._xamlSchemaPropKinds[si];
                     string sv = this._xamlSchemaCurVals[si];
                     if (sk == "Object" && (sv == null || sv.Length == 0)) { continue; }
@@ -5108,6 +5225,7 @@ public partial class StudioShell {
             if (this._xamlPropNames != null) {
                 for (int fi = 0; fi < this._xamlPropNames.Length; fi += 1) {
                     string pName = this._xamlPropNames[fi];
+                    if (pName == "NineSlice" && (safeTag == "Image" || safeTag == "Border")) { continue; }
                     bool already = false;
                     for (int k = 0; k < seenNames.Length; k += 1) {
                         if (seenNames[k] == pName) { already = true; break; }
@@ -5174,6 +5292,8 @@ public partial class StudioShell {
         }
 
         string activeBrushProp = this._xamlInspBrushTarget;
+        this._xamlInspectorGradientApply = null;
+        this.LoadXamlInspectorGradientSlot(activeBrushProp);
         string curBrushVal = this.FindStagedXamlPropVal(activeBrushProp, "");
         int curBrushSrc = this.FindStagedXamlPropSource(activeBrushProp);
 
@@ -5248,14 +5368,12 @@ public partial class StudioShell {
             slotBtn.Click += (object s, RoutedEventArgs e) => {
                 self._xamlInspBrushTarget = capSlot;
                 string nextBv = self.FindStagedXamlPropVal(capSlot, "");
-                if (nextBv.StartsWith("{")) { self._xamlInspBrushMode = "Resource"; }
-                else if (nextBv.Contains("RadialGradient")) { self._xamlInspBrushMode = "Radial"; }
-                else if (nextBv.Contains("LinearGradient")) { self._xamlInspBrushMode = "Linear"; }
-                else if (self._xamlInspBrushMode == "None") { self._xamlInspBrushMode = "Solid"; }
+                self._xamlInspBrushMode = nextBv.StartsWith("{") ? "Resource" : "Solid";
                 self.RebuildBlendXamlInspector(safeTag, capId, line1);
             };
             UIElement.SetGridColumn(slotBtn, bsi);
             slotGrid.AddChild(slotBtn);
+            this.RegisterXamlBrushDropSlot(slotBtn, slotProp, capId);
         }
         slotCapsule.Child = slotGrid;
         UIElement.SetGridColumn(slotCapsule, 0);
@@ -5279,6 +5397,7 @@ public partial class StudioShell {
         btnBrushMode.SetContent(bmGrid);
         this.MarkButtonLocalChrome(btnBrushMode);
         UIElement.SetGridColumn(btnBrushMode, 1);
+        btnBrushMode.IsEnabled = this._xamlInspectorGradientState != "edit" && this._xamlInspectorGradientState != "readonly";
         btnBrushMode.Click += (object s, RoutedEventArgs e) => {
             if (self._xamlBrushModeMenu != null && self._xamlBrushModeMenu.IsOpen &&
                 self.IsSameElement(self._xamlBrushModeMenu.PlacementTarget, btnBrushMode)) {
@@ -5292,9 +5411,11 @@ public partial class StudioShell {
             }
             var cm = new ContextMenu();
             self.PrepareCleanContextMenu(cm);
-            string[] bModes = new string[5];
-            bModes[0] = "None"; bModes[1] = "Solid"; bModes[2] = "Linear"; bModes[3] = "Radial"; bModes[4] = "Resource";
-            for (int bmi = 0; bmi < 5; bmi += 1) {
+            string[] bModes = new string[0];
+            bModes.Push("None"); bModes.Push("Solid");
+            if (self._xamlInspectorGradientState == "create") { bModes.Push("Linear"); }
+            bModes.Push("Resource");
+            for (int bmi = 0; bmi < bModes.Length; bmi += 1) {
                 string capBm = bModes[bmi];
                 var mi = new MenuItem(capBm);
                 mi.Click += (object s2, RoutedEventArgs e2) => {
@@ -5316,7 +5437,13 @@ public partial class StudioShell {
         brushTopRow.AddChild(btnBrushMode);
         brushStack.AddChild(brushTopRow);
 
-        if (this._xamlInspBrushMode == "None") {
+        if (this._xamlInspBrushMode == "Read-only") {
+            var readOnlyBrush = new TextBlock(this.LocText("TipXamlInspectorGradientReadOnly",
+                "Read-only here. Edit the original brush or binding in XAML source."));
+            readOnlyBrush.TextWrapping = TextWrapping.Wrap;
+            this.BindThemeForeground(readOnlyBrush, "Theme.TextMuted");
+            brushStack.AddChild(readOnlyBrush);
+        } else if (this._xamlInspBrushMode == "None") {
             var noneRow = new Grid();
             noneRow.SetColumnDefinitions("*,Auto");
             noneRow.ColumnSpacing = 4.0f;
@@ -5334,9 +5461,12 @@ public partial class StudioShell {
             noneRow.AddChild(noneTb);
             noneRow.AddChild(btnTrans);
             brushStack.AddChild(noneRow);
-        } else if (this._xamlInspBrushMode == "Linear" || this._xamlInspBrushMode == "Radial") {
+        } else if (this._xamlInspBrushMode == "Linear") {
             this.EnsureDefaultGradientStops();
-            bool isRadial = (this._xamlInspBrushMode == "Radial");
+            bool isExistingGradient = this._xamlInspectorGradientState == "edit";
+            string capturedGradientToken = this._xamlInspectorGradientToken;
+            string capturedGradientState = this._xamlInspectorGradientState;
+            this._xamlGradPreviewBar = null;
 
             this._xamlGradPreviewBar = new CustomDrawElement((DrawingContext dc) => {
                 self.RenderXamlGradientPreviewBar(dc);
@@ -5380,6 +5510,8 @@ public partial class StudioShell {
             btnAddStop.Width = 23.0f;
             btnAddStop.Height = 23.0f;
             this.MarkButtonLocalChrome(btnAddStop);
+            btnAddStop.IsEnabled = !isExistingGradient;
+            if (isExistingGradient) { btnAddStop.SetToolTip(this.LocText("TipXamlGradUseCanvasStops", "Use the canvas Gradient Stops tool to change the stop count.")); }
             btnAddStop.Click += (object s, RoutedEventArgs e) => {
                 self._xamlGradStopOffsets.Push(0.50f);
                 self._xamlGradStopColors.Push(self.SampleGradientStopsAt(0.50f));
@@ -5393,6 +5525,8 @@ public partial class StudioShell {
             btnDelStop.Width = 23.0f;
             btnDelStop.Height = 23.0f;
             this.MarkButtonLocalChrome(btnDelStop);
+            btnDelStop.IsEnabled = !isExistingGradient;
+            if (isExistingGradient) { btnDelStop.SetToolTip(this.LocText("TipXamlGradUseCanvasStops", "Use the canvas Gradient Stops tool to change the stop count.")); }
             btnDelStop.Click += (object s, RoutedEventArgs e) => {
                 if (self._xamlGradStopOffsets.Length <= 2) { return; }
                 int rem = EditorMath.Clampi(self._xamlGradSelectedStop, 0, self._xamlGradStopOffsets.Length - 1);
@@ -5467,6 +5601,8 @@ public partial class StudioShell {
             btnAngleDrop.FontSize = 11.5f;
             this.SetDropdownButtonLabel(btnAngleDrop, angLbl, "Theme.TextSecondary");
             this.MarkButtonLocalChrome(btnAngleDrop);
+            btnAngleDrop.IsEnabled = !isExistingGradient || this._xamlInspectorGradientCanRotate;
+            if (!btnAngleDrop.IsEnabled) { btnAngleDrop.SetToolTip(this.LocText("TipXamlGradNeedAxis", "Define literal StartPoint and EndPoint in XAML to rotate this gradient.")); }
             UIElement.SetGridColumn(btnAngleDrop, 0);
             btnAngleDrop.Click += (object s, RoutedEventArgs e) => {
                 if (self._xamlGradAngleMenu != null && self._xamlGradAngleMenu.IsOpen &&
@@ -5487,6 +5623,8 @@ public partial class StudioShell {
                     float capAng = angles[ai];
                     var mi = new MenuItem(EditorMath.IntToStr(EditorMath.RoundToInt(capAng)) + "°");
                     mi.Click += (object s2, RoutedEventArgs e2) => {
+                        if (self._xamlInspectorGradientToken != capturedGradientToken ||
+                            self._xamlInspBrushTarget != activeBrushProp) { return; }
                         self._xamlGradAngleDeg = capAng;
                         self.RebuildBlendXamlInspector(safeTag, capId, line1);
                     };
@@ -5498,34 +5636,29 @@ public partial class StudioShell {
             };
             angleRow.AddChild(btnAngleDrop);
 
-            var btnApplyGrad = this.MakeInspectorActionButton("apply", "Apply Gradient",
-                "Write <" + (isRadial ? "RadialGradientBrush" : "LinearGradientBrush") + "> to <" + safeTag + "." + activeBrushProp + ">",
+            string actionLabel = isExistingGradient ? this.LocText("XamlInspectorApplyGradient", "Apply Gradient")
+                : this.LocText("XamlInspectorCreateGradient", "Create Gradient");
+            var btnApplyGrad = this.MakeInspectorActionButton("apply", actionLabel,
+                actionLabel + " on " + activeBrushProp + (isExistingGradient ? " without replacing its XAML" : " (replaces a local solid value, if set)"),
                 "Theme.Accent", "Theme.TextOnAccent", "");
             btnApplyGrad.Height = 24.0f;
             btnApplyGrad.FontSize = 12.0f;
             btnApplyGrad.HorizontalAlignment = HorizontalAlignment.Stretch;
             this.MarkButtonLocalChrome(btnApplyGrad);
+            this._xamlInspectorGradientApply = btnApplyGrad;
             btnApplyGrad.Click += (object s, RoutedEventArgs e) => {
-                string stopsSpec = self.FormatSortedGradientStopsSpec();
-                string gEnc = self.EncodePayloadPair("entityId", EditorMath.IntToStr(capId)) +
-                              self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(capId)) +
-                              self.EncodePayloadPair("propPath", activeBrushProp) +
-                              self.EncodePayloadPair("extra.isRadial", isRadial ? "1" : "0") +
-                              self.EncodePayloadPair("extra.angleDeg", self.FormatFixed2(self._xamlGradAngleDeg)) +
-                              self.EncodePayloadPair("extra.stopsSpec", stopsSpec) +
-                              self.BuildVsmRecordingExtraPayload();
-                self.DispatchCommand("xaml_set_gradient_brush", gEnc);
+                self.ApplyXamlInspectorGradient(capId, activeBrushProp, capturedGradientToken, capturedGradientState);
             };
             UIElement.SetGridColumn(btnApplyGrad, 1);
             angleRow.AddChild(btnApplyGrad);
             brushStack.AddChild(angleRow);
         } else if (this._xamlInspBrushMode == "Resource") {
-            var btnPickRes = this.MakeDropdownButton("Pick Theme / Project Resource", "Bind " + activeBrushProp + " to a DynamicResource Key", "Theme.BgInput", "Theme.TextPrimary");
+            var btnPickRes = this.MakeDropdownButton("Pick Scoped Brush", "Apply a verified Brush definition to " + activeBrushProp, "Theme.BgInput", "Theme.TextPrimary");
             btnPickRes.Height = 22.0f;
             btnPickRes.HorizontalAlignment = HorizontalAlignment.Stretch;
             btnPickRes.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             btnPickRes.Padding = new Thickness(6.0f, 1.0f, 5.0f, 1.0f);
-            this.SetDropdownButtonLabel(btnPickRes, "Pick Theme / Project Resource", "Theme.TextPrimary");
+            this.SetDropdownButtonLabel(btnPickRes, "Pick Scoped Brush", "Theme.TextPrimary");
             this.MarkButtonLocalChrome(btnPickRes);
             btnPickRes.Click += (object s, RoutedEventArgs e) => {
                 if (self._xamlResPickMenu != null && self._xamlResPickMenu.IsOpen &&
@@ -5540,33 +5673,26 @@ public partial class StudioShell {
                 }
                 var cm = new ContextMenu();
                 self.PrepareCleanContextMenu(cm);
-                string[] resKeys = new string[6];
-                resKeys[0] = "Theme.Accent"; resKeys[1] = "Theme.BgPanel"; resKeys[2] = "Theme.BgSurface";
-                resKeys[3] = "Theme.TextPrimary"; resKeys[4] = "Theme.Border"; resKeys[5] = "Theme.Success";
-                for (int ri = 0; ri < 6; ri += 1) {
-                    string fullExpr = "{DynamicResource " + resKeys[ri] + "}";
-                    string capExpr = fullExpr;
-                    var mi = new MenuItem(resKeys[ri]);
-                    mi.Click += (object s2, RoutedEventArgs e2) => {
-                        self.CommitXamlAttrEdit(capId, activeBrushProp, capExpr);
-                    };
-                    cm.AddItem(mi);
-                }
-                if (self._xamlResKeys != null && self._xamlResKeys.Length > 0) {
-                    cm.AddItem(new Separator());
-                    for (int pri = 0; pri < self._xamlResKeys.Length && pri < 16; pri += 1) {
-                        string pk = self._xamlResKeys[pri];
-                        string pScope = (self._xamlResScopes != null && pri < self._xamlResScopes.Length) ? self._xamlResScopes[pri] : "Local";
-                        string pVal = (self._xamlResValues != null && pri < self._xamlResValues.Length) ? self._xamlResValues[pri] : "";
-                        string fullP = "{DynamicResource " + pk + "}";
-                        string capFullP = fullP;
-                        string lblP = "[" + pScope + "] " + pk + (pVal.Length > 0 ? (" · " + pVal) : "");
-                        var pmi = new MenuItem(lblP);
-                        pmi.Click += (object s2, RoutedEventArgs e2) => {
-                            self.CommitXamlAttrEdit(capId, activeBrushProp, capFullP);
+                string docVersion = self._xamlResourceDocumentToken;
+                int shown = 0;
+                if (self._xamlResKeys != null && self._xamlResIdentities != null) {
+                    for (int pri = 0; pri < self._xamlResKeys.Length && pri < self._xamlResIdentities.Length && shown < 16; pri += 1) {
+                        string entryRef = self._xamlResIdentities[pri];
+                        string scope = self._xamlResScopes[pri];
+                        if (!self.CanApplyXamlResourceRow(scope, self._xamlResKinds[pri], entryRef)) { continue; }
+                        string prefix = self._xamlResFiles[pri] + ":" + EditorMath.IntToStr(self._xamlResLines[pri]);
+                        var choice = new MenuItem(self._xamlResKeys[pri] + " [" + prefix + "]");
+                        choice.Click += (object s2, RoutedEventArgs e2) => {
+                            self.ApplyXamlResourceRow(entryRef, docVersion, capId, activeBrushProp);
                         };
-                        cm.AddItem(pmi);
+                        cm.AddItem(choice);
+                        shown += 1;
                     }
+                }
+                if (shown == 0) {
+                    var empty = new MenuItem("No local or merged Brush definitions");
+                    empty.IsEnabled = false;
+                    cm.AddItem(empty);
                 }
                 self._xamlResPickMenu = cm;
                 cm.PlacementTarget = btnPickRes;
@@ -5574,7 +5700,8 @@ public partial class StudioShell {
             };
             brushStack.AddChild(btnPickRes);
             brushStack.AddChild(this.MakeBlendPropRow(elemId, activeBrushProp, curBrushVal, curBrushSrc));
-            if (this._xamlResKeys != null && this._xamlResKeys.Length > 0) {
+            if (this._xamlResKeys != null && this._xamlResIdentities != null && this._xamlResKeys.Length > 0) {
+                string docVersion = this._xamlResourceDocumentToken;
                 var resLookupStrip = new StackPanel();
                 resLookupStrip.Orientation = Orientation.Vertical;
                 resLookupStrip.Spacing = 2.0f;
@@ -5586,9 +5713,8 @@ public partial class StudioShell {
                     string qs = (this._xamlResScopes != null && qri < this._xamlResScopes.Length) ? this._xamlResScopes[qri] : "Local";
                     string qf = (this._xamlResFiles != null && qri < this._xamlResFiles.Length) ? this._xamlResFiles[qri] : "";
                     int ql = (this._xamlResLines != null && qri < this._xamlResLines.Length) ? this._xamlResLines[qri] : 1;
-                    string capQk = qk;
-                    string capQf = qf;
-                    int capQl = ql;
+                    string entryRef = this._xamlResIdentities[qri];
+                    bool canApply = this.CanApplyXamlResourceRow(qs, this._xamlResKinds[qri], entryRef);
                     var qRow = new Grid();
                     qRow.SetColumnDefinitions("12,Auto,*,Auto");
                     qRow.ColumnSpacing = 4.0f;
@@ -5605,22 +5731,20 @@ public partial class StudioShell {
                     scTb.VerticalAlignment = VerticalAlignment.Center;
                     this.BindThemeForeground(scTb, qs == "App" ? "Theme.Purple" : (qs == "Merged" ? "Theme.Warning" : "Theme.Info"));
                     UIElement.SetGridColumn(scTb, 1);
-                    var qBtn = this.MakeTinyButton(qk, "Bind " + activeBrushProp + " to {DynamicResource " + qk + "}", "Theme.BgInput", "Theme.TextSecondary", "");
+                    var qBtn = this.MakeTinyButton(qk, qf + ":" + EditorMath.IntToStr(ql) +
+                        (canApply ? " | Apply to " + activeBrushProp : " | Read-only"), "Theme.BgInput", "Theme.TextSecondary", "");
+                    qBtn.IsEnabled = canApply;
                     qBtn.Height = 22.0f; qBtn.FontSize = 11.5f; qBtn.HorizontalContentAlignment = HorizontalAlignment.Left;
                     this.MarkButtonLocalChrome(qBtn);
                     qBtn.Click += (object s, RoutedEventArgs e) => {
-                        self.CommitXamlAttrEdit(capId, activeBrushProp, "{DynamicResource " + capQk + "}");
+                        self.ApplyXamlResourceRow(entryRef, docVersion, capId, activeBrushProp);
                     };
                     UIElement.SetGridColumn(qBtn, 2);
                     var qJump = this.MakeIconButton("goto_code", "Jump to " + qk, "Theme.BgInput", "Theme.AccentHover", "");
                     qJump.Width = 22.0f; qJump.Height = 22.0f;
+                    qJump.IsEnabled = entryRef.Length > 0;
                     this.MarkButtonLocalChrome(qJump);
-                    qJump.Click += (object s, RoutedEventArgs e) => {
-                        self.DispatchCommand("xaml_goto_resource",
-                            self.EncodePayloadPair("textPayload", capQk) +
-                            self.EncodePayloadPair("assetPath", capQf) +
-                            self.EncodePayloadPair("codeLine", EditorMath.IntToStr(capQl)));
-                    };
+                    qJump.Click += (object s, RoutedEventArgs e) => { self.GoToXamlResourceRow(entryRef); };
                     UIElement.SetGridColumn(qJump, 3);
                     qRow.AddChild(sw); qRow.AddChild(scTb); qRow.AddChild(qBtn); qRow.AddChild(qJump);
                     resLookupStrip.AddChild(qRow);
@@ -5754,13 +5878,6 @@ public partial class StudioShell {
                 this.FindStagedXamlPropSource("CornerRadius"),
                 this._xamlRadiusExpanded4, "radius", safeTag, line1));
         }
-        if (safeTag == "Border" || (safeTag != "Image" && this.FindStagedXamlPropSource("NineSlice") != 0)) {
-            brushStack.AddChild(this.MakeLinkedFourSideRow(
-                elemId, "9-Slice", "NineSlice",
-                this.FindStagedXamlPropVal("NineSlice", "0"),
-                this.FindStagedXamlPropSource("NineSlice"),
-                this._xamlNineSliceExpanded4, "slice", safeTag, line1));
-        }
 
         // Opacity, BlendMode & Glow
         brushStack.AddChild(this.MakeXamlScrubberRow(elemId, "Opacity", "Opacity", "α", 1.0f, 0.0f, 1.0f, 0.02f, 2, true));
@@ -5772,6 +5889,81 @@ public partial class StudioShell {
 
         brushCard.Child = brushStack;
         this._xamlPropsPanel.AddChild(brushCard);
+    }
+
+    public Grid BuildXamlAlignmentMatrix(int elementId) {
+        var self = this;
+        var row = new Grid();
+        row.SetColumnDefinitions("88,Auto,*");
+        row.ColumnSpacing = 4.0f;
+        var title = new TextBlock("Alignment");
+        title.FontSize = 12.0f;
+        title.VerticalAlignment = VerticalAlignment.Center;
+        this.BindThemeForeground(title, "Theme.TextMuted");
+        row.AddChild(title);
+
+        var matrix = new Grid();
+        matrix.SetColumnDefinitions("22,22,22");
+        matrix.SetRowDefinitions("18,18,18");
+        matrix.ColumnSpacing = 2.0f;
+        matrix.RowSpacing = 2.0f;
+        UIElement.SetGridColumn(matrix, 1);
+        row.AddChild(matrix);
+        string[] hs = "Left|Center|Right".Split("|");
+        string[] vs = "Top|Center|Bottom".Split("|");
+        string[] icons = "↖|↑|↗|←|·|→|↙|↓|↘".Split("|");
+        string currentH = this.FindStagedXamlPropVal("HorizontalAlignment", "Stretch");
+        string currentV = this.FindStagedXamlPropVal("VerticalAlignment", "Stretch");
+        bool editable = this._xamlAnimationTarget == "Base" && !this._xamlVsmRecording &&
+            !this._xamlSbPlaying && !this._xamlSbScrubPreviewActive && !this._xamlInlinePreviewOn && !this._isPlayMode;
+        for (int v = 0; v < 3; v += 1) {
+            for (int h = 0; h < 3; h += 1) {
+                string nextH = hs[h];
+                string nextV = vs[v];
+                bool selected = currentH == nextH && currentV == nextV;
+                var b = this.MakeTinyButton(icons[v * 3 + h], editable ? (nextV + " / " + nextH) : "Return to Base to align the selection",
+                    selected ? "Theme.Accent" : "Theme.BgInput", selected ? "Theme.TextOnAccent" : "Theme.TextSecondary", "");
+                b.Name = "XamlAlignment" + EditorMath.IntToStr(v) + "_" + EditorMath.IntToStr(h);
+                b.Height = 18.0f;
+                b.Padding = new Thickness(0.0f);
+                b.IsEnabled = editable;
+                UIElement.SetGridRow(b, v);
+                UIElement.SetGridColumn(b, h);
+                b.Click += (object s, RoutedEventArgs e) => {
+                    self.DispatchCommand("xaml_set_alignment_pair",
+                        self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(elementId)) +
+                        self.EncodePayloadPair("extra.horizontal", nextH) + self.EncodePayloadPair("extra.vertical", nextV));
+                };
+                matrix.AddChild(b);
+            }
+        }
+
+        // A stretch setting is independent per axis; it need not discard the
+        // explicitly marked source of the other value.
+        var stretches = new StackPanel();
+        stretches.Spacing = 2.0f;
+        UIElement.SetGridColumn(stretches, 2);
+        row.AddChild(stretches);
+        var both = this.MakeTinyButton("Stretch", "Stretch in both dimensions", "Theme.BgInput", "Theme.TextSecondary", "");
+        both.Height = 19.0f;
+        both.IsEnabled = editable;
+        both.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("xaml_set_alignment_pair",
+                self.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(elementId)) +
+                self.EncodePayloadPair("extra.horizontal", "Stretch") + self.EncodePayloadPair("extra.vertical", "Stretch"));
+        };
+        stretches.AddChild(both);
+        var markers = new StackPanel();
+        markers.Orientation = Orientation.Horizontal;
+        markers.Spacing = 3.0f;
+        var hMarker = this.BuildPropertyPegButton(elementId, "HorizontalAlignment",
+            this.FindStagedXamlPropSource("HorizontalAlignment"), currentH);
+        var vMarker = this.BuildPropertyPegButton(elementId, "VerticalAlignment",
+            this.FindStagedXamlPropSource("VerticalAlignment"), currentV);
+        markers.AddChild(new TextBlock("H")); markers.AddChild(hMarker);
+        markers.AddChild(new TextBlock("V")); markers.AddChild(vMarker);
+        stretches.AddChild(markers);
+        return row;
     }
 
     public void AppendXamlLayoutInspectorCard(string safeTag, int elemId, int line1) {
@@ -5801,17 +5993,7 @@ public partial class StudioShell {
         }
 
         // 2. Alignment & Anchor Chains
-        string[] hVals = new string[4];
-        hVals[0] = "Left"; hVals[1] = "Center"; hVals[2] = "Right"; hVals[3] = "Stretch";
-        string[] hIcons = new string[4];
-        hIcons[0] = "align_left"; hIcons[1] = "align_center_h"; hIcons[2] = "align_right"; hIcons[3] = "align_stretch_h";
-        layoutStack.AddChild(this.MakeIconEnumRow(elemId, "H-Align", "HorizontalAlignment", hVals, hIcons, hVals, "Stretch"));
-
-        string[] vVals = new string[4];
-        vVals[0] = "Top"; vVals[1] = "Center"; vVals[2] = "Bottom"; vVals[3] = "Stretch";
-        string[] vIcons = new string[4];
-        vIcons[0] = "align_top"; vIcons[1] = "align_center_v"; vIcons[2] = "align_bottom"; vIcons[3] = "align_stretch_v";
-        layoutStack.AddChild(this.MakeIconEnumRow(elemId, "V-Align", "VerticalAlignment", vVals, vIcons, vVals, "Stretch"));
+        layoutStack.AddChild(this.BuildXamlAlignmentMatrix(elemId));
 
         var chainTopGrid = new Grid();
         chainTopGrid.SetColumnDefinitions("*,Auto");
@@ -5978,6 +6160,7 @@ public partial class StudioShell {
     public void AppendXamlSchemaAndTransformCards(string safeTag, int elemId, int line1) {
         var self = this;
         int capId = elemId;
+        this.AppendXamlComponentProperties(elemId);
 
         // ====================================================================
         // Card 4: Schema-Driven Control-Specific Properties (Lazy Expandable)
@@ -5988,6 +6171,7 @@ public partial class StudioShell {
                 string spn = this._xamlSchemaPropNames[si];
                 string spk = this._xamlSchemaPropKinds[si];
                 string spv = this._xamlSchemaCurVals[si];
+                if (this.IsExposedXamlComponentString(spn)) { continue; }
                 if (this.IsCuratedForTag(safeTag, this._xamlInspParentTag, spn)) { continue; }
                 if (spk == "Object" && (spv == null || spv.Length == 0)) { continue; }
                 nonCoreIndices.Push(si);
@@ -6022,23 +6206,77 @@ public partial class StudioShell {
         }
 
         // ====================================================================
-        // Card 5: 2D Transform + 9-Point Origin, Effects/Clipping, Style & Custom Attr
+        // Card 5A: Transform & 3D (Collapsed by default; active fields are signposted in the title)
         // ====================================================================
-        this._xamlPropsPanel.AddChild(this.MakeCtxSectionTitle(this.LocText("XamlCatTransform", "Transform, Effects & Style")));
+        bool has2dXf = (this.FindStagedXamlPropSource("RenderTransform") != 0 || this.FindStagedXamlPropSource("RenderTransformOrigin") != 0);
+        bool has3dXf = (this._xaml3DOwner == elemId && this._xaml3DKind != 0);
+        bool hasAnyXf = has2dXf || has3dXf;
+        bool xfExpanded = this._xamlTransformCardExpanded;
+        string xfTitle = this.LocText("XamlCatTransform3D", "Transform & 3D") + (has3dXf ? "  · 3D Active" : (has2dXf ? "  · Active" : ""));
+        var btnToggleXf = this.MakeTinyButton("", "Expand or Collapse 2D / 3D Transform Properties", "Theme.BgHeader", hasAnyXf ? "Theme.AccentHover" : "Theme.TextSecondary", "");
+        btnToggleXf.Name = "XamlInspectorTransformSection";
+        btnToggleXf.Height = 24.0f;
+        btnToggleXf.FontSize = 12.0f;
+        btnToggleXf.HorizontalAlignment = HorizontalAlignment.Stretch;
+        btnToggleXf.HorizontalContentAlignment = HorizontalAlignment.Left;
+        this.MarkButtonLocalChrome(btnToggleXf);
+        this.SetExpanderButtonContent(btnToggleXf, xfExpanded, xfTitle, hasAnyXf ? "Theme.AccentHover" : "Theme.TextSecondary");
+        btnToggleXf.Click += (object s, RoutedEventArgs e) => {
+            self._xamlTransformCardUserToggled = true;
+            self._xamlTransformCardExpanded = !xfExpanded;
+            self.RebuildBlendXamlInspector(safeTag, capId, line1);
+        };
+        this._xamlPropsPanel.AddChild(btnToggleXf);
+
+        if (xfExpanded) {
+            var xfCard = this.MakeCtxCardBorder();
+            var xfStack = new StackPanel();
+            xfStack.Orientation = Orientation.Vertical;
+            xfStack.Spacing = 4.0f;
+            xfStack.AddChild(this.BuildBlend2DTransformWidget(elemId));
+            this.AppendXamlTransform3D(xfStack, elemId);
+            xfCard.Child = xfStack;
+            this._xamlPropsPanel.AddChild(xfCard);
+        }
+
+        // ====================================================================
+        // Card 5B: Effects, Clip & Style (Collapsed by default; active fields are signposted in the title)
+        // ====================================================================
+        bool hasVfx = (this._xamlVfxOwner == elemId && (this._xamlVfxHasClip || (this._xamlVfxSlots != null && this._xamlVfxSlots.Length > 0)));
+        bool hasStyleOrMisc = (this.FindStagedXamlPropSource("ClipToBounds") != 0 ||
+            this.FindStagedXamlPropSource("Style") != 0 ||
+            this.FindStagedXamlPropSource("ToolTip") != 0 ||
+            this.FindStagedXamlPropSource("Cursor") != 0);
+        bool hasAnyFx = hasVfx || hasStyleOrMisc;
+        bool fxExpanded = this._xamlEffectsCardExpanded;
+        string fxTitle = this.LocText("XamlCatEffectsClip", "Effects, Clip & Style") + (hasVfx ? "  · FX Active" : (hasStyleOrMisc ? "  · Styled" : ""));
+        var btnToggleFx = this.MakeTinyButton("", "Expand or Collapse Effects, Clip, Style & Custom Attributes", "Theme.BgHeader", hasAnyFx ? "Theme.AccentHover" : "Theme.TextSecondary", "");
+        btnToggleFx.Height = 24.0f;
+        btnToggleFx.FontSize = 12.0f;
+        btnToggleFx.HorizontalAlignment = HorizontalAlignment.Stretch;
+        btnToggleFx.HorizontalContentAlignment = HorizontalAlignment.Left;
+        this.MarkButtonLocalChrome(btnToggleFx);
+        this.SetExpanderButtonContent(btnToggleFx, fxExpanded, fxTitle, hasAnyFx ? "Theme.AccentHover" : "Theme.TextSecondary");
+        btnToggleFx.Click += (object s, RoutedEventArgs e) => {
+            self._xamlEffectsCardUserToggled = true;
+            self._xamlEffectsCardExpanded = !fxExpanded;
+            self.RebuildBlendXamlInspector(safeTag, capId, line1);
+        };
+        this._xamlPropsPanel.AddChild(btnToggleFx);
+
+        if (!fxExpanded) {
+            return;
+        }
         var dataCard = this.MakeCtxCardBorder();
         var dataStack = new StackPanel();
         dataStack.Orientation = Orientation.Vertical;
         dataStack.Spacing = 4.0f;
 
-        dataStack.AddChild(this.BuildBlend2DTransformWidget(elemId));
         dataStack.AddChild(this.MakeCompactBoolRow(elemId, "Clip Bounds", "ClipToBounds",
             this.FindStagedXamlPropVal("ClipToBounds", "False"),
             this.FindStagedXamlPropSource("ClipToBounds"),
             this.IsXamlPropMixed("ClipToBounds")));
-        dataStack.AddChild(this.MakeDropdownEnumRow(elemId, "Effect", "None,DropShadowSoft,DropShadowHard,OuterGlow,FrostedBlur",
-            this.FindStagedXamlPropVal("Effect", "None"),
-            this.FindStagedXamlPropSource("Effect"),
-            this.IsXamlPropMixed("Effect")));
+        this.AppendXamlVfxEditor(dataStack, elemId);
         dataStack.AddChild(this.MakeStylePickerRow(elemId,
             this.FindStagedXamlPropVal("Style", ""),
             this.FindStagedXamlPropSource("Style")));
@@ -6060,6 +6298,7 @@ public partial class StudioShell {
             for (int pi = 0; pi < this._xamlPropNames.Length; pi += 1) {
                 if (!this._xamlPropExplicit[pi]) { continue; }
                 string pn = this._xamlPropNames[pi];
+                if (this.IsExposedXamlComponentString(pn)) { continue; }
                 if (this.IsCuratedForTag(safeTag, this._xamlInspParentTag, pn)) { continue; }
                 bool inSchema = false;
                 if (this._xamlSchemaPropNames != null) {
@@ -6380,6 +6619,20 @@ public partial class StudioShell {
         } else if (safeTag == "TextBlock") {
             secTitle = this.LocText("XamlCatTypography", "Typography & Text");
             pStack.AddChild(this.MakeBlendPropRow(elemId, "Text", this.FindStagedXamlPropVal("Text", ""), this.FindStagedXamlPropSource("Text")));
+            var richRow = new StackPanel();
+            richRow.Orientation = Orientation.Horizontal;
+            richRow.Spacing = 4.0f;
+            richRow.Margin = new Thickness(0.0f, 1.0f, 0.0f, 2.0f);
+            var selfRich = this;
+            int richElemId = elemId;
+            var btnRichRun = this.MakeTinyButton("+ Rich Run", "Append styled inline <Run> inside this TextBlock",
+                "Theme.BgInput", "Theme.AccentHover", "");
+            btnRichRun.Click += (object s, RoutedEventArgs e) => {
+                selfRich.DispatchCommand("xaml_insert_rich_run",
+                    selfRich.EncodePayloadPair("extra.elementId", EditorMath.IntToStr(richElemId)));
+            };
+            richRow.AddChild(btnRichRun);
+            pStack.AddChild(richRow);
             pStack.AddChild(this.MakeFontFamilyPresetRow(elemId));
             pStack.AddChild(this.MakeFontSizePresetRow(elemId));
             pStack.AddChild(this.MakeDropdownEnumRow(elemId, "FontWeight", "Light,Normal,Medium,SemiBold,Bold,ExtraBold",
@@ -6478,13 +6731,6 @@ public partial class StudioShell {
                 this.FindStagedXamlPropVal("StretchDirection", "Both"),
                 this.FindStagedXamlPropSource("StretchDirection"),
                 this.IsXamlPropMixed("StretchDirection")));
-            if (safeTag == "Image") {
-                pStack.AddChild(this.MakeLinkedFourSideRow(
-                    elemId, "9-Slice", "NineSlice",
-                    this.FindStagedXamlPropVal("NineSlice", "0"),
-                    this.FindStagedXamlPropSource("NineSlice"),
-                    this._xamlNineSliceExpanded4, "slice", safeTag, line1));
-            }
         } else if (safeTag == "Slider" || safeTag == "ProgressBar" || safeTag == "ScrollBar") {
             secTitle = this.LocText("XamlCatRange", "Range & Value");
             pStack.AddChild(this.MakeXamlScrubberRow(elemId, "Value", "Value", "V", 50.0f, -100000.0f, 100000.0f, 1.0f, 1, false));
@@ -6664,18 +6910,21 @@ public partial class StudioShell {
         actStrip.Spacing = 3.0f;
         actStrip.VerticalAlignment = VerticalAlignment.Center;
 
-        if (this._xamlDesignDataHasOverrides) {
-            var btnResetOv = this.MakeIconButton(
-                "refresh",
-                this.LocText("TipResetSampleOverrides", "Reset Live Sample Overrides to Active Preset"),
-                "Theme.BgInput",
-                "Theme.Warning",
-                "xaml_reset_sample_data_overrides");
-            btnResetOv.Width = 22.0f;
-            btnResetOv.Height = 22.0f;
-            this.MarkButtonLocalChrome(btnResetOv);
-            actStrip.AddChild(btnResetOv);
-        }
+        string capSampleScope = this._xamlDesignDataScope;
+        var btnResetOv = this.MakeIconButton(
+            "refresh",
+            this.BpLoc("TipResetPreviewSampleData", "Reset preview values to saved dataset or preset. No files change.",
+                "将预览值恢复为已保存的数据或预设，不修改文件。"),
+            "Theme.BgInput",
+            "Theme.Warning",
+            "");
+        btnResetOv.Width = 22.0f;
+        btnResetOv.Height = 22.0f;
+        this.MarkButtonLocalChrome(btnResetOv);
+        btnResetOv.Click += (object s, RoutedEventArgs e) => {
+            self.DispatchCommand("xaml_reset_sample_data_overrides", self.EncodePayloadPair("extra.sampleScope", capSampleScope));
+        };
+        actStrip.AddChild(btnResetOv);
 
         bool isOn = this._xamlSampleDataOn;
         var btnOnOff = this.MakeTinyButton(
@@ -6695,7 +6944,7 @@ public partial class StudioShell {
 
         var btnOpenJson = this.MakeTinyButton(
             this.LocText("BtnOpenSampleJson", "JSON ↗"),
-            this.LocText("TipOpenSampleJson", "Open or Generate Sample Data JSON File"),
+            this.BpLoc("TipEditDesignDataJson", "Edit sample dataset JSON. Use Save to keep changes.", "编辑示例数据 JSON，使用保存持久化修改。"),
             "Theme.BgInput",
             "Theme.Info",
             "xaml_open_sample_data_json");
@@ -6703,6 +6952,11 @@ public partial class StudioShell {
         btnOpenJson.Padding = new Thickness(6.0f, 0.0f, 6.0f, 0.0f);
         this.MarkButtonLocalChrome(btnOpenJson);
         actStrip.AddChild(btnOpenJson);
+        var btnDataPanel = this.MakeTinyButton(this.LocText("DataPanelTitle", "Data Panel"),
+            "Edit a typed design-time dataset without code", "Theme.BgInput", "Theme.AccentHover", "");
+        btnDataPanel.Height = 22.0f;
+        btnDataPanel.Click += (object s, RoutedEventArgs e) => { self.OpenXamlDataPanel(); };
+        actStrip.AddChild(btnDataPanel);
 
         UIElement.SetGridColumn(actStrip, 1);
         hdrRow.AddChild(btnExp);
@@ -6717,6 +6971,14 @@ public partial class StudioShell {
         var stack = new StackPanel();
         stack.Orientation = Orientation.Vertical;
         stack.Spacing = 4.0f;
+
+        var previewOnly = new TextBlock(this.BpLoc("LblPreviewOnlySampleValues",
+            "These values change the preview only. Edit JSON to keep changes.",
+            "下方数值仅修改预览。要保留改动，请编辑 JSON。"));
+        previewOnly.FontSize = 10.5f;
+        previewOnly.TextWrapping = TextWrapping.Wrap;
+        this.BindThemeForeground(previewOnly, "Theme.TextMuted");
+        stack.AddChild(previewOnly);
 
         // 1. 4-Preset Segmented Bar (Default | Empty | Legendary | LocLong)
         var presetCapsule = new Border();
@@ -6793,7 +7055,7 @@ public partial class StudioShell {
         addRow.ColumnSpacing = 3.0f;
         TextBox addKeyBox = this.MakeCompactXamlTextBox("", this.LocText("HintSampleKey", "Mock Key"), 11.0f);
         TextBox addValBox = this.MakeCompactXamlTextBox("", this.LocText("HintSampleVal", "Sample Value"), 11.0f);
-        var btnAdd = this.MakeIconButton("add", "Add or Override Sample Data Field", "Theme.AccentSubtle", "Theme.AccentHover", "");
+        var btnAdd = this.MakeIconButton("add", this.BpLoc("TipAddPreviewSampleValue", "Add or override a preview-only value", "添加或覆盖仅用于预览的值"), "Theme.AccentSubtle", "Theme.AccentHover", "");
         btnAdd.Width = 24.0f;
         btnAdd.Height = 24.0f;
         this.MarkButtonLocalChrome(btnAdd);
@@ -6801,7 +7063,7 @@ public partial class StudioShell {
             string nk = addKeyBox.Text == null ? "" : addKeyBox.Text.Trim();
             string nv = addValBox.Text == null ? "" : addValBox.Text.Trim();
             if (nk.Length == 0) { return; }
-            string encAdd = self.EncodePayloadPair("propPath", nk) +
+            string encAdd = self.EncodePayloadPair("extra.sampleScope", capSampleScope) + self.EncodePayloadPair("propPath", nk) +
                             self.EncodePayloadPair("textPayload", nv) +
                             self.EncodePayloadPair("extra.editPhase", "3");
             self.DispatchCommand("xaml_set_sample_data_field", encAdd);
@@ -6820,6 +7082,7 @@ public partial class StudioShell {
 
     public Grid BuildSingleDesignDataFieldRow(string key, string kind, string val, bool isBound) {
         var self = this;
+        string capSampleScope = this._xamlDesignDataScope;
         string capKey = key == null ? "" : key;
         string capKind = kind == null ? "string" : kind;
         string curVal = val == null ? "" : val;
@@ -6869,7 +7132,7 @@ public partial class StudioShell {
             sc.ValueChanged += (object s, ValueEditLifecycleEventArgs ev) => {
                 if (ev.Phase == EditLifecyclePhase.Change) {
                     string vStr = self.FormatScrubberAttrValue(ev.NewValue, capDec);
-                    string enc = self.EncodePayloadPair("propPath", capKey) +
+                    string enc = self.EncodePayloadPair("extra.sampleScope", capSampleScope) + self.EncodePayloadPair("propPath", capKey) +
                                  self.EncodePayloadPair("textPayload", vStr) +
                                  self.EncodePayloadPair("extra.editPhase", "1");
                     self.DispatchCommand("xaml_set_sample_data_field", enc);
@@ -6877,7 +7140,7 @@ public partial class StudioShell {
             };
             sc.EditCommitted += (object s, ValueEditLifecycleEventArgs ev) => {
                 string vStr = self.FormatScrubberAttrValue(ev.NewValue, capDec);
-                string enc = self.EncodePayloadPair("propPath", capKey) +
+                string enc = self.EncodePayloadPair("extra.sampleScope", capSampleScope) + self.EncodePayloadPair("propPath", capKey) +
                              self.EncodePayloadPair("textPayload", vStr) +
                              self.EncodePayloadPair("extra.editPhase", "2");
                 self.DispatchCommand("xaml_set_sample_data_field", enc);
@@ -6905,7 +7168,7 @@ public partial class StudioShell {
                 boolBtn.SetContent(nextB);
                 self.BindThemeBackground(boolBtn, stateHolder[0] ? "Theme.AccentSubtle" : "Theme.BgInput");
                 self.BindThemeForeground(boolBtn, stateHolder[0] ? "Theme.AccentHover" : "Theme.TextMuted");
-                string enc = self.EncodePayloadPair("propPath", capKey) +
+                string enc = self.EncodePayloadPair("extra.sampleScope", capSampleScope) + self.EncodePayloadPair("propPath", capKey) +
                              self.EncodePayloadPair("textPayload", nextB) +
                              self.EncodePayloadPair("extra.editPhase", "2");
                 self.DispatchCommand("xaml_set_sample_data_field", enc);
@@ -6937,7 +7200,7 @@ public partial class StudioShell {
                     if (nh.Length > 0 && nh != lastHex[0]) {
                         lastHex[0] = nh;
                         if (nh.StartsWith("#")) { swatch.Background = new SolidColorBrush(nh); }
-                        string enc = self.EncodePayloadPair("propPath", capKey) +
+                        string enc = self.EncodePayloadPair("extra.sampleScope", capSampleScope) + self.EncodePayloadPair("propPath", capKey) +
                                      self.EncodePayloadPair("textPayload", nh) +
                                      self.EncodePayloadPair("extra.editPhase", "2");
                         self.DispatchCommand("xaml_set_sample_data_field", enc);
@@ -6950,7 +7213,7 @@ public partial class StudioShell {
                 if (nh.Length > 0 && nh != lastHex[0]) {
                     lastHex[0] = nh;
                     if (nh.StartsWith("#")) { swatch.Background = new SolidColorBrush(nh); }
-                    string enc = self.EncodePayloadPair("propPath", capKey) +
+                    string enc = self.EncodePayloadPair("extra.sampleScope", capSampleScope) + self.EncodePayloadPair("propPath", capKey) +
                                  self.EncodePayloadPair("textPayload", nh) +
                                  self.EncodePayloadPair("extra.editPhase", "2");
                     self.DispatchCommand("xaml_set_sample_data_field", enc);
@@ -6972,7 +7235,7 @@ public partial class StudioShell {
                 string ns = strBox.Text == null ? "" : strBox.Text;
                 if (ns != lastStr[0]) {
                     lastStr[0] = ns;
-                    string enc = self.EncodePayloadPair("propPath", capKey) +
+                    string enc = self.EncodePayloadPair("extra.sampleScope", capSampleScope) + self.EncodePayloadPair("propPath", capKey) +
                                  self.EncodePayloadPair("textPayload", ns) +
                                  self.EncodePayloadPair("extra.editPhase", "2");
                     self.DispatchCommand("xaml_set_sample_data_field", enc);
@@ -6984,7 +7247,7 @@ public partial class StudioShell {
             string ns = strBox.Text == null ? "" : strBox.Text;
             if (ns != lastStr[0]) {
                 lastStr[0] = ns;
-                string enc = self.EncodePayloadPair("propPath", capKey) +
+                string enc = self.EncodePayloadPair("extra.sampleScope", capSampleScope) + self.EncodePayloadPair("propPath", capKey) +
                              self.EncodePayloadPair("textPayload", ns) +
                              self.EncodePayloadPair("extra.editPhase", "2");
                 self.DispatchCommand("xaml_set_sample_data_field", enc);

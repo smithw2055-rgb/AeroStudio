@@ -1,3 +1,4 @@
+#include "aero/motion/MotionVisualExtension.hpp"
 #include "aero/motion/MotionBinaryCodec.hpp"
 #include "aero/runtime/AssemblyRuntimeRegistry.hpp"
 #include "aero/visual/VisualInputRouter.hpp"
@@ -2319,6 +2320,7 @@ void PreloadWindowsFonts(aero_studio::StudioWorkbenchSession& session) {
 } // namespace
 
 int main(int argc, char** argv) {
+    aero::motion::RegisterMotionExtension();
     CliOptions opts;
     std::string cliErr;
     if (!ParseCliArgs(argc, argv, opts, cliErr)) {

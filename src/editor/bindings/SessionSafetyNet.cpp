@@ -1,3 +1,4 @@
+#include "../core/MotionXaml.hpp"
 #include "SessionInternal.hpp"
 
 #include <chrono>
@@ -364,10 +365,8 @@ bool StudioWorkbenchSession::ApplyValidationQuickFix(std::string_view issueId) {
                     : std::string{};
                 bool patchedAny = false;
                 for (const auto& el : dom.Elements()) {
-                    const std::string tag = el.localName.empty() ? el.rawName : el.localName;
-                    if (tag != "MotionView") continue;
-                    const auto srcOpt = dom.GetAttributeValue(el.id, "Source");
-                    if (!srcOpt || *srcOpt != issue.brokenTarget) continue;
+                    const auto* src = detail::MotionViewSource(dom, el);
+                    if (!src || src->value != issue.brokenTarget) continue;
                     if (!issue.entityName.empty() && issue.entityName != "MotionView") {
                         const auto xn = dom.GetAttributeValue(el.id, "x:Name");
                         if (!xn || *xn != issue.entityName) continue;

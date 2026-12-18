@@ -8,6 +8,7 @@
 #include "realscript/tooling/LanguageService.h"
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -116,6 +117,12 @@ class XamlSplitDesignerSession {
 public:
     explicit XamlSplitDesignerSession(EditorTransactionBus& transactionBus);
 
+    // The workbench shares a designer across tabs. History must address the
+    // original open buffer, not whichever DOM happens to be mounted at replay.
+    using PatchTarget = std::function<bool(const std::string& expected, const std::string& replacement)>;
+    void BindPatchTarget(std::string documentKey, PatchTarget target);
+    bool ReplaceIfCurrent(const std::string& expected, const std::string& replacement);
+
     bool LoadSource(std::string xamlText, std::string* outError = nullptr);
     [[nodiscard]] const std::string& SourceText() const noexcept { return dom_.SourceText(); }
     [[nodiscard]] const aero::XamlDomDocument& Dom() const noexcept { return dom_; }
@@ -157,7 +164,9 @@ public:
         std::string mergeKey = {});
 
 private:
-    void ApplyTextWithoutHistory(const std::string& nextText);
+    bool CommitPatch(std::string description, std::string replacement, std::string mergeKey = {});
+    std::string documentKey_;
+    PatchTarget patchTarget_;
 
     EditorTransactionBus& transactionBus_;
     aero::XamlDomDocument dom_;

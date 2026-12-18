@@ -176,8 +176,8 @@ namespace {
 
 struct SvgGradient{SvgAttrs attrs;std::vector<MotionPaintStopDef> stops;bool radial=false;};
 struct SvgClipBinding { std::size_t source; bool evenOdd; MotionMaskMode mode=MotionMaskMode::Geometric; };
-struct SvgShape{std::string tag;SvgAttrs attrs;SvgMatrix transform;float opacity=1;int line=0;bool clipOnly=false;std::vector<SvgClipBinding> clips;std::string text;bool maskSource=false;std::vector<std::pair<SvgAttrs,float>> maskLayers;std::size_t maskParent=static_cast<std::size_t>(-1);bool textGuide=false;std::size_t textGuideRef=static_cast<std::size_t>(-1);float textStartOffset=0.0f;bool textOffsetPercent=false;std::uint8_t textPathSide=0u;};
-struct SvgFrame{SvgAttrs attrs;SvgMatrix transform;float opacity=1;std::vector<SvgClipBinding> clips;};
+struct SvgShape{std::string tag;SvgAttrs attrs;SvgMatrix transform;float opacity=1;int line=0;bool clipOnly=false;std::vector<SvgClipBinding> clips;std::string text;bool maskSource=false;std::vector<std::pair<SvgAttrs,float>> maskLayers;std::size_t maskParent=static_cast<std::size_t>(-1);bool textGuide=false;std::size_t textGuideRef=static_cast<std::size_t>(-1);float textStartOffset=0.0f;bool textOffsetPercent=false;std::uint8_t textPathSide=0u;std::size_t groupParent=static_cast<std::size_t>(-1);float pivotX=0.0f;float pivotY=0.0f;};
+struct SvgFrame{SvgAttrs attrs;SvgMatrix transform;float opacity=1;std::vector<SvgClipBinding> clips;std::size_t groupParent=static_cast<std::size_t>(-1);};
 struct SvgImportResult{bool ok=false;unsigned shapes=0, skipped=0;std::vector<std::string> diagnostics;};
 
 SvgImportResult CompileStudioSvg(const std::string& text,std::string_view artboardName,std::vector<std::uint8_t>& bytes,aero::FontAtlas* fonts=nullptr){
@@ -459,7 +459,7 @@ SvgImportResult CompileStudioSvg(const std::string& text,std::string_view artboa
         auto own=index==0?rootAttrs:SvgCascade(e,rules,warn);
         if(SvgGet(own,"display")=="none")return;
         for(const char* k:{"fill","stroke","fill-opacity","stroke-opacity","stroke-width","fill-rule",
-                           "stroke-linecap","stroke-linejoin","color","visibility","font-family","font-size",
+                           "stroke-linecap","stroke-linejoin","color","visibility","mix-blend-mode","font-family","font-size",
                            "font-weight","font-style","text-anchor","xml:space","white-space","letter-spacing",
                            "word-spacing","dominant-baseline","alignment-baseline","baseline-shift","text-decoration",
                            "writing-mode"}){
@@ -563,7 +563,9 @@ SvgImportResult CompileStudioSvg(const std::string& text,std::string_view artboa
                 if(!alias.empty())name=alias+" / "+name;
                 run.attrs["id"]=std::move(name);
                 const auto runTransform=f.transform.then({1,0,0,1,run.x,run.y});
-                boundedAdd({tag,std::move(run.attrs),runTransform,run.opacity,run.line,false,f.clips,std::move(run.text)});
+                SvgShape txtShape{tag,std::move(run.attrs),runTransform,run.opacity,run.line,false,f.clips,std::move(run.text)};
+                txtShape.groupParent=f.groupParent;
+                boundedAdd(std::move(txtShape));
             }
             if(runs.empty()&&!e.textParts.empty())++res.skipped;
             return;
@@ -572,7 +574,9 @@ SvgImportResult CompileStudioSvg(const std::string& text,std::string_view artboa
             if(SvgGet(f.attrs,"visibility")=="hidden"||SvgGet(f.attrs,"visibility")=="collapse")return;
             for(auto& kv:own)if(!f.attrs.count(kv.first))f.attrs.emplace(kv);
             if(!alias.empty())f.attrs["id"]=alias+" / "+SvgGet(f.attrs,"id",tag);
-            boundedAdd({tag,std::move(f.attrs),f.transform,f.opacity,e.line,false,std::move(f.clips)});
+            SvgShape sh{tag,std::move(f.attrs),f.transform,f.opacity,e.line,false,std::move(f.clips)};
+            sh.groupParent=f.groupParent;
+            boundedAdd(std::move(sh));
             return;
         }
         if(tag=="use"){
@@ -608,6 +612,35 @@ SvgImportResult CompileStudioSvg(const std::string& text,std::string_view artboa
             return;
         }
         if(tag=="g"||tag=="symbol"||(tag=="svg"&&(index==0||instance))){
+            const auto rigId=SvgGet(own,"id");
+            const auto pivotStr=SvgGet(own,"data-pivot");
+            if(tag=="g"&&!rigId.empty()&&!pivotStr.empty()){
+                SvgNumbers pn{pivotStr.c_str()};
+                float px=0.0f,py=0.0f;
+                if(pn.read(px)&&pn.read(py)){
+                    const SvgPoint wp=f.transform.map({px,py});
+                    const float ownOp=std::clamp(SvgValue(own,"opacity",1.0f),0.0f,1.0f);
+                    const std::size_t rigIdx=shapes.size();
+                    SvgShape rig{};
+                    rig.tag="@rig-group";
+                    rig.attrs["id"]=alias.empty()?rigId:(alias+" / "+rigId);
+                    if(const auto bm=SvgGet(own,"mix-blend-mode");!bm.empty())rig.attrs["mix-blend-mode"]=bm;
+                    rig.opacity=ownOp;
+                    rig.line=e.line;
+                    rig.clipOnly=true;
+                    rig.groupParent=f.groupParent;
+                    rig.pivotX=wp.x;
+                    rig.pivotY=wp.y;
+                    boundedAdd(std::move(rig));
+                    SvgFrame childF=f;
+                    if(ownOp>1e-4f&&ownOp<1.0f)childF.opacity=std::clamp(childF.opacity/ownOp,0.0f,1.0f);
+                    childF.transform.e-=wp.x;
+                    childF.transform.f-=wp.y;
+                    childF.groupParent=rigIdx;
+                    for(const auto child:e.children)self(child,childF,depth+1u,false,alias,self);
+                    return;
+                }
+            }
             if(e.children.size()>1&&SvgValue(own,"opacity",1)<1)
                 warn(e.line,"Group opacity is applied per imported shape; overlapping shapes may differ.");
             for(const auto child:e.children)self(child,f,depth+1u,false,alias,self);
@@ -624,9 +657,27 @@ SvgImportResult CompileStudioSvg(const std::string& text,std::string_view artboa
     MotionNodeDef group{};group.name=b.InternString(artboardName);b.nodes.push_back(group);
     std::vector<std::uint32_t> render;
     std::vector<std::uint32_t> shapeNode(shapes.size(),kMotionInvalidIndex);
+    auto svgBlendMode = [&](const SvgAttrs& attrs) -> std::uint8_t {
+        const auto m = SvgGet(attrs, "mix-blend-mode");
+        if (m == "multiply") return 1u;
+        if (m == "screen") return 2u;
+        if (m == "plus-lighter" || m == "lighter" || m == "additive") return 3u;
+        return 0u;
+    };
     for(std::size_t si=0;si<shapes.size();++si){
         const auto& s=shapes[si];
         const auto& a=s.attrs;const auto& t=s.transform;
+        if(s.tag=="@rig-group"){
+            MotionNodeDef rigGroup{};rigGroup.kind=MotionNodeKind::Group;
+            rigGroup.parentNodeIdx=s.groupParent<si&&shapeNode[s.groupParent]!=kMotionInvalidIndex?shapeNode[s.groupParent]:0u;
+            rigGroup.name=b.InternString(SvgGet(a,"id"));
+            rigGroup.x=s.pivotX;rigGroup.y=s.pivotY;
+            rigGroup.opacity=s.opacity;
+            rigGroup.blendMode=svgBlendMode(a);
+            shapeNode[si]=static_cast<std::uint32_t>(b.nodes.size());
+            b.nodes.push_back(rigGroup);
+            continue;
+        }
         if(s.tag=="@mask-group"){
             MotionNodeDef maskGroup{};maskGroup.kind=MotionNodeKind::Group;maskGroup.parentNodeIdx=0;
             maskGroup.name=b.InternString(SvgGet(a,"id"));
@@ -699,7 +750,9 @@ SvgImportResult CompileStudioSvg(const std::string& text,std::string_view artboa
             const auto xy=t.map({number("x",0.0f)+number("dx",0.0f),number("y",0.0f)+number("dy",0.0f)});
             if(!std::isfinite(xy.x)||!std::isfinite(xy.y)){warn(s.line,"Excessive SVG text position; element skipped.");++res.skipped;continue;}
             MotionNodeDef node{};
-            node.kind=MotionNodeKind::Shape;node.parentNodeIdx=0;
+            node.kind=MotionNodeKind::Shape;
+            node.parentNodeIdx=s.groupParent<si&&shapeNode[s.groupParent]!=kMotionInvalidIndex?shapeNode[s.groupParent]:0u;
+            node.blendMode=svgBlendMode(a);
             node.name=b.InternString(SvgGet(a,"id","Text "+std::to_string(res.shapes+1)));
             node.x=xy.x;node.y=xy.y;node.rotationRad=std::atan2(t.b,t.a);node.scaleX=sx;node.scaleY=sy;
             node.opacity=s.opacity*std::clamp(SvgValue(a,"fill-opacity",1.0f),0.0f,1.0f);
@@ -777,7 +830,10 @@ SvgImportResult CompileStudioSvg(const std::string& text,std::string_view artboa
             }
             for(const auto& v:p.vertices){minx=std::min(minx,v.x);miny=std::min(miny,v.y);maxx=std::max(maxx,v.x);maxy=std::max(maxy,v.y);}
         }
-        MotionNodeDef node{};node.kind=MotionNodeKind::Shape;node.parentNodeIdx=s.maskParent<si?shapeNode[s.maskParent]:0u;
+        MotionNodeDef node{};node.kind=MotionNodeKind::Shape;
+        node.parentNodeIdx=s.maskParent<si?shapeNode[s.maskParent]:
+            (s.groupParent<si&&shapeNode[s.groupParent]!=kMotionInvalidIndex?shapeNode[s.groupParent]:0u);
+        node.blendMode=svgBlendMode(a);
         node.name=b.InternString(SvgGet(a,"id",s.tag+" "+std::to_string(res.shapes+1)));
         node.paintsRange.offset=static_cast<std::uint32_t>(b.paints.size());
         const auto addPaints=[&](const SvgAttrs& paintAttrs,float opacity,bool fillOnly){

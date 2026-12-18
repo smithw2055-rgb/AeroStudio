@@ -81,6 +81,7 @@ target_link_libraries(aero_studio_foundation
         RealScript::Extensibility
         RealScript::AotSupport
         AeroGUI::aerogui_app
+        AeroGUI::aerogui_motion
         AeroGUI::aerogui_compiler
         AeroEngine::Anim2D
 )
@@ -197,6 +198,11 @@ add_library(aero_studio_core STATIC
     src/editor/bindings/SessionViewport.cpp
 )
 add_library(AeroStudio::EditorCore ALIAS aero_studio_core)
+# Prefer the matching Engine SDK for external Play in out-of-tree builds.
+set_property(SOURCE src/editor/bindings/SessionLifecycle.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    AEROSTUDIO_ENGINE_PACKAGE_DIR="${AeroEngine_DIR}"
+    AEROSTUDIO_ENGINE_CONFIG="$<CONFIG>"
+)
 target_link_libraries(aero_studio_core
     PUBLIC
         aero_studio_foundation
@@ -285,13 +291,28 @@ if(AEROSTUDIO_BUILD_TESTS)
     aerostudio_add_test_suite(foundation_and_schema_dom_tests tests/foundation_and_schema_dom_tests.cpp)
     aerostudio_add_test_suite(editorkit_workbench_tests       tests/editorkit_workbench_tests.cpp)
     aerostudio_add_test_suite(bridge_spi_and_ipc_host_tests   tests/bridge_spi_and_ipc_host_tests.cpp)
+    add_test(NAME bridge_spi_and_ipc_host_tests.MotionPackageLive COMMAND bridge_spi_and_ipc_host_tests MotionPackageLive)
+    add_test(NAME bridge_spi_and_ipc_host_tests.UserControlKeyboard COMMAND bridge_spi_and_ipc_host_tests UserControlKeyboard)
+    add_test(NAME bridge_spi_and_ipc_host_tests.PreviewDpi COMMAND bridge_spi_and_ipc_host_tests PreviewDpi)
+    add_test(NAME bridge_spi_and_ipc_host_tests.ClassedPagePreview COMMAND bridge_spi_and_ipc_host_tests ClassedPagePreview)
     aerostudio_add_test_suite(authoring_controllers_tests     tests/authoring_controllers_tests.cpp)
+    add_test(NAME studio_workbench_e2e_tests.XamlTimelineTrackStageTarget COMMAND studio_workbench_e2e_tests XamlTimelineTrackStageTarget)
+    add_test(NAME authoring_controllers_tests.XamlProjectedViewbox COMMAND authoring_controllers_tests --xaml-project-viewbox)
+    add_test(NAME authoring_controllers_tests.XamlValueCurveSampling COMMAND authoring_controllers_tests --xaml-value-curve)
+    add_test(NAME authoring_controllers_tests.XamlIndexedGradientPreview COMMAND authoring_controllers_tests --xaml-preview-gradient)
+    add_test(NAME authoring_controllers_tests.XamlTemplateAndStoryboardRoundTrip COMMAND authoring_controllers_tests --xaml-round-trip)
+    add_test(NAME studio_workbench_e2e_tests.XamlTimelineDraftAndTracks
+             COMMAND studio_workbench_e2e_tests XamlTimelineDraftAndTracks)
+    add_test(NAME studio_workbench_e2e_tests.XamlValueCurvesThroughShell
+             COMMAND studio_workbench_e2e_tests XamlValueCurvesThroughShell)
+    add_test(NAME studio_workbench_e2e_tests.Xaml3DMoveThroughShell COMMAND studio_workbench_e2e_tests Xaml3DMoveThroughShell)
     aerostudio_add_test_suite(debugger_aot_and_plugins_tests  tests/debugger_aot_and_plugins_tests.cpp)
     # Keep the no-argument executable as a manual aggregate; CTest reports
     # all correctness cases independently. Native latency benchmarks are opt-in.
     aerostudio_add_test_suite(studio_workbench_e2e_tests tests/studio_workbench_e2e_tests.cpp
         Anim2DAssetMove OutlinerSelection VisibleThumbnails AssetBrowser
-        DesignerDragBinding DesignerDocuments DesignerSequencer ScriptInspectorVisibility M0 M1 M2 M3 M4 M5
+        DesignerDragBinding DesignerDocuments XamlDocumentSafety XamlStateTransitions XamlTransitionAuthoring XamlStoryboardViewport XamlTransform3DAnimation XamlCanvasIntegrity XamlCanvasA1 XamlNativeDrawingTools XamlInspectorGradientSafety XamlScopedResourceApplication XamlRenderDiagnostics XamlLiveTree XamlPreviewPointerThroughShell XamlFocusGraph XamlInteractivity XamlDragDropAuthoring XamlVisualEffects XamlSampleDataSafety XamlVisualDataPanel XamlLocalePreview XamlComponentProperties XamlPathVertexEditing DesignerSequencer ScriptInspectorVisibility M0 M1 M2 M3 M4 M5
+        XamlAnimationAuthoringTargets XamlItemTemplatePreview XamlInventoryDesignEquipment
         MotionPlayback Anim2DPhase4 Anim2DKeyframes MotionDesigner TM TilemapPolygonDrag CLI
         SceneOpenCamera MotionVectorTransforms MotionVectorSkinning ProjectSwitchOverlay
         MotionVectorPointEdit MotionVectorAppearance

@@ -369,6 +369,10 @@ public partial class StudioShell {
     internal Popup _animClipPopup;
     internal StackPanel _animClipPopupList;
     internal Button _btnAnimDopeCurve;
+    private Button _btnAnimValueCurves;
+    private Button _btnMotionKeyEasing;
+    internal Popup _motionKeyEasingPopup;
+    internal bool _motionEasingDetached = false;
     internal Button _btnAnimZoomOut;
     internal Button _btnAnimZoomFit;
     internal Button _btnAnimZoomIn;
@@ -446,7 +450,6 @@ public partial class StudioShell {
     internal float _animViewEnd = 1.0f;
     internal bool _animViewInitialized = false;
     internal float _animViewLastDur = -1.0f;
-    internal float _animXamlLeftW = 308.0f;
     internal string _lastSyncedAnimDocKind = "";
     internal float _animLeftW = 296.0f;
     internal float _animRightW = 238.0f;
@@ -545,7 +548,7 @@ public partial class StudioShell {
         this._animCurTime = 0.0f;
         this._animDuration = 1.0f;
         this._animPlaying = false;
-        this._animRec = false;
+        this.SetAnimRecording(false);
         this._animStatusSummary = "";
 
         this._aTrLocalIdx = new int[0];
@@ -582,7 +585,6 @@ public partial class StudioShell {
         this._aActiveKeyGlobalIdx = -1;
         this._aEaseDragHandle = 0;
         this._aTimelineScrubbing = false;
-        this._animXamlLeftW = 308.0f;
         this._animLeftW = 296.0f;
         this._animRightW = 238.0f;
         this.InitAnimStateMachineFields();
@@ -2118,6 +2120,10 @@ public partial class StudioShell {
         this._mHierSelected = new bool[0];
     }
 
+    private bool IsMotionVectorHierarchyKind(string kind) {
+        return kind == "Shape" || kind == "ImageMesh" || kind == "Text";
+    }
+
     public void HostAddMotionHierarchyNode(int id, int parentId, string name, string kindTag, bool hasIk, bool hasCol, bool hidden, bool selected) {
         this._mHierIds.Push(id);
         this._mHierParents.Push(parentId);
@@ -2246,11 +2252,11 @@ public partial class StudioShell {
         miRename.Click += (object s, RoutedEventArgs e) => {
             self.BeginMotionNodeRename(capId);
         };
-        var miVis = this.MakeStudioMenuItem(hid ? "eye" : "eye_off", this.LocText("MenuToggleVis", "Toggle Visibility"), "", true, !hid, "Theme.TextSecondary");
+        var miVis = this.MakeStudioMenuItem(hid ? "eye_off" : "eye", this.LocText("MenuToggleVis", "Toggle Visibility"), "", false, false, hid ? "Theme.Warning" : "Theme.TextSecondary");
         miVis.Click += (object s, RoutedEventArgs e) => {
             self.DispatchCommand("motion_toggle_node_hidden", self.EncodePayloadPair("extra.nodeIndex", EditorMath.IntToStr(capId)));
         };
-        var miLock = this.MakeStudioMenuItem(lck ? "unlock" : "lock", this.LocText("MenuToggleLock", "Toggle Lock"), "", true, lck, "Theme.Warning");
+        var miLock = this.MakeStudioMenuItem(lck ? "lock" : "unlock", this.LocText("MenuToggleLock", "Toggle Lock"), "", false, false, lck ? "Theme.Warning" : "Theme.TextSecondary");
         miLock.Click += (object s, RoutedEventArgs e) => {
             bool nextLock = !(self._mHierLocked.ContainsKey(capId) && self._mHierLocked[capId]);
             self._mHierLocked[capId] = nextLock;
@@ -2861,6 +2867,7 @@ public partial class StudioShell {
                 string nmLow = this._mHierNames[i].ToLower();
                 string kdLow = this._mHierKinds[i].ToLower();
                 if (nmLow.Contains(q) || kdLow.Contains(q) ||
+                    (this.IsMotionVectorHierarchyKind(this._mHierKinds[i]) && "vector".Contains(q)) ||
                     (this._mHierHasIk[i] && "ik".Contains(q)) ||
                     (this._mHierHasCol[i] && "hitbox".Contains(q))) {
                     matchedIds[nid] = true;
@@ -2959,7 +2966,7 @@ public partial class StudioShell {
             else if (kd == "Material") { iconName = "material"; iconTok = "Theme.Info"; }
             else if (kd == "Script") { iconName = "script"; iconTok = "Theme.BadgeScript"; }
             else if (kd == "Bone") { iconName = "bone"; iconTok = "Theme.AccentHover"; }
-            else if (kd == "Vector") { iconName = "pen"; iconTok = "Theme.Info"; }
+            else if (this.IsMotionVectorHierarchyKind(kd)) { iconName = "pen"; iconTok = "Theme.Info"; }
             else if (kd == "Hurtbox" || kd == "HurtboxInherited") { iconName = "collider_2d"; iconTok = "Theme.Danger"; }
             else if (kd == "Trigger" || kd == "TriggerInherited") { iconName = "collider_2d"; iconTok = "Theme.Warning"; }
             else if (nid < 0 || kd == "Hitbox" || kd == "HitboxInherited") { iconName = "collider_2d"; iconTok = "Theme.Success"; }
@@ -3182,22 +3189,10 @@ public partial class StudioShell {
         idleCol.AddChild(this._animIdleBodyText);
         this._animIdleOverlay.Child = idleCol;
 
-        // XAML mode host (States & Triggers | Storyboard Timeline & Spline)
+        // XAML takes the full deck width; its navigator lives with Outline.
         this._animXamlHost = new Grid();
-        this._animXamlHost.SetColumnDefinitions("308,4,*");
         this._animXamlHost.Visibility = Visibility.Collapsed;
-
-        if (this.PaneRootXamlStates != null) {
-            UIElement.SetGridColumn(this.PaneRootXamlStates, 0);
-            this.PaneRootXamlStates.Visibility = Visibility.Visible;
-            this._animXamlHost.AddChild(this.PaneRootXamlStates);
-        }
-        var xamlSplit = this.MakeAnimColumnSplitter(this._animXamlHost, 0, 180.0f, 520.0f);
-        UIElement.SetGridColumn(xamlSplit, 1);
-        this._animXamlHost.AddChild(xamlSplit);
-
         if (this.PaneRootXamlStoryboard != null) {
-            UIElement.SetGridColumn(this.PaneRootXamlStoryboard, 2);
             this.PaneRootXamlStoryboard.Visibility = Visibility.Visible;
             this._animXamlHost.AddChild(this.PaneRootXamlStoryboard);
         }
@@ -3253,25 +3248,27 @@ public partial class StudioShell {
         this.BindThemeBackground(sp, "Theme.Border");
         sp.DragDelta += (object s, DragDeltaEventArgs e) => {
             if (targetGrid == null) { return; }
-            if (targetGrid == self._animXamlHost) {
-                self._animXamlLeftW = Math.Clampf(self._animXamlLeftW + e.HorizontalChange, minW, maxW);
-                targetGrid.SetColumnDefinitions(EditorMath.IntToStr(EditorMath.RoundToInt(self._animXamlLeftW)) + ",4,*");
-                self.SyncXamlStatesScrollContentWidth(self._animXamlLeftW);
-            } else if (targetGrid == self._animTimelineActiveGrid) {
+            if (targetGrid == self._animTimelineActiveGrid) {
                 if (targetCol == 0) {
                     self._animLeftW = Math.Clampf(self._animLeftW + e.HorizontalChange, minW, maxW);
                 } else {
                     self._animRightW = Math.Clampf(self._animRightW - e.HorizontalChange, minW, maxW);
                 }
-                bool showL = (self._activeStageDocKind == "motion") && !self._motionAnim2dActive && (self._motionStageMode != "statemachine");
-                bool showR = (self._activeStageDocKind == "seq") || (self._activeStageDocKind == "scene" && self._animHasSceneSeq)
-                    || (self._activeStageDocKind == "motion" && !self._motionAnim2dActive && (self._motionStageMode == "animate" || self._animCurveView || self._animRec));
+                bool showL = (self._activeStageDocKind == "motion") && !self._motionAnim2dActive && (self._motionStageMode == "design");
+                bool showR = (self._activeStageDocKind == "seq") || (self._activeStageDocKind == "scene" && self._animHasSceneSeq);
                 string lPart = showL ? (EditorMath.IntToStr(EditorMath.RoundToInt(self._animLeftW)) + ",4,") : "0,0,";
                 string rPart = showR ? (",4," + EditorMath.IntToStr(EditorMath.RoundToInt(self._animRightW))) : ",0,0";
                 targetGrid.SetColumnDefinitions(lPart + "*" + rPart);
             }
         };
         return sp;
+    }
+
+    private void ConfigureAnimTimelineIcon(Button button, string icon, string tooltip) {
+        button.Width = 24.0f;
+        button.Height = 22.0f;
+        this.SetPureIconButtonContent(button, icon, "Theme.TextSecondary", 12.0f);
+        button.SetToolTip(tooltip);
     }
 
     private Grid BuildSharedTimelineCenterPane() {
@@ -3296,7 +3293,7 @@ public partial class StudioShell {
         UIElement.SetGridRow(tbar, 0);
 
         var tScroll = new ScrollViewer();
-        tScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden;
+        tScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
         tScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
 
         var tRow = new Grid();
@@ -3312,7 +3309,7 @@ public partial class StudioShell {
         this._btnAnimRec.Height = 22.0f;
         this._btnAnimRec.Padding = new Thickness(5.0f, 0.0f, 5.0f, 0.0f);
         this._btnAnimRec.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
-        this._btnAnimRec.SetContent("● " + this.LocText("BtnRec", "REC"));
+        this.RefreshAnimRecordButton();
         this._btnAnimRec.Click += (object s, RoutedEventArgs e) => {
             if (self._animTimelineMode == "motion" || self._animTimelineMode == "seq") {
                 self.DispatchCommand("seq_toggle_autokey", "");
@@ -3354,6 +3351,7 @@ public partial class StudioShell {
         this._btnAnimPlay.Padding = new Thickness(0.0f);
         this._btnAnimPlay.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
         this.SetPureIconButtonContent(this._btnAnimPlay, "play", "Theme.TextSecondary", 11.5f);
+        this._btnAnimPlay.SetToolTip(this.BpLoc("TipAnimTimelinePlayPause", "Play / Pause Animation", "播放 / 暂停动画"));
         this._btnAnimPlay.Click += (object s, RoutedEventArgs e) => {
             bool isM = (self._animTimelineMode == "motion");
             if (self._animPlaying) {
@@ -3369,6 +3367,7 @@ public partial class StudioShell {
         this._btnAnimStop.Padding = new Thickness(0.0f);
         this._btnAnimStop.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
         this.SetPureIconButtonContent(this._btnAnimStop, "stop", "Theme.TextSecondary", 11.0f);
+        this._btnAnimStop.SetToolTip(this.BpLoc("TipAnimTimelineStop", "Stop Animation", "停止动画"));
         this._btnAnimStop.Click += (object s, RoutedEventArgs e) => {
             self.DispatchCommand(self._animTimelineMode == "motion" ? "motion_stop" : "seq_stop", "");
         };
@@ -3429,7 +3428,8 @@ public partial class StudioShell {
         this._btnAnimAddTrack.Height = 22.0f;
         this._btnAnimAddTrack.Padding = new Thickness(4.5f, 0.0f, 4.5f, 0.0f);
         this._btnAnimAddTrack.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
-        this._btnAnimAddTrack.SetContent(this.LocText("BtnAnimAddTrack", "+Track"));
+        this.ConfigureAnimTimelineIcon(this._btnAnimAddTrack, "seq_add",
+            this.BpLoc("TipAnimAddTrack", "Add Animation Track", "添加动画轨道"));
         this._btnAnimAddTrack.Click += (object s, RoutedEventArgs e) => {
             if (self._animTimelineMode == "motion" && self._motionAnim2dActive) {
                 self.OpenAnim2dAddTrackMenu(self._btnAnimAddTrack);
@@ -3444,7 +3444,8 @@ public partial class StudioShell {
         this._btnAnimAddKey.Height = 22.0f;
         this._btnAnimAddKey.Padding = new Thickness(4.5f, 0.0f, 4.5f, 0.0f);
         this._btnAnimAddKey.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
-        this._btnAnimAddKey.SetContent(this.LocText("BtnAnimAddKey", "+Key"));
+        this.ConfigureAnimTimelineIcon(this._btnAnimAddKey, "keyframe_add",
+            this.BpLoc("TipAnimAddKey", "Add Keyframe at Playhead", "在播放头位置添加关键帧"));
         this._btnAnimAddKey.Click += (object s, RoutedEventArgs e) => {
             if (self._animTimelineMode == "motion" && self._motionAnim2dActive) {
                 string enc = self.EncodePayloadPair("extra.timeSec", self.FloatToStr(self._animCurTime))
@@ -3467,7 +3468,8 @@ public partial class StudioShell {
         this._btnAnimDelKey.Height = 22.0f;
         this._btnAnimDelKey.Padding = new Thickness(4.5f, 0.0f, 4.5f, 0.0f);
         this._btnAnimDelKey.Margin = new Thickness(0.0f, 0.0f, 2.0f, 0.0f);
-        this._btnAnimDelKey.SetContent(this.LocText("BtnSeqDelete", "Del Key"));
+        this.ConfigureAnimTimelineIcon(this._btnAnimDelKey, "keyframe_del",
+            this.BpLoc("TipAnimDeleteKey", "Delete Selected Keyframe", "删除选中的关键帧"));
         this._btnAnimDelKey.Click += (object s, RoutedEventArgs e) => {
             if (self._animTimelineMode == "motion" && self._motionAnim2dActive) {
                 for (int i = 0; i < self._a2KfSel.Length; i += 1) {
@@ -3580,8 +3582,8 @@ public partial class StudioShell {
         this._btnAnimAddEvent = new Button();
         this._btnAnimAddEvent.Height = 22.0f;
         this._btnAnimAddEvent.Padding = new Thickness(4.5f, 0.0f, 4.5f, 0.0f);
-        this._btnAnimAddEvent.SetContent(this.LocText("BtnAnimAddEvent", "+Event"));
-        this._btnAnimAddEvent.SetToolTip("Add Animation Event at Playhead");
+        this.ConfigureAnimTimelineIcon(this._btnAnimAddEvent, "event_flag",
+            this.BpLoc("TipAnimAddEvent", "Add Animation Event at Playhead", "在播放头位置添加动画事件"));
         this._btnAnimAddEvent.Click += (object s, RoutedEventArgs e) => {
             if (self._animTimelineMode == "motion") {
                 string enc = self.EncodePayloadPair("extra.timeSec", self.FloatToStr(self._animCurTime))
@@ -3598,15 +3600,26 @@ public partial class StudioShell {
         this._a2TimelineCycleLabel.Visibility = Visibility.Collapsed;
         this.BindThemeForeground(this._a2TimelineCycleLabel, "Theme.TextPrimary");
 
-        this._btnAnimDopeCurve = new Button();
-        this._btnAnimDopeCurve.Height = 22.0f;
-        this._btnAnimDopeCurve.Padding = new Thickness(7.0f, 0.0f, 7.0f, 0.0f);
-        this._btnAnimDopeCurve.SetContent(this.LocText("BtnAnimDopeSheet", "Dope"));
-        this._btnAnimDopeCurve.Click += (object s, RoutedEventArgs e) => {
-            self.HostSetAnimCurveView(!self._animCurveView);
+        this._btnAnimDopeCurve = this.MakeTinyButton("Keyframes", "Show animations on a timeline", "Theme.BgInput", "Theme.TextPrimary", "");
+        this._btnAnimDopeCurve.Name = "MotionKeyframesTab";
+        this._btnAnimDopeCurve.Click += (object s, RoutedEventArgs e) => { self.HostSetAnimCurveView(false); };
+        this._btnAnimValueCurves = this.MakeTinyButton("Value Curves", "Edit property values over time (F-curves)", "Theme.Transparent", "Theme.TextMuted", "");
+        this._btnAnimValueCurves.Name = "MotionValueCurvesTab";
+        this._btnAnimValueCurves.Click += (object s, RoutedEventArgs e) => { self.HostSetAnimCurveView(true); };
+        this._btnMotionKeyEasing = this.MakeTinyButton("Easing", "Edit key interpolation and spring settings separately from property curves", "Theme.Transparent", "Theme.TextMuted", "");
+        this._btnMotionKeyEasing.Name = "MotionEasingTool";
+        this._btnMotionKeyEasing.Click += (object s, RoutedEventArgs e) => {
+            if (self._motionKeyEasingPopup == null || !self._motionEasingDetached) { return; }
+            self._motionKeyEasingPopup.IsOpen = !self._motionKeyEasingPopup.IsOpen;
         };
+        this._motionKeyEasingPopup = new Popup();
+        this._motionKeyEasingPopup.PlacementTarget = this._btnMotionKeyEasing;
+        this._motionKeyEasingPopup.Placement = "Top";
+        this._motionKeyEasingPopup.StaysOpen = false;
 
         leftControls.AddChild(this._btnAnimDopeCurve);
+        leftControls.AddChild(this._btnAnimValueCurves);
+        leftControls.AddChild(this._btnMotionKeyEasing);
         leftControls.AddChild(this._a2TimelineCycleLabel);
         leftControls.AddChild(this._btnAnimRec);
         leftControls.AddChild(this._btnAnim2dStepStart);
@@ -3635,7 +3648,8 @@ public partial class StudioShell {
         this._btnAnimAddClip = new Button();
         this._btnAnimAddClip.Height = 22.0f;
         this._btnAnimAddClip.Padding = new Thickness(5.5f, 0.0f, 5.5f, 0.0f);
-        this._btnAnimAddClip.SetContent(this.LocText("BtnMotionAddClip", "+Clip"));
+        this.ConfigureAnimTimelineIcon(this._btnAnimAddClip, "anim_clip",
+            this.BpLoc("TipAnimAddClip", "Add Animation Clip", "添加动画片段"));
         this.StyleFlatButton(this._btnAnimAddClip);
         this._btnAnimAddClip.Click += (object s, RoutedEventArgs e) => {
             self.DispatchCommand("motion_add_clip", "");
@@ -3777,7 +3791,6 @@ public partial class StudioShell {
 
         rightControls.AddChild(zoomWell);
         rightControls.AddChild(this._btnAnim2dZoomFitIcon);
-        rightControls.AddChild(unitWell);
         rightControls.AddChild(this._btnA2BarCopyTrack);
         rightControls.AddChild(this._btnA2BarPasteTrack);
         rightControls.AddChild(this._btnA2BarAddKey);
@@ -3805,7 +3818,15 @@ public partial class StudioShell {
         tRow.AddChild(this._anim2dAudioWaveWrap);
         tRow.AddChild(rightControls);
         tScroll.Content = tRow;
-        tbar.Child = tScroll;
+        // Pin units outside the scrolling secondary commands. Sprite and
+        // vector editors must retain direct unit switching at narrow widths.
+        var pinnedToolbar = new Grid();
+        pinnedToolbar.SetColumnDefinitions("*,Auto");
+        pinnedToolbar.AddChild(tScroll);
+        UIElement.SetGridColumn(unitWell, 1);
+        unitWell.Margin = new Thickness(3.0f, 0.0f, 0.0f, 0.0f);
+        pinnedToolbar.AddChild(unitWell);
+        tbar.Child = pinnedToolbar;
 
         var dopeWrap = new Grid();
         dopeWrap.ClipToBounds = true;
@@ -4120,8 +4141,33 @@ public partial class StudioShell {
         bool isSceneAnim = (k == "scene") && (this._sceneAnimEntityId > 0);
         bool isSeq = (k == "seq") || (k == "scene" && this._animHasSceneSeq);
         bool isSmStage = isMotion && (this._motionStageMode == "statemachine");
-        bool showLeftSm = isMotion && !this._motionAnim2dActive && !isSmStage;
-        bool showRightCurve = isSeq || (isMotion && !this._motionAnim2dActive && (this._motionStageMode == "animate" || this._animCurveView || this._animRec));
+        // Motion already has a full main Stage for its State Machine; don't
+        // make a second graph mandatory while editing keyframes.
+        bool showLeftSm = isMotion && !this._motionAnim2dActive && this._motionStageMode == "design";
+        bool motionKeyEasing = isMotion && !this._motionAnim2dActive && !isSmStage;
+        bool showRightCurve = isSeq;
+        if (this._animRightHost != null && this._motionKeyEasingPopup != null && this._animTimelineActiveGrid != null &&
+            motionKeyEasing != this._motionEasingDetached) {
+            if (motionKeyEasing) {
+                this._animTimelineActiveGrid.RemoveChild(this._animRightHost);
+                var easer = new Border();
+                easer.Width = 246.0f;
+                easer.Height = 200.0f;
+                this.BindThemeBackground(easer, "Theme.BgPanel");
+                easer.Child = this._animRightHost;
+                this._motionKeyEasingPopup.Child = easer;
+            } else {
+                this._motionKeyEasingPopup.IsOpen = false;
+                Border easer = this._motionKeyEasingPopup.Child as Border;
+                if (easer != null) { easer.Child = null; }
+                this._motionKeyEasingPopup.Child = null;
+                this._animTimelineActiveGrid.AddChild(this._animRightHost);
+            }
+            this._motionEasingDetached = motionKeyEasing;
+        }
+        if (this._btnMotionKeyEasing != null) {
+            this._btnMotionKeyEasing.Visibility = motionKeyEasing ? Visibility.Visible : Visibility.Collapsed;
+        }
 
         if (this._motionViewportLayer != null) {
             this._motionViewportLayer.Visibility = isSmStage ? Visibility.Collapsed : Visibility.Visible;
@@ -4147,7 +4193,7 @@ public partial class StudioShell {
             this._animLeftSplit.Visibility = showLeftSm ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._animRightHost != null) {
-            this._animRightHost.Visibility = showRightCurve ? Visibility.Visible : Visibility.Collapsed;
+            this._animRightHost.Visibility = showRightCurve || motionKeyEasing ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._animRightSplit != null) {
             this._animRightSplit.Visibility = showRightCurve ? Visibility.Visible : Visibility.Collapsed;
@@ -4194,14 +4240,21 @@ public partial class StudioShell {
     public void SyncAnimationDeckForDocumentKind() {
         string k = this._activeStageDocKind;
         bool enteredXaml = (k == "xaml" && this._lastSyncedAnimDocKind != "xaml");
+        bool leftXaml = (k != "xaml" && this._lastSyncedAnimDocKind == "xaml");
         this._lastSyncedAnimDocKind = k == null ? "" : k;
         bool isXaml = (k == "xaml");
         bool isMotion = (k == "motion");
         bool isSeq = (k == "seq") || (k == "scene" && this._animHasSceneSeq);
         bool isIdle = !isXaml && !isMotion && !isSeq;
 
-        if (enteredXaml && this.MainDock != null) {
-            this.MainDock.ActivatePane("animation");
+        if (isXaml && this.MainDock != null) {
+            bool wantAnim = (this._xamlWorkspaceMode == "Animate");
+            this.MainDock.SetBottomZoneCollapsed(!wantAnim);
+            if (wantAnim) {
+                this.MainDock.ActivatePane("animation");
+            }
+        } else if (leftXaml && this.MainDock != null) {
+            this.MainDock.SetBottomZoneCollapsed(false);
         }
 
         if (this._animIdleOverlay != null) {
@@ -4211,7 +4264,7 @@ public partial class StudioShell {
             this._animXamlHost.Visibility = isXaml ? Visibility.Visible : Visibility.Collapsed;
             if (isXaml) {
                 this.SyncXamlStatesScrollBarAutoHide();
-                this.SyncXamlStatesScrollContentWidth(this._animXamlLeftW);
+                this.SyncXamlAnimationNavigator();
             }
         }
         this.SyncMotionAndDeckLayout();
@@ -4228,6 +4281,20 @@ public partial class StudioShell {
         if (this._animEasingCanvas != null) { this._animEasingCanvas.InvalidateDraw(); }
     }
 
+    private void SetAnimRecording(bool active) {
+        if (this._animRec == active) { return; }
+        this._animRec = active;
+        this.RefreshAnimRecordButton();
+    }
+
+    private void RefreshAnimRecordButton() {
+        if (this._btnAnimRec == null) { return; }
+        this.StyleActionToggleButton(this._btnAnimRec, this._animRec);
+        this.SetDualIconButtonContent(this._btnAnimRec, "record_dot", "BtnRec", "REC",
+            this._animRec ? "Theme.Danger" : "Theme.TextMuted",
+            this._animRec ? "Theme.TextPrimary" : "Theme.TextSecondary", 8.0f);
+    }
+
     public void HostSetAnimTimelineHeader(string mode, string clipName, float curTime, float duration, bool isPlaying, bool autoKey, string statusText) {
         this._animTimelineMode = (mode == "motion") ? "motion" : "seq";
         this._animClipName = clipName == null ? "" : clipName;
@@ -4240,7 +4307,7 @@ public partial class StudioShell {
             this._animViewLastDur = this._animDuration;
         }
         this._animPlaying = isPlaying;
-        this._animRec = autoKey;
+        this.SetAnimRecording(autoKey);
         this._animStatusSummary = statusText == null ? "" : statusText;
         if (this._animTimeReadout != null) {
             float fps = (this._animTimelineMode == "motion" && this._animClipFps > 0.5f) ? this._animClipFps : 60.0f;
@@ -4433,7 +4500,6 @@ public partial class StudioShell {
         }
         if (this._btnAnimAddClip != null) {
             this.StyleFlatButton(this._btnAnimAddClip);
-            this._btnAnimAddClip.SetContent(this.LocText("BtnMotionAddClip", "+Clip"));
         }
         if (this._btnAnimUnitFrames != null) {
             this._btnAnimUnitFrames.SetContent(this.LocText("TimelineUnitFrames", "Frames"));
@@ -4461,18 +4527,15 @@ public partial class StudioShell {
                 this.SetPureIconButtonContent(this._btnAnimPlay, this._animPlaying ? "pause" : "play", this._animPlaying ? "Theme.Success" : "Theme.TextSecondary", 11.5f);
             }
         }
-        if (this._btnAnimRec != null) {
-            this.StyleActionToggleButton(this._btnAnimRec, this._animRec);
-            this._btnAnimRec.SetContent("● " + this.LocText("BtnRec", "REC"));
-        }
         bool canShowMotionCurve = this._motionAnim2dActive || this.IsAmobCurveSource();
         bool isA2CurveMode = (this._animCurveView && this._animTimelineMode == "motion" && canShowMotionCurve && this._a2CurveGraphRoot != null);
         if (this._btnAnimDopeCurve != null) {
-            this._btnAnimDopeCurve.Visibility = (this._animTimelineMode == "motion" && !canShowMotionCurve) ? Visibility.Collapsed : Visibility.Visible;
-            this.StyleActionToggleButton(this._btnAnimDopeCurve, this._animCurveView);
-            this._btnAnimDopeCurve.SetContent(this._animCurveView
-                ? this.LocText("BtnAnimCurve", "Curve")
-                : this.LocText("BtnAnimDopeSheet", "Dope"));
+            this._btnAnimDopeCurve.Visibility = Visibility.Visible;
+            this.StyleRestrainedTogglePill(this._btnAnimDopeCurve, !this._animCurveView, true);
+        }
+        if (this._btnAnimValueCurves != null) {
+            this._btnAnimValueCurves.Visibility = (this._animTimelineMode == "seq" || canShowMotionCurve) ? Visibility.Visible : Visibility.Collapsed;
+            this.StyleRestrainedTogglePill(this._btnAnimValueCurves, this._animCurveView, true);
         }
         bool showSeqCurve = (this._animCurveView && this._animTimelineMode == "seq" && this.PaneRootSequencer != null);
         if (this._animTimelineDopeCanvas != null) {
@@ -4577,26 +4640,23 @@ public partial class StudioShell {
         }
         if (this._btnAnimAddTrack != null) {
             this.StyleFlatButton(this._btnAnimAddTrack);
-            this._btnAnimAddTrack.SetContent(this.LocText("BtnAnimAddTrack", "+Track"));
             if (this._activeStageDocKind == "seq" && this._animTimelineMode == "seq") {
                 this._btnAnimAddTrack.SetToolTip(this.BpLoc("TipSeqTrackDrop",
                     "Choose a property for the selection, or drag an entity from Hierarchy to the timeline",
                     "为选中对象选择属性，或从层级树拖实体到时间轴"));
             } else {
-                this._btnAnimAddTrack.SetToolTip(this.LocText("BtnAnimAddTrack", "+Track"));
+                this._btnAnimAddTrack.SetToolTip(this.BpLoc("TipAnimAddTrack", "Add Animation Track", "添加动画轨道"));
             }
             this._btnAnimAddTrack.Visibility = (this._animTimelineMode == "seq" || (this._animTimelineMode == "motion" && !isA2Motion))
                 ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._btnAnimAddKey != null) {
             this.StyleFlatButton(this._btnAnimAddKey);
-            this._btnAnimAddKey.SetContent(this.LocText("BtnAnimAddKey", "+Key"));
             this._btnAnimAddKey.Visibility = (this._animTimelineMode == "seq" || (this._animTimelineMode == "motion" && !isA2Motion))
                 ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._btnAnimDelKey != null) {
             this.StyleFlatButton(this._btnAnimDelKey);
-            this._btnAnimDelKey.SetContent(this.LocText("BtnSeqDelete", "Del Key"));
             this._btnAnimDelKey.Visibility = (this._animTimelineMode == "seq" || (this._animTimelineMode == "motion" && !isA2Motion)) ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._anim2dAudioWaveWrap != null) {
@@ -4610,12 +4670,8 @@ public partial class StudioShell {
             this.StyleFlatButton(this._btnAnim2dDurPlus);
             this._btnAnim2dDurPlus.Visibility = Visibility.Collapsed;
         }
-        if (this._btnAnimDopeCurve != null) {
-            this._btnAnimDopeCurve.Visibility = Visibility.Visible;
-        }
         if (this._btnAnimAddEvent != null) {
             this.StyleFlatButton(this._btnAnimAddEvent);
-            this._btnAnimAddEvent.SetContent(this.LocText("BtnAnimAddEvent", "+Event"));
             this._btnAnimAddEvent.Visibility = (this._animTimelineMode == "motion" && !isA2Motion) ? Visibility.Visible : Visibility.Collapsed;
         }
         this.RefreshAnimTimelineZoomReadout();
@@ -4698,6 +4754,7 @@ public partial class StudioShell {
         this._animViewEnd = newStart + newSpan;
         this.RefreshAnimTimelineZoomReadout();
         if (this._animTimelineDopeCanvas != null) { this._animTimelineDopeCanvas.InvalidateDraw(); }
+        if (this._a2CurveCanvas != null) { this._a2CurveCanvas.InvalidateDraw(); }
     }
 
     internal void ResetAnimTimelineZoom() {
@@ -4707,6 +4764,7 @@ public partial class StudioShell {
         this._animViewLastDur = this._animDuration;
         this.RefreshAnimTimelineZoomReadout();
         if (this._animTimelineDopeCanvas != null) { this._animTimelineDopeCanvas.InvalidateDraw(); }
+        if (this._a2CurveCanvas != null) { this._a2CurveCanvas.InvalidateDraw(); }
     }
 
     internal void DispatchAnimScrub(float lx) {

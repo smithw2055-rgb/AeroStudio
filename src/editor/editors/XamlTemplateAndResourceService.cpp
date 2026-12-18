@@ -1,5 +1,6 @@
 #include "aero_studio/editors/XamlTemplateAndResourceService.hpp"
 #include "aero/compiler/XamlSchemaDef.hpp"
+#include "XamlTemplateProject.hpp"
 #include "aero_studio/lang/XamlDomEditorOps.hpp"
 
 #include <algorithm>
@@ -292,6 +293,20 @@ struct PartRequirement {
     return s;
 }
 
+[[nodiscard]] const std::string* XamlBuffer(
+    const std::filesystem::path& path, const std::unordered_map<std::string, std::string>& buffers) {
+    if (buffers.empty()) return nullptr;
+    const auto u8 = path.lexically_normal().generic_u8string();
+    const auto it = buffers.find(std::string(reinterpret_cast<const char*>(u8.data()), u8.size()));
+    return it == buffers.end() ? nullptr : &it->second;
+}
+
+[[nodiscard]] bool HasXamlSource(
+    const std::filesystem::path& path, const std::unordered_map<std::string, std::string>& buffers) {
+    std::error_code ec;
+    return std::filesystem::is_regular_file(path, ec) || XamlBuffer(path, buffers) != nullptr;
+}
+
 [[nodiscard]] std::string ComputeResourcePreview(
     const aero::XamlDomDocument& dom,
     const aero::XamlDomElement& el) {
@@ -339,6 +354,7 @@ struct PartRequirement {
 
 void XamlResourceGraphIndex::Clear() noexcept {
     entries_.clear();
+    hasActiveDocument_ = false;
 }
 
 std::vector<std::string> XamlResourceGraphIndex::AllKeys() const {
@@ -347,6 +363,7 @@ std::vector<std::string> XamlResourceGraphIndex::AllKeys() const {
     std::unordered_set<std::string_view> seen;
     seen.reserve(entries_.size());
     for (const auto& e : entries_) {
+        if (hasActiveDocument_ && e.scopeLabel == "Project") continue;
         if (seen.insert(e.key).second) {
             keys.push_back(e.key);
         }
@@ -355,15 +372,41 @@ std::vector<std::string> XamlResourceGraphIndex::AllKeys() const {
 }
 
 const XamlResourceEntry* XamlResourceGraphIndex::FindByKey(std::string_view key) const noexcept {
-    // Prefer Local over Merged over App (entries are indexed Local first or searched in priority order)
+    // Rebuild emits imports in lookup order. Prefer explicitly indexed local documents as well.
     const XamlResourceEntry* fallback = nullptr;
     for (const auto& e : entries_) {
+        if (hasActiveDocument_ && e.scopeLabel == "Project") continue;
         if (e.key == key) {
             if (e.scopeLabel == "Local") return &e;
             if (!fallback) fallback = &e;
         }
     }
     return fallback;
+}
+
+const XamlResourceEntry* XamlResourceGraphIndex::FindByIdentity(std::string_view identity) const noexcept {
+    if (identity.empty()) return nullptr;
+    for (const auto& entry : entries_) if (entry.sourceIdentity == identity) return &entry;
+    return nullptr;
+}
+
+std::string XamlResourceGraphIndex::DocumentIdentity(const std::filesystem::path& path, std::string_view source) {
+    if (path.empty() || source.empty()) return {};
+    std::uint64_t revision = 14695981039346656037ull;
+    for (const unsigned char byte : source) { revision ^= byte; revision *= 1099511628211ull; }
+    return std::to_string(source.size()) + ":" + std::to_string(revision) + ":" + NormalizePathKey(path);
+}
+
+std::string XamlResourceGraphIndex::DefinitionIdentity(const std::filesystem::path& path,
+    const aero::XamlDomDocument& dom, std::int32_t id, std::string_view docIdentity) {
+    const auto* element = dom.GetElement(id);
+    if (!element || path.empty()) return {};
+    const auto* lexicalContainer = dom.GetElement(element->parentId);
+    if (!lexicalContainer) return {};
+    auto token = docIdentity.empty() ? DocumentIdentity(path, dom.SourceText()) : std::string(docIdentity);
+    if (token.empty()) return {};
+    return std::to_string(lexicalContainer->openTagSpan.startOffset) + ":" +
+        std::to_string(element->fullSpan.startOffset) + ":" + std::to_string(element->fullSpan.endOffset) + ":" + token;
 }
 
 void XamlResourceGraphIndex::IndexSingleDocument(
@@ -375,6 +418,7 @@ void XamlResourceGraphIndex::IndexSingleDocument(
     if (!aero::XamlDomDocument::Parse(xamlText, dom, nullptr)) {
         return;
     }
+    if (scopeLabel == "Local") hasActiveDocument_ = true;
     IndexParsedDocument(dom, scopeLabel, absPath, projectRoot);
 }
 
@@ -397,6 +441,7 @@ void XamlResourceGraphIndex::IndexParsedDocument(
         }
     }
 
+    const auto docIdentity = DocumentIdentity(absPath, dom.SourceText());
     for (const auto& el : dom.Elements()) {
         const auto xKey = dom.GetAttributeValue(el.id, "x:Key");
         if (!xKey || xKey->empty()) continue;
@@ -410,6 +455,7 @@ void XamlResourceGraphIndex::IndexParsedDocument(
         entry.relPath = relStr;
         entry.line1Based = el.openTagSpan.startLine;
         entry.elementId = el.id;
+        entry.sourceIdentity = DefinitionIdentity(absPath, dom, el.id, docIdentity);
         entries_.push_back(std::move(entry));
     }
 }
@@ -431,10 +477,8 @@ void XamlResourceGraphIndex::ScanDocumentAndMergedDictionaries(
         std::string diskText;
         std::string_view content = overrideText;
         if (content.empty() && !filePath.empty()) {
-            const auto genU8 = filePath.generic_u8string();
-            const std::string genericKey(reinterpret_cast<const char*>(genU8.data()), genU8.size());
-            if (const auto it = unsavedBuffers.find(genericKey); it != unsavedBuffers.end()) {
-                content = it->second;
+            if (const auto* buffer = XamlBuffer(filePath, unsavedBuffers)) {
+                content = *buffer;
             } else {
                 diskText = ReadUtf8File(filePath);
                 content = diskText;
@@ -445,46 +489,59 @@ void XamlResourceGraphIndex::ScanDocumentAndMergedDictionaries(
     }
     const auto& dom = *overrideDom;
 
-    // Follow `<ResourceDictionary Source="..."/>` inside `MergedDictionaries` first so overrides win naturally
-    for (const auto& el : dom.Elements()) {
-        const std::string tag = el.localName.empty() ? el.rawName : el.localName;
-        if (tag != "ResourceDictionary") continue;
+    // Entries stay in resolution order: a dictionary's own definitions,
+    // then its imports from last to first. The first visit to a shared
+    // dictionary is thus the one with highest precedence, including cycles.
+    const auto* root = dom.GetElement(dom.RootElementId());
+    if (scopeLabel == "Merged" && (!root || root->localName != "ResourceDictionary")) {
+        scopeLabel = "Project"; // A page is not an importable dictionary.
+    }
+    IndexParsedDocument(dom, scopeLabel, filePath, projectRoot);
+    if (scopeLabel == "Project") return;
+
+    for (auto it = dom.Elements().rbegin(); it != dom.Elements().rend(); ++it) {
+        const auto& el = *it;
+        if (el.localName != "ResourceDictionary") continue;
+        if (const auto* parent = dom.GetElement(el.parentId)) {
+            const std::string_view owner = parent->localName;
+            constexpr std::string_view resources = ".Resources";
+            if (owner != "ResourceDictionary.MergedDictionaries" &&
+                (owner.size() < resources.size() || owner.substr(owner.size() - resources.size()) != resources)) {
+                continue;
+            }
+        }
         const auto srcAttr = dom.GetAttributeValue(el.id, "Source");
         if (!srcAttr || srcAttr->empty()) continue;
 
-        std::string srcRel(*srcAttr);
-        // Strip pack://application:,,,/ prefix if present
-        if (const std::size_t comp = srcRel.find(";component/"); comp != std::string::npos) {
-            srcRel = srcRel.substr(comp + 11u);
-        } else if (StartsWithIgnoreCase(srcRel, "pack://application:,,,/")) {
-            srcRel = srcRel.substr(23u);
+        auto src = TrimSv(*srcAttr);
+        constexpr std::string_view pack = "pack://application:,,,/";
+        constexpr std::string_view component = ";component/";
+        bool rooted = !src.empty() && (src.front() == '/' || src.front() == '\\');
+        if (const auto pos = src.find(component); pos != std::string_view::npos) {
+            src.remove_prefix(pos + component.size());
+            rooted = true;
+        } else if (StartsWithIgnoreCase(src, pack)) {
+            src.remove_prefix(pack.size());
+            rooted = true;
         }
-        while (!srcRel.empty() && (srcRel.front() == '/' || srcRel.front() == '\\')) {
-            srcRel.erase(srcRel.begin());
-        }
+        while (!src.empty() && (src.front() == '/' || src.front() == '\\')) src.remove_prefix(1u);
+        if (src.empty()) continue;
 
+        // Relative imports belong to the referring file. A missing sibling
+        // must not silently fall back to a different, same-named project file.
+        const auto relative = std::filesystem::u8path(src.begin(), src.end());
         std::filesystem::path resolved;
-        std::error_code ec;
-        if (!filePath.empty()) {
-            const auto sibling = filePath.parent_path() / srcRel;
-            if (std::filesystem::exists(sibling, ec)) {
-                resolved = sibling;
-            }
+        if (!rooted && !filePath.empty()) {
+            resolved = filePath.parent_path() / relative;
+        } else if (!projectRoot.empty()) {
+            resolved = projectRoot / relative;
+            if (!HasXamlSource(resolved, unsavedBuffers)) resolved = projectRoot / "ui" / relative;
         }
-        if (resolved.empty() && !projectRoot.empty()) {
-            const auto fromRoot = projectRoot / srcRel;
-            if (std::filesystem::exists(fromRoot, ec)) {
-                resolved = fromRoot;
-            } else if (std::filesystem::exists(projectRoot / "ui" / srcRel, ec)) {
-                resolved = projectRoot / "ui" / srcRel;
-            }
-        }
-        if (!resolved.empty()) {
-            ScanDocumentAndMergedDictionaries(resolved, {}, "Merged", projectRoot, unsavedBuffers, visitedNormPaths);
+        if (!resolved.empty() && HasXamlSource(resolved, unsavedBuffers)) {
+            ScanDocumentAndMergedDictionaries(resolved.lexically_normal(), {}, "Merged", projectRoot,
+                                              unsavedBuffers, visitedNormPaths);
         }
     }
-
-    IndexParsedDocument(dom, scopeLabel, filePath, projectRoot);
 }
 
 void XamlResourceGraphIndex::RebuildFromProject(
@@ -497,7 +554,8 @@ void XamlResourceGraphIndex::RebuildFromProject(
     std::unordered_set<std::string> visited;
 
     // 1. Active XAML document ("Local") + its MergedDictionaries
-    if (!activeXamlPath.empty() || !activeXamlOverrideText.empty()) {
+    hasActiveDocument_ = !activeXamlPath.empty() || !activeXamlOverrideText.empty();
+    if (hasActiveDocument_) {
         ScanDocumentAndMergedDictionaries(
             activeXamlPath, activeXamlOverrideText, "Local", projectRoot, unsavedBuffers, visited, activeDom);
     }
@@ -511,12 +569,12 @@ void XamlResourceGraphIndex::RebuildFromProject(
         projectRoot / "ui" / "App.xaml",
     };
     for (const auto& appPath : appCandidates) {
-        if (std::filesystem::exists(appPath, ec)) {
+        if (HasXamlSource(appPath, unsavedBuffers)) {
             ScanDocumentAndMergedDictionaries(appPath, {}, "App", projectRoot, unsavedBuffers, visited);
         }
     }
 
-    // 3. Any other ResourceDictionary `.xaml` files across the project ("Merged")
+    // 3. Unreferenced files are searchable in the project browser only.
     if (std::filesystem::exists(projectRoot, ec)) {
         for (auto it = std::filesystem::recursive_directory_iterator(
                  projectRoot, std::filesystem::directory_options::skip_permission_denied, ec);
@@ -528,10 +586,7 @@ void XamlResourceGraphIndex::RebuildFromProject(
             for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
             if (ext != ".xaml") continue;
 
-            const auto fnameU8 = it->path().filename().generic_u8string();
-            const std::string fname(reinterpret_cast<const char*>(fnameU8.data()), fnameU8.size());
-            const std::string scope = (fname == "App.xaml") ? "App" : "Merged";
-            ScanDocumentAndMergedDictionaries(it->path(), {}, scope, projectRoot, unsavedBuffers, visited);
+            ScanDocumentAndMergedDictionaries(it->path(), {}, "Project", projectRoot, unsavedBuffers, visited);
         }
     }
 }
@@ -632,97 +687,459 @@ std::string XamlTemplateAndResourceService::SynthesizeDefaultControlTemplate(
     return out;
 }
 
-bool XamlTemplateAndResourceService::InjectControlTemplateCopy(
-    aero::XamlDomDocument& dom,
-    std::int32_t targetControlElemId,
-    std::string_view styleKey,
-    std::int32_t* outTemplateElemId,
-    std::string* outError) {
-    const auto* ctrlEl = dom.GetElement(targetControlElemId);
-    if (!ctrlEl) {
-        if (outError) *outError = "Selected control element does not exist";
+namespace {
+
+using Dom = aero::XamlDomDocument;
+using Node = aero::XamlDomElement;
+
+std::string_view Local(const Node& node) {
+    return node.localName.empty() ? node.rawName : node.localName;
+}
+
+const Node* Child(const Dom& dom, const Node& parent, std::string_view tag) {
+    for (auto id : parent.children) {
+        const auto* child = dom.GetElement(id);
+        if (child && Local(*child) == tag) return child;
+    }
+    return nullptr;
+}
+
+const Node* ResourcesOf(const Dom& dom, const Node& owner) {
+    if (Local(owner) == "ResourceDictionary") return &owner;
+    const auto* property = Child(dom, owner, std::string(Local(owner)) + ".Resources");
+    if (!property) return nullptr;
+    if (auto* dict = Child(dom, *property, "ResourceDictionary")) return dict;
+    return property;
+}
+
+// A resource browser may discover keys in unrelated documents or nested
+// templates. It is not evidence that a particular element can use them.
+// Walk only explicit imports from the lexical owner, with each referring
+// file as the base URI. A failed read must not expose a lower-priority key.
+struct ImportedDictionary {
+    std::filesystem::path path;
+    Dom doc;
+};
+
+bool InsideProject(const std::filesystem::path& root, const std::filesystem::path& path) {
+    std::error_code ec;
+    const auto relative = std::filesystem::relative(path, root, ec);
+    return !ec && !relative.empty() && *relative.begin() != ".." && !relative.has_root_path();
+}
+
+std::string_view StaticKey(std::string_view value) {
+    value = TrimSv(value);
+    constexpr std::string_view prefix = "{StaticResource";
+    if (value.size() <= prefix.size() || value.substr(0, prefix.size()) != prefix ||
+        !std::isspace(static_cast<unsigned char>(value[prefix.size()])) || value.back() != '}') return {};
+    auto key = TrimSv(value.substr(prefix.size(), value.size() - prefix.size() - 1));
+    if (key.substr(0, 12) == "ResourceKey=") key = TrimSv(key.substr(12));
+    return key.find_first_of("{},=\"'") == std::string_view::npos ? key : std::string_view{};
+}
+
+bool IsSimpleBrushKey(std::string_view key) {
+    return !key.empty() &&
+        key.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") == std::string_view::npos;
+}
+
+struct TemplateLookup {
+    const Dom& dom;
+    const xaml_ops::TemplateProject* project = nullptr;
+    std::string error;
+    const Node* style = nullptr;
+    const Node* destination = nullptr;
+    const ImportedDictionary* source = nullptr;
+    std::unordered_map<std::string, ImportedDictionary> imported;
+    std::vector<const ImportedDictionary*> precedence;
+    std::unordered_set<std::string> visiting;
+    bool strictBrushLookup = false;
+    std::vector<std::pair<std::string, std::string>> previewTypography;
+
+    const Dom& authored() const { return source ? source->doc : dom; }
+
+    const Node* fail(std::string message) {
+        error = std::move(message);
+        return nullptr;
+    }
+
+    bool reject(std::string message) {
+        fail(std::move(message));
         return false;
     }
-    const std::string ctrlTag = ctrlEl->localName.empty() ? ctrlEl->rawName : ctrlEl->localName;
-    std::string key = std::string(TrimSv(styleKey));
-    if (key.empty()) {
-        if (const auto nm = dom.GetAttributeValue(targetControlElemId, "x:Name"); nm && !nm->empty()) {
-            key = std::string(*nm) + "TemplateStyle";
-        } else {
-            key = ctrlTag + "TemplateStyle";
+
+    bool collect(const Dom& doc, const Node& dict, const std::filesystem::path& file) {
+        if (strictBrushLookup) {
+            if (!dict.prefix.empty() || doc.FindAttribute(dict.id, "xml:base") ||
+                (doc.FindAttribute(dict.id, "xmlns") &&
+                 doc.GetAttributeValue(dict.id, "xmlns") != "http://schemas.microsoft.com/winfx/2006/xaml/presentation")) {
+                return reject("Unsupported namespace or URI base in resource scope");
+            }
+            for (auto id : dict.children) {
+                const auto* child = doc.GetElement(id);
+                if (child && Local(*child) == "ResourceDictionary")
+                    return reject("Use one explicit ResourceDictionary with Source merges");
+            }
         }
-    }
-
-    // Bind Style="{StaticResource <key>}" on the control first (before inserting before it shifts element IDs)
-    if (!dom.SetAttributeInPlace(targetControlElemId, "Style", "{StaticResource " + key + "}", outError)) {
-        return false;
-    }
-
-    const std::int32_t resContainerId = EnsureDocumentResourcesContainer(dom, outError);
-    if (resContainerId < 0) {
-        return false;
-    }
-
-    const std::string styleXml = SynthesizeDefaultControlTemplate(ctrlTag, key);
-    if (!InsertMultilineChildClean(dom, resContainerId, styleXml, /*atFront=*/false, outError)) {
-        return false;
-    }
-
-    if (outTemplateElemId != nullptr) {
-        *outTemplateElemId = -1;
-        for (const auto& el : dom.Elements()) {
-            if ((el.localName.empty() ? el.rawName : el.localName) == "Style") {
-                if (const auto k = dom.GetAttributeValue(el.id, "x:Key"); k && *k == key) {
-                    // Find descendant <ControlTemplate>
-                    std::vector<std::int32_t> q = el.children;
-                    while (!q.empty()) {
-                        const std::int32_t cid = q.back();
-                        q.pop_back();
-                        const auto* ce = dom.GetElement(cid);
-                        if (!ce) continue;
-                        if ((ce->localName.empty() ? ce->rawName : ce->localName) == "ControlTemplate") {
-                            *outTemplateElemId = cid;
-                            break;
-                        }
-                        q.insert(q.end(), ce->children.begin(), ce->children.end());
+        if (doc.FindAttribute(dict.id, "Source")) return reject("Cannot edit a Source-only resource container");
+        const auto* merges = Child(doc, dict, "ResourceDictionary.MergedDictionaries");
+        if (!merges) return true;
+        if (!project || project->root.empty() || file.empty()) return reject("No active project for dictionary imports");
+        if (visiting.size() >= 64) return reject("Resource dictionary import depth limit exceeded");
+        for (const auto* p = merges; p; p = doc.GetElement(p->parentId)) {
+            if (doc.FindAttribute(p->id, "xml:base")) return reject("Custom xml:base on dictionary import");
+        }
+        for (auto id : dict.children) {
+            if (id != merges->id && Local(*doc.GetElement(id)) == Local(*merges)) {
+                return reject("Ambiguous MergedDictionaries declaration");
+            }
+        }
+        for (auto it = merges->children.rbegin(); it != merges->children.rend(); ++it) {
+            const auto* link = doc.GetElement(*it);
+            auto uri = TrimSv(doc.GetAttributeValue(*it, "Source").value_or(""));
+            constexpr std::string_view pack = "pack://application:,,,/";
+            if (StartsWithIgnoreCase(uri, pack)) uri.remove_prefix(pack.size() - 1);
+            if (!link || Local(*link) != "ResourceDictionary" || !link->children.empty() ||
+                doc.FindAttribute(*it, "xml:base") || uri.empty() ||
+                uri.find_first_of(":{}?#%;") != std::string_view::npos ||
+                uri.substr(0, 2) == "//" || uri.substr(0, 2) == "\\\\") {
+                return reject("Unsupported dictionary source; expected a local XAML file");
+            }
+            const bool rooted = uri.front() == '/' || uri.front() == '\\';
+            if (rooted) uri.remove_prefix(1);
+            auto relative = std::filesystem::u8path(uri.begin(), uri.end());
+            if (relative.has_root_path() || relative.extension() != ".xaml") return reject("Expected a XAML dictionary");
+            auto path = ((rooted ? project->root : file.parent_path()) / relative).lexically_normal();
+            if (rooted && InsideProject(project->root, path) && !HasXamlSource(path, project->buffers)) {
+                path = (project->root / "ui" / relative).lexically_normal();
+            }
+            if (!InsideProject(project->root, path)) return reject("Dictionary is outside the active project");
+            const auto key = NormalizePathKey(path);
+            if (key == NormalizePathKey(project->active) || visiting.count(key)) return reject("Cyclic dictionary import");
+            const auto [entry, added] = imported.try_emplace(key);
+            auto& loaded = entry->second;
+            if (added) {
+                loaded.path = path;
+                const auto* buffer = XamlBuffer(path, project->buffers);
+                if (!buffer) {
+                    for (const auto& [name, text] : project->buffers) {
+                        if (NormalizePathKey(std::filesystem::u8path(name)) == key) { buffer = &text; break; }
                     }
-                    break;
+                }
+                const auto disk = !buffer || strictBrushLookup ? ReadUtf8File(path) : std::string{};
+                if (strictBrushLookup && buffer && *buffer != disk)
+                    return reject("Save the imported dictionary before referencing it: " + std::string(uri));
+                if (!Dom::Parse(buffer ? *buffer : disk, loaded.doc, nullptr)) {
+                    return reject("Unreadable or invalid resource dictionary: " + std::string(uri));
+                }
+            }
+            const auto* root = loaded.doc.GetElement(loaded.doc.RootElementId());
+            if (!root || Local(*root) != "ResourceDictionary" || loaded.doc.FindAttribute(root->id, "x:Class") ||
+                loaded.doc.FindAttribute(root->id, "xml:base")) return reject("Unsupported resource dictionary root");
+            if (std::find(precedence.begin(), precedence.end(), &loaded) != precedence.end()) continue;
+            precedence.push_back(&loaded);
+            visiting.insert(key);
+            if (!collect(loaded.doc, *root, loaded.path)) return false;
+            visiting.erase(key);
+        }
+        return true;
+    }
+
+    const Node* direct(const Dom& doc, const Node& resources, std::string_view key, bool implicit = false) {
+        const Node* found = nullptr;
+        for (auto id : resources.children) {
+            const auto* entry = doc.GetElement(id);
+            if (!entry) continue;
+            const auto k = doc.GetAttributeValue(id, "x:Key");
+            if (strictBrushLookup) {
+                // The compiler also accepts bare / aliased Key and normalizes markup-valued
+                // keys. Refuse unproven normalization rather than resolving an outer brush.
+                for (const auto& attr : entry->attributes) {
+                    if (attr.localName != "Key" || attr.prefix == "xmlns") continue;
+                    const auto normalized = TrimSv(attr.value);
+                    if (!IsSimpleBrushKey(normalized) ||
+                        (normalized == key && (attr.rawName != "x:Key" || normalized != attr.value)))
+                        return fail("An aliased, computed, or noncanonical resource key blocks safe lookup");
+                }
+                if (!k) {
+                    std::string implicitKey;
+                    if (Local(*entry) == "Style") {
+                        implicitKey = UnwrapTargetType(doc.GetAttributeValue(id, "TargetType").value_or(""));
+                    } else if (Local(*entry) == "DataTemplate" || Local(*entry) == "HierarchicalDataTemplate") {
+                        implicitKey = UnwrapTargetType(doc.GetAttributeValue(id, "DataType")
+                            .value_or(doc.GetAttributeValue(id, "x:DataType").value_or("")));
+                    }
+                    if (!implicitKey.empty() && !IsSimpleBrushKey(implicitKey))
+                        return fail("A computed implicit Style or DataTemplate key blocks safe lookup");
+                    if (implicitKey == key) return fail("An implicit Style or DataTemplate shadows that Brush key");
+                }
+            }
+            if (implicit) {
+                if (Local(*entry) != "Style" || k ||
+                    UnwrapTargetType(doc.GetAttributeValue(id, "TargetType").value_or("")) != key) continue;
+            } else if (!k || *k != key) continue;
+            if (found) return fail("Ambiguous template or style resource: " + std::string(key));
+            found = entry;
+        }
+        return found;
+    }
+
+    const Node* lookup(const Node& origin, std::string_view key, bool implicit = false) {
+        for (auto* owner = &origin; owner; owner = dom.GetElement(owner->parentId)) {
+            const auto* resources = ResourcesOf(dom, *owner);
+            if (!resources) continue;
+            if (dom.FindAttribute(resources->id, "Source")) return fail("Cannot copy from a Source-only container");
+            // A property accepts one dictionary. Do not guess which duplicate
+            // declaration an incomplete document intends to keep.
+            if (resources != owner) {
+                const auto* property = Child(dom, *owner, std::string(Local(*owner)) + ".Resources");
+                if ((property != resources && property->children.size() != 1u) ||
+                    std::count_if(owner->children.begin(), owner->children.end(), [&](auto id) {
+                        return Local(*dom.GetElement(id)) == Local(*property);
+                    }) != 1) return fail("Ambiguous resource declaration");
+            }
+            precedence.clear();
+            if (strictBrushLookup && !collect(dom, *resources, project ? project->active : std::filesystem::path{}))
+                return nullptr;
+            auto* found = direct(dom, *resources, key, implicit);
+            if (found || !error.empty()) return found;
+            if (!strictBrushLookup && !collect(dom, *resources, project ? project->active : std::filesystem::path{}))
+                return nullptr;
+            for (const auto* dict : precedence) {
+                found = direct(dict->doc, *dict->doc.GetElement(dict->doc.RootElementId()), key, implicit);
+                if (!error.empty()) return nullptr;
+                if (found) {
+                    if (implicit) return fail("Use an explicit style key to copy an imported template");
+                    source = dict;
+                    destination = resources;
+                    return found;
                 }
             }
         }
+        return implicit ? nullptr : fail("Template or style resource not found: " + std::string(key));
     }
-    return true;
+
+    const Node* reference(const Node& origin, std::string_view value) {
+        if (source) return fail("Cannot detach a template referenced indirectly by an imported style");
+        const auto key = StaticKey(value);
+        return key.empty() ? fail("Expected a simple StaticResource or an inline template") : lookup(origin, key);
+    }
+
+    const Node* property(const Node& owner, std::string_view name) {
+        const auto& doc = authored();
+        const auto value = doc.GetAttributeValue(owner.id, name);
+        const auto* prop = Child(doc, owner, std::string(Local(owner)) + "." + std::string(name));
+        if (!prop) return value ? reference(owner, *value) : nullptr;
+        if (value || prop->children.size() != 1) return fail("Ambiguous inline property: " + std::string(name));
+        return doc.GetElement(prop->children.front());
+    }
+
+    // For non-mutating preview only. References within an imported Style
+    // must bind to an earlier key declared in that dictionary; do not guess
+    // a sibling dictionary, a future key or a dynamically computed resource.
+    const Node* contentPreviewValue(const Node& owner, std::string_view name) {
+        if (!source) return property(owner, name);
+        const auto& doc = authored();
+        const auto value = doc.GetAttributeValue(owner.id, name);
+        const auto* child = Child(doc, owner, std::string(Local(owner)) + "." + std::string(name));
+        if (child) return !value && child->children.size() == 1u
+            ? doc.GetElement(child->children.front()) : fail("Ambiguous content template property");
+        if (!value) return nullptr;
+        const auto key = StaticKey(*value);
+        if (key.empty()) return fail("Expected a simple, earlier content resource");
+        const auto* dict = doc.GetElement(doc.RootElementId());
+        const auto* result = dict ? direct(doc, *dict, key) : nullptr;
+        if (!result || result->id >= owner.id) return fail("Content resource is not earlier in this dictionary");
+        return result;
+    }
+
+    const Node* resolvePreviewTemplate(std::int32_t id, std::string_view name,
+                                       std::string_view kind) {
+        const auto* owner = dom.GetElement(id);
+        if (!owner) return nullptr;
+        if (const auto* result = property(*owner, name))
+            return Local(*result) == kind ? result : nullptr;
+        if (!error.empty()) return nullptr;
+        std::unordered_set<const Node*> visited;
+        for (auto* current = property(*owner, "Style"); current && error.empty() && visited.size() < 32u;
+             current = contentPreviewValue(*current, "BasedOn")) {
+            if (Local(*current) != "Style" || !visited.insert(current).second) break;
+            const auto& doc = authored();
+            const auto* setters = Child(doc, *current, "Style.Setters");
+            if (!setters) setters = current;
+            const Node* picked = nullptr;
+            for (const auto setterId : setters->children) {
+                const auto* setter = doc.GetElement(setterId);
+                if (!setter || Local(*setter) != "Setter") continue;
+                const auto targetProperty = doc.GetAttributeValue(setterId, "Property").value_or("");
+                const auto leaf = targetProperty.substr(targetProperty.rfind('.') + 1u);
+                if (name == "Template" && (leaf == "Foreground" || leaf == "FontSize" ||
+                    leaf == "FontWeight" || leaf == "FontStyle")) {
+                    auto value = doc.GetAttributeValue(setterId, "Value").value_or("");
+                    if (leaf == "Foreground" && source && !StaticKey(value).empty()) {
+                        const auto* dict = doc.GetElement(doc.RootElementId());
+                        const auto* brush = dict ? direct(doc, *dict, StaticKey(value)) : nullptr;
+                        if (brush && Local(*brush) == "SolidColorBrush" && brush->id < setterId &&
+                            !doc.FindAttribute(brush->id, "Opacity")) {
+                            value = doc.GetAttributeValue(brush->id, "Color").value_or("");
+                        }
+                    }
+                    if (!value.empty() && value.front() != '{' &&
+                        std::none_of(previewTypography.begin(), previewTypography.end(),
+                            [&](const auto& entry) { return entry.first == leaf; })) {
+                        previewTypography.emplace_back(leaf, value);
+                    }
+                }
+                if (leaf != name) continue;
+                if (picked) return nullptr;
+                picked = setter;
+            }
+            if (picked) {
+                const auto* result = contentPreviewValue(*picked, "Value");
+                return result && Local(*result) == kind ? result : nullptr;
+            }
+        }
+        return nullptr;
+    }
+
+    // The copy is inserted into the very dictionary that imported it. Keep a
+    // StaticResource only if its earlier, same-file declaration is still the
+    // winner after that move. Do not copy or silently rebind a private brush.
+    bool checkDependency(const Node& unit, std::string_view key) {
+        if (key.empty()) return reject("Cannot prove a nested or computed resource reference");
+        const auto& doc = authored();
+        const auto* declared = direct(doc, *doc.GetElement(doc.RootElementId()), key);
+        if (!declared || declared->id >= unit.id || direct(dom, *destination, key) || !error.empty()) {
+            return reject("Missing or shadowed imported dependency: " + std::string(key));
+        }
+        for (const auto* dict : precedence) {
+            if (dict == source) return true;
+            if (direct(dict->doc, *dict->doc.GetElement(dict->doc.RootElementId()), key) || !error.empty()) break;
+        }
+        return reject("Imported dependency would resolve differently: " + std::string(key));
+    }
+
+    bool prepareCopy(const Node& unit, std::vector<aero::XamlTextPatch>& changes) {
+        const auto& doc = authored();
+        if (unit.parentId != doc.RootElementId()) return reject("Only dictionary-level resources can cross files");
+        const auto* root = doc.GetElement(doc.RootElementId());
+        std::string inherited;
+        for (const auto& attr : root->attributes) {
+            if (attr.rawName != "xmlns" && attr.prefix != "xmlns" && attr.rawName != "xml:space" &&
+                attr.rawName != "xml:lang" && attr.rawName != "mc:Ignorable") continue;
+            if (doc.FindAttribute(unit.id, attr.rawName)) continue;
+            const Node* owner = destination;
+            while (owner && !dom.FindAttribute(owner->id, attr.rawName)) owner = dom.GetElement(owner->parentId);
+            if (owner && dom.GetAttributeValue(owner->id, attr.rawName) == attr.value) continue;
+            inherited += " " + attr.rawName + "=\"" + aero::EncodeXmlAttributeValue(attr.value) + "\"";
+        }
+        if (!inherited.empty()) {
+            changes.push_back({unit.openTagAttrInsertOffset - unit.fullSpan.startOffset, 0u, std::move(inherited)});
+        }
+
+        const auto isUri = [](std::string_view name) {
+            const auto leaf = name.substr(name.rfind('.') + 1);
+            return leaf == "Source" || leaf == "ImageSource" || leaf == "UriSource" || leaf == "NavigateUri";
+        };
+        for (auto id = unit.id; ; ++id) {
+            const auto* node = doc.GetElement(id);
+            if (!node || node->fullSpan.startOffset >= unit.fullSpan.endOffset) break;
+            const auto tag = Local(*node);
+            if (tag == "ResourceDictionary" || tag == "StaticResource" || tag == "DynamicResource" ||
+                tag == "StaticResourceExtension" || tag == "DynamicResourceExtension" || tag == "ThemeResource" ||
+                tag == "EventSetter" || tag == "Style.BasedOn" || isUri(tag) ||
+                (tag == "Setter" && isUri(doc.GetAttributeValue(id, "Property").value_or("")))) {
+                return reject("Unsupported resource or URI property in an imported template");
+            }
+            for (const auto& attr : node->attributes) {
+                const auto value = TrimSv(attr.value);
+                if (attr.rawName == "xml:base" || attr.rawName == "BasedOn" ||
+                    value.find("{DynamicResource") != std::string_view::npos ||
+                    value.find("{ThemeResource") != std::string_view::npos ||
+                    (attr.localName == "FontFamily" && value.find_first_of("/\\#") != std::string_view::npos)) {
+                    return reject("Imported template uses inheritance, dynamic resources or a custom URI base");
+                }
+                if (value.find("{StaticResource") != std::string_view::npos &&
+                    !checkDependency(unit, StaticKey(value))) return false;
+                if (!isUri(attr.localName) || value.empty() || value.front() == '{' || value.front() == '/' ||
+                    StartsWithIgnoreCase(value, "pack://application:,,,/")) continue;
+                if (value.find_first_of(":?#%;") != std::string_view::npos ||
+                    !((tag == "Image" && attr.localName == "Source") ||
+                      (tag == "ImageBrush" && attr.localName == "ImageSource") ||
+                      (tag == "BitmapImage" && attr.localName == "UriSource"))) {
+                    return reject("Unsupported relative URI in imported template");
+                }
+                auto relative = std::filesystem::u8path(value.begin(), value.end());
+                if (relative.has_root_path()) return reject("Unsupported image path");
+                const auto asset = (source->path.parent_path() / relative).lexically_normal();
+                if (!InsideProject(project->root, asset)) return reject("Image is outside the active project");
+                const auto path = asset.lexically_relative(project->active.parent_path()).generic_u8string();
+                if (path.empty()) return reject("Cannot rebase an imported image path");
+                changes.push_back({attr.valueInnerSpan.startOffset - unit.fullSpan.startOffset,
+                    attr.valueInnerSpan.Length(), aero::EncodeXmlAttributeValue(
+                        std::string_view(reinterpret_cast<const char*>(path.data()), path.size()), attr.quoteChar)});
+            }
+        }
+        return true;
+    }
+
+    const Node* resolve(std::int32_t id, bool item) {
+        const auto* control = dom.GetElement(id);
+        if (!control) return fail("Invalid template target");
+        const std::string_view prop = item ? "ItemTemplate" : "Template";
+        const auto* result = property(*control, prop);
+        if (!result && error.empty()) {
+            style = property(*control, "Style");
+            if (!style && error.empty()) style = lookup(*control, Local(*control), true);
+            std::unordered_set<std::int32_t> visited;
+            for (auto* current = style; current; current = property(*current, "BasedOn")) {
+                if (Local(*current) != "Style" || !visited.insert(current->id).second) {
+                    return fail("Invalid style or cyclic BasedOn reference");
+                }
+                const auto& doc = authored();
+                if (source && (current != style || doc.FindAttribute(current->id, "BasedOn") ||
+                               Child(doc, *current, "Style.BasedOn"))) {
+                    return fail("Cannot copy an inherited style across resource dictionaries");
+                }
+                const auto* list = Child(doc, *current, "Style.Setters");
+                if (!list) list = current;
+                for (auto setterId : list->children) {
+                    auto* setter = doc.GetElement(setterId);
+                    if (!setter || Local(*setter) != "Setter") continue;
+                    const auto name = doc.GetAttributeValue(setterId, "Property").value_or("");
+                    if (name.substr(name.rfind('.') + 1) != prop) continue;
+                    if (result) return fail("Ambiguous template setter");
+                    result = property(*setter, "Value");
+                    if (source && &doc == &dom) return fail("Cannot detach an imported template from a local style");
+                    if (!result) return fail("Cannot resolve template setter value");
+                }
+                if (result) break;
+            }
+        }
+        if (result && Local(*result) != (item ? "DataTemplate" : "ControlTemplate")) {
+            return fail("Unexpected template resource type");
+        }
+        return result;
+    }
+};
+
+// Detached byte-range edits keep comments, whitespace, binding syntax and
+// custom properties intact. Offsets are relative to the original unit.
+std::string CopyWithKey(const Dom& dom, const Node& node, const std::string& key,
+                        std::vector<aero::XamlTextPatch> changes = {}) {
+    const auto& span = node.fullSpan;
+    if (const auto* attr = dom.FindAttribute(node.id, "x:Key")) {
+        changes.push_back({attr->valueInnerSpan.startOffset - span.startOffset, attr->valueInnerSpan.Length(),
+                           aero::EncodeXmlAttributeValue(key, attr->quoteChar)});
+    } else {
+        changes.push_back({node.openTagAttrInsertOffset - span.startOffset, 0u,
+                           " x:Key=\"" + aero::EncodeXmlAttributeValue(key) + "\""});
+    }
+    return Dom::ApplyPatches(std::string_view(dom.SourceText()).substr(span.startOffset, span.Length()),
+                             std::move(changes));
 }
 
-bool XamlTemplateAndResourceService::InjectDataTemplateCopy(
-    aero::XamlDomDocument& dom,
-    std::int32_t targetItemsControlId,
-    std::string_view templateKey,
-    std::int32_t* outTemplateElemId,
-    std::string* outError) {
-    const auto* ctrlEl = dom.GetElement(targetItemsControlId);
-    if (!ctrlEl) {
-        if (outError) *outError = "Selected collection control does not exist";
-        return false;
-    }
-    const std::string ctrlTag = ctrlEl->localName.empty() ? ctrlEl->rawName : ctrlEl->localName;
-    std::string key = std::string(TrimSv(templateKey));
-    if (key.empty()) {
-        if (const auto nm = dom.GetAttributeValue(targetItemsControlId, "x:Name"); nm && !nm->empty()) {
-            key = std::string(*nm) + "ItemTemplate";
-        } else {
-            key = ctrlTag + "ItemTemplate";
-        }
-    }
-
-    if (!dom.SetAttributeInPlace(targetItemsControlId, "ItemTemplate", "{StaticResource " + key + "}", outError)) {
-        return false;
-    }
-
-    const std::int32_t resContainerId = EnsureDocumentResourcesContainer(dom, outError);
-    if (resContainerId < 0) return false;
-
-    const std::string dtXml =
+std::string DefaultItemTemplate(std::string_view key) {
+    return
         "<DataTemplate x:Key=\"" + aero::EncodeXmlAttributeValue(key, '"') + "\">\n"
         "    <Border Background=\"#FF1E293B\" BorderBrush=\"#FF334155\" BorderThickness=\"1\" CornerRadius=\"6\" Padding=\"10,6\" Margin=\"0,0,0,4\">\n"
         "        <Grid>\n"
@@ -735,23 +1152,194 @@ bool XamlTemplateAndResourceService::InjectDataTemplateCopy(
         "        </Grid>\n"
         "    </Border>\n"
         "</DataTemplate>";
+}
 
-    if (!InsertMultilineChildClean(dom, resContainerId, dtXml, /*atFront=*/false, outError)) {
+bool EditTemplate(Dom& dom, std::int32_t id, bool item, std::string_view requestedKey,
+                  std::int32_t* outId, std::string* outError, XamlTemplateAndResourceService::TemplateEdit mode,
+                  const xaml_ops::TemplateProject* project = nullptr) {
+    if (outId) *outId = -1;
+    auto fail = [&](std::string message) {
+        if (outError) *outError = std::move(message);
         return false;
+    };
+    TemplateLookup lookup{dom, project};
+    const auto* tpl = lookup.resolve(id, item);
+    if (!lookup.error.empty()) return fail(lookup.error);
+    if (!tpl && mode == XamlTemplateAndResourceService::TemplateEdit::Copy) {
+        return fail("No authored template found. Use Create New Template to generate a starter.");
+    }
+    if (tpl && mode == XamlTemplateAndResourceService::TemplateEdit::Create) {
+        return fail("A template already exists. Use Edit Copy instead.");
     }
 
-    if (outTemplateElemId != nullptr) {
-        *outTemplateElemId = -1;
-        for (const auto& el : dom.Elements()) {
-            if ((el.localName.empty() ? el.rawName : el.localName) == "DataTemplate") {
-                if (const auto k = dom.GetAttributeValue(el.id, "x:Key"); k && *k == key) {
-                    *outTemplateElemId = el.id;
-                    break;
-                }
+    const auto& target = *dom.GetElement(id);
+    const std::string tag(Local(target));
+    std::string property = item ? "ItemTemplate" : "Template";
+    auto* source = tpl;
+    const auto& authored = lookup.authored();
+    const Node* container = nullptr;
+    const Node* removeProperty = nullptr;
+    if (tpl) {
+        // A style-local template needs its original setters, resources, BasedOn
+        // and triggers. Copy the style as a unit, not just the template body.
+        for (auto* p = authored.GetElement(tpl->parentId); p; p = authored.GetElement(p->parentId)) {
+            if (Local(*p) == "Style") {
+                if (p != lookup.style) return fail("Cannot detach a template inherited from a different style");
+                source = p;
+                property = "Style";
+                break;
+            }
+            if (p == &target || Local(*p) == "ResourceDictionary" ||
+                Local(*p).find(".Resources") != std::string_view::npos) break;
+        }
+        auto* parent = authored.GetElement(source->parentId);
+        if (lookup.source) {
+            container = lookup.destination;
+        } else if (parent && parent->parentId == id && Local(*parent) == tag + "." + property) {
+            // Inline definitions can't coexist with the new property attribute.
+            if (!parent->attributes.empty()) return fail("Cannot detach a property with local namespace declarations");
+            removeProperty = parent;
+        } else {
+            container = parent;
+            if (!container || (Local(*container) != "ResourceDictionary" &&
+                Local(*container).find(".Resources") == std::string_view::npos)) {
+                return fail("Unsupported template declaration scope");
             }
         }
     }
+    if (!container) {
+        for (auto* p = &target; p && !container; p = dom.GetElement(p->parentId)) container = ResourcesOf(dom, *p);
+    }
+    if (container && dom.FindAttribute(container->id, "Source")) return fail("Cannot insert into an external resource dictionary");
+
+    std::string base(TrimSv(requestedKey));
+    if (base.empty()) base = std::string(dom.GetAttributeValue(id, "x:Name").value_or(tag)) +
+        (item ? "ItemTemplate" : (property == "Style" ? "TemplateStyle" : "Template"));
+    if (base.empty() || base.find_first_of("{},=\"'\r\n\t") != std::string::npos) return fail("Invalid template key");
+    std::unordered_set<std::string> keys;
+    for (const auto& node : dom.Elements()) {
+        if (auto k = dom.GetAttributeValue(node.id, "x:Key")) keys.emplace(*k);
+    }
+    // A local key must not shadow a sibling's existing imported reference.
+    if (project) {
+        for (const auto& k : project->resources.AllKeys()) keys.emplace(k);
+    }
+    for (const auto& [path, loaded] : lookup.imported) {
+        for (const auto& node : loaded.doc.Elements()) {
+            if (auto k = loaded.doc.GetAttributeValue(node.id, "x:Key")) keys.emplace(*k);
+        }
+    }
+    std::string key = base;
+    for (int i = 2; keys.count(key); ++i) key = base + std::to_string(i);
+
+    std::string xml;
+    if (source) {
+        std::vector<aero::XamlTextPatch> changes;
+        if (lookup.source && !lookup.prepareCopy(*source, changes)) return fail(lookup.error);
+        xml = CopyWithKey(authored, *source, key, std::move(changes));
+    } else if (item) {
+        xml = DefaultItemTemplate(key);
+    } else {
+        Dom starter;
+        if (!Dom::Parse(XamlTemplateAndResourceService::SynthesizeDefaultControlTemplate(tag), starter, outError)) return false;
+        for (const auto& node : starter.Elements()) {
+            if (Local(node) == "ControlTemplate") { xml = CopyWithKey(starter, node, key); break; }
+        }
+        if (xml.empty()) return fail("Missing starter template");
+    }
+
+    Dom working = dom;
+    if (removeProperty && !working.RemoveElementInPlace(removeProperty->id, outError)) return false;
+    if (!working.SetAttributeInPlace(id, property, "{StaticResource " + key + "}", outError)) return false;
+    auto parentId = container ? container->id : EnsureDocumentResourcesContainer(working, outError);
+    if (container && removeProperty && container->id > removeProperty->id) {
+        return fail("Resources must precede the inline template");
+    }
+    if (parentId < 0 || !working.InsertChildInPlace(parentId, xml, 4u, outError)) return false;
+    const auto* parent = working.GetElement(parentId);
+    if (!parent || parent->children.empty()) return fail("Cannot locate inserted template");
+    const auto clone = parent->children.back();
+    const auto templateId = clone + (tpl ? tpl->id - source->id : 0);
+    const auto* created = working.GetElement(templateId);
+    if (!created || Local(*created) != (item ? "DataTemplate" : "ControlTemplate") ||
+        working.GetAttributeValue(clone, "x:Key") != key) return fail("Cannot verify copied template");
+    dom = std::move(working);
+    if (outId) *outId = templateId;
     return true;
+}
+
+} // namespace
+
+std::optional<xaml_ops::TemplateSite> xaml_ops::TemplateProject::Locate(
+    const Dom& dom, std::int32_t id, bool item, std::string* outError) const {
+    try {
+        TemplateLookup lookup{dom, this};
+        const auto* resolved = lookup.resolve(id, item);
+        if (!resolved || !lookup.error.empty()) {
+            if (outError) *outError = lookup.error.empty() ? "No authored template found for this control." : lookup.error;
+            return std::nullopt;
+        }
+        return TemplateSite{lookup.source ? lookup.source->path : active, resolved->id, lookup.authored().SourceText()};
+    } catch (const std::filesystem::filesystem_error&) {
+        if (outError) *outError = "Cannot resolve the template's dictionary path.";
+        return std::nullopt;
+    }
+}
+
+std::optional<xaml_ops::TemplateSite> xaml_ops::TemplateProject::LocateContent(
+    const Dom& dom, std::int32_t id) const {
+    try {
+        TemplateLookup lookup{dom, this};
+        const auto* result = lookup.resolvePreviewTemplate(id, "ContentTemplate", "DataTemplate");
+        if (result && lookup.error.empty())
+            return TemplateSite{lookup.source ? lookup.source->path : active, result->id, lookup.authored().SourceText()};
+    } catch (const std::filesystem::filesystem_error&) {
+    }
+    return std::nullopt;
+}
+
+std::optional<xaml_ops::TemplateSite> xaml_ops::TemplateProject::LocatePreviewControlTemplate(
+    const Dom& dom, std::int32_t id) const {
+    try {
+        TemplateLookup lookup{dom, this};
+        const auto* result = lookup.resolvePreviewTemplate(id, "Template", "ControlTemplate");
+        if (result && lookup.error.empty())
+            return TemplateSite{lookup.source ? lookup.source->path : active, result->id,
+                lookup.authored().SourceText(), std::move(lookup.previewTypography)};
+    } catch (const std::filesystem::filesystem_error&) {
+    }
+    return std::nullopt;
+}
+
+bool xaml_ops::TemplateProject::Edit(
+    Dom& dom, std::int32_t id, bool item, std::string_view key, std::int32_t* outId,
+    std::string* outError, XamlTemplateAndResourceService::TemplateEdit mode) const {
+    try {
+        return EditTemplate(dom, id, item, key, outId, outError, mode, this);
+    } catch (const std::filesystem::filesystem_error&) {
+        if (outError) *outError = "Cannot resolve an imported template path";
+        return false;
+    }
+}
+
+std::int32_t XamlTemplateAndResourceService::ResolveAuthoredTemplate(
+    const aero::XamlDomDocument& dom, std::int32_t targetId, bool itemTemplate, std::string* outError) {
+    TemplateLookup lookup{dom};
+    const auto* tpl = lookup.resolve(targetId, itemTemplate);
+    if (outError) *outError = lookup.error;
+    return tpl ? tpl->id : -1;
+}
+
+bool XamlTemplateAndResourceService::InjectControlTemplateCopy(
+    aero::XamlDomDocument& dom, std::int32_t targetId, std::string_view key,
+    std::int32_t* outId, std::string* outError, TemplateEdit mode) {
+    return EditTemplate(dom, targetId, false, key, outId, outError, mode);
+}
+
+bool XamlTemplateAndResourceService::InjectDataTemplateCopy(
+    aero::XamlDomDocument& dom, std::int32_t targetId, std::string_view key,
+    std::int32_t* outId, std::string* outError, TemplateEdit mode) {
+    return EditTemplate(dom, targetId, true, key, outId, outError, mode);
 }
 
 bool XamlTemplateAndResourceService::SetItemsPanelKind(
@@ -1033,6 +1621,63 @@ bool XamlTemplateAndResourceService::FixMissingTemplatePart(
 // Lossless DOM Refactorings: Extract Resource, Extract Style & Gradient Brush
 // ============================================================================
 
+namespace {
+
+bool ResourceError(std::string* outError, std::string message) {
+    if (outError) *outError = std::move(message);
+    return false;
+}
+
+bool CanExtractKey(const Dom& dom, std::string_view key, std::string* outError) {
+    if (key.empty() || key.find_first_of("{},=\"'\r\n\t") != std::string_view::npos)
+        return ResourceError(outError, "Invalid resource key");
+    for (const auto& node : dom.Elements()) {
+        if (dom.GetAttributeValue(node.id, "x:Key") == key)
+            return ResourceError(outError, "Resource key already in use: " + std::string(key));
+    }
+    return true;
+}
+
+// Generated references and their definitions must be committed together.
+// A Resources property with an explicit ResourceDictionary is not itself
+// the dictionary: adding a sibling there would break the property.
+bool FinishExtraction(Dom& dom, Dom& working, const Node* destination,
+                      std::string_view snippet, std::string* outError) {
+    const auto* root = working.GetElement(working.RootElementId());
+    if (!root) return ResourceError(outError, "Missing document root");
+    if (!destination) destination = ResourcesOf(working, *root);
+    const auto container = destination ? destination->id : EnsureDocumentResourcesContainer(working, outError);
+    if (container < 0) return false;
+    if (working.FindAttribute(container, "Source"))
+        return ResourceError(outError, "Cannot insert into an external resource dictionary");
+    if (!InsertMultilineChildClean(working, container, snippet, false, outError)) return false;
+    dom = std::move(working);
+    return true;
+}
+
+std::string_view LiteralResourceType(std::string_view tag, std::string_view property) {
+    // Use the declared type, never the first character of a literal (e.g. Text="#1").
+    if (property.empty() || property.find_first_of(":.") != std::string_view::npos ||
+        property == "Name" || property == "Style" || property == "xmlns" ||
+        aero::IsXamlEventAttributeFor(tag, property)) return {};
+    if (property == "Color") return "Color";
+    if (aero::IsXamlBrushPropertyFor(tag, property)) return "SolidColorBrush";
+    if (aero::IsXamlThicknessPropertyFor(tag, property)) return "Thickness";
+    if (aero::IsXamlCornerRadiusPropertyFor(tag, property)) return "CornerRadius";
+    if (aero::IsXamlFloatPropertyFor(tag, property)) return "sys:Double";
+    if (aero::IsXamlIntPropertyFor(tag, property)) return "sys:Int32";
+    if (aero::IsXamlBoolPropertyFor(tag, property)) return "sys:Boolean";
+    if (property == "Text" || property == "Content" || property == "Header" ||
+        property == "Title" || property == "ToolTip" || property == "Placeholder") return "sys:String";
+    if (const auto* schema = aero::ActiveXamlSemanticSchema()) {
+        const auto* info = schema->FindProperty(tag, property);
+        if (info && info->writable && info->kind == aero::XamlSemanticPropKind::String) return "sys:String";
+    }
+    return {};
+}
+
+} // namespace
+
 bool XamlTemplateAndResourceService::ExtractAttributeToResource(
     aero::XamlDomDocument& dom,
     std::int32_t elemId,
@@ -1041,45 +1686,37 @@ bool XamlTemplateAndResourceService::ExtractAttributeToResource(
     bool useDynamicResource,
     std::string* outError) {
     const auto* el = dom.GetElement(elemId);
-    const std::string_view cleanKey = TrimSv(resourceKey);
-    if (!el || attrName.empty() || cleanKey.empty()) {
-        if (outError) *outError = "Invalid element, attribute, or resource key";
-        return false;
+    const std::string key(TrimSv(resourceKey));
+    if (!el) return ResourceError(outError, "Invalid element");
+    if (!CanExtractKey(dom, key, outError)) return false;
+    const auto value = dom.GetAttributeValue(elemId, attrName).value_or("");
+    const auto literal = TrimSv(value);
+    if (literal.empty() || literal.front() == '{')
+        return ResourceError(outError, "Only local literal values can be extracted, not bindings or resource references");
+    const std::string type(LiteralResourceType(Local(*el), attrName));
+    if (type.empty()) return ResourceError(outError, "Unsupported resource property: " + std::string(attrName));
+    // The compiler trims text resources and maps invalid numeric values (including Auto) to zero.
+    if (type == "sys:String" && (value != literal || value.find_first_of("\r\n") != std::string_view::npos))
+        return ResourceError(outError, "Extracting this string would change its whitespace");
+    if (type == "sys:Double" || type == "sys:Int32") {
+        const std::string text(literal);
+        char* end = nullptr;
+        if (type == "sys:Int32") (void)std::strtol(text.c_str(), &end, 10);
+        else if (!std::isfinite(std::strtof(text.c_str(), &end))) end = nullptr;
+        if (end != text.c_str() + text.size()) return ResourceError(outError, "Expected a numeric literal");
     }
+    if (type == "sys:Boolean" && !((literal.size() == 4 && StartsWithIgnoreCase(literal, "true")) ||
+        (literal.size() == 5 && StartsWithIgnoreCase(literal, "false"))))
+        return ResourceError(outError, "Expected True or False");
+    const std::string encoded = aero::EncodeXmlAttributeValue(literal);
+    std::string snippet = "<" + type + " x:Key=\"" + aero::EncodeXmlAttributeValue(key) + "\"";
+    if (type.rfind("sys:", 0) == 0) snippet += " xmlns:sys=\"clr-namespace:System;assembly=mscorlib\"";
+    snippet += type == "SolidColorBrush" ? " Color=\"" + encoded + "\"/>" : ">" + encoded + "</" + type + ">";
 
-    const std::string tag = el->localName.empty() ? el->rawName : el->localName;
-    const auto curValOpt = dom.GetAttributeValue(elemId, attrName);
-    if (!curValOpt || curValOpt->empty()) {
-        if (outError) *outError = "Attribute '" + std::string(attrName) + "' has no local value to extract";
-        return false;
-    }
-    const std::string valStr(*curValOpt);
-
-    std::string resourceSnippet;
-    const std::string escapedKey = aero::EncodeXmlAttributeValue(cleanKey, '"');
-    const std::string escapedVal = aero::EncodeXmlAttributeValue(valStr, '"');
-
-    if (aero::IsXamlBrushPropertyFor(tag, attrName) || (!valStr.empty() && valStr.front() == '#')) {
-        resourceSnippet = "<SolidColorBrush x:Key=\"" + escapedKey + "\" Color=\"" + escapedVal + "\"/>";
-    } else if (aero::IsXamlThicknessPropertyFor(tag, attrName)) {
-        resourceSnippet = "<Thickness x:Key=\"" + escapedKey + "\">" + escapedVal + "</Thickness>";
-    } else if (aero::IsXamlCornerRadiusPropertyFor(tag, attrName)) {
-        resourceSnippet = "<CornerRadius x:Key=\"" + escapedKey + "\">" + escapedVal + "</CornerRadius>";
-    } else if (aero::IsXamlFloatPropertyFor(tag, attrName)) {
-        resourceSnippet = "<Double x:Key=\"" + escapedKey + "\">" + escapedVal + "</Double>";
-    } else {
-        resourceSnippet = "<SolidColorBrush x:Key=\"" + escapedKey + "\" Color=\"" + escapedVal + "\"/>";
-    }
-
-    const std::string markupRef =
-        (useDynamicResource ? "{DynamicResource " : "{StaticResource ") + std::string(cleanKey) + "}";
-    if (!dom.SetAttributeInPlace(elemId, attrName, markupRef, outError)) {
-        return false;
-    }
-
-    const std::int32_t resContainerId = EnsureDocumentResourcesContainer(dom, outError);
-    if (resContainerId < 0) return false;
-    return InsertMultilineChildClean(dom, resContainerId, resourceSnippet, /*atFront=*/false, outError);
+    Dom working = dom;
+    const auto ref = (useDynamicResource ? "{DynamicResource " : "{StaticResource ") + key + "}";
+    if (!working.SetAttributeInPlace(elemId, attrName, ref, outError)) return false;
+    return FinishExtraction(dom, working, nullptr, snippet, outError);
 }
 
 bool XamlTemplateAndResourceService::ExtractElementToStyle(
@@ -1088,105 +1725,162 @@ bool XamlTemplateAndResourceService::ExtractElementToStyle(
     std::string_view styleKey,
     std::string* outError) {
     const auto* el = dom.GetElement(elemId);
-    const std::string_view cleanKey = TrimSv(styleKey);
-    if (!el || cleanKey.empty()) {
-        if (outError) *outError = "Invalid element or empty Style key";
-        return false;
+    const std::string key(TrimSv(styleKey));
+    if (!el || elemId == dom.RootElementId() || !el->prefix.empty())
+        return ResourceError(outError, "Select a non-root, built-in element to extract a style");
+    if (!CanExtractKey(dom, key, outError)) return false;
+    const std::string tag(Local(*el));
+    if (Child(dom, *el, tag + ".Style"))
+        return ResourceError(outError, "Extract the inline style separately before creating a derived style");
+    const auto style = dom.GetAttributeValue(elemId, "Style");
+    const Node* destination = nullptr;
+    TemplateLookup lookup{dom, nullptr};
+    if (style) {
+        // Keep the base and its resource resolution in the original dictionary.
+        const auto* base = lookup.reference(*el, *style);
+        if (!base || Local(*base) != "Style")
+            return ResourceError(outError, "Style extraction requires a locally resolved StaticResource style");
+        destination = dom.GetElement(base->parentId);
+    } else if (lookup.lookup(*el, tag, true) || !lookup.error.empty()) {
+        return ResourceError(outError, "Cannot safely replace an implicit or unresolved style; set a local style key first");
     }
-    if (elemId == dom.RootElementId()) {
-        if (outError) *outError = "Cannot extract root element into a Style";
-        return false;
-    }
 
-    const std::string targetTag = el->localName.empty() ? el->rawName : el->localName;
-
-    auto shouldExtractToStyle = [&](const aero::XamlDomAttribute& a) -> bool {
-        if (a.rawName == "xmlns" || a.prefix == "xmlns" || a.prefix == "x" ||
-            a.prefix == "d" || a.prefix == "mc") {
-            return false;
-        }
-        if (a.localName == "Name" || a.localName == "Style" || a.localName == "Content" ||
-            a.localName == "Text" || a.localName == "Header" || a.localName == "Value" ||
-            a.localName == "Command" || a.localName == "ItemsSource") {
-            return false;
-        }
-        if (a.localName.find('.') != std::string::npos) {
-            return false; // Keep Grid.Row / Canvas.Left / DockPanel.Dock on instance
-        }
-        if (aero::IsXamlEventAttributeFor(targetTag, a.localName)) {
-            return false;
-        }
-        return true;
-    };
-
-    std::vector<std::pair<std::string, std::string>> extractedAttrs;
+    std::string snippet = "<Style x:Key=\"" + aero::EncodeXmlAttributeValue(key) +
+                          "\" TargetType=\"" + tag + "\"";
+    if (style) snippet += " BasedOn=\"" + aero::EncodeXmlAttributeValue(*style) + "\"";
+    snippet += ">\n";
+    Dom working = dom;
+    bool hasSetters = false;
     for (const auto& attr : el->attributes) {
-        if (shouldExtractToStyle(attr)) {
-            extractedAttrs.emplace_back(attr.rawName, attr.value);
-        }
+        const auto& name = attr.rawName;
+        const auto value = TrimSv(attr.value);
+        // Expressions must keep the instance's namescope and resource context.
+        if (!attr.prefix.empty() || name.find('.') != std::string::npos || name == "xmlns" ||
+            name == "Name" || name == "Style" || name == "Content" || name == "Text" ||
+            name == "Header" || name == "Value" || name == "Command" || name == "ItemsSource" ||
+            value.empty() || value.front() == '{' || aero::IsXamlEventAttributeFor(tag, name) ||
+            !aero::IsXamlDirectUIPropertyFor(tag, name)) continue;
+        snippet += "    <Setter Property=\"" + aero::EncodeXmlAttributeValue(name) +
+                   "\" Value=\"" + aero::EncodeXmlAttributeValue(attr.value) + "\"/>\n";
+        if (!working.RemoveAttributeInPlace(elemId, name, outError)) return false;
+        hasSetters = true;
     }
+    if (!hasSetters) return ResourceError(outError, "No local literal setters available to extract");
+    snippet += "</Style>";
+    if (!working.SetAttributeInPlace(elemId, "Style", "{StaticResource " + key + "}", outError)) return false;
+    return FinishExtraction(dom, working, destination, snippet, outError);
+}
 
-    std::string styleSnippet =
-        "<Style x:Key=\"" + aero::EncodeXmlAttributeValue(cleanKey, '"') +
-        "\" TargetType=\"" + targetTag + "\">\n";
-    for (const auto& [pName, pVal] : extractedAttrs) {
-        styleSnippet += "    <Setter Property=\"" + aero::EncodeXmlAttributeValue(pName, '"') +
-                        "\" Value=\"" + aero::EncodeXmlAttributeValue(pVal, '"') + "\"/>\n";
+bool XamlTemplateAndResourceService::ValidateResourceRow(const XamlResourceEntry& row, const Dom& activeDom,
+    const std::filesystem::path& root, const std::filesystem::path& active,
+    const std::unordered_map<std::string, std::string>& unsaved, std::string* outError) {
+    if (row.sourceIdentity.empty() || row.absPath.empty() || root.empty())
+        return ResourceError(outError, "Choose an indexed project resource");
+    const auto file = std::filesystem::u8path(row.absPath);
+    if (!InsideProject(root, file)) return ResourceError(outError, "Source is outside the active project");
+    Dom diskDom;
+    const Dom* doc = &activeDom;
+    if (NormalizePathKey(file) != NormalizePathKey(active)) {
+        const auto* buffer = XamlBuffer(file, unsaved);
+        const std::string disk = buffer ? std::string{} : ReadUtf8File(file);
+        if (!Dom::Parse(buffer ? *buffer : disk, diskDom, nullptr))
+            return ResourceError(outError, "Resource source is missing or could not be parsed");
+        doc = &diskDom;
     }
-    styleSnippet += "</Style>";
+    if (doc->GetAttributeValue(row.elementId, "x:Key") != row.key ||
+        XamlResourceGraphIndex::DefinitionIdentity(file, *doc, row.elementId) != row.sourceIdentity)
+        return ResourceError(outError, "Resource row is stale; refresh the Resources pane and try again");
+    return true;
+}
 
-    // Remove extracted local attributes from element & attach Style reference first (before inserting <Root.Resources> shifts IDs)
-    for (const auto& [pName, pVal] : extractedAttrs) {
-        (void)pVal;
-        (void)dom.RemoveAttributeInPlace(elemId, pName, nullptr);
+bool XamlTemplateAndResourceService::ValidateScopedBrushReference(const Dom& dom, std::int32_t targetId,
+    const XamlResourceEntry& resource, const std::filesystem::path& root, const std::filesystem::path& active,
+    const std::unordered_map<std::string, std::string>& unsaved, const XamlResourceGraphIndex& index, std::string* outError) {
+    if (!ValidateResourceRow(resource, dom, root, active, unsaved, outError)) return false;
+    const auto* target = dom.GetElement(targetId);
+    if (!target || !IsSimpleBrushKey(resource.key))
+        return ResourceError(outError, "Only a simple explicit string-key Brush can be applied");
+    if (resource.kind != "SolidColorBrush" && resource.kind != "LinearGradientBrush" && resource.kind != "RadialGradientBrush")
+        return ResourceError(outError, "Only Brush definitions are supported by this action");
+    for (auto* owner = target; owner; owner = dom.GetElement(owner->parentId)) {
+        const auto tag = Local(*owner);
+        if (!owner->prefix.empty() || tag.find('.') != std::string_view::npos ||
+            tag == "ResourceDictionary" || tag == "Style" || tag == "ControlTemplate" ||
+            tag == "DataTemplate" || tag == "HierarchicalDataTemplate" || tag == "ItemsPanelTemplate" ||
+            dom.FindAttribute(owner->id, "xml:base"))
+            return ResourceError(outError, "Template, property-element, and custom namespace targets are read-only here");
+        if (const auto xmlns = dom.GetAttributeValue(owner->id, "xmlns"); xmlns &&
+            *xmlns != "http://schemas.microsoft.com/winfx/2006/xaml/presentation")
+            return ResourceError(outError, "Custom namespace targets are read-only here");
+        if (Child(dom, *owner, "FrameworkElement.Resources"))
+            return ResourceError(outError, "Use the concrete element's Resources property for scoped application");
     }
-    if (!dom.SetAttributeInPlace(elemId, "Style", "{StaticResource " + std::string(cleanKey) + "}", outError)) {
-        return false;
+    const xaml_ops::TemplateProject resolver{root, active, unsaved, index};
+    TemplateLookup lookup{dom, &resolver};
+    lookup.strictBrushLookup = true;
+    const auto* found = lookup.lookup(*target, resource.key);
+    if (!found) {
+        if (!lookup.error.empty() && lookup.error.find("not found") == std::string::npos)
+            return ResourceError(outError, lookup.error);
+        return ResourceError(outError, "Key is not visible from this element's Resources. App-only and unmerged definitions are browsing only");
     }
-
-    const std::int32_t resContainerId = EnsureDocumentResourcesContainer(dom, outError);
-    if (resContainerId < 0) return false;
-    return InsertMultilineChildClean(dom, resContainerId, styleSnippet, /*atFront=*/false, outError);
+    const auto& source = lookup.source ? lookup.source->path : active;
+    if (XamlResourceGraphIndex::DefinitionIdentity(source, lookup.authored(), found->id) != resource.sourceIdentity)
+        return ResourceError(outError, "A different definition shadows that row here (or the dictionary was edited); choose the visible source");
+    if (!found->prefix.empty()) return ResourceError(outError, "Custom Brush types are not supported");
+    return true;
 }
 
 bool XamlTemplateAndResourceService::UpdateResourceValueInDom(
     aero::XamlDomDocument& dom,
     std::string_view resourceKey,
     std::string_view newValue,
-    std::string* outError) {
-    const std::string_view cleanKey = TrimSv(resourceKey);
-    const std::string cleanVal(TrimSv(newValue));
-    if (cleanKey.empty() || cleanVal.empty()) {
-        if (outError) *outError = "Resource key and value must not be empty";
-        return false;
+    std::string* outError,
+    std::int32_t exactElementId) {
+    const auto key = TrimSv(resourceKey);
+    const std::string value(TrimSv(newValue));
+    if (key.empty() || value.empty() || value.front() == '{')
+        return ResourceError(outError, "A resource key and literal color are required");
+    const Node* token = exactElementId >= 0 ? dom.GetElement(exactElementId) : nullptr;
+    if (exactElementId >= 0) {
+        if (!token || dom.GetAttributeValue(token->id, "x:Key") != key)
+            return ResourceError(outError, "The resource row no longer points to this definition");
+        const auto* dict = dom.GetElement(token->parentId);
+        if (!dict || (Local(*dict) != "ResourceDictionary" && Local(*dict).find(".Resources") == std::string_view::npos))
+            return ResourceError(outError, "Only a dictionary definition can be edited here");
+        for (auto id : dict->children) {
+            if (id != exactElementId && dom.GetAttributeValue(id, "x:Key") == key)
+                return ResourceError(outError, "This dictionary contains duplicate definitions with that key");
+        }
+    } else for (const auto& el : dom.Elements()) {
+        if (dom.GetAttributeValue(el.id, "x:Key") != key) continue;
+        if (token) return ResourceError(outError, "Ambiguous color key; edit the intended definition directly");
+        token = &el;
     }
-    for (const auto& el : dom.Elements()) {
-        const auto k = dom.GetAttributeValue(el.id, "x:Key");
-        if (!k || *k != cleanKey) continue;
-        const std::string tag = el.localName.empty() ? el.rawName : el.localName;
-        if (tag == "SolidColorBrush") {
-            return dom.SetAttributeInPlace(el.id, "Color", cleanVal, outError);
-        }
-        if (dom.GetAttributeValue(el.id, "Value").has_value()) {
-            return dom.SetAttributeInPlace(el.id, "Value", cleanVal, outError);
-        }
-        const std::string replacement =
-            "<" + el.rawName + " x:Key=\"" + aero::EncodeXmlAttributeValue(cleanKey, '"') + "\">" +
-            aero::EncodeXmlAttributeValue(cleanVal, '"') + "</" + el.rawName + ">";
-        const std::int32_t parentId = el.parentId;
-        if (parentId < 0) return false;
-        const auto* pEl = dom.GetElement(parentId);
-        if (!pEl) return false;
-        std::size_t idx = 0u;
-        for (std::size_t i = 0u; i < pEl->children.size(); ++i) {
-            if (pEl->children[i] == el.id) { idx = i; break; }
-        }
-        if (!dom.RemoveElementInPlace(el.id, outError)) return false;
-        const std::string reindented = xaml_ops::ReindentSnippetForParentInsertion(dom, parentId, idx, replacement, 4u);
-        return xaml_ops::InsertChildAtIndexInPlace(dom, parentId, idx, reindented, 4u, outError);
+    if (!token) return ResourceError(outError, "Resource key not found in active XAML document");
+    const auto tag = Local(*token);
+    if (!token->children.empty() || (tag != "SolidColorBrush" && tag != "Color"))
+        return ResourceError(outError, "The color palette only edits plain Color and SolidColorBrush literals");
+    if (tag == "SolidColorBrush") {
+        const auto color = TrimSv(dom.GetAttributeValue(token->id, "Color").value_or(""));
+        if (color.empty() || color.front() == '{')
+            return ResourceError(outError, "Edit the linked color at its definition");
+        return dom.SetAttributeInPlace(token->id, "Color", value, outError);
     }
-    if (outError) *outError = "Resource key not found in active XAML document";
-    return false;
+    // Patch only the literal: keep namespace, other attributes and surrounding whitespace.
+    if (token->isSelfClosing) return ResourceError(outError, "Color has no text literal");
+    const auto inner = std::string_view(dom.SourceText()).substr(token->openTagSpan.endOffset,
+        token->closeTagSpan.startOffset - token->openTagSpan.endOffset);
+    const auto literal = TrimSv(inner);
+    if (literal.empty() || literal.front() == '{' || literal.find('<') != std::string_view::npos)
+        return ResourceError(outError, "Expected a plain Color text literal");
+    std::string source = dom.SourceText();
+    source.replace(static_cast<std::size_t>(literal.data() - dom.SourceText().data()), literal.size(),
+                   aero::EncodeXmlAttributeValue(value));
+    Dom updated;
+    if (!Dom::Parse(source, updated, outError)) return false;
+    dom = std::move(updated);
+    return true;
 }
 
 int XamlTemplateAndResourceService::CountResourceUsagesInDom(
@@ -1273,19 +1967,22 @@ bool XamlTemplateAndResourceService::SetGradientBrushOnElement(
     const std::string propElemTag = rawOwnerTag + "." + std::string(cleanProp);
     const std::string localPropElemTag = localOwnerTag + "." + std::string(cleanProp);
 
-    // 1. Remove inline attribute e.g. Background="#..." if present
-    if (dom.FindAttribute(elemId, cleanProp) != nullptr) {
-        (void)dom.RemoveAttributeInPlace(elemId, cleanProp, nullptr);
+    // Creation helper only. Existing property-element brushes must use a span edit.
+    for (const auto id : el->children) {
+        const auto* child = dom.GetElement(id);
+        if (child && (child->rawName == propElemTag || child->localName == localPropElemTag)) {
+            if (outError) *outError = "The existing brush property cannot be replaced by this operation.";
+            return false;
+        }
     }
-
-    // 2. Remove existing `<Tag.Background>` property element if present
-    if (const auto* refreshed = dom.GetElement(elemId)) {
-        for (std::int32_t chId : refreshed->children) {
-            const auto* ch = dom.GetElement(chId);
-            if (ch && (ch->rawName == propElemTag || ch->localName == localPropElemTag)) {
-                (void)dom.RemoveElementInPlace(chId, nullptr);
-                break;
-            }
+    if (const auto* attr = dom.FindAttribute(elemId, cleanProp)) {
+        const auto& v = attr->value;
+        const bool hex = (v.size() == 4 || v.size() == 5 || v.size() == 7 || v.size() == 9) &&
+            v.front() == '#' && v.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos;
+        if (attr->rawName != cleanProp || v != attr->rawValueLiteral || !hex ||
+            !dom.RemoveAttributeInPlace(elemId, cleanProp, nullptr)) {
+            if (outError) *outError = "Only an unset brush slot or a local hexadecimal solid value can become a gradient.";
+            return false;
         }
     }
 
@@ -1317,7 +2014,7 @@ bool XamlTemplateAndResourceService::SetGradientBrushOnElement(
 
     for (const auto& st : cleanStops) {
         brushXml += "        <GradientStop Color=\"" + aero::EncodeXmlAttributeValue(st.colorHex, '"') +
-                    "\" Offset=\"" + FormatFloatClean(st.offset, 3) + "\"/>\n";
+                    "\" Offset=\"" + FormatFloatClean(st.offset, 6) + "\"/>\n";
     }
 
     brushXml += isRadial ? "    </RadialGradientBrush>\n" : "    </LinearGradientBrush>\n";

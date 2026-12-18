@@ -420,7 +420,7 @@ public partial class StudioShell {
         this._btnStageStopKeep.Height = 18.0f;
         this._btnStageStopKeep.Padding = new Thickness(6.0f, 0.0f, 6.0f, 0.0f);
 
-        this._btnStageStopPlay = this.MakeTinyButton(this.LocText("BtnStop", "Stop"), "Stop Play Mode", "Theme.Danger", "Theme.TextOnAccent", "stop");
+        this._btnStageStopPlay = this.MakeTinyButton(this.LocText("BtnStop", "Stop"), "Stop Play (F5 or Shift+Esc). Esc goes to the game.", "Theme.Danger", "Theme.TextOnAccent", "stop");
         this._btnStageStopPlay.Height = 18.0f;
         this._btnStageStopPlay.Padding = new Thickness(6.0f, 0.0f, 6.0f, 0.0f);
 
@@ -612,6 +612,14 @@ public partial class StudioShell {
             self.DispatchCommand("file.save", selEnc);
         };
         cm.AddItem(miSave);
+        if (this._activeStageDocKind == "xaml" && this._activeStageDocPath == capPath) {
+            var reload = this.MakeStudioMenuItem("folder_open", this.BpLoc("XamlReloadUndoable", "Reload from Disk (Undoable)", "从磁盘重新加载（可撤销）"), "", false, false, "Theme.TextSecondary");
+            reload.Click += (object s, RoutedEventArgs e) => {
+                string enc = self.EncodePayloadPair("assetPath", capPath) + self.EncodePayloadPair("xamlPayload", self.HostGetXamlBuffer());
+                self.DispatchCommand("xaml_reload_from_disk", enc);
+            };
+            cm.AddItem(reload);
+        }
 
         cm.AddItem(this.MakeStudioMenuSeparator());
 
@@ -1113,6 +1121,7 @@ public partial class StudioShell {
     public void HostSetDocumentStageMode(string kindTag, string relPath, string displayName) {
         string k = (kindTag == null || kindTag.Length == 0) ? "empty" : kindTag;
         this._activeStageDocKind = k;
+        if (k != "xaml") { this.HostCheckXamlDataPanelScope(""); }
         this._activeStageDocPath = relPath == null ? "" : relPath;
         this._activeStageDocTitle = (displayName != null && displayName.Length > 0) ? displayName : this._activeStageDocPath;
 
@@ -1227,6 +1236,9 @@ public partial class StudioShell {
         this._inPlacePlayActive = true;
         this._pieEjected = false;
         this._inPlacePlayExternal = isExternal;
+        if (this._btnStageStopKeep != null) {
+            this._btnStageStopKeep.Visibility = isExternal ? Visibility.Visible : Visibility.Collapsed;
+        }
         if (this.InPlacePlayBadgeText != null) {
             this.InPlacePlayBadgeText.Text = isExternal ? "PLAYING · F8 Eject" : "PLAYING · UI Sandbox";
         }
@@ -1821,7 +1833,15 @@ public partial class StudioShell {
         this.SyncDocumentStageVisibility();
     }
 
+    public void HostFocusInPlacePlay() {
+        if (this.GameViewport != null && this.IsElementAttachedToWindow(this.GameViewport)) {
+            this.GameViewport.Focus();
+        }
+    }
+
     public void HostExitInPlacePlay() {
+        this.HostResetLiveXamlTree("game");
+        this.HostClearXamlFocusGraph("game");
         this._inPlacePlayActive = false;
         this._pieEjected = false;
         this._splitGameViewActive = false;
@@ -1847,15 +1867,279 @@ public partial class StudioShell {
     // =========================================================================
     // Slot 1: Unified Hierarchy Pane (Outliner / XAML Tree / Script / Graph)
     // =========================================================================
+    private Grid _xamlAnimationNavigatorHost;
+    private Grid _xamlAnimationNavigatorContent;
+    private Button _btnXamlNavigatorOutline;
+    private Button _btnXamlNavigatorStates;
+    private Button _btnXamlNavigatorLayout;
+    private TextBlock _xamlNavigatorWideTitle;
+    private Thumb _xamlNavigatorSplitter;
+    public bool _xamlNavigatorShowsStates = true;
+    private bool _xamlNavigatorAllowsSplit = true;
+    public bool _xamlNavigatorUsesSplit = false;
+    private bool _xamlNavigatorCompact = false;
+    private int _xamlNavigatorBandDip = -1;
+    private int _xamlNavigatorOutlineDip = -1;
+    private string _xamlNavigatorScrollScope = "";
+    private float _xamlNavigatorSavedOutline = -1.0f;
+    private float _xamlNavigatorSavedStates = -1.0f;
+    private int _xamlNavigatorRestoreFrames = 0;
+
+    private void RememberXamlAnimationNavigatorScroll() {
+        if (this._xamlNavigatorScrollScope != this._activeStageDocPath) {
+            this._xamlNavigatorScrollScope = this._activeStageDocPath;
+            this._xamlNavigatorSavedOutline = -1.0f;
+            this._xamlNavigatorSavedStates = -1.0f;
+            return;
+        }
+        var outline = this.XamlHierarchyScrollViewer();
+        if (outline != null && this.IsElementAttachedToWindow(outline)) {
+            this._xamlNavigatorSavedOutline = outline.VerticalOffset;
+        }
+        if (this._xamlStatesScroll != null && this.IsElementAttachedToWindow(this._xamlStatesScroll)) {
+            this._xamlNavigatorSavedStates = this._xamlStatesScroll.VerticalOffset;
+        }
+    }
+
+    public DockTabGroup XamlAnimationDockGroup() {
+        UIElement cur = this.PaneRootAnimation;
+        for (int i = 0; cur != null && i < 20; i += 1) {
+            if (cur is DockTabGroup) {
+                var group = cur as DockTabGroup;
+                var active = group.ActivePane();
+                return active != null && active.PaneId == "animation" ? group : null;
+            }
+            cur = cur.Parent;
+        }
+        return null; // maximized, hidden, or floated outside this workspace
+    }
+
+    private bool CanSplitXamlAnimationNavigator() {
+        if (this._xamlAnimationNavigatorContent.ActualWidth < 208.0f ||
+            this._xamlAnimationNavigatorContent.ActualHeight < 350.0f ||
+            (this.LayoutRoot != null && this.LayoutRoot.ActualWidth < 860.0f)) { return false; }
+        var bottom = this.XamlAnimationDockGroup();
+        if (bottom == null || !this.IsElementAttachedToWindow(bottom)) { return false; }
+        float dockTop = bottom.ViewportY - this._xamlAnimationNavigatorContent.ViewportY;
+        float bottomEdge = dockTop + bottom.ActualHeight;
+        return bottom.ViewportX >= this._xamlAnimationNavigatorContent.ViewportX +
+                 this._xamlAnimationNavigatorContent.ActualWidth - 2.0f &&
+            dockTop >= 151.0f && bottom.ActualHeight >= 104.0f &&
+            bottomEdge <= this._xamlAnimationNavigatorContent.ActualHeight + 2.0f;
+    }
+
+    private void LayoutXamlAnimationNavigatorSplit() {
+        var bottom = this.XamlAnimationDockGroup();
+        if (bottom == null) { return; }
+        float navHeight = this._xamlAnimationNavigatorHost.ActualHeight;
+        if (navHeight < 1.0f) { navHeight = 22.0f; }
+        // The Auto row also includes the navigator header's outer margin.
+        navHeight += this._xamlAnimationNavigatorHost.Margin.Top + this._xamlAnimationNavigatorHost.Margin.Bottom;
+        int top = EditorMath.RoundToInt(bottom.ViewportY - this._xamlAnimationNavigatorContent.ViewportY - navHeight - 5.0f);
+        int band = EditorMath.RoundToInt(bottom.ActualHeight);
+        if (top < 110 || band < 104) { return; }
+        if (top == this._xamlNavigatorOutlineDip && band == this._xamlNavigatorBandDip) { return; }
+        this._xamlNavigatorOutlineDip = top;
+        this._xamlNavigatorBandDip = band;
+        // Last row absorbs any deliberate lower offset in custom dock layouts.
+        // Only this navigator is arranged; the Stage and other panes keep their dock slots.
+        this._xamlAnimationNavigatorContent.SetRowDefinitions("Auto," + EditorMath.IntToStr(top) +
+            ",5," + EditorMath.IntToStr(band) + ",*");
+    }
+
+    private DockSplitNode XamlAnimationVerticalSplit() {
+        var bottom = this.XamlAnimationDockGroup();
+        if (bottom == null) { return null; }
+        UIElement child = bottom;
+        UIElement cur = child.Parent;
+        for (int i = 0; cur != null && i < 20; i += 1) {
+            if (cur is DockSplitNode) {
+                var split = cur as DockSplitNode;
+                if (split.Orientation == Orientation.Vertical && this.IsSameElement(split.Second, child)) {
+                    return split;
+                }
+                child = cur;
+            }
+            cur = cur.Parent;
+        }
+        return null;
+    }
+
+    public void ResizeXamlAnimationNavigator(float delta) {
+        if (!this._xamlNavigatorUsesSplit || this._xamlAnimationNavigatorContent == null) { return; }
+        var split = this.XamlAnimationVerticalSplit();
+        var bottom = this.XamlAnimationDockGroup();
+        if (split == null || bottom == null || split.ActualHeight <= 100.0f) { return; }
+        float y = bottom.ViewportY - this._xamlAnimationNavigatorContent.ViewportY;
+        float applied = Math.Clampf(delta, Math.Minf(0.0f, 155.0f - y), Math.Maxf(0.0f, bottom.ActualHeight - 113.0f));
+        if (Math.Absf(applied) < 0.01f) { return; }
+        split.SplitRatio = split.SplitRatio + applied / split.ActualHeight;
+        // The animation dock is the only resize authority. Reconcile once the
+        // dock has arranged, through SyncXamlAnimationNavigatorWidth.
+    }
+
+    public void ToggleXamlAnimationNavigatorLayout() {
+        this._xamlNavigatorAllowsSplit = !this._xamlNavigatorAllowsSplit;
+        this.SyncXamlAnimationNavigator();
+    }
+
+    public void SyncXamlAnimationNavigator() {
+        if (this._xamlAnimationNavigatorHost == null || this._xamlAnimationNavigatorContent == null) { return; }
+        bool xaml = this._hierarchyMode == "xaml";
+        bool animate = xaml && this._xamlWorkspaceMode == "Animate";
+        bool canSplit = animate && this.CanSplitXamlAnimationNavigator();
+        bool split = canSplit && this._xamlNavigatorAllowsSplit;
+        bool showOutline = xaml && (!animate || split || !this._xamlNavigatorShowsStates);
+        bool showStates = animate && (split || this._xamlNavigatorShowsStates);
+        bool oldOutline = this.PaneRootXamlObjects != null && this.PaneRootXamlObjects.Visibility == Visibility.Visible;
+        bool oldStates = this.PaneRootXamlStates != null && this.PaneRootXamlStates.Visibility == Visibility.Visible;
+        if (oldOutline != showOutline || oldStates != showStates || this._xamlNavigatorUsesSplit != split) {
+            this.RememberXamlAnimationNavigatorScroll();
+            this._xamlNavigatorRestoreFrames = 3;
+        }
+        if (split != this._xamlNavigatorUsesSplit) {
+            this._xamlNavigatorUsesSplit = split;
+            this._xamlNavigatorOutlineDip = -1;
+            this._xamlNavigatorBandDip = -1;
+            if (!split) { this._xamlAnimationNavigatorContent.SetRowDefinitions("Auto,*,0,0,0"); }
+            if (this.PaneRootXamlStates != null) { UIElement.SetGridRow(this.PaneRootXamlStates, split ? 3 : 1); }
+        }
+        if (split) { this.LayoutXamlAnimationNavigatorSplit(); }
+        this._xamlAnimationNavigatorHost.Visibility = animate ? Visibility.Visible : Visibility.Collapsed;
+        this._xamlNavigatorSplitter.Visibility = split ? Visibility.Visible : Visibility.Collapsed;
+        this._xamlNavigatorSplitter.IsHitTestVisible = split && this.XamlAnimationVerticalSplit() != null;
+        this._xamlNavigatorWideTitle.Visibility = split ? Visibility.Visible : Visibility.Collapsed;
+        this._btnXamlNavigatorOutline.Visibility = split ? Visibility.Collapsed : Visibility.Visible;
+        this._btnXamlNavigatorStates.Visibility = split ? Visibility.Collapsed : Visibility.Visible;
+        this._btnXamlNavigatorLayout.Visibility = canSplit ? Visibility.Visible : Visibility.Collapsed;
+        if (oldOutline != showOutline && this.PaneRootXamlObjects != null) {
+            this.PaneRootXamlObjects.Visibility = showOutline ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (oldStates != showStates && this.PaneRootXamlStates != null) {
+            this.PaneRootXamlStates.Visibility = showStates ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (animate && !split) {
+            this.StyleRestrainedTogglePill(this._btnXamlNavigatorOutline, !showStates, true);
+            this.StyleRestrainedTogglePill(this._btnXamlNavigatorStates, showStates, true);
+        }
+    }
+
+    public void SyncXamlAnimationNavigatorWidth() {
+        if (this._xamlAnimationNavigatorContent == null) { return; }
+        if (this._hierarchyMode == "xaml" && this._xamlWorkspaceMode == "Animate") {
+            bool canSplit = this.CanSplitXamlAnimationNavigator();
+            if (this._xamlNavigatorUsesSplit != (canSplit && this._xamlNavigatorAllowsSplit) ||
+                (this._btnXamlNavigatorLayout.Visibility == Visibility.Visible) != canSplit) {
+                this.SyncXamlAnimationNavigator();
+            } else if (this._xamlNavigatorUsesSplit) {
+                this.LayoutXamlAnimationNavigatorSplit();
+            }
+        }
+        if (this._xamlNavigatorRestoreFrames > 0 && this._xamlNavigatorScrollScope == this._activeStageDocPath) {
+            this._xamlNavigatorRestoreFrames -= 1;
+            if (this._xamlNavigatorRestoreFrames == 0) {
+                var outline = this.XamlHierarchyScrollViewer();
+                if (this._xamlNavigatorSavedOutline >= 0.0f && outline != null && this.IsElementAttachedToWindow(outline)) {
+                    outline.ScrollToVerticalOffset(this._xamlNavigatorSavedOutline);
+                }
+                if (this._xamlNavigatorSavedStates >= 0.0f && this._xamlStatesScroll != null &&
+                    this.IsElementAttachedToWindow(this._xamlStatesScroll)) {
+                    this._xamlStatesScroll.ScrollToVerticalOffset(this._xamlNavigatorSavedStates);
+                }
+            }
+        }
+        if (this.PaneRootXamlStates == null || this.PaneRootXamlStates.Visibility != Visibility.Visible ||
+            this._xamlStatesRootStack == null) { return; }
+        float width = this.PaneRootXamlStates.ActualWidth;
+        bool compact = width > 0.0f && width < 184.0f;
+        if (compact != this._xamlNavigatorCompact) {
+            this._xamlNavigatorCompact = compact;
+            this._btnXamlNavigatorStates.SetContent(compact ? "States" : "States & Clips");
+        }
+        if (width > 40.0f && Math.Absf(this._xamlStatesRootStack.Width - Math.Maxf(96.0f, width - 14.0f)) > 0.5f) {
+            this.SyncXamlStatesScrollContentWidth(width);
+        }
+    }
+
+    public void ShowXamlAnimationNavigator(bool showStates) {
+        this._xamlNavigatorShowsStates = showStates;
+        // The States close button intentionally returns to an Outline-only
+        // view; the header can reopen the split without changing target.
+        if (!showStates && this._xamlNavigatorUsesSplit) { this._xamlNavigatorAllowsSplit = false; }
+        if (this.MainDock != null) { this.MainDock.ActivatePane("hierarchy"); }
+        this.SyncXamlAnimationNavigator();
+    }
+
     private Grid BuildHierarchyPane() {
         var host = new Grid();
         if (this.PaneRootOutliner != null) {
             host.AddChild(this.PaneRootOutliner);
         }
+        var self = this;
+        var xamlHost = new Grid();
+        xamlHost.Name = "XamlAnimationNavigator";
+        xamlHost.SetRowDefinitions("Auto,*,0,0,0");
+        this._xamlAnimationNavigatorContent = xamlHost;
+        this._xamlNavigatorShowsStates = true;
+        this._xamlNavigatorAllowsSplit = true;
+        this._xamlNavigatorOutlineDip = -1;
+        this._xamlNavigatorBandDip = -1;
+        var navigationHost = new Grid();
+        navigationHost.SetColumnDefinitions("*,*,Auto");
+        navigationHost.Margin = new Thickness(4.0f, 2.0f, 4.0f, 2.0f);
+        navigationHost.Visibility = Visibility.Collapsed;
+        this._xamlAnimationNavigatorHost = navigationHost;
+        this._btnXamlNavigatorOutline = this.MakeTinyButton("Outline", "Show the XAML visual outline", "Theme.Transparent", "Theme.TextMuted", "");
+        this._btnXamlNavigatorOutline.Name = "XamlAnimationOutlineTab";
+        this._btnXamlNavigatorOutline.Click += (object s, RoutedEventArgs e) => { self.ShowXamlAnimationNavigator(false); };
+        this._btnXamlNavigatorStates = this.MakeTinyButton("States & Clips", "Show Base layout, visual states and storyboards", "Theme.Transparent", "Theme.TextMuted", "");
+        this._btnXamlNavigatorStates.Name = "XamlAnimationStatesTab";
+        this._btnXamlNavigatorStates.Click += (object s, RoutedEventArgs e) => { self.ShowXamlAnimationNavigator(true); };
+        UIElement.SetGridColumn(this._btnXamlNavigatorStates, 1);
+        navigationHost.AddChild(this._btnXamlNavigatorOutline);
+        navigationHost.AddChild(this._btnXamlNavigatorStates);
+        this._xamlNavigatorWideTitle = new TextBlock("Outline");
+        this._xamlNavigatorWideTitle.FontSize = 11.5f;
+        this._xamlNavigatorWideTitle.FontWeight = "SemiBold";
+        this._xamlNavigatorWideTitle.Margin = new Thickness(5.0f, 0.0f, 0.0f, 0.0f);
+        this._xamlNavigatorWideTitle.VerticalAlignment = VerticalAlignment.Center;
+        this._xamlNavigatorWideTitle.Visibility = Visibility.Collapsed;
+        this.BindThemeForeground(this._xamlNavigatorWideTitle, "Theme.TextPrimary");
+        UIElement.SetGridColumnSpan(this._xamlNavigatorWideTitle, 2);
+        navigationHost.AddChild(this._xamlNavigatorWideTitle);
+        var layout = this.MakeCompactIconButton("layers", "Toggle split Outline and States / tabs", "Theme.Transparent", "Theme.TextSecondary", "");
+        layout.Name = "XamlAnimationNavigatorLayout";
+        layout.Width = 24.0f;
+        layout.Height = 22.0f;
+        layout.Visibility = Visibility.Collapsed;
+        layout.Click += (object s, RoutedEventArgs e) => { self.ToggleXamlAnimationNavigatorLayout(); };
+        this._btnXamlNavigatorLayout = layout;
+        UIElement.SetGridColumn(layout, 2);
+        navigationHost.AddChild(layout);
+        xamlHost.AddChild(navigationHost);
+
+        var divider = new Thumb();
+        divider.Name = "XamlAnimationNavigatorSplitter";
+        divider.Height = 5.0f;
+        divider.Cursor = CursorKind.SizeNS;
+        divider.Visibility = Visibility.Collapsed;
+        divider.SetToolTip("Resize the aligned States and Animation panels together");
+        this.BindThemeBackground(divider, "Theme.BorderStrong");
+        divider.DragDelta += (object s, DragDeltaEventArgs e) => { self.ResizeXamlAnimationNavigator(e.VerticalChange); };
+        this._xamlNavigatorSplitter = divider;
+        UIElement.SetGridRow(divider, 2);
+        xamlHost.AddChild(divider);
         if (this.PaneRootXamlObjects != null) {
             this.PaneRootXamlObjects.Visibility = Visibility.Collapsed;
-            host.AddChild(this.PaneRootXamlObjects);
+            UIElement.SetGridRow(this.PaneRootXamlObjects, 1);
+            xamlHost.AddChild(this.PaneRootXamlObjects);
         }
+        if (this.PaneRootXamlStates != null) {
+            this.PaneRootXamlStates.Visibility = Visibility.Collapsed;
+            UIElement.SetGridRow(this.PaneRootXamlStates, 1);
+            xamlHost.AddChild(this.PaneRootXamlStates);
+        }
+        host.AddChild(xamlHost);
         if (this.BuildMotionHierarchyView() != null) {
             this._hierarchyMotionView.Visibility = Visibility.Collapsed;
             host.AddChild(this._hierarchyMotionView);
@@ -1924,9 +2208,7 @@ public partial class StudioShell {
         if (this.PaneRootOutliner != null) {
             this.PaneRootOutliner.Visibility = (m == "scene" || m == "seq") ? Visibility.Visible : Visibility.Collapsed;
         }
-        if (this.PaneRootXamlObjects != null) {
-            this.PaneRootXamlObjects.Visibility = (m == "xaml") ? Visibility.Visible : Visibility.Collapsed;
-        }
+        this.SyncXamlAnimationNavigator();
         if (this._hierarchyMotionView != null) {
             this._hierarchyMotionView.Visibility = (m == "motion") ? Visibility.Visible : Visibility.Collapsed;
         }

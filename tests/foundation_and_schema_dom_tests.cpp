@@ -1,4 +1,5 @@
 #include "aero_studio/assets/AssetDatabase.hpp"
+#include "aero_studio/bindings/StudioWorkbenchSession.hpp"
 #include "aero_studio/bridge/ISchemaInspector.hpp"
 #include "aero_studio/core/AutoSaveService.hpp"
 #include "aero_studio/core/EditorDragDropService.hpp"
@@ -8,6 +9,9 @@
 #include "aero_studio/lang/EngineScriptSdkManifest.hpp"
 #include "aero_studio/project/ProjectManager.hpp"
 #include "realscript/game/GameScriptCompiler.h"
+#include "../src/editor/bindings/XamlPreviewAssetUris.hpp"
+#include "../src/editor/bindings/XamlTransform3DAuthoring.hpp"
+#include "../src/editor/bindings/XamlTransform3DGizmo.hpp"
 
 #include <atomic>
 #include <cassert>
@@ -71,6 +75,257 @@ void WriteText(const std::filesystem::path& p, std::string_view txt) {
     if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
     std::ofstream out(p, std::ios::binary);
     out.write(txt.data(), static_cast<std::streamsize>(txt.size()));
+}
+
+int TestProjected3DMoveMath() {
+    using namespace aero_studio::xaml_move_3d;
+    // Nested rotated/translated parent, zoom removed by an affine viewport map,
+    // and a noncentral camera. Verify all axes in both directions against
+    // independently projecting the shifted homogeneous point.
+    using M = aero::Matrix4x4;
+    const auto host = M::Multiply(M::Translation(23, -16, 0), M::Scaling(0.61f, 0.61f, 1));
+    const auto camera = M::PerspectiveCamera(800, 610, 290);
+    const auto parent = M::Multiply(M::Translation(43, 18, -11), M::Multiply(M::RotationY(22), M::Scaling(0.68f, 1.1f, 1)));
+    const auto canvas = M::Multiply(host, M::Multiply(camera, parent));
+    const auto origin = Project(canvas, 120, 45, 0, 1);
+    CHECK_TRUE(IsVisible(origin));
+    for (int i = 0; i < 3; ++i) {
+        Axis axis{origin, Project(canvas, i == 0 ? 1.0f : 0.0f, i == 1 ? 1.0f : 0.0f,
+            i == 2 ? 1.0f : 0.0f, 0), 0, true};
+        const auto tangent = axis.Tangent();
+        const auto speed = axis.ScreenUnitsPerDip();
+        CHECK_TRUE(speed > 0.001f);
+        for (float offset : {-137.0f, 25.0f, 160.0f}) {
+            const auto actual = Project(canvas, 120 + (i == 0 ? offset : 0), 45 + (i == 1 ? offset : 0),
+                i == 2 ? offset : 0, 1);
+            const float dx = actual.x / actual.w - origin.x / origin.w;
+            const float dy = actual.y / actual.w - origin.y / origin.w;
+            const auto t = axis.Solve((dx * tangent.x + dy * tangent.y) / speed);
+            CHECK_TRUE(t.has_value() && std::abs(*t - offset) < 0.002f);
+        }
+        axis.editable = false;
+        CHECK_TRUE(!axis.Solve(22).has_value());
+    }
+    // The exact vanishing point is not draggable. An off-center corner supplies
+    // a depth lever, but cannot be dragged through the eye plane.
+    const auto centered = M::PerspectiveCamera(1000, 500, 350);
+    const auto depth = Project(centered, 0, 0, 1, 0);
+    const Axis atEye{Project(centered, 500, 350, 0, 1), depth, 0, true};
+    CHECK_TRUE(!atEye.Solve(25).has_value());
+    const HPoint corner = Project(centered, 350, 200, 0, 1);
+    Axis away{corner, depth, 0, true};
+    CHECK_TRUE(away.Solve(25).has_value());
+    CHECK_TRUE(!away.Solve(-1000).has_value());
+    Projection safe{};
+    safe.axes[2] = away;
+    safe.corners.fill(corner);
+    CHECK_TRUE(safe.CanPreview(2, 75));
+    CHECK_TRUE(!safe.CanPreview(2, 1001));
+    const auto token = GestureToken("selected", safe);
+    safe.corners[0].x += 0.5f;
+    CHECK_TRUE(token != GestureToken("selected", safe));
+    return 0;
+}
+
+int TestMountedPreviewAssets() {
+    using namespace aero_studio;
+    const auto root = MakeTempWorkspace("project_relative_xaml");
+    WriteText(root / "Assets" / "Icon.png", "root");
+    WriteText(root / "ui" / "nested" / "local.png", "doc");
+    WriteText(root / "ui" / "nested" / "Assets" / "Icon.png", "shadow");
+    WriteText(root / "Fonts" / "Typeface.ttf", "font");
+    WriteText(root / "ui" / "fallback.png", "ui");
+    WriteText(root / "theme" / "Colors.xaml", "root lookalike");
+    WriteText(root / "ui" / "nested" / "theme" / "Colors.xaml",
+        R"X(<ResourceDictionary xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+             <ImageBrush x:Key="LocalImage" ImageSource="icons/tint.png"/>
+           </ResourceDictionary>)X");
+    WriteText(root / "ui" / "nested" / "theme" / "icons" / "tint.png", "dictionary-relative");
+    const auto page = R"X(<Grid xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+        <Grid.Resources>
+            <ResourceDictionary>
+                <ResourceDictionary.MergedDictionaries>
+                    <ResourceDictionary x:Name="MountTheme" Source="theme/Colors.xaml"/>
+                    <ResourceDictionary x:Name="BlockedTheme" Source="../../../Private.xaml"/>
+                    <ResourceDictionary x:Name="AbsentTheme" Source="fallback.xaml"/>
+                    <ResourceDictionary x:Name="NetworkTheme" Source="https://example.invalid/theme.xaml"/>
+                    <ResourceDictionary x:Name="PackTheme" Source="pack://application:,,,/Stray.xaml"/>
+                    <ResourceDictionary x:Name="ViewportTheme" Source="viewport://scene_main"/>
+                </ResourceDictionary.MergedDictionaries>
+            </ResourceDictionary>
+        </Grid.Resources>
+        <Image x:Name="PreferProject" Source="Assets/Icon.png"/>
+        <Image x:Name="NextToDocument" Source="local.png"/>
+        <Image x:Name="UiFallback" Source="fallback.png"/>
+        <Image x:Name="Missing" Source="does-not-exist.png"/>
+        <Image x:Name="Blocked" Source="../../../blocked.png"/>
+        <Image x:Name="Network" Source="file:///C:/Windows/beacon.png"/>
+        <Image x:Name="Unbound" Source="{Binding ImagePath}"/>
+        <Image x:Name="PackImage" Source="pack://application:,,,/Icon.png"/>
+        <Image x:Name="ViewportImage" Source="viewport://scene_main"/>
+        <TextBlock x:Name="Typography" FontFamily="Fonts/#Typeface"/>
+        <TextBlock x:Name="Installed" FontFamily="Segoe UI"/>
+        <Grid.Background><ImageBrush ImageSource="Assets/Icon.png"/></Grid.Background>
+    </Grid>)X";
+    aero::XamlDomDocument mounted;
+    CHECK_TRUE(aero::XamlDomDocument::Parse(xaml_preview_assets::Rewrite(page, root, root / "ui/nested/Screen.xaml"), mounted));
+    const auto attr = [&](std::string_view name, std::string_view key) {
+        return mounted.GetAttributeValue(mounted.FindElementByName(name), key).value_or("missing attribute");
+    };
+    const auto canonical = std::filesystem::canonical(root);
+    CHECK_TRUE(attr("PreferProject", "Source") == (canonical / "Assets/Icon.png").generic_string());
+    CHECK_TRUE(attr("NextToDocument", "Source") == (canonical / "ui/nested/local.png").generic_string());
+    CHECK_TRUE(attr("UiFallback", "Source") == (canonical / "ui/fallback.png").generic_string());
+    CHECK_TRUE(attr("Missing", "Source") == (canonical / "does-not-exist.png").generic_string());
+    CHECK_TRUE(attr("Blocked", "Source").empty() && attr("Network", "Source").empty());
+    CHECK_TRUE(attr("Unbound", "Source") == "{Binding ImagePath}");
+    CHECK_TRUE(attr("Typography", "FontFamily") == (canonical / "Fonts").generic_string() + "/#Typeface");
+    CHECK_TRUE(attr("Installed", "FontFamily") == "Segoe UI");
+    const auto dictionary = canonical / "ui/nested/theme/Colors.xaml";
+    CHECK_TRUE(attr("MountTheme", "Source") == dictionary.generic_string());
+    CHECK_TRUE(attr("BlockedTheme", "Source").empty() && attr("AbsentTheme", "Source").empty());
+    CHECK_TRUE(attr("NetworkTheme", "Source").empty());
+    CHECK_TRUE(attr("PackTheme", "Source").empty() && attr("ViewportTheme", "Source").empty());
+    CHECK_TRUE(attr("PackImage", "Source") == "pack://application:,,,/Icon.png");
+    CHECK_TRUE(attr("ViewportImage", "Source") == "viewport://scene_main");
+    aero::XamlDomDocument nested;
+    std::ifstream source(dictionary, std::ios::binary);
+    const std::string dictionaryText{std::istreambuf_iterator<char>(source), std::istreambuf_iterator<char>()};
+    CHECK_TRUE(aero::XamlDomDocument::Parse(xaml_preview_assets::Rewrite(dictionaryText, root, dictionary), nested));
+    for (const auto& el : nested.Elements()) {
+        if (el.localName != "ImageBrush") continue;
+        CHECK_TRUE(nested.GetAttributeValue(el.id, "ImageSource").value_or("") ==
+            (canonical / "ui/nested/theme/icons/tint.png").generic_string());
+        return 0;
+    }
+    CHECK_TRUE(false);
+    return 1;
+}
+
+int TestCompositeTransform3DAuthoring() {
+    using namespace aero_studio;
+    using namespace xaml_transform_3d;
+    const std::string page = R"X(<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:a="clr-namespace:AeroGUIExtensions"
+        xmlns:aero3d="clr-namespace:ProjectOther">
+        <Grid.Resources>
+            <Storyboard x:Key="Intro"><DoubleAnimation Storyboard.TargetName="StatsFace" Storyboard.TargetProperty="(a:Element.Transform3D).(a:CompositeTransform3D.RotationY)" To="-12"/></Storyboard>
+        </Grid.Resources>
+        <Grid x:Name="StatsFace">
+            <Grid.Transform3D><a:CompositeTransform3D CenterX="{Binding HalfWidth}" CenterY="10.5" RotationY="-12" TranslateZ="2" ScaleZ="1.5"/></Grid.Transform3D>
+            <Grid.RenderTransform><ScaleTransform ScaleX="0.5"/></Grid.RenderTransform>
+            <Border x:Name="AddHere" Opacity="0.5"/>
+            <Border x:Name="BoundObject" Transform3D="{StaticResource MyTransform}"/>
+        </Grid>
+    </Grid>)X";
+    Doc doc;
+    CHECK_TRUE(Doc::Parse(page, doc));
+    const auto face = doc.FindElementByName("StatsFace");
+    const auto selection = InspectElement(doc, *doc.GetElement(face));
+    CHECK_TRUE(selection.kind == Kind::Composite && selection.fields[1].value == "-12");
+    CHECK_TRUE(!selection.fields[6].editable && selection.fields[7].value == "10.5");
+    CHECK_TRUE(!Edit(doc, selection, "CenterX", "123"));
+    CHECK_TRUE(!Edit(doc, selection, "RotationY", "nan"));
+    CHECK_TRUE(!Edit(doc, selection, "Add", ""));
+    CHECK_TRUE(Edit(doc, selection, "RotationY", "-30.25"));
+    auto expected = page;
+    expected.replace(expected.find("RotationY=\"-12\""), std::string("RotationY=\"-12\"").size(), "RotationY=\"-30.25\"");
+    CHECK_TRUE(doc.SourceText() == expected);
+    CHECK_TRUE(Edit(doc, selection, "TranslateZ", "5.5"));
+    CHECK_TRUE(Edit(doc, selection, "CenterY", "26"));
+    CHECK_TRUE(doc.GetAttributeValue(selection.object, "TranslateZ") == "5.5");
+    CHECK_TRUE(doc.GetAttributeValue(selection.object, "CenterY") == "26");
+    const auto added = InspectElement(doc, *doc.GetElement(doc.FindElementByName("AddHere")));
+    CHECK_TRUE(added.kind == Kind::Missing && Edit(doc, added, "Add", ""));
+    const auto inserted = InspectElement(doc, *doc.GetElement(doc.FindElementByName("AddHere")));
+    CHECK_TRUE(inserted.kind == Kind::Composite && inserted.fields[1].value == "15");
+    CHECK_TRUE(Edit(doc, inserted, "CenterZ", "91"));
+    const auto bound = InspectElement(doc, *doc.GetElement(doc.FindElementByName("BoundObject")));
+    CHECK_TRUE(bound.kind == Kind::SourceOnly && !Edit(doc, bound, "Add", ""));
+    return 0;
+}
+
+int TestInventoryDesignData() {
+    using namespace aero_studio;
+    const auto root = MakeTempWorkspace("inventory_preview");
+    WorkbenchConfig config{};
+    config.studioRootDir = root;
+    config.stdlibDllPath = AERO_STDLIB_DLL_PATH;
+    config.headless = true;
+    StudioWorkbenchSession session(config);
+    CHECK_TRUE(session.Assets().OpenProjectRoot(root));
+    const std::string page = R"XAML(<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid.Resources>
+        <DataTemplate x:Key="Slot">
+            <StackPanel>
+                <TextBlock x:Name="SlotLabel" Text="{Binding Title, FallbackValue='Item Entry'}"/>
+                <TextBlock Text="{Binding Stats.Level, StringFormat='Lv.{0:D2}'}" Visibility="{Binding Equipped}"/>
+            </StackPanel>
+        </DataTemplate>
+    </Grid.Resources>
+    <TextBlock x:Name="Header" Text="{Binding Title}"/>
+    <TextBlock x:Name="TitleText" Text="INVENTORY"/>
+    <ListBox x:Name="Bag" ItemsSource="{Binding Path=Player.Gear}" ItemTemplate="{StaticResource Slot}"/>
+    <ItemsControl x:Name="Tags" ItemsSource="{Binding Tags}">
+        <ItemsControl.ItemTemplate>
+            <DataTemplate><TextBlock Text="{Binding}"/></DataTemplate>
+        </ItemsControl.ItemTemplate>
+    </ItemsControl>
+</Grid>)XAML";
+    CHECK_TRUE(session.XamlController().LoadSource(page));
+    CHECK_TRUE(XamlDesignDataSynthesizer::ParseSampleJsonValues(R"({"Price":0.1})").at("Price") == "0.1");
+    const auto jsonPath = root / "sampledata" / "Default.json";
+    aero::XamlDomDocument preview;
+    const auto readPreview = [&] {
+        return aero::XamlDomDocument::Parse(session.ActivePreviewXamlMarkupForTest(), preview);
+    };
+    // Missing sample data keeps the workbench's legacy mock rows. An explicit
+    // empty inventory must survive that same post-synthesis fallback.
+    CHECK_TRUE(readPreview());
+    const auto* bag = preview.GetElement(preview.FindElementByName("Bag"));
+    CHECK_TRUE(bag && bag->children.size() == 3u);
+    WriteText(jsonPath, R"({"Player":{"Gear":[]},"Tags":[]})");
+    CHECK_TRUE(readPreview());
+    bag = preview.GetElement(preview.FindElementByName("Bag"));
+    CHECK_TRUE(bag && bag->children.empty());
+    CHECK_TRUE(!preview.FindAttribute(bag->id, "ItemTemplate") && !preview.FindAttribute(bag->id, "ItemsSource"));
+    const auto* tags = preview.GetElement(preview.FindElementByName("Tags"));
+    CHECK_TRUE(tags && tags->children.empty());
+
+    std::string sample = R"({"Title":"Inventory","TitleText":"MUST NOT REPLACE","Player":{"Gear":[)";
+    for (int i = 0; i < 45; ++i) {
+        if (i) sample += ',';
+        sample += R"({"Title":"A&B, <slot> )" + std::to_string(i)
+            + R"(","Stats":{"Level":)" + std::to_string(i) + R"(},"Equipped":)" + (i % 2 ? "true}" : "false}");
+    }
+    sample += R"(]},"Tags":["New","Rare"]})";
+    sample = XamlDesignDataSynthesizer::MergeOverridesIntoSampleJson(sample, {{"Title", "Backpack"}});
+    const auto summaries = XamlDesignDataSynthesizer::ParseSampleJsonValues(sample);
+    CHECK_TRUE(summaries.at("Player.Gear") == "[45 items]" && summaries.at("Tags") == "[2 items]");
+    WriteText(jsonPath, sample);
+    CHECK_TRUE(readPreview());
+    CHECK_TRUE(preview.GetAttributeValue(preview.FindElementByName("Header"), "Text") == "Backpack");
+    bag = preview.GetElement(preview.FindElementByName("Bag"));
+    CHECK_TRUE(bag && bag->children.size() == 45u);
+    CHECK_TRUE(preview.GetAttributeValue(preview.FindElementByName("TitleText"), "Text") == "INVENTORY");
+    for (std::size_t i = 0; i < bag->children.size(); ++i) {
+        const auto* row = preview.GetElement(bag->children[i]);
+        CHECK_TRUE(row && row->children.size() == 2u);
+        CHECK_TRUE(!preview.FindAttribute(row->children[0], "x:Name"));
+        CHECK_TRUE(preview.GetAttributeValue(row->children[0], "Text") == "A&B, <slot> " + std::to_string(i));
+        const auto expected = std::string(i < 10 ? "Lv.0" : "Lv.") + std::to_string(i);
+        CHECK_TRUE(preview.GetAttributeValue(row->children[1], "Text") == expected);
+        CHECK_TRUE(preview.GetAttributeValue(row->children[1], "Visibility") == (i % 2 ? "Visible" : "Collapsed"));
+    }
+    tags = preview.GetElement(preview.FindElementByName("Tags"));
+    CHECK_TRUE(tags && tags->children.size() == 2u);
+    CHECK_TRUE(preview.GetAttributeValue(tags->children[1], "Text") == "Rare");
+    CHECK_TRUE(session.XamlController().SourceText() == page);
+    CHECK_TRUE(XamlDesignDataSynthesizer::BuildDesignTimePreviewXaml(page, sample, false) == page);
+    const auto empty = XamlDesignDataSynthesizer::BuildPresetSampleJson(session.XamlController().Dom(), {}, "Empty");
+    CHECK_TRUE(XamlDesignDataSynthesizer::ParseSampleJsonValues(empty).at("Player.Gear") == "[0 items]");
+    return 0;
 }
 
 int TestTransactionBusAndSelectionSet() {
@@ -883,6 +1138,10 @@ int TestTileSetInspectorDropCompatibility() {
 } // namespace
 
 int main() {
+    if (int rc = TestProjected3DMoveMath(); rc != 0) return rc;
+    if (int rc = TestMountedPreviewAssets(); rc != 0) return rc;
+    if (int rc = TestCompositeTransform3DAuthoring(); rc != 0) return rc;
+    if (int rc = TestInventoryDesignData(); rc != 0) return rc;
     if (int rc = TestPreviewPropertiesDoNotModifyScene(); rc != 0) return rc;
     if (int rc = TestTileSetInspectorDropCompatibility(); rc != 0) return rc;
     if (int rc = TestTransactionBusAndSelectionSet(); rc != 0) return rc;

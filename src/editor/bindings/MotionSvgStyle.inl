@@ -30,7 +30,7 @@ bool SvgCssProperty(std::string_view key){
         "stroke-linecap","stroke-linejoin","stroke-dasharray","stroke-dashoffset","stroke-miterlimit","opacity",
         "font-family","font-size","font-weight","font-style","text-anchor","letter-spacing","word-spacing",
         "dominant-baseline","alignment-baseline","baseline-shift","text-decoration","writing-mode","white-space",
-        "display","visibility","clip-path","clip-rule","mask","mask-type","filter","vector-effect","stop-color","stop-opacity"})
+        "display","visibility","clip-path","clip-rule","mask","mask-type","mix-blend-mode","filter","vector-effect","stop-color","stop-opacity"})
         if(s==key)return true;
     return false;
 }

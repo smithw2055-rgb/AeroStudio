@@ -1,5 +1,7 @@
 #include "aero_studio/bindings/StudioWorkbenchSession.hpp"
 #include "../src/editor/bindings/SessionInternal.hpp"
+#include "../src/editor/editors/XamlNameScope.hpp"
+#include "../src/editor/bindings/XamlTransform3DGizmo.hpp"
 #include "aero_studio/bridge/IAssetPreviewProvider.hpp"
 #include "aero_studio/bridge/IViewportSurfaceBridge.hpp"
 #include "aero/render/ImageAtlas.hpp"
@@ -8,8 +10,11 @@
 #include "aero/motion/MotionBinaryCodec.hpp"
 #include "aero_studio/motion/MotionVectorExport.hpp"
 #include "aero/render/SoftwareRasterizer.hpp"
-#include "aero/visual/UnifiedMotionRuntime.hpp"
+#include "aero/motion/MotionVisualExtension.hpp"
+#include "aero_studio/motion/MotionLiveEditSession.hpp"
 #include "aero/visual/VisualRenderAdapter.hpp"
+#include "aero/compiler/AeroCompilerV3.hpp"
+#include "aero_studio/lang/XamlDomEditorOps.hpp"
 #include <realscript/semantic/Semantic.h>
 #include "aero_engine/anim2d/Anim2DRuntime.hpp"
 
@@ -28,6 +33,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <thread>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -532,6 +538,189 @@ int BenchmarkFullScenePlay(int sampleCount, aero::RequestedBackend backend, bool
     CHECK_TRUE(menuOpened);
     std::cout << "stop_ms=" << stoppedMs << " file_menu_after_stop_ms="
               << std::chrono::duration<double, std::milli>(Clock::now() - clickAt).count() << std::endl;
+    return 0;
+}
+
+int TestXamlPreviewPointerThroughShell() {
+    using namespace aero_studio;
+
+    WorkbenchConfig cfg{};
+    cfg.studioRootDir = AEROSTUDIO_ROOT_DIR;
+    cfg.stdlibDllPath = AEROGUI_STDLIB_DLL_PATH;
+    cfg.headless = true;
+    cfg.preferSoftwareRasterizer = true;
+    cfg.uiBackend = aero::RequestedBackend::Software;
+    cfg.windowWidth = 1440u;
+    cfg.windowHeight = 900u;
+    cfg.dpiScale = 2.0f;
+
+    const ScopedTempDir project("preview_pointer_through_shell");
+    std::error_code copyError;
+    std::filesystem::copy(std::filesystem::path(AEROSTUDIO_ROOT_DIR) / "tests/fixtures/xaml_binding",
+        project.path, std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
+        copyError);
+    CHECK_TRUE(!copyError);
+    const auto altPage = project.path / "ui" / "InventoryAlternate.xaml";
+    { std::ofstream out(altPage, std::ios::binary);
+      out << R"XML(<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"><Grid /></UserControl>)XML";
+      CHECK_TRUE(out.good()); }
+    ProjectSettings manifest;
+    const auto manifestPath = project.path / "project.aeroproj";
+    CHECK_TRUE(manifest.LoadFromFile(manifestPath));
+    manifest.startupScenePath = "scenes/Main.ascene"; // older UI-only project scaffold also recorded a scene
+    std::filesystem::create_directories(project.path / "scenes");
+    std::filesystem::copy_file(
+        std::filesystem::path(AEROSTUDIO_ROOT_DIR) /
+            "tests/unified_workbench_e2e/fixtures/game_3d_composition/scenes/MainWorld.ascene",
+        project.path / "scenes" / "Main.ascene", std::filesystem::copy_options::none, copyError);
+    CHECK_TRUE(!copyError && manifest.SaveToFile(manifestPath));
+    const auto manifestAfterSetup = detail::ReadFileUtf8(manifestPath);
+    const auto scriptPath = project.path / "scripts" / "HudWorkbench.rs";
+    std::string script = detail::ReadFileUtf8(scriptPath);
+    const auto boostCtor = script.find("this.RefreshHud();");
+    CHECK_TRUE(boostCtor != std::string::npos);
+    script.insert(boostCtor, R"RS(this.BoostButton.Focusable = true;
+        this.BoostButton.KeyDown += (object s, KeyEventArgs e) => { self.OnPreviewProbeKey(e); };
+        )RS");
+    const auto ctor = script.find("    public HudWorkbench()");
+    CHECK_TRUE(ctor != std::string::npos);
+    script.insert(ctor, R"RS(    private int _previewEscapeCount = 0;
+    public void OnPreviewProbeKey(KeyEventArgs e) {
+        if (e.Key == KeyCode.Escape) { this._previewEscapeCount += 1; }
+    }
+)RS");
+    { std::ofstream out(scriptPath, std::ios::binary); out << script; CHECK_TRUE(out.good()); }
+
+    StudioWorkbenchSession session(cfg);
+    std::string error;
+    CHECK_TRUE(session.InitializeUI(&error));
+    CHECK_TRUE(session.OpenProject(project.path, &error));
+    CHECK_TRUE(!session.HasExternalRuntimeConnected());
+    CHECK_TRUE(session.ActiveXamlPath().filename() == "HudWorkbench.xaml");
+    CHECK_TRUE(session.ActiveDocumentRelPath() == "ui/HudWorkbench.xaml");
+    auto& shell = session.AppHost();
+    auto& runner = static_cast<bridge::StandaloneUiPreviewRunner&>(session.ActiveRuntimeBridge());
+    CHECK_TRUE(std::fabs(shell.WindowHost().DpiScale() - 2.0f) < 1e-3f);
+
+    const auto step = [&] {
+        for (int i = 0; i < 3; ++i) session.StepFrame(0.016f);
+    };
+    const auto clickBoost = [&](std::string_view viewport, std::int64_t before) {
+        auto* runtime = runner.SandboxUiHost();
+        CHECK_TRUE(runtime != nullptr);
+        const auto button = detail::ResolveScriptElementVisualNode(*runtime, runtime->RootScriptObject(), "BoostButton");
+        const auto surface = detail::ResolveScriptElementVisualNode(shell, shell.RootScriptObject(), viewport);
+        CHECK_TRUE(button.IsValid());
+        CHECK_TRUE(surface.IsValid());
+        const auto box = [](const aero::AeroAppHost& host, aero::VisualNodeId id) {
+            using Q = aero::VisualLayoutRectQuery;
+            return aero::Rect{host.World().GetLayoutRectScalar(id, Q::ViewportX),
+                host.World().GetLayoutRectScalar(id, Q::ViewportY),
+                host.World().GetLayoutRectScalar(id, Q::ViewportWidth),
+                host.World().GetLayoutRectScalar(id, Q::ViewportHeight)};
+        };
+        const auto buttonBox = box(*runtime, button);
+        const auto surfaceBox = box(shell, surface);
+        CHECK_TRUE(buttonBox.width > 20.0f && buttonBox.height > 10.0f);
+        CHECK_TRUE(surfaceBox.width > 100.0f && surfaceBox.height > 100.0f);
+        const float u = (buttonBox.x + 0.5f * buttonBox.width) / static_cast<float>(runtime->Config().viewportWidth);
+        const float v = (buttonBox.y + 0.5f * buttonBox.height) / static_cast<float>(runtime->Config().viewportHeight);
+        CHECK_TRUE(u > 0.0f && u < 1.0f && v > 0.0f && v < 1.0f);
+        // Inject at the displayed texture (not against the runner or command bus).
+        // This crosses NativeWindowHost DPI, viewport pointer events, RS serialization,
+        // deferred command mailbox, the active sandbox and the real Button.Click.
+        const float dpi = shell.WindowHost().DpiScale();
+        const float clientX = (surfaceBox.x + u * surfaceBox.width) * dpi;
+        const float clientY = (surfaceBox.y + v * surfaceBox.height) * dpi;
+        const auto interactionsBefore = runner.InteractionCount();
+        shell.InjectClick(clientX, clientY, aero::PointerButton::Left);
+        step();
+        CHECK_TRUE(runner.InteractionCount() == interactionsBefore + 2u);
+        aero::UnifiedValue value{};
+        std::int64_t clicks = -1;
+        CHECK_TRUE(runtime->ReadScriptMember(runtime->RootScriptObject(), "_boostCount", value) && value.tryGetInt64(clicks));
+        CHECK_TRUE(clicks == before + 1);
+        return 0;
+    };
+
+    const auto press = [&](aero::KeyCode key, std::uint8_t mods = 0) {
+        shell.InjectKey(key, true, mods);
+        shell.InjectKey(key, false, mods);
+        step();
+    };
+    const auto verifyRuntimeKeys = [&] {
+        const auto beforeSource = session.XamlController().SourceText();
+        const auto beforeRevision = session.TransactionBus().Revision();
+        const auto beforeSelected = session.XamlController().SelectedElementId();
+        auto* sandbox = runner.SandboxUiHost();
+        CHECK_TRUE(sandbox != nullptr);
+        const auto captureKey = detail::ResolveScriptElementVisualNode(
+            *sandbox, sandbox->RootScriptObject(), "BoostButton");
+        CHECK_TRUE(captureKey.IsValid() && sandbox->InputRouter().SetFocus(captureKey));
+        aero::UnifiedValue value{};
+        std::int64_t escape = -1;
+        press(aero::KeyCode::Escape);
+        CHECK_TRUE(runner.IsRunning());
+        const bool gotProbe = sandbox->ReadScriptMember(sandbox->RootScriptObject(), "_previewEscapeCount", value)
+                           && value.tryGetInt64(escape);
+        if (!gotProbe || escape != 1) {
+            std::cerr << "runtime Escape probe=" << escape << ", runner focus=" <<
+                (sandbox->InputRouter().FocusedNode() == captureKey) << '\n';
+        }
+        CHECK_TRUE(gotProbe && escape == 1);
+        press(aero::KeyCode::Delete);
+        press(aero::KeyCode::D, aero::KeyMod_Ctrl);
+        press(aero::KeyCode::Right);
+        CHECK_TRUE(session.XamlController().SourceText() == beforeSource);
+        CHECK_TRUE(session.TransactionBus().Revision() == beforeRevision);
+        CHECK_TRUE(session.XamlController().SelectedElementId() == beforeSelected);
+        return 0;
+    };
+    EditorCommandPayload selected{};
+    for (const auto& element : session.XamlController().Dom().Elements()) {
+        const auto name = session.XamlController().Dom().GetAttributeValue(element.id, "x:Name");
+        if (name && *name == "BoostButton") { selected.entityId = element.id; break; }
+    }
+    CHECK_TRUE(selected.entityId > 0 && session.ExecuteCommand("xaml_select_element", selected));
+    step();
+    const auto editSurface = detail::ResolveScriptElementVisualNode(shell, shell.RootScriptObject(), "XamlAdornerCanvas");
+    CHECK_TRUE(editSurface.IsValid() && shell.InputRouter().SetFocus(editSurface));
+    press(aero::KeyCode::F5);
+    if (!runner.IsRunning()) {
+        for (const auto& log : session.ConsoleEntries()) std::cerr << log.source << ": " << log.message << '\n';
+    }
+    CHECK_TRUE(runner.IsRunning());
+    CHECK_TRUE(clickBoost("GameViewport", 0) == 0);
+    CHECK_TRUE(verifyRuntimeKeys() == 0);
+    CHECK_TRUE(session.ExecuteCommand("game_preset_720p"));
+    step();
+    CHECK_TRUE(runner.SandboxUiHost() && runner.SandboxUiHost()->Config().viewportWidth == 1280u);
+    CHECK_TRUE(runner.SandboxUiHost()->Config().viewportHeight == 720u);
+    CHECK_TRUE(clickBoost("GameViewport", 1) == 0);
+    press(aero::KeyCode::F5);
+    CHECK_TRUE(!runner.IsRunning());
+    aero::UnifiedValue inlineActive{};
+    CHECK_TRUE(shell.ReadScriptMember(shell.RootScriptObject(), "_xamlInlinePreviewOn", inlineActive));
+    CHECK_TRUE(std::get_if<bool>(&inlineActive) && !std::get<bool>(inlineActive));
+
+    EditorCommandPayload live{};
+    live.boolVal = true;
+    CHECK_TRUE(session.ExecuteCommand("xaml_set_preview_mode", live));
+    step();
+    CHECK_TRUE(clickBoost("XamlInlinePreviewSurface", 0) == 0);
+    CHECK_TRUE(verifyRuntimeKeys() == 0);
+    press(aero::KeyCode::Escape, aero::KeyMod_Shift);
+    CHECK_TRUE(!runner.IsRunning());
+    CHECK_TRUE(shell.ReadScriptMember(shell.RootScriptObject(), "_xamlInlinePreviewOn", inlineActive));
+    CHECK_TRUE(std::get_if<bool>(&inlineActive) && !std::get<bool>(inlineActive));
+    EditorCommandPayload open{};
+    open.assetPath = "ui/InventoryAlternate.xaml";
+    CHECK_TRUE(session.ExecuteCommand("open_asset", open));
+    CHECK_TRUE(detail::ReadFileUtf8(project.path / ".aerocache" / "last-xaml-designer-document") == open.assetPath);
+    CHECK_TRUE(session.OpenProject(project.path, &error));
+    CHECK_TRUE(session.ActiveDocumentRelPath() == open.assetPath);
+    CHECK_TRUE(detail::ReadFileUtf8(manifestPath) == manifestAfterSetup);
+    std::cout << "[PASS] Actual F5, game Escape ownership, no XAML mutation, Shift+Esc stop and project XAML resume.\n";
     return 0;
 }
 
@@ -2651,7 +2840,7 @@ int TestM3CompositionLiveBackdropAndBindingLoop() {
         }
         const std::size_t insertPos = hudXaml.rfind("</");
         if (insertPos != std::string::npos) {
-            hudXaml.insert(insertPos, "    <MotionView x:Name=\"BoostOrb\" Source=\"animations/NewMotion1.amob\" Width=\"120\" Height=\"120\"/>\n");
+            hudXaml.insert(insertPos, "    <motion:MotionView xmlns:motion=\"clr-namespace:Aero.UI.Motion;assembly=Aero.UI.Motion\" x:Name=\"BoostOrb\" Source=\"animations/NewMotion1.amob\" Width=\"120\" Height=\"120\"/>\n");
             std::ofstream out(m3Proj / "ui/HudWorkbench.xaml", std::ios::binary);
             out.write(hudXaml.data(), static_cast<std::streamsize>(hudXaml.size()));
         }
@@ -7629,7 +7818,7 @@ int TestMotionVectorSkinning() {
         bone.boneLength = 70.0f;
     }
     auto& shape = fixture.nodes[3];
-    shape.name = fixture.InternString("Vector");
+    shape.name = fixture.InternString("Sleeve");
     shape.kind = MotionNodeKind::Shape;
     shape.parentNodeIdx = 0u;
     shape.x = 30.0f;
@@ -7685,9 +7874,8 @@ int TestMotionVectorSkinning() {
     StudioWorkbenchSession session(cfg);
     CHECK_TRUE(session.InitializeUI(&error));
     CHECK_TRUE(session.OpenProject(project.path, &error));
-    EditorCommandPayload open{}, shapePayload{}, animate{}, design{};
+    EditorCommandPayload open{}, animate{}, design{};
     open.assetPath = "SkinnedVector.amob";
-    shapePayload.SetExtraInt("nodeIndex", 3);
     animate.textPayload = "animate";
     design.textPayload = "design";
     CHECK_TRUE(session.ExecuteCommand("open_asset", open));
@@ -7733,7 +7921,65 @@ int TestMotionVectorSkinning() {
     CHECK_TRUE(unboundDiff < tolerance); // No deformation before binding.
 
     CHECK_TRUE(session.ExecuteCommand("motion_set_edit_mode", design));
-    CHECK_TRUE(session.ExecuteCommand("motion_vector_auto_bind", shapePayload));
+    // Exercise the real hierarchy and popup, not just the commands: flattening Shape
+    // to a presentation kind ("Vector") hid both actions even though the commands worked.
+    auto& host = session.AppHost();
+    const auto settle = [&] { for (int i = 0; i < 3; ++i) session.StepFrame(1.0f/60.0f); };
+    const auto findVisual = [&](const char* field, auto matches) {
+        aero::UnifiedValue value{}, native{};
+        aero::NativeHandle handle{};
+        if (!host.ReadScriptMember(host.RootScriptObject(), field, value)) return aero::VisualNodeId{};
+        const auto* obj = std::get_if<aero::ObjectRef>(&value);
+        if (!obj || !obj->valid() || !host.ReadScriptMember(*obj, "__nativeHandle", native) ||
+            !native.tryGetNativeHandle(handle)) return aero::VisualNodeId{};
+        std::vector<aero::VisualNodeId> pending{host.World().ResolveHandle(handle)};
+        while (!pending.empty()) {
+            const auto id = pending.back();
+            pending.pop_back();
+            const auto* node = host.World().GetNode(id);
+            if (!node || node->layout.visibility != aero::Visibility::Visible) continue;
+            if (matches(*node)) return id;
+            pending.insert(pending.end(), node->children.begin(), node->children.end());
+        }
+        return aero::VisualNodeId{};
+    };
+    const auto findLabel = [&](const char* field, std::string_view label) {
+        return findVisual(field, [&](const auto& n) { return n.HasTextData() && n.Text().text == label; });
+    };
+    const auto click = [&](aero::VisualNodeId id, aero::PointerButton button) {
+        if (!id.IsValid()) return false;
+        using Q = aero::VisualLayoutRectQuery;
+        const auto rect = [&](Q q) { return host.World().GetLayoutRectScalar(id, q); };
+        if (rect(Q::ViewportWidth) <= 0 || rect(Q::ViewportHeight) <= 0) return false;
+        host.InjectClick(rect(Q::ViewportX) + rect(Q::ViewportWidth) * 0.5f,
+                         rect(Q::ViewportY) + rect(Q::ViewportHeight) * 0.5f, button);
+        settle();
+        return true;
+    };
+    const bool zh = session.ActiveLanguageCode() == "zh";
+    const auto bindLabel = zh ? "自动绑定骨骼" : "Auto Bind to Bones";
+    const auto unbindLabel = zh ? "移除骨骼绑定" : "Remove Bone Binding";
+    constexpr auto menu = "_motionRigNodeContextMenu";
+    // Search still accepts the old "vector" category even when it is not in the node name.
+    aero::UnifiedValue search{};
+    CHECK_TRUE(host.ReadScriptMember(host.RootScriptObject(), "_motionHierSearchBox", search));
+    const auto* searchBox = std::get_if<aero::ObjectRef>(&search);
+    CHECK_TRUE(searchBox && host.InvokeScriptMethod(*searchBox, "set_Text",
+        {aero::UnifiedValue{aero::StringValue{std::string_view{"vector"}}}}));
+    settle();
+    CHECK_TRUE(!findLabel("MotionRigTree", "Left Bone").IsValid());
+    CHECK_TRUE(click(findLabel("MotionRigTree", "Sleeve"), aero::PointerButton::Right));
+    const auto bindItem = findLabel(menu, bindLabel);
+    CHECK_TRUE(bindItem.IsValid() && findLabel(menu, unbindLabel).IsValid());
+    // Toggle rows must not allocate a separate checkmark column.
+    const auto labelX = [&](aero::VisualNodeId id) {
+        return host.World().GetLayoutRectScalar(id, aero::VisualLayoutRectQuery::ViewportX);
+    };
+    for (const auto* label : {zh ? "切换可见性" : "Toggle Visibility", zh ? "切换锁定" : "Toggle Lock"}) {
+        const auto item = findLabel(menu, label);
+        CHECK_TRUE(item.IsValid() && std::fabs(labelX(item) - labelX(bindItem)) < 1.0f);
+    }
+    CHECK_TRUE(click(bindItem, aero::PointerButton::Left));
     MotionDocumentOwner bound;
     CHECK_TRUE(readDocument(bound));
     const auto& doc = bound.View();
@@ -7766,7 +8012,9 @@ int TestMotionVectorSkinning() {
     CHECK_TRUE(session.ExecuteCommand("motion_save"));
     MotionDocumentOwner persisted;
     CHECK_TRUE(DecodeAmobFromFile(filename, persisted, nullptr) && persisted.View().skinBones.size() == 3u);
-    CHECK_TRUE(session.ExecuteCommand("motion_vector_unbind", shapePayload));
+    settle();
+    CHECK_TRUE(click(findLabel("MotionRigTree", "Sleeve"), aero::PointerButton::Right));
+    CHECK_TRUE(click(findLabel(menu, unbindLabel), aero::PointerButton::Left));
     MotionDocumentOwner unbound;
     CHECK_TRUE(readDocument(unbound) && unbound.View().skinBones.empty());
     CHECK_TRUE(session.ExecuteCommand("undo"));
@@ -7775,6 +8023,34 @@ int TestMotionVectorSkinning() {
     CHECK_TRUE(session.ExecuteCommand("redo"));
     MotionDocumentOwner redone;
     CHECK_TRUE(readDocument(redone) && redone.View().skinBones.empty());
+
+    // Compact timeline actions remain discoverable in the real motion workspace.
+    CHECK_TRUE(session.ExecuteCommand("motion_set_edit_mode", animate));
+    settle();
+    const auto icon = [&](const char* field) {
+        return findVisual(field, [](const auto& n) { return n.HasVectorData(); });
+    };
+    for (const auto* field : {"_btnAnimAddTrack", "_btnAnimAddKey", "_btnAnimDelKey", "_btnAnimAddEvent", "_btnAnimAddClip"}) {
+        aero::UnifiedValue button{}, tip{};
+        CHECK_TRUE(icon(field).IsValid() && host.ReadScriptMember(host.RootScriptObject(), field, button));
+        const auto* ref = std::get_if<aero::ObjectRef>(&button);
+        CHECK_TRUE(ref && host.InvokeScriptMethod(*ref, "get_ToolTipBox", {}, &tip));
+        const auto* box = std::get_if<aero::ObjectRef>(&tip);
+        CHECK_TRUE(box && box->valid());
+    }
+    // The timeline dot reflects real auto-key state, not just the last click.
+    const auto dotColor = [&] {
+        const auto* node = host.World().GetNode(icon("_btnAnimRec"));
+        return node ? node->Vector().fillRgba : 0u;
+    };
+    const auto idleColor = dotColor();
+    CHECK_TRUE(idleColor != 0u && !session.MotionEditor().IsAutoKeyEnabled());
+    CHECK_TRUE(click(icon("_btnAnimRec"), aero::PointerButton::Left));
+    const auto color = dotColor();
+    CHECK_TRUE(session.MotionEditor().IsAutoKeyEnabled() && color != idleColor);
+    CHECK_TRUE((color & 255u) > ((color >> 8u) & 255u) + 50u && (color & 255u) > ((color >> 16u) & 255u) + 50u);
+    CHECK_TRUE(click(icon("_btnAnimRec"), aero::PointerButton::Left));
+    CHECK_TRUE(!session.MotionEditor().IsAutoKeyEnabled() && dotColor() == idleColor);
     return 0;
 }
 
@@ -8436,16 +8712,16 @@ int TestMotionVectorPenEdit() {
 
     // Standalone runtime MotionScene must display the deformed saved asset, not a viewport overlay.
     aero::VisualWorld world;
-    const auto sceneNode = world.CreateNode(aero::VisualKind::MotionScene);
+    const auto sceneNode = aero::motion::CreateMotionSceneNode(world);
     world.SetRoot(sceneNode);
     world.SetSize(sceneNode,540.0f,380.0f);
-    CHECK_TRUE(world.SetMotionDocument(sceneNode,keyed));
+    CHECK_TRUE(aero::motion::SetMotionDocument(world, sceneNode,keyed));
     world.UpdateLayout(540.0f,380.0f);
     aero::VisualRenderAdapter adapter;
     aero::PagedRenderTree tree;
     const auto render = [&](float time, std::vector<std::uint8_t>& rgba) {
-        if (!world.PlayMotionClip(sceneNode,0u,time)) return false;
-        auto* rt = world.MotionRuntimeIfCreated();
+        if (!aero::motion::PlayMotionClip(world, sceneNode,0u,time)) return false;
+        auto* rt = aero::motion::MotionRuntimeIfCreated(world);
         if (!rt) return false;
         (void)rt->StepDeterministic(0.0f);
         tree.SetUseGpuVectorStencil(true);
@@ -8565,17 +8841,17 @@ int TestMotionVectorAppearanceKeys() {
     auto saved = std::make_shared<MotionDocumentOwner>();
     CHECK_TRUE(DecodeAmobFromFile(path,*saved,&error) && saved->View().tracks.size() == 3u);
     VisualWorld world;
-    const auto id = world.CreateNode(VisualKind::MotionScene);
+    const auto id = aero::motion::CreateMotionSceneNode(world);
     world.SetRoot(id);
     world.SetSize(id,64.0f,64.0f);
-    CHECK_TRUE(world.SetMotionDocument(id,saved));
+    CHECK_TRUE(aero::motion::SetMotionDocument(world, id,saved));
     world.UpdateLayout(64.0f,64.0f);
     PagedRenderTree tree;
     VisualRenderAdapter adapter;
     std::vector<std::uint8_t> rgba;
     const auto render = [&](float seconds) {
-        if (!world.PlayMotionClip(id,0u,seconds)) return false;
-        if (auto* rt = world.MotionRuntimeIfCreated()) (void)rt->StepDeterministic(0.0f);
+        if (!aero::motion::PlayMotionClip(world, id,0u,seconds)) return false;
+        if (auto* rt = aero::motion::MotionRuntimeIfCreated(world)) (void)rt->StepDeterministic(0.0f);
         tree.SetUseGpuVectorStencil(true);
         (void)adapter.BuildPagedRenderTree(world,nullptr,tree);
         SoftwareRasterizer::RasterizeTreeToRgba8(tree,64u,64u,rgba,Color{0,0,0,0});
@@ -8828,17 +9104,17 @@ int TestMotionVectorMask() {
 
     // Render the same command stream used by editor preview.
     VisualWorld world;
-    const auto id = world.CreateNode(VisualKind::MotionScene);
+    const auto id = aero::motion::CreateMotionSceneNode(world);
     world.SetRoot(id);
     world.SetSize(id, 64.0f, 64.0f);
-    CHECK_TRUE(world.SetMotionDocument(id, readDoc));
+    CHECK_TRUE(aero::motion::SetMotionDocument(world, id, readDoc));
     world.UpdateLayout(64.0f, 64.0f);
     PagedRenderTree tree;
     VisualRenderAdapter adapter;
     std::vector<std::uint8_t> rgba;
     const auto sample = [&](float seconds) {
-        if (!world.PlayMotionClip(id, 0u, seconds)) return false;
-        if (auto* rt = world.MotionRuntimeIfCreated()) (void)rt->StepDeterministic(0.0f);
+        if (!aero::motion::PlayMotionClip(world, id, 0u, seconds)) return false;
+        if (auto* rt = aero::motion::MotionRuntimeIfCreated(world)) (void)rt->StepDeterministic(0.0f);
         tree.SetUseGpuVectorStencil(true);
         (void)adapter.BuildPagedRenderTree(world, nullptr, tree);
         SoftwareRasterizer::RasterizeTreeToRgba8(tree, 64u, 64u, rgba, Color{0, 0, 0, 0});
@@ -8910,7 +9186,37 @@ int TestProjectSwitchOverlay() {
     return 0;
 }
 
+#include "xaml_document_safety_tests.inl"
+#include "xaml_sample_data_safety_tests.inl"
+#include "xaml_visual_data_panel_tests.inl"
+#include "xaml_locale_preview_tests.inl"
+#include "xaml_component_properties_tests.inl"
+#include "xaml_path_vertex_editing_tests.inl"
+#include "xaml_state_transitions_tests.inl"
+#include "xaml_track_stage_target_tests.inl"
+#include "xaml_transition_authoring_tests.inl"
+#include "xaml_storyboard_viewport_tests.inl"
+#include "xaml_timeline_draft_tests.inl"
+#include "xaml_value_curve_ui_tests.inl"
+#include "xaml_animation_authoring_targets_tests.inl"
+#include "xaml_item_template_preview_tests.inl"
+#include "xaml_inventory_design_equipment_tests.inl"
+#include "xaml_transform3d_animation_tests.inl"
+#include "xaml_canvas_integrity_tests.inl"
+#include "xaml_canvas_a1_tests.inl"
+#include "xaml_native_drawing_tools_tests.inl"
+#include "xaml_3d_move_tests.inl"
+#include "xaml_inspector_gradient_safety_tests.inl"
+#include "xaml_scoped_resource_application_tests.inl"
+#include "xaml_render_diagnostics_tests.inl"
+#include "xaml_live_tree_tests.inl"
+#include "xaml_focus_graph_tests.inl"
+#include "xaml_interactivity_tests.inl"
+#include "xaml_drag_drop_tests.inl"
+#include "xaml_visual_effects_tests.inl"
+
 int main(int argc, char** argv) {
+    aero::motion::RegisterMotionExtension();
     const std::string filter = (argc > 1 && argv[1]) ? argv[1] : "";
     if (filter == "InspectorIncremental") {
         return TestInspectorIncremental(argc > 2 ? std::filesystem::path(argv[2]) : std::filesystem::path{});
@@ -8951,8 +9257,37 @@ int main(int argc, char** argv) {
         }},
         {"DesignerDragBinding", TestDesignerDragBinding},
         {"DesignerDocuments", TestDesignerDocumentCommands},
+        {"XamlDocumentSafety", TestXamlDocumentSafety},
+        {"XamlSampleDataSafety", TestXamlSampleDataSafety},
+        {"XamlVisualDataPanel", TestXamlVisualDataPanel},
+        {"XamlLocalePreview", TestXamlLocalePreview},
+        {"XamlComponentProperties", TestXamlComponentProperties},
+        {"XamlPathVertexEditing", TestXamlPathVertexEditing},
+        {"XamlStateTransitions", TestXamlStateTransitions},
+        {"XamlTimelineTrackStageTarget", TestXamlTimelineTrackStageTarget},
+        {"XamlTransitionAuthoring", TestXamlTransitionAuthoring},
+        {"XamlStoryboardViewport", TestXamlStoryboardViewport},
+        {"XamlTimelineDraftAndTracks", TestXamlTimelineDraftAndTracks},
+        {"XamlValueCurvesThroughShell", TestXamlValueCurvesThroughShell},
+        {"XamlAnimationAuthoringTargets", TestXamlAnimationAuthoringTargets},
+        {"XamlItemTemplatePreview", TestXamlItemTemplatePreview},
+        {"XamlInventoryDesignEquipment", TestXamlInventoryDesignEquipment},
+        {"XamlTransform3DAnimation", TestXamlTransform3DAnimation},
+        {"XamlCanvasIntegrity", TestXamlCanvasIntegrity},
+        {"XamlCanvasA1", TestXamlCanvasA1},
+        {"XamlNativeDrawingTools", TestXamlNativeDrawingTools},
+        {"Xaml3DMoveThroughShell", TestXaml3DMoveThroughShell},
+        {"XamlInspectorGradientSafety", TestXamlInspectorGradientSafety},
+        {"XamlScopedResourceApplication", TestXamlScopedResourceApplication},
+        {"XamlRenderDiagnostics", TestXamlRenderDiagnostics},
+        {"XamlLiveTree", TestXamlLiveTree},
+        {"XamlFocusGraph", TestXamlFocusGraph},
+        {"XamlInteractivity", TestXamlInteractivity},
+        {"XamlDragDropAuthoring", TestXamlDragDropAuthoring},
+        {"XamlVisualEffects", TestXamlVisualEffects},
         {"ScriptInspectorVisibility", TestScriptInspectorVisibility},
         {"DesignerSequencer", TestDesignerSequencerPreviewAndSaveAll},
+        {"XamlPreviewPointerThroughShell", TestXamlPreviewPointerThroughShell},
         {"M0", TestSelfHostedWorkbenchHeadlessSession},
         {"M1", TestM1UnifiedWorkbenchPhase1},
         {"M2", TestM2UnifiedAnimationAndAmobDecoupling},

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <set>
@@ -1563,6 +1564,8 @@ void StudioWorkbenchSession::RegisterInspectorAndSafetyCommands() {
         SyncAssetInspectorToUi();
         return true;
     });
+
+#include "SessionXamlLiveTreeCommands.inl"
 
     // Live Game/Preview Viewport Pointer Forwarding (for StandaloneUiPreviewRunner & External Runtime Host)
     auto forwardGamePointer = [this](bridge::ViewportInputEvent::Kind kind, const EditorCommandPayload& payload) {

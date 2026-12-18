@@ -122,15 +122,14 @@ int TestMotionArtboardAndPaintStack() {
     auto finalDoc=std::make_shared<MotionDocumentOwner>();
     CHECK_TRUE(DecodeAmobOwned(bytes.data(),bytes.size(),*finalDoc,&error));
     aero::VisualWorld world;
-    const auto view=world.CreateNode(aero::VisualKind::MotionScene);
+    const auto view=aero::motion::CreateMotionSceneNode(world);
     world.SetRoot(view);
     CHECK_TRUE(world.SetSize(view,220.0f,70.0f));
-    CHECK_TRUE(world.SetMotionDocumentByIndex(view,finalDoc,0u,0u));
+    CHECK_TRUE(aero::motion::SetMotionDocumentByIndex(world, view,finalDoc,0u,0u));
     world.UpdateLayout(220.0f,70.0f);
-    auto* runtime=world.MotionRuntimeIfCreated();
-    auto* vm=world.GetNode(view);
-    CHECK_TRUE(runtime && vm);
-    const MotionInstanceHandle owner{vm->motionInstanceIndex,vm->motionInstanceGen};
+    auto* runtime=aero::motion::MotionRuntimeIfCreated(world);
+    const auto owner = aero::motion::ResolveMotionEditorInstance(world, view);
+    CHECK_TRUE(runtime && owner.IsValid());
     (void)runtime->StepDeterministic(0.0f);
     const auto ca=runtime->GetNestedArtboardInstance(owner,first);
     const auto cb=runtime->GetNestedArtboardInstance(owner,second);
@@ -149,7 +148,7 @@ int TestMotionArtboardAndPaintStack() {
         std::cerr<<"[nested] placements "<<first<<","<<second
                  <<" machines "<<ca.runtime->GetStateMachineIndex(ca.handle)<<","<<cb.runtime->GetStateMachineIndex(cb.handle)
                  <<" active "<<ca.runtime->CanDispatchPointerListeners(ca.handle)<<","<<cb.runtime->CanDispatchPointerListeners(cb.handle)
-                 <<" native target="<<world.PickMotionListenerTarget(view,{107.0f,22.0f});
+                 <<" native target="<<aero::motion::PickMotionListenerTarget(world, view,{107.0f,22.0f});
         if (first<matrices.size()&&second<matrices.size())
             std::cerr<<" owner tx/ty="<<matrices[first].tx<<","<<matrices[first].ty<<" / "<<matrices[second].tx<<","<<matrices[second].ty;
         std::cerr<<" render order:";
@@ -165,12 +164,12 @@ int TestMotionArtboardAndPaintStack() {
     CHECK_TRUE(ca.runtime->GetInputFloat(ca.handle,clicked)==0.0f && cb.runtime->GetInputFloat(cb.handle,clicked)==1.0f);
     (void)mouse.DispatchPointerMove({5.0f,65.0f});
     CHECK_TRUE(cb.runtime->GetInputFloat(cb.handle,0u)==0.0f);
-    const auto boundView=world.CreateNode(aero::VisualKind::MotionScene);
-    CHECK_TRUE(world.SetMotionDocumentByIndex(boundView,finalDoc,1u,1u));
-    CHECK_TRUE(!world.SetMotionNumber(boundView,"PanelHovered",1.0f));
-    CHECK_TRUE(world.SetMotionBool(boundView,"PanelHovered",true));
-    const auto* boundNode=world.GetNode(boundView);
-    CHECK_TRUE(boundNode && runtime->GetInputFloat({boundNode->motionInstanceIndex,boundNode->motionInstanceGen},0u)==1.0f);
+    const auto boundView=aero::motion::CreateMotionSceneNode(world);
+    CHECK_TRUE(aero::motion::SetMotionDocumentByIndex(world, boundView,finalDoc,1u,1u));
+    CHECK_TRUE(!aero::motion::SetMotionNumber(world, boundView,"PanelHovered",1.0f));
+    CHECK_TRUE(aero::motion::SetMotionBool(world, boundView,"PanelHovered",true));
+    const auto bound = aero::motion::ResolveMotionEditorInstance(world, boundView);
+    CHECK_TRUE(bound.IsValid() && runtime->GetInputFloat(bound,0u)==1.0f);
     CHECK_TRUE(editor.GetMotionVectorPaints(1u).front().style==2u);
 
     // Export the live unsaved editor bytes as a runnable AMOB without
@@ -201,9 +200,9 @@ int TestMotionArtboardAndPaintStack() {
     CHECK_TRUE(DecodeAmobFromFile(copyPath,*copied,&error));
     CHECK_TRUE(copied->View().artboards.size()==2u && copied->View().stateMachines.size()==2u &&
         copied->View().listeners.size()==3u);
-    const auto copiedView=world.CreateNode(aero::VisualKind::MotionScene);
-    CHECK_TRUE(world.SetMotionDocumentByIndex(copiedView,copied,1u,1u));
-    CHECK_TRUE(world.SetMotionBool(copiedView,"UnsavedAlias",true));
+    const auto copiedView=aero::motion::CreateMotionSceneNode(world);
+    CHECK_TRUE(aero::motion::SetMotionDocumentByIndex(world, copiedView,copied,1u,1u));
+    CHECK_TRUE(aero::motion::SetMotionBool(world, copiedView,"UnsavedAlias",true));
     EditorCommandPayload priorCopy{};
     priorCopy.assetPath="Source.interactive.amob";
     CHECK_TRUE(!copySession.ExecuteCommand("motion_export_interactive_copy",priorCopy));

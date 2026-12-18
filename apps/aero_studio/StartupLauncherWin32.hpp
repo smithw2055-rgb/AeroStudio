@@ -7,6 +7,7 @@
 #include <shobjidl.h>
 
 #include "StartupHandoffWin32.hpp"
+#include "aero_studio/project/RecentProjectDisplay.hpp"
 
 #include <algorithm>
 #include <array>
@@ -46,6 +47,7 @@ public:
 
     bool Run(Handoff& handoff) {
         handoff_ = &handoff;
+        BuildRecentHints();
         if (!Create()) return false;
         ShowWindow(window_, SW_SHOWNORMAL);
         UpdateWindow(window_);
@@ -110,6 +112,7 @@ public:
             return false;
         }
 
+        launcher.BuildRecentHints();
         launcher.MakeFonts(96);
         const HGDIOBJ previous = SelectObject(dc, bitmap);
         launcher.SetLayout(static_cast<int>(width), static_cast<int>(height));
@@ -525,8 +528,9 @@ private:
             recentProc_ = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
                 controls_[Recent], GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&RecentListProc)));
             SendMessageW(controls_[Recent], LB_SETITEMHEIGHT, 0, static_cast<LPARAM>(P(42)));
-            for (const auto& entry : recents_) {
-                const auto title = Wide(entry.name);
+            for (std::size_t index = 0; index < recents_.size(); ++index) {
+                auto title = Wide(recents_[index].name);
+                if (index < recentHints_.size()) title += L"  " + recentHints_[index];
                 SendMessageW(controls_[Recent], LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(title.c_str()));
             }
             if (!recents_.empty()) {
@@ -638,6 +642,15 @@ private:
         if (focused) Frame(dc,r,Secondary);
     }
 
+    void BuildRecentHints() {
+        recentHints_.clear();
+        recentHints_.reserve(recents_.size());
+        for (const auto& entry : recents_) {
+            const auto manifest = ProjectHubService::FindProjectManifest(entry.projectDir);
+            recentHints_.push_back(Wide(RecentProjectDisplayHint(entry, recents_, manifest)));
+        }
+    }
+
     void PaintRecentRow(HDC dc, RECT r, UINT index, bool selected, bool focused) const {
         Fill(dc,r,selected ? Button : Panel);
         if (index >= recents_.size()) return;
@@ -645,7 +658,8 @@ private:
         r.left+=P(6); r.right-=P(6);
         const auto& entry = recents_[index];
         Label(dc,Box(r.left,r.top+P(2),r.right-r.left,P(17)),Wide(entry.name),bold_,Primary,DT_SINGLELINE|DT_END_ELLIPSIS);
-        Label(dc,Box(r.left,r.top+P(20),r.right-r.left,P(17)),entry.projectDir.wstring(),body_,Secondary,DT_SINGLELINE|DT_PATH_ELLIPSIS);
+        const auto detail = index < recentHints_.size() ? recentHints_[index] : entry.projectDir.wstring();
+        Label(dc,Box(r.left,r.top+P(20),r.right-r.left,P(17)),detail,body_,Secondary,DT_SINGLELINE|DT_PATH_ELLIPSIS);
     }
 
     void PaintRecentSample(HDC dc) const {
@@ -836,6 +850,7 @@ private:
 
     ProjectHubService hub_;
     std::vector<RecentProjectEntry> recents_;
+    std::vector<std::wstring> recentHints_;
     bool chinese_ = false;
     HINSTANCE instance_ = nullptr;
     HWND window_ = nullptr;

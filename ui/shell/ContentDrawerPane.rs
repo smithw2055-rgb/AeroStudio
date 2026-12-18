@@ -17,6 +17,8 @@ public partial class StudioShell {
     internal bool _projectViewModeManual = false;
     internal Button _btnProjModeAssets;
     internal Button _btnProjModeResources;
+    internal Button _btnProjModeData;
+    internal Border _projectDataHost;
     internal Button _btnProjViewTree;
     internal Button _btnProjViewList;
     internal Button _btnProjViewGrid;
@@ -151,7 +153,7 @@ public partial class StudioShell {
 
         var assetHost = new Grid();
         this._assetRootHost = assetHost;
-        assetHost.SetRowDefinitions("Auto,28,30,*,Auto");
+        assetHost.SetRowDefinitions("Auto,Auto,30,*,Auto");
         assetHost.SizeChanged += (object s, SizeChangedEventArgs e) => {
             if (e != null && e.WidthChanged) {
                 self.SyncProjectResponsiveViewMode();
@@ -196,7 +198,7 @@ public partial class StudioShell {
         isoRow.AddChild(this.PrefabIsolationBanner);
         this._prefabIsolationBar.Child = isoRow;
 
-        // Row 1: Compact [Assets | Resources] Segmented Switch + Right [Tree | Grid] View Toggle
+        // Project navigation never competes with asset-only actions at narrow widths.
         var projTabBar = new Border();
         this.BindThemeBackground(projTabBar, "Theme.BgHeader");
         this.BindThemeBorder(projTabBar, "Theme.BorderSubtle");
@@ -205,8 +207,8 @@ public partial class StudioShell {
         UIElement.SetGridRow(projTabBar, 1);
 
         var projTabGrid = new Grid();
-        projTabGrid.SetColumnDefinitions("*,Auto");
-        projTabGrid.ColumnSpacing = 4.0f;
+        projTabGrid.SetRowDefinitions("Auto,Auto");
+        projTabGrid.RowSpacing = 2.0f;
 
         var projSwitch = new StackPanel();
         projSwitch.Orientation = Orientation.Horizontal;
@@ -223,17 +225,23 @@ public partial class StudioShell {
         this.StyleRestrainedTogglePill(this._btnProjModeResources, false, true);
         this._btnProjModeResources.Click += (object s, RoutedEventArgs e) => { self.SetProjectBrowserMode("resources"); };
 
+        this._btnProjModeData = this.MakeTinyButton(this.LocText("TabProjectData", "Data"), "Author Design Data Presets & Drag Fields onto Canvas to Bind", "Theme.Transparent", "Theme.TextMuted", "");
+        this._btnProjModeData.Height = 20.0f;
+        this.StyleRestrainedTogglePill(this._btnProjModeData, false, true);
+        this._btnProjModeData.Click += (object s, RoutedEventArgs e) => { self.OpenDockedXamlDataTab(); };
+
         projSwitch.AddChild(this._btnProjModeAssets);
         projSwitch.AddChild(this._btnProjModeResources);
+        projSwitch.AddChild(this._btnProjModeData);
         Border projSwitchWell = this.MakeSegmentedCapsuleHost(projSwitch);
         projSwitchWell.HorizontalAlignment = HorizontalAlignment.Left;
-        UIElement.SetGridColumn(projSwitchWell, 0);
+        UIElement.SetGridRow(projSwitchWell, 0);
 
         this._projViewModeGroup = new StackPanel();
         this._projViewModeGroup.Orientation = Orientation.Horizontal;
         this._projViewModeGroup.Spacing = 2.0f;
         this._projViewModeGroup.VerticalAlignment = VerticalAlignment.Center;
-        UIElement.SetGridColumn(this._projViewModeGroup, 1);
+        UIElement.SetGridRow(this._projViewModeGroup, 1);
 
         this._btnProjViewTree = this.MakeCompactIconButton(
             "tree_view",
@@ -473,6 +481,14 @@ public partial class StudioShell {
         this._projectResourcesScroll.Content = this._projectResourcesList;
         treeContentHost.AddChild(this._projectResourcesScroll);
 
+        this._projectDataHost = new Border();
+        this._projectDataHost.Visibility = Visibility.Collapsed;
+        if (this._xamlDockedDataBody == null) { this._xamlDockedDataBody = new Grid(); }
+        this._xamlDockedDataBody.Margin = new Thickness(4.0f);
+        this._xamlDockedDataBody.ClipToBounds = true;
+        this._projectDataHost.Child = this._xamlDockedDataBody;
+        treeContentHost.AddChild(this._projectDataHost);
+
         treeBorder.Child = treeContentHost;
 
         // Row 4: Deduplicated inner footer (collapsed by default so MainStatusBar is the single source of truth;
@@ -600,8 +616,10 @@ public partial class StudioShell {
 
     internal void ApplyProjectViewModeVisuals() {
         bool isRes = (this._projectBrowserMode == "resources");
-        bool isList = (!isRes && this._projectViewMode == "list");
-        bool isGrid = (!isRes && this._projectViewMode == "grid");
+        bool isData = (this._projectBrowserMode == "data");
+        bool isNonAsset = (isRes || isData);
+        bool isList = (!isNonAsset && this._projectViewMode == "list");
+        bool isGrid = (!isNonAsset && this._projectViewMode == "grid");
         bool isRightView = (isGrid || isList);
         float w = this.CurrentProjectPaneWidth();
         bool showTwoColumn = isRightView && (w >= 420.0f);
@@ -623,10 +641,10 @@ public partial class StudioShell {
         this._appliedProjectFolderPaneWidth = folderPaneWidth;
 
         if (this._projViewModeGroup != null) {
-            this._projViewModeGroup.Visibility = isRes ? Visibility.Collapsed : Visibility.Visible;
+            this._projViewModeGroup.Visibility = isNonAsset ? Visibility.Collapsed : Visibility.Visible;
         }
         if (this._btnProjViewTree != null) {
-            bool treeAct = (!isRes && !isRightView);
+            bool treeAct = (!isNonAsset && !isRightView);
             this.StyleRestrainedTogglePill(this._btnProjViewTree, treeAct, false);
             this.SetPureIconButtonContent(this._btnProjViewTree, "tree_view", treeAct ? "Theme.TextPrimary" : "Theme.TextMuted", 11.5f);
         }
@@ -639,7 +657,7 @@ public partial class StudioShell {
             this.SetPureIconButtonContent(this._btnProjViewGrid, "grid_view", isGrid ? "Theme.TextPrimary" : "Theme.TextMuted", 11.5f);
         }
         if (this._projectSplitGrid != null) {
-            this._projectSplitGrid.Visibility = isRes ? Visibility.Collapsed : Visibility.Visible;
+            this._projectSplitGrid.Visibility = isNonAsset ? Visibility.Collapsed : Visibility.Visible;
             if (isRightView) {
                 if (showTwoColumn) {
                     this._projectSplitGrid.SetColumnDefinitions(
@@ -709,32 +727,47 @@ public partial class StudioShell {
     }
 
     public void SetProjectBrowserMode(string mode) {
-        string m = (mode == "resources") ? "resources" : "assets";
+        string m = (mode == "resources") ? "resources" : ((mode == "data") ? "data" : "assets");
         this._projectBrowserMode = m;
+        bool isAssets = (m == "assets");
         bool isRes = (m == "resources");
+        bool isData = (m == "data");
         if (this._btnProjModeAssets != null) {
-            this.StyleRestrainedTogglePill(this._btnProjModeAssets, !isRes, true);
+            this.StyleRestrainedTogglePill(this._btnProjModeAssets, isAssets, true);
         }
         if (this._btnProjModeResources != null) {
             this.StyleRestrainedTogglePill(this._btnProjModeResources, isRes, true);
         }
+        if (this._btnProjModeData != null) {
+            this.StyleRestrainedTogglePill(this._btnProjModeData, isData, true);
+        }
         if (this._btnAssetCategoryDrop != null) {
-            this._btnAssetCategoryDrop.Visibility = isRes ? Visibility.Collapsed : Visibility.Visible;
+            this._btnAssetCategoryDrop.Visibility = isAssets ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (this._projViewModeGroup != null) {
+            this._projViewModeGroup.Visibility = isAssets ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this.AssetSearchBox != null) {
+            this.AssetSearchBox.Visibility = isData ? Visibility.Collapsed : Visibility.Visible;
             this.AssetSearchBox.PlaceholderText = isRes
                 ? this.LocText("FilterResourcesPlaceholder", "Filter resources...")
                 : this.LocText("FilterAssetsPlaceholder", "Filter assets...");
         }
         if (this.AssetFolderTree != null) {
-            this.AssetFolderTree.Visibility = isRes ? Visibility.Collapsed : Visibility.Visible;
+            this.AssetFolderTree.Visibility = isAssets ? Visibility.Visible : Visibility.Collapsed;
         }
         if (this._projectResourcesScroll != null) {
             this._projectResourcesScroll.Visibility = isRes ? Visibility.Visible : Visibility.Collapsed;
         }
+        if (this._projectDataHost != null) {
+            this._projectDataHost.Visibility = isData ? Visibility.Visible : Visibility.Collapsed;
+        }
         this.ApplyProjectViewModeVisuals();
         if (isRes) {
             this.RebuildProjectXamlResourcesList();
+        } else if (isData) {
+            if (this._xamlDockedDataBody != null) { this._xamlDockedDataBody.Visibility = Visibility.Visible; }
+            this.RebuildDockedXamlDataTab();
         } else {
             this.RebuildAssetTree();
         }
@@ -792,9 +825,9 @@ public partial class StudioShell {
                 shown += 1;
                 string capKey = rKey;
                 string capKind = rKind;
-                string capVal = rVal;
-                string capFile = rFile;
-                int capLine = rLine;
+                string identity = this._xamlResIdentities != null && ri < this._xamlResIdentities.Length ? this._xamlResIdentities[ri] : "";
+                string docToken = this._xamlResourceDocumentToken;
+                bool canApply = this.CanApplyXamlResourceRow(rScope, rKind, identity);
 
                 var rowWrap = new Border();
                 rowWrap.CornerRadius = new CornerRadius(3.0f);
@@ -817,10 +850,11 @@ public partial class StudioShell {
                     this.BindThemeBackground(swatch, isCol ? "Theme.Accent" : "Theme.Purple");
                 }
                 swatch.VerticalAlignment = VerticalAlignment.Center;
-                if (isCol) {
+                if (rScope == "Local" && identity.Length > 0 && (rKind == "SolidColorBrush" || rKind == "Color") &&
+                    !rVal.Trim().StartsWith("{")) {
                     swatch.SetToolTip("Click to edit Design Token '" + rKey + "' color");
                     swatch.MouseLeftButtonDown += (object s, MouseButtonEventArgs e) => {
-                        self.OpenResourceTokenColorMenu(swatch, capKey, capVal);
+                        self.OpenResourceTokenColorMenu(swatch, capKey, identity);
                         if (e != null) { e.Handled = true; }
                     };
                 }
@@ -848,6 +882,9 @@ public partial class StudioShell {
                 lbl.TextTrimming = TextTrimming.CharacterEllipsis;
                 lbl.VerticalAlignment = VerticalAlignment.Center;
                 this.BindThemeForeground(lbl, "Theme.TextPrimary");
+                lbl.SetToolTip(rFile + ":" + EditorMath.IntToStr(rLine) +
+                    (canApply ? " | Drag to a Brush property in the Inspector" : " | Reference-only in this view"));
+                if (canApply) { this.AttachXamlResourceDrag(lbl, rKey, identity, docToken); }
                 UIElement.SetGridColumn(lbl, 2);
 
                 var useBadge = new TextBlock("×" + EditorMath.IntToStr(useCnt));
@@ -859,22 +896,22 @@ public partial class StudioShell {
                 var gotoBtn = this.MakeCompactIconButton("open_external", "Jump to Resource Definition '" + rKey + "'", "Theme.BgInput", "Theme.AccentHover", "");
                 gotoBtn.Width = 20.0f;
                 gotoBtn.Height = 18.0f;
+                gotoBtn.IsEnabled = identity.Length > 0;
                 this.MarkButtonLocalChrome(gotoBtn);
                 gotoBtn.Click += (object s, RoutedEventArgs e) => {
-                    string gEnc = self.EncodePayloadPair("textPayload", capKey) +
-                                  self.EncodePayloadPair("assetPath", capFile) +
-                                  self.EncodePayloadPair("codeLine", EditorMath.IntToStr(capLine));
-                    self.DispatchCommand("xaml_goto_resource", gEnc);
+                    self.GoToXamlResourceRow(identity);
                 };
                 UIElement.SetGridColumn(gotoBtn, 4);
 
                 var applyBtn = this.MakeTinyButton(this.LocText("BtnApply", "Apply"), "Apply '" + rKey + "' to Selected Element", "Theme.BgInput", "Theme.Success", "");
                 applyBtn.Height = 18.0f;
                 this.MarkButtonLocalChrome(applyBtn);
-                applyBtn.IsEnabled = (this._activeStageDocKind == "xaml" && this._xamlCtxSelectedId >= 0);
+                applyBtn.IsEnabled = canApply && this._activeStageDocKind == "xaml" && this._xamlCtxSelectedId >= 0;
+                applyBtn.SetToolTip(canApply ? "Apply the exact definition to the active Inspector Brush slot"
+                    : "Read-only: only local or merged Brush definitions support Apply");
                 applyBtn.Click += (object s, RoutedEventArgs e) => {
                     if (self._activeStageDocKind == "xaml" && self._xamlCtxSelectedId >= 0) {
-                        self.ApplyXamlResourceTokenToSelected(capKey, capKind);
+                        self.ApplyXamlResourceRow(identity, docToken, self._xamlCtxSelectedId, self._xamlInspBrushTarget);
                     }
                 };
                 UIElement.SetGridColumn(applyBtn, 5);

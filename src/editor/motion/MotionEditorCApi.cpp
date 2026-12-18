@@ -1,6 +1,7 @@
 #include "aero_studio/motion/MotionLiveEditSession.hpp"
 
 #include "aero/motion/MotionBinaryCodec.hpp"
+#include "aero/motion/MotionVisualExtension.hpp"
 #include "aero_studio/motion/RiveToMotionCompiler.hpp"
 
 #include <algorithm>
@@ -404,6 +405,16 @@ bool AttachMotionEditorToRuntime(
     return session->loaded;
 }
 
+MotionInstanceHandle ResolveMotionEditorInstance(
+    const VisualWorld& world, VisualNodeId nodeId) noexcept {
+    const auto* ext = GetMotionExtension(world);
+    const auto* node = world.GetNode(nodeId);
+    if (!ext || !node || !ext->IsOwnedSceneNode(*node)) return {};
+    const auto* runtime = ext->RuntimeIfCreated();
+    const MotionInstanceHandle handle{node->extensionInstanceIndex, node->extensionInstanceGen};
+    return runtime && runtime->IsAlive(handle) ? handle : MotionInstanceHandle{};
+}
+
 bool AttachMotionEditorToVisualNode(
     motion_editor_session_t session,
     VisualWorld* world,
@@ -411,16 +422,8 @@ bool AttachMotionEditorToVisualNode(
     if (!session || !world) {
         return false;
     }
-    const VisualNode* vn = world->GetNode(motionNodeId);
-    if (!vn || vn->motionInstanceIndex == 0xFFFFFFFFu) {
-        return false;
-    }
-    UnifiedMotionRuntime* rt = world->MotionRuntimeIfCreated();
-    if (!rt) {
-        return false;
-    }
-    const MotionInstanceHandle h{vn->motionInstanceIndex, vn->motionInstanceGen};
-    if (!AttachMotionEditorToRuntime(session, rt, h)) {
+    const auto handle = ResolveMotionEditorInstance(*world, motionNodeId);
+    if (!AttachMotionEditorToRuntime(session, MotionRuntimeIfCreated(*world), handle)) {
         return false;
     }
     std::lock_guard<std::mutex> lock(session->mutex);

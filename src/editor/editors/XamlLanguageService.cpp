@@ -1,9 +1,11 @@
 #include "aero_studio/editors/XamlLanguageService.hpp"
+#include "XamlNameScope.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <sstream>
 
@@ -29,6 +31,49 @@ namespace {
         if (std::tolower(a) != std::tolower(b)) return false;
     }
     return true;
+}
+
+// The runtime resolves a literal XYFocus* through FindName when the tree loads.
+// Only index authored UI elements, not styles, resources, or generated template instances.
+using FocusTargets = std::map<std::string_view, std::int32_t>;
+struct FocusIndex {
+    std::unordered_map<std::int32_t, FocusTargets> scopes;
+
+    explicit FocusIndex(const aero::XamlDomDocument& dom) {
+        for (const auto& node : dom.Elements()) {
+            const auto& tag = node.localName.empty() ? node.rawName : node.localName;
+            const auto name = dom.GetAttributeValue(node.id, "x:Name").value_or(
+                dom.GetAttributeValue(node.id, "Name").value_or(""));
+            if (name.empty() || !aero::IsXamlKnownUIElementType(tag)) continue;
+            const auto scope = xaml_ops::NameScopeOf(dom, node.id);
+            bool resource = false;
+            for (const auto* p = &node; p && p->id != scope; p = dom.GetElement(p->parentId)) {
+                const auto& parentTag = p->localName.empty() ? p->rawName : p->localName;
+                if (parentTag == "ResourceDictionary" || parentTag.find(".Resources") != std::string::npos) {
+                    resource = true;
+                    break;
+                }
+            }
+            if (resource) continue;
+            auto [it, inserted] = scopes[scope].emplace(name, node.id);
+            if (!inserted) it->second = -1; // Never navigate to an arbitrary duplicate.
+        }
+    }
+
+    const FocusTargets& For(const aero::XamlDomDocument& dom, std::int32_t sourceId) {
+        return scopes[xaml_ops::NameScopeOf(dom, sourceId)];
+    }
+};
+
+// Treat bindings and implicit/default focusability as unknown. IsTabStop=false
+// is intentional for controls that can still accept directional focus.
+[[nodiscard]] bool ExplicitlyUnfocusable(const aero::XamlDomDocument& dom, std::int32_t id) {
+    auto valueIs = [&](std::string_view key, std::string_view value) {
+        const auto actual = TrimSv(dom.GetAttributeValue(id, key).value_or(""));
+        return actual.size() == value.size() && StartsWithIgnoreCase(actual, value);
+    };
+    return valueIs("Focusable", "False") || valueIs("IsEnabled", "False") ||
+           valueIs("Visibility", "Hidden") || valueIs("Visibility", "Collapsed");
 }
 
 [[nodiscard]] bool ContainsIgnoreCase(std::string_view str, std::string_view needle) noexcept {
@@ -127,7 +172,7 @@ namespace {
         propName == "CaretBrush" || propName == "SelectionBrush" || propName == "ShadowColor") {
         return aero::XamlSemanticPropKind::Brush;
     }
-    if (aero::IsXamlThicknessPropertyFor(targetType, propName) || propName == "NineSlice") {
+    if (aero::IsXamlThicknessPropertyFor(targetType, propName)) {
         return aero::XamlSemanticPropKind::Thickness;
     }
     if (aero::IsXamlCornerRadiusPropertyFor(targetType, propName)) return aero::XamlSemanticPropKind::CornerRadius;
@@ -715,6 +760,10 @@ void XamlLanguageService::RebuildSchema(
         SeedBuiltinEnumsAndTags();
 
         ingestDirRecursive(cachedStdlibDir_);
+        if (!cachedStdlibDir_.empty()) {
+            // Motion is an official package, no longer part of the base UI library.
+            ingestDirRecursive(cachedStdlibDir_.parent_path() / "packages" / "Aero.UI.Motion" / "src");
+        }
 
         if (!cachedStudioRootDir_.empty()) {
             ingestDirRecursive(cachedStudioRootDir_ / "packages" / "Aero.UI.Workbench" / "src");
@@ -812,13 +861,27 @@ bool XamlLanguageService::IsInspectorEditableProperty(
         "Name", "Uid", "ZIndex", "Placeholder",
         "Rotation3DX", "Rotation3DY", "Rotation3DZ",
         "Translation3DX", "Translation3DY", "Translation3DZ", "CameraDistance",
-        "IsTabStop", "ContentSource",
+        "ContentSource",
         "EstimatedItemWidth", "EstimatedItemHeight", "AlternationCount",
         "IsVirtualizing", "TargetName", "WindowTitle", "TextDecorations",
         "Decorations"
     };
     if (kInspectorExcluded.count(propName) > 0u) {
         return false;
+    }
+    return true;
+}
+
+std::optional<bool> XamlLanguageService::DefaultTabStop(std::string_view tagName) const {
+    const auto* type = schema_.FindType(tagName);
+    const auto* prop = schema_.FindProperty(tagName, "IsTabStop");
+    if (!type || !type->isControl || !prop || !prop->writable ||
+        prop->kind != aero::XamlSemanticPropKind::Bool) return std::nullopt;
+    // Control defaults to true. UserControl and Page opt out in their constructors.
+    std::unordered_set<std::string_view> visited;
+    while (type && visited.insert(type->name).second) {
+        if (type->name == "UserControl" || type->name == "Page") return false;
+        type = schema_.FindType(type->baseTypeName);
     }
     return true;
 }
@@ -850,6 +913,7 @@ XamlReflectedTypeSchema XamlLanguageService::InspectTypeSchema(std::string_view 
             if (!pInfo.writable) continue;
             if (inheritedReadOnly.count(pName) > 0u) continue;
             if (IsInternalOrRuntimeOnlyProp(pName, pInfo.typeName)) continue;
+            if (pName == "IsTabStop" && !DefaultTabStop(out.tagName).has_value()) continue;
 
             XamlReflectedProperty rp;
             rp.name = pName;
@@ -903,7 +967,7 @@ XamlReflectedTypeSchema XamlLanguageService::InspectTypeSchema(std::string_view 
         "TextAlignment", "TextWrapping", "TextTrimming", "LineHeight", "CharacterSpacing", "MaxLines",
         "Orientation", "Spacing", "RowSpacing", "ColumnSpacing", "ShowGridLines",
         "ItemWidth", "ItemHeight", "Rows", "Columns", "FirstColumn", "LastChildFill",
-        "Stretch", "StretchDirection", "Source", "NineSlice",
+        "Stretch", "StretchDirection", "Source",
         "Data", "Points", "Fill", "Stroke", "StrokeThickness", "StrokeDashArray",
         "StrokeStartLineCap", "StrokeEndLineCap", "TrimStart", "TrimEnd",
         "RadiusX", "RadiusY", "X1", "Y1", "X2", "Y2",
@@ -1015,9 +1079,6 @@ XamlReflectedTypeSchema XamlLanguageService::InspectTypeSchema(std::string_view 
         addTagProp("Source", "String", "string", "");
         addTagProp("Stretch", "Enum", "Stretch", "None,Fill,Uniform,UniformToFill");
         addTagProp("StretchDirection", "Enum", "StretchDirection", "UpOnly,DownOnly,Both");
-        addTagProp("NineSlice", "Thickness", "Thickness", "");
-    } else if (out.tagName == "Border") {
-        addTagProp("NineSlice", "Thickness", "Thickness", "");
     } else if (out.tagName == "TextBlock") {
         addTagProp("FontFamily", "String", "string", "");
         addTagProp("LineHeight", "Float", "float", "");
@@ -1263,6 +1324,16 @@ std::vector<XamlCompletionItem> XamlLanguageService::CompleteXamlAt(
 
         // Case 1B: Plain attribute value (Enum, Bool, Brush, Style)
         const std::string_view valFilter = TrimSv(valBeforeCursor);
+        if (domOk && xaml_ops::IsDirectionalFocusProperty(attrRawName) &&
+            schema_.FindProperty(tagName, attrRawName)) {
+            const auto sourceId = parsedDom.FindElementAtOffset(lastOpenAngle);
+            FocusIndex index(parsedDom);
+            for (const auto& [name, id] : index.For(parsedDom, sourceId)) {
+                if (id < 0 || id == sourceId || ExplicitlyUnfocusable(parsedDom, id)) continue;
+                addItem(std::string(name), std::string(name), "Directional focus target", "Element", valFilter);
+            }
+            return items;
+        }
         const std::string enumCsv = GetEnumOptionsCsv(tagName, attrRawName);
         if (!enumCsv.empty()) {
             std::size_t s = 0u;
@@ -1428,6 +1499,7 @@ std::vector<XamlDiagnostic> XamlLanguageService::ValidateXaml(
         return diags;
     }
 
+    std::optional<FocusIndex> focusIndex;
     std::unordered_set<std::string> validResKeys(knownResourceKeys.begin(), knownResourceKeys.end());
     for (const auto& el : dom.Elements()) {
         if (const auto k = dom.GetAttributeValue(el.id, "x:Key")) {
@@ -1523,6 +1595,29 @@ std::vector<XamlDiagnostic> XamlLanguageService::ValidateXaml(
                     d.severity = XamlDiagnosticSeverity::Warning;
                     d.code = "XAML005";
                     d.message = "Unknown property or event '" + attr.rawName + "' on '<" + std::string(localOrRaw) + ">'";
+                    diags.push_back(std::move(d));
+                }
+            }
+
+            const auto targetName = TrimSv(attr.value);
+            if (xaml_ops::IsDirectionalFocusProperty(attr.rawName) && !targetName.empty() &&
+                targetName.front() != '{' && schema_.FindProperty(localOrRaw, attr.rawName)) {
+                if (!focusIndex) focusIndex.emplace(dom);
+                const auto& targets = focusIndex->For(dom, el.id);
+                const auto it = targets.find(targetName);
+                const bool missing = it == targets.end();
+                const bool ambiguous = !missing && it->second < 0;
+                if (missing || ambiguous || ExplicitlyUnfocusable(dom, it->second)) {
+                    XamlDiagnostic d;
+                    d.line1Based = attr.valueInnerSpan.startLine;
+                    d.col1Based = attr.valueInnerSpan.startColumn;
+                    d.length = std::max(1, static_cast<int>(attr.rawValueLiteral.size()));
+                    d.severity = XamlDiagnosticSeverity::Warning;
+                    d.code = missing || ambiguous ? "XAML007" : "XAML008";
+                    d.message = attr.rawName + " target '" + std::string(targetName) + "'" +
+                        (missing ? " was not found in this namescope" :
+                         ambiguous ? " is ambiguous in this namescope" :
+                         " is explicitly non-focusable, disabled or hidden");
                     diags.push_back(std::move(d));
                 }
             }
@@ -1803,6 +1898,18 @@ std::optional<XamlDefinitionLocation> XamlLanguageService::LocateDefinition(
                 }
             }
             return std::nullopt;
+        }
+
+        if (xaml_ops::IsDirectionalFocusProperty(attr.rawName) && schema_.FindProperty(localTag, attr.rawName)) {
+            FocusIndex index(dom);
+            const auto& targets = index.For(dom, elemId);
+            const auto it = targets.find(TrimSv(attr.value));
+            if (it == targets.end() || it->second < 0) return std::nullopt;
+            const auto* name = dom.FindAttribute(it->second, "x:Name");
+            if (!name) name = dom.FindAttribute(it->second, "Name");
+            if (!name) return std::nullopt;
+            return XamlDefinitionLocation{std::string(currentXamlPath), name->valueInnerSpan.startLine,
+                name->valueInnerSpan.startColumn, name->value};
         }
 
         // 3. Routed event handler e.g. Click="OnBoostClicked"

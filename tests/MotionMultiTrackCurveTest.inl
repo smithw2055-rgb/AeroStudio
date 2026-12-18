@@ -74,7 +74,7 @@ int TestMotionMultiTrackCurveKeys() {
     };
     const auto box=[&](VisualNodeId node,VisualLayoutRectQuery q) { return host.World().GetLayoutRectScalar(node,q); };
     for (int i=0;i<3;++i) session.StepFrame(1.0f/60.0f);
-    const auto button=visual("_btnAnimDopeCurve");
+    const auto button=visual("_btnAnimValueCurves");
     CHECK_TRUE(button.IsValid() && box(button,VisualLayoutRectQuery::ViewportWidth)>4.0f);
     host.InjectClick(box(button,VisualLayoutRectQuery::ViewportX)+box(button,VisualLayoutRectQuery::ViewportWidth)*0.5f,
         box(button,VisualLayoutRectQuery::ViewportY)+box(button,VisualLayoutRectQuery::ViewportHeight)*0.5f,PointerButton::Left);

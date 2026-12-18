@@ -47,12 +47,12 @@ int TestMotionSolidMask() {
     b.listeners.push_back(listener);
 
     VisualWorld world;
-    const auto view=world.CreateNode(VisualKind::MotionScene);
+    const auto view=aero::motion::CreateMotionSceneNode(world);
     world.SetRoot(view);
     CHECK_TRUE(world.SetSize(view,100,100));
     const auto attach=[&]() {
         auto doc=std::make_shared<MotionDocumentOwner>();
-        if (!b.BuildOwner(*doc) || !world.SetMotionDocumentByIndex(view,doc,0u,0u)) return false;
+        if (!b.BuildOwner(*doc) || !aero::motion::SetMotionDocumentByIndex(world, view,doc,0u,0u)) return false;
         world.UpdateLayout(100,100);
         return true;
     };
@@ -65,7 +65,7 @@ int TestMotionSolidMask() {
         SoftwareRasterizer::RasterizeTreeToRgba8(tree,100u,100u,rgba,Color{0,0,0,0});
         return rgba;
     };
-    const auto isVisible=[&](float x,float y){return world.PickMotionListenerTarget(view,{x,y})!=kMotionInvalidIndex;};
+    const auto isVisible=[&](float x,float y){return aero::motion::PickMotionListenerTarget(world, view,{x,y})!=kMotionInvalidIndex;};
     CHECK_TRUE(attach());
     auto rgba=render();
     const auto alpha=[&](std::size_t x,std::size_t y){return rgba[4u*(y*100u+x)+3u];};

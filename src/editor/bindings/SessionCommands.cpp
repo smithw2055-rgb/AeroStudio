@@ -89,6 +89,7 @@ void StudioWorkbenchSession::FinishPlayStop(bool keepTweaks, bool sceneRestoredB
         (void)appHost_.InvokeScriptMethod(rootObj, "HostExitInPlacePlay");
         (void)appHost_.InvokeScriptMethod(rootObj, "HostOnPlayStoppedRestore");
         (void)appHost_.InvokeScriptMethod(rootObj, "HostSetXamlInlinePreviewMode", {aero::UnifiedValue{false}});
+        (void)appHost_.InvokeScriptMethod(rootObj, "HostRestorePreviewEditFocus");
     }
     if (!lastGraphRuntimeNodes_.empty() || !graphEditor_.ActiveRuntimeNodeIds().empty()) {
         graphEditor_.ClearLivePieHighlight();
@@ -420,6 +421,7 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         // Starting/active Play already fulfills a duplicate request. In particular, do not
         // replace the pre-Play snapshot or fire lifecycle hooks twice.
         if (pendingExternalPlayStop_.has_value()) return false;
+        if (xamlInlinePreviewActive_ && !ExecuteCommand("xaml_set_preview_mode", {})) return false;
         if (ActiveRuntimeBridge().IsRunning() ||
             (externalRuntimeBridge_ && externalRuntimeBridge_->IsStartingPlay())) return true;
         // Settings may change the project from UI to a scene without reopening the workspace.
@@ -523,9 +525,13 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         FinishPlayStop(keepTweaks, false);
         return true;
     };
-    reg("stop", [stopPlayHandler](const EditorCommandPayload&) { return stopPlayHandler(false); });
+    reg("stop", [this, stopPlayHandler](const EditorCommandPayload&) {
+        if (xamlInlinePreviewActive_) return ExecuteCommand("xaml_set_preview_mode", {});
+        return stopPlayHandler(false);
+    });
     reg("stop_keep", [stopPlayHandler](const EditorCommandPayload&) { return stopPlayHandler(true); });
     reg("toggle_play", [this](const EditorCommandPayload&) {
+        if (xamlInlinePreviewActive_) return ExecuteCommand("stop", {});
         const bool active = ActiveRuntimeBridge().IsRunning() ||
             (externalRuntimeBridge_ && externalRuntimeBridge_->IsStartingPlay());
         return ExecuteCommand(active ? "stop" : "play", {});
@@ -570,8 +576,12 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         const bool forceReload = payload.GetExtraBool("reload", false);
         if (!uiPreviewRunner_) return false;
         if (wantPreview) {
-            if (forceReload && uiPreviewRunner_->IsRunning()) {
-                uiPreviewRunner_->Stop(false);
+            // Never transfer input ownership to Inline while a Play session owns
+            // the editor viewport, or while an external start/stop is in flight.
+            if (!xamlInlinePreviewActive_ && (ActiveRuntimeBridge().IsRunning() ||
+                pendingExternalPlayStop_.has_value() ||
+                (externalRuntimeBridge_ && externalRuntimeBridge_->IsStartingPlay()))) {
+                return false;
             }
             xamlInlinePreviewActive_ = true;
             lastPublishedXamlPreviewRevision_ = 0u;
@@ -583,9 +593,14 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
             (void)SyncXamlPreviewViewportSizeToLayout();
             UpdateUiPreviewRunnerContext();
             bool ok = uiPreviewRunner_->IsRunning();
+            bool reloaded = false;
             std::string err;
-            if (!ok) {
+            if (ok && forceReload) {
+                reloaded = uiPreviewRunner_->HotReloadXaml(
+                    RelativeProjectPath(activeXamlPath_), xamlController_.SourceText(), &err);
+            } else if (!ok) {
                 ok = uiPreviewRunner_->Start(&err);
+                reloaded = ok && forceReload;
             }
             if (ok) {
                 if (const aero::ObjectRef rootObj = appHost_.RootScriptObject(); rootObj.valid()) {
@@ -594,13 +609,22 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
                     }
                     (void)appHost_.InvokeScriptMethod(rootObj, "HostSetXamlInlinePreviewMode", {aero::UnifiedValue{true}});
                 }
-                AppendConsoleLog(ConsoleSeverity::Info, "XamlPreview",
-                    forceReload ? "Reloaded inline XAML Live Preview." : "Switched XAML canvas to Live Interactive Preview.");
+                if (forceReload && !reloaded) {
+                    AppendConsoleLog(ConsoleSeverity::Warn, "XamlPreview",
+                        "Reload failed; keeping the previous preview. " + err);
+                } else {
+                    AppendConsoleLog(ConsoleSeverity::Info, "XamlPreview",
+                        reloaded ? "Rebuilt inline XAML Preview." : "Switched XAML canvas to Live Interactive Preview.");
+                }
                 for (const auto& item : uiPreviewRunner_->DrainLogs()) {
                     ConsoleSeverity sev = ConsoleSeverity::Info;
                     if (item.severity >= 2) sev = ConsoleSeverity::Error;
                     else if (item.severity == 1) sev = ConsoleSeverity::Warn;
                     AppendConsoleLog(sev, "UISandbox", item.message);
+                }
+                if (reloaded) {
+                    (void)InvokeShellMethod(appHost_, "HostLiveXamlPreviewChanged", {aero::StringValue{std::string_view{"inline"}}});
+                    if (xamlFocusGraphOn_) SyncXamlFocusGraphToUi(true, true);
                 }
                 RenderXamlPreviewViewportIfNeeded(true);
             } else {
@@ -2806,7 +2830,11 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
         reg(std::move(cmdId), [this, isDown](const EditorCommandPayload& payload) {
             bool handled = false;
             if (payload.keyCode > 0u) {
-                SetGameInputKey(payload.keyCode, isDown);
+                SetGameInputKey(payload.keyCode, isDown, static_cast<std::uint8_t>(payload.modifiers & 7));
+                // The new host resolves unhandled keys via its project InputMap.
+                // Sending a second action here would let HUD Space also trigger Jump.
+                if (!xamlInlinePreviewActive_ && externalRuntimeBridge_ &&
+                    externalRuntimeBridge_->SupportsHudKeyboard()) return true;
                 handled = true;
             }
             if (!payload.inputAction.empty()) {
@@ -2820,6 +2848,10 @@ void StudioWorkbenchSession::RegisterCoreCommands() {
     };
     regGameInput("game_input_down", true);
     regGameInput("game_input_up", false);
+    reg("game_input_blur", [this](const EditorCommandPayload&) {
+        if (externalRuntimeBridge_) externalRuntimeBridge_->ReleaseInputKeys();
+        return true;
+    });
 
     // Viewport Pointer & Picking
     reg("viewport_pointer_down", [this](const EditorCommandPayload& payload) {

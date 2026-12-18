@@ -1113,9 +1113,8 @@ void StudioWorkbenchSession::SyncMotionHierarchyToUi() {
         std::string kindTag = MotionAuthoringController::NodeKindDisplayName(nd.kind);
         if (nd.index == 0u && nd.kind == 0u) {
             kindTag = "Artboard";
-        } else if (kindTag == "Shape" || kindTag == "ImageMesh" || kindTag == "Text") {
-            kindTag = "Vector";
         }
+        // Keep semantic kinds for node-specific actions. The shell groups vector icons and filters.
         const bool hasIk = motionEditor_.IsIkConstrainedOrTarget(nd.index);
         bool hasCol = false;
         for (const auto& col : colliders) {

@@ -1,5 +1,5 @@
 #include "aero/motion/MotionHostBinding.hpp"
-#include "aero/visual/MotionVectorHitTest.hpp"
+#include "aero/motion/MotionVectorHitTest.hpp"
 #include "aero_studio/editors/MotionAuthoringController.hpp"
 
 #include "aero_studio/motion/MotionLiveEditSession.hpp"

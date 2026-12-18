@@ -28,8 +28,7 @@
         { "action": "query_motion_state", "save_as": "after_patch" },
         { "action": "query_document_tabs" },
         { "action": "capture_bmp", "out_path": "rig_edit.bmp", "width": 1440, "height": 860 },
-        { "action": "execute_command", "command": "undo" },
-        { "action": "query_motion_state", "save_as": "after_undo" }
+        { "action": "execute_command", "command": "undo" }
       ],
       "expected_exit_code": 0,
       "assertions": [

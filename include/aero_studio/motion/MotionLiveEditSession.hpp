@@ -1,7 +1,7 @@
 #pragma once
 
 #include "aero_studio/motion/motion_editor_c_api.h"
-#include "aero/visual/UnifiedMotionRuntime.hpp"
+#include "aero/motion/UnifiedMotionRuntime.hpp"
 #include "aero/visual/VisualTree.hpp"
 
 namespace aero::motion {
@@ -14,7 +14,12 @@ namespace aero::motion {
     UnifiedMotionRuntime* runtime,
     MotionInstanceHandle handle) noexcept;
 
-// Convenience helper: attaches directly to a VisualKind::MotionScene node inside a live VisualWorld.
+// Extension slots are shared by all visual extensions. Return an invalid handle
+// unless the current node and instance generations both belong to Motion.
+[[nodiscard]] MotionInstanceHandle ResolveMotionEditorInstance(
+    const VisualWorld& world, VisualNodeId nodeId) noexcept;
+
+// Convenience helper: attaches directly to a Motion scene node inside a live VisualWorld.
 [[nodiscard]] bool AttachMotionEditorToVisualNode(
     motion_editor_session_t session,
     VisualWorld* world,

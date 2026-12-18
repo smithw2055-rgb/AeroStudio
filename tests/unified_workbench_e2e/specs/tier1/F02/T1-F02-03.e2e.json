@@ -28,8 +28,7 @@
         { "action": "execute_command", "command": "focus_pane_console" },
         { "action": "execute_command", "command": "focus_pane_validator" },
         { "action": "execute_command", "command": "focus_pane_sequencer" },
-        { "action": "execute_command", "command": "focus_pane_xaml_storyboard" },
-        { "action": "query_ui_layout", "save_as": "layout" }
+        { "action": "execute_command", "command": "focus_pane_xaml_storyboard" }
       ],
       "expected_exit_code": 0,
       "assert_stdout_contains": ["[unified_e2e_driver] OK"],

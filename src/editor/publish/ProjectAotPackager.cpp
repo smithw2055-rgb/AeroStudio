@@ -1,6 +1,7 @@
 #include "aero_studio/publish/ProjectAotPackager.hpp"
 
 #include "aero/compiler/AeroCompilerV3.hpp"
+#include "../editors/XamlProjectComponents.hpp"
 #include "aero/compiler/MirReachabilityPruner.hpp"
 #include "aero_studio/lang/EngineScriptSdkManifest.hpp"
 #include "aero_studio/lang/LanguageWorkbenchBridge.hpp"
@@ -454,13 +455,33 @@ bool CookStartupHud(const std::filesystem::path& root,
     }
     aero::AeroV3CompileInput in{};
     in.includeStdlib = true;
+    in.stdlibRootDir = AEROGUI_STDLIB_DIR;
+    // Discover the same SDK extension assemblies as Live Preview (e.g. Aero.UI.Motion).
+    in.packageSearchDirs.emplace_back(AEROGUI_PACKAGES_DIR);
     in.xamlPath = NormalizePakPath(ToUtf8GenericStr(rel.lexically_normal()));
     in.xamlContent = ReadFileStr(candidate);
     in.resourceSearchRoot = ToUtf8GenericStr(root);
+    auto componentGraph = xaml_components::Collect(root, in.xamlContent);
+    if (!componentGraph.diagnostic.empty()) {
+        diagnostics.push_back(std::move(componentGraph.diagnostic));
+        return false;
+    }
+    std::set<std::filesystem::path> pairedPaths;
+    for (auto& component : componentGraph.components) {
+        if (const auto script = xaml_components::ScriptFor(component); !script.empty()) {
+            auto code = xaml_components::ReadBounded(script);
+            if (!code.empty() && pairedPaths.insert(script).second)
+                in.scriptSources.push_back({xaml_components::Utf8(script), std::move(code)});
+        }
+        in.additionalXamlSources.push_back(std::move(component.xaml));
+    }
     // Use the same game/UI classification as the script cook. Code-behind
     // may live under scripts/ as well as ui/ (e.g. the HUD Workbench sample).
     for (const auto& asset : reachable) {
         if (asset.kind != AssetKind::RealScript) continue;
+        std::error_code scriptEc;
+        const auto full = std::filesystem::canonical(asset.absolutePath, scriptEc);
+        if (!scriptEc && pairedPaths.count(full)) continue;
         auto code = ReadFileStr(asset.absolutePath);
         if (code.find("import Aero.UI") != std::string::npos)
             in.scriptSources.push_back({asset.relativePath, std::move(code)});

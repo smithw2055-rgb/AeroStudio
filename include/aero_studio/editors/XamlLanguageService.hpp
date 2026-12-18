@@ -155,6 +155,9 @@ public:
     // 6. Inspector Schema Reflection (properties + enum CSVs + routed events)
     [[nodiscard]] XamlReflectedTypeSchema InspectTypeSchema(std::string_view tagName) const;
 
+    // A missing value means this type has no editable Control.IsTabStop.
+    [[nodiscard]] std::optional<bool> DefaultTabStop(std::string_view tagName) const;
+
     [[nodiscard]] static bool IsInspectorEditableProperty(
         std::string_view propName,
         std::string_view kindStr,

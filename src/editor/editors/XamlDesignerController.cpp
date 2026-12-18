@@ -1,8 +1,11 @@
 #include "aero_studio/editors/XamlDesignerController.hpp"
 #include "aero_studio/lang/XamlDomEditorOps.hpp"
+#include "aero/compiler/XmlPullLexer.hpp"
+#include "XamlNameScope.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -46,6 +49,21 @@ namespace {
     if (endPtr == trimmed.c_str()) return false;
     outVal = v;
     return true;
+}
+
+// A gesture must not replace an expression or a property element with a literal.
+[[nodiscard]] bool HasAuthoredExpression(
+    const aero::XamlDomDocument& dom, std::int32_t id, std::string_view property) {
+    if (const auto value = dom.GetAttributeValue(id, property); value && !TrimSv(*value).empty() &&
+        TrimSv(*value).front() == '{') return true;
+    const auto* node = dom.GetElement(id);
+    if (!node) return false;
+    const auto dotted = property.find('.') != std::string_view::npos
+        ? std::string(property) : node->localName + "." + std::string(property);
+    for (auto child : node->children) {
+        if (const auto* ch = dom.GetElement(child); ch && ch->localName == dotted) return true;
+    }
+    return false;
 }
 
 struct ParsedThickness {
@@ -97,6 +115,82 @@ struct ParsedThickness {
     return t;
 }
 
+[[nodiscard]] bool ReadLayoutScalar(
+    const aero::XamlDomDocument& dom, std::int32_t id, std::string_view name, float& out) {
+    out = 0.0f;
+    if (HasAuthoredExpression(dom, id, name)) return false;
+    const auto value = dom.GetAttributeValue(id, name);
+    if (!value) return true;
+    const std::string text(TrimSv(*value));
+    if (text.empty()) return false;
+    char* end = nullptr;
+    out = std::strtof(text.c_str(), &end);
+    return end == text.c_str() + text.size() && std::isfinite(out);
+}
+
+[[nodiscard]] const aero::XamlDomElement* TransformGroupChildren(
+    const aero::XamlDomDocument& dom, const aero::XamlDomElement* group) noexcept {
+    for (auto id : group->children) {
+        if (const auto* child = dom.GetElement(id); child && child->localName == "TransformGroup.Children") return child;
+    }
+    return group;
+}
+
+[[nodiscard]] std::string LayoutNumber(float value) {
+    char buffer[64];
+    const auto formatted = std::to_chars(buffer, buffer + sizeof(buffer), value);
+    return formatted.ec == std::errc{} ? std::string(buffer, formatted.ptr) : std::string{};
+}
+
+[[nodiscard]] bool HasAncestorReference(const aero::XamlDomDocument& dom, const aero::XamlDomElement& root) {
+    for (const auto& node : dom.Elements()) {
+        if (node.fullSpan.startOffset < root.fullSpan.startOffset ||
+            node.fullSpan.endOffset > root.fullSpan.endOffset) continue;
+        if (node.localName == "RelativeSource") return true;
+        for (const auto& attr : node.attributes) {
+            if (attr.value.find("RelativeSource") != std::string::npos &&
+                (attr.value.find("Ancestor") != std::string::npos ||
+                 attr.value.find("PreviousData") != std::string::npos)) return true;
+        }
+    }
+    return false;
+}
+
+using XamlNamespaceContext = std::unordered_map<std::string, std::string>;
+
+[[nodiscard]] XamlNamespaceContext InheritedXmlNamespaces(
+    const aero::XamlDomDocument& dom, std::int32_t parentId) {
+    XamlNamespaceContext result;
+    for (const auto* p = dom.GetElement(parentId); p; p = dom.GetElement(p->parentId)) {
+        for (const auto& attr : p->attributes) {
+            if (attr.rawName == "xmlns" || attr.prefix == "xmlns") result.emplace(attr.rawName, attr.value);
+        }
+    }
+    return result; // The nearest declaration of each prefix wins.
+}
+
+[[nodiscard]] bool HasReparentContextBoundary(
+    const aero::XamlDomDocument& dom, const aero::XamlDomElement& node) {
+    auto declaresContext = [](std::string_view property) {
+        if (const auto dot = property.rfind('.'); dot != std::string_view::npos) property.remove_prefix(dot + 1u);
+        return property == "DataContext" || property == "Resources" || property == "Style" ||
+            property == "Template" || property == "ItemTemplate" || property == "OverridesDefaultStyle" ||
+            property == "FlowDirection" || property == "Language" ||
+            property == "FontFamily" || property == "FontSize" || property == "FontWeight" ||
+            property == "FontStyle" || property == "FontStretch" || property == "Foreground" ||
+            property == "IsEnabled" || property == "Visibility" || property == "Opacity";
+    };
+    for (const auto& attr : node.attributes) {
+        if (declaresContext(attr.localName) || attr.rawName == "x:Class" ||
+            attr.prefix == "xml" || attr.prefix == "mc") return true;
+    }
+    for (auto id : node.children) {
+        if (const auto* prop = dom.GetElement(id); prop && prop->localName.find('.') != std::string::npos &&
+            declaresContext(prop->localName)) return true;
+    }
+    return false;
+}
+
 [[nodiscard]] std::string FormatCompactNumber(float value) {
     if (std::fabs(value - std::round(value)) <= 1e-3f) {
         return std::to_string(static_cast<long long>(std::llround(value)));
@@ -128,17 +222,123 @@ struct ParsedThickness {
     return {};
 }
 
+// MarkupExtensionNode keeps values but not token spans. Walk only complete
+// extensions and their argument values: never search a literal for "ElementName=".
+void FindBindingNameReferences(
+    std::string_view expr, std::string_view name, std::vector<std::string_view>& matches,
+    unsigned depth = 0u) {
+    expr = TrimSv(expr);
+    if (expr.size() < 3u || expr.front() != '{' || expr[1] == '}' || expr.back() != '}' || depth >= 32u) return;
+    const auto body = TrimSv(expr.substr(1u, expr.size() - 2u));
+    const auto typeEnd = body.find_first_of(" \t\r\n,");
+    if (typeEnd == std::string_view::npos) return;
+    const bool isBinding = body.substr(0u, typeEnd) == "Binding";
+    const bool isReference = body.substr(0u, typeEnd) == "x:Reference";
+
+    // A comma in a nested extension, quoted parameter or path indexer is data.
+    std::size_t start = typeEnd;
+    int nesting = 0;
+    char quote = 0;
+    for (std::size_t i = start; i <= body.size(); ++i) {
+        const char c = i < body.size() ? body[i] : ',';
+        if (c == '\\') { ++i; continue; }
+        if (quote != 0) {
+            if (c == quote) quote = 0;
+        } else if (c == '\'' || c == '"') {
+            quote = c;
+        } else if (c == '{' || c == '[' || c == '(') {
+            ++nesting;
+        } else if (c == '}' || c == ']' || c == ')') {
+            if (--nesting < 0) return;
+        } else if (c == ',' && nesting == 0) {
+            const auto arg = TrimSv(body.substr(start, i - start));
+            start = i + 1u;
+            if (arg.empty()) continue;
+            const auto eq = arg.front() == '{' ? std::string_view::npos : arg.find('=');
+            auto value = eq == std::string_view::npos ? arg : TrimSv(arg.substr(eq + 1u));
+            if (!value.empty() && value.front() == '{') {
+                FindBindingNameReferences(value, name, matches, depth + 1u);
+            } else if ((isBinding && eq != std::string_view::npos && TrimSv(arg.substr(0u, eq)) == "ElementName") ||
+                       (isReference && (eq == std::string_view::npos || TrimSv(arg.substr(0u, eq)) == "Name"))) {
+                if (value.size() >= 2u && (value.front() == '\'' || value.front() == '"') &&
+                    value.back() == value.front()) {
+                    value = value.substr(1u, value.size() - 2u);
+                }
+                if (value == name) matches.push_back(value);
+            }
+        }
+    }
+}
+
+// Map a decoded byte offset back to the author's spelling without normalizing
+// unrelated XML entities, quotes, indentation or multiline expressions.
+[[nodiscard]] std::size_t RawXamlOffset(std::string_view raw, std::size_t offset) {
+    for (auto i = raw.find('&'); i < offset; i = raw.find('&', i + 1u)) {
+        const auto end = raw.find(';', i);
+        if (end == std::string_view::npos) break;
+        const auto entity = raw.substr(i, end - i + 1u);
+        offset += entity.size() - aero::DecodeXmlEntities(entity).size();
+        i = end;
+    }
+    return offset;
+}
+
+void AppendRenameReferences(
+    const aero::XamlDomDocument& dom, const aero::XamlDomElement& node,
+    std::string_view oldName, const std::string& newName, std::vector<aero::XamlTextPatch>& patches) {
+    std::vector<std::string_view> matches;
+    for (const auto& attr : node.attributes) {
+        const auto value = TrimSv(attr.value);
+        if (value.empty()) continue;
+        matches.clear();
+        if (value == oldName && (attr.rawName == "Storyboard.TargetName" || attr.rawName == "TargetName" ||
+            xaml_ops::IsDirectionalFocusProperty(attr.rawName) ||
+            (node.localName == "Binding" && attr.rawName == "ElementName") ||
+            (node.rawName == "x:Reference" && attr.rawName == "Name"))) {
+            matches.push_back(value);
+        } else if (value.front() == '{' && (value.find("ElementName") != std::string_view::npos ||
+                   value.find("x:Reference") != std::string_view::npos)) {
+            FindBindingNameReferences(value, oldName, matches);
+        }
+        for (auto match : matches) {
+            const auto pos = static_cast<std::size_t>(match.data() - attr.value.data());
+            const auto begin = RawXamlOffset(attr.rawValueLiteral, pos);
+            const auto end = RawXamlOffset(attr.rawValueLiteral, pos + match.size());
+            patches.push_back({attr.valueInnerSpan.startOffset + begin, end - begin, newName});
+        }
+    }
+    if ((node.localName == "Binding.ElementName" || node.rawName == "x:Reference") &&
+        !node.isSelfClosing && node.children.empty()) {
+        const auto raw = std::string_view(dom.SourceText()).substr(
+            node.openTagSpan.endOffset, node.closeTagSpan.startOffset - node.openTagSpan.endOffset);
+        const auto literal = TrimSv(raw);
+        if (aero::DecodeXmlEntities(literal) == oldName) {
+            const auto offset = static_cast<std::size_t>(literal.data() - raw.data());
+            patches.push_back({node.openTagSpan.endOffset + offset, literal.size(), newName});
+        }
+    }
+}
+
 [[nodiscard]] bool IsNonVisualXamlTag(std::string_view tag) noexcept {
     if (tag.find('.') != std::string_view::npos) return true;
+    const auto endsWith = [&](std::string_view suffix) noexcept {
+        return tag.size() >= suffix.size() &&
+               tag.compare(tag.size() - suffix.size(), suffix.size(), suffix) == 0;
+    };
+    if (endsWith("Converter") || endsWith("Transform") || endsWith("Transform3D") ||
+        endsWith("Projection") || endsWith("Effect") || endsWith("Brush") ||
+        endsWith("Ease") || endsWith("KeyFrame") || endsWith("Animation") ||
+        endsWith("Trigger") || endsWith("Action") || endsWith("Behavior") ||
+        endsWith("Geometry")) {
+        return true;
+    }
     return tag == "RowDefinition" || tag == "ColumnDefinition" ||
            tag == "ResourceDictionary" || tag == "Style" || tag == "Setter" ||
-           tag == "Trigger" || tag == "DataTrigger" || tag == "MultiTrigger" ||
+           tag == "Binding" || tag == "MultiBinding" || tag == "Condition" ||
            tag == "VisualStateGroup" || tag == "VisualState" || tag == "VisualTransition" ||
-           tag == "Storyboard" || tag == "DoubleAnimation" || tag == "ColorAnimation" ||
-           tag == "DoubleAnimationUsingKeyFrames" || tag == "DiscreteObjectKeyFrame" ||
-           tag == "SplineDoubleKeyFrame" || tag == "LinearDoubleKeyFrame" ||
-           tag == "SolidColorBrush" || tag == "LinearGradientBrush" || tag == "GradientStop" ||
-           tag == "ControlTemplate" || tag == "DataTemplate";
+           tag == "Storyboard" || tag == "BeginStoryboard" || tag == "GradientStop" ||
+           tag == "ControlTemplate" || tag == "DataTemplate" || tag == "ItemsPanelTemplate" ||
+           tag == "Interaction";
 }
 
 [[nodiscard]] bool IsTextBearingControlTag(std::string_view tag) noexcept {
@@ -193,21 +393,9 @@ bool XamlDesignerController::LoadSource(std::string xamlText, std::string* outEr
     selectedElementIds_.clear();
     keyObjectElementId_ = -1;
     isolatedScopeElementId_ = -1;
-    lockedElementIds_.clear();
     elementBounds_.clear();
     activeGuides_.clear();
     const bool ok = session_.LoadSource(std::move(xamlText), outError);
-    if (ok) {
-        for (const auto& el : session_.Dom().Elements()) {
-            for (const auto& attr : el.attributes) {
-                if ((attr.rawName == "d:IsLocked" || (attr.prefix == "d" && attr.localName == "IsLocked")) &&
-                    ToLowerCopy(TrimSv(attr.value)) == "true") {
-                    lockedElementIds_.insert(el.id);
-                    break;
-                }
-            }
-        }
-    }
     return ok;
 }
 
@@ -493,6 +681,59 @@ bool XamlDesignerController::IsElementSelected(std::int32_t elementId) const noe
     return std::find(selectedElementIds_.begin(), selectedElementIds_.end(), elementId) != selectedElementIds_.end();
 }
 
+// Map the native viewport's four corners onto the child's projected layout
+// plane. Do not crop a skewed or rotated viewport by a fictitious local
+// rectangle: a partially representable clip must not distort 3D handles.
+static std::optional<aero::Rect> ScrollClipOnElementPlane(
+    const aero::Rect& viewport, const aero::Matrix4x4& viewportToCanvas,
+    const aero::Matrix4x4& layoutToCanvas) noexcept {
+    if (viewport.width <= 0.0f || viewport.height <= 0.0f) return std::nullopt;
+    const aero::Point corners[4]{
+        {viewport.x, viewport.y},
+        {viewport.x + viewport.width, viewport.y},
+        {viewport.x + viewport.width, viewport.y + viewport.height},
+        {viewport.x, viewport.y + viewport.height},
+    };
+    aero::Point local[4]{};
+    for (std::size_t i = 0; i < 4; ++i) {
+        const auto point = viewportToCanvas.ProjectPoint2D(corners[i]);
+        if (!layoutToCanvas.InverseProjectScreenToLocalPlane(point, local[i]) ||
+            !std::isfinite(local[i].x) || !std::isfinite(local[i].y)) return std::nullopt;
+    }
+    const auto near = [](float a, float b) { return std::fabs(a - b) <= 0.025f; };
+    if (!near(local[0].x, local[3].x) || !near(local[1].x, local[2].x) ||
+        !near(local[0].y, local[1].y) || !near(local[3].y, local[2].y)) return std::nullopt;
+    const float x = std::min(local[0].x, local[2].x);
+    const float y = std::min(local[0].y, local[2].y);
+    return aero::Rect{x, y, std::fabs(local[2].x - local[0].x), std::fabs(local[2].y - local[0].y)};
+}
+
+static aero::Rect IntersectScrollRects(const aero::Rect& a, const aero::Rect& b) noexcept {
+    const float x = std::max(a.x, b.x), y = std::max(a.y, b.y);
+    return {x, y, std::max(0.0f, std::min(a.x + a.width, b.x + b.width) - x),
+                 std::max(0.0f, std::min(a.y + a.height, b.y + b.height) - y)};
+}
+
+static aero::Rect CanvasBoundsOf(const DesignerElementBounds& b) noexcept {
+    return b.canvas ? b.canvas->bounds : aero::Rect{b.x, b.y, b.width, b.height};
+}
+
+static bool CanvasPointHits(const DesignerElementBounds& b, float x, float y) noexcept {
+    const auto r = CanvasBoundsOf(b);
+    if (r.width <= 0.5f || r.height <= 0.5f ||
+        x < r.x || x > r.x + r.width || y < r.y || y > r.y + r.height) {
+        return false;
+    }
+    if (!b.canvas) return true;
+    aero::Point p{};
+    const auto& projection = *b.canvas;
+    if (!projection.layoutToCanvas.InverseProjectScreenToLocalPlane({x, y}, p)) return false;
+    const auto layout = projection.scrollVisibleLayoutRect.value_or(projection.layoutRect);
+    constexpr float eps = 0.01f;
+    return p.x >= layout.x - eps && p.x <= layout.x + layout.width + eps &&
+           p.y >= layout.y - eps && p.y <= layout.y + layout.height + eps;
+}
+
 std::size_t XamlDesignerController::SelectElementsInRect(
     float x0,
     float y0,
@@ -568,14 +809,15 @@ std::size_t XamlDesignerController::SelectElementsInRect(
             continue;
         }
 
+        const auto r = CanvasBoundsOf(b);
         const bool intersects =
-            (b.x < rx1) && ((b.x + b.width) > rx0) &&
-            (b.y < ry1) && ((b.y + b.height) > ry0);
+            (r.x < rx1) && ((r.x + r.width) > rx0) &&
+            (r.y < ry1) && ((r.y + r.height) > ry0);
         if (!intersects) continue;
 
         const bool encloses =
-            (b.x >= rx0 - 1.5f) && (b.y >= ry0 - 1.5f) &&
-            ((b.x + b.width) <= rx1 + 1.5f) && ((b.y + b.height) <= ry1 + 1.5f);
+            (r.x >= rx0 - 1.5f) && (r.y >= ry0 - 1.5f) &&
+            ((r.x + r.width) <= rx1 + 1.5f) && ((r.y + r.height) <= ry1 + 1.5f);
 
         if (hasKids) {
             if (isTransparentLayoutPanel(b.elementId)) {
@@ -853,6 +1095,21 @@ std::size_t XamlDesignerController::SyncVisualBoundsFromAppHost(
     const float rootOriginX = world.GetLayoutRectScalar(originRef, aero::VisualLayoutRectQuery::X);
     const float rootOriginY = world.GetLayoutRectScalar(originRef, aero::VisualLayoutRectQuery::Y);
 
+    // The designer host's transform includes editor zoom/pan; do not bake it into
+    // design-space geometry. The *document's* nested Viewbox/3D transforms must remain.
+    const auto* originVisual = world.GetNode(originRef);
+    aero::Matrix2D screenToCanvas{};
+    bool canProjectToCanvas = originVisual && !originVisual->layout.hasPerspective3D &&
+        originVisual->layout.worldTransform.TryInvert(screenToCanvas);
+    screenToCanvas.tx -= rootOriginX;
+    screenToCanvas.ty -= rootOriginY;
+    const auto visualToCanvas = [&](const aero::VisualNode& node) {
+        const auto nodeToScreen = node.layout.hasPerspective3D
+            ? node.WorldMatrix3D() : aero::Matrix4x4::FromMatrix2D(node.layout.worldTransform);
+        return aero::Matrix4x4::ComposePlanarHomography(
+            aero::Matrix4x4::FromMatrix2D(screenToCanvas), nodeToScreen);
+    };
+
     // Track explicit DOM x:Name / Name values so internal template PART_* nodes are never misattributed
     std::unordered_set<std::string> domDeclaredNames;
     for (const auto& el : dom.Elements()) {
@@ -965,18 +1222,6 @@ std::size_t XamlDesignerController::SyncVisualBoundsFromAppHost(
         return 0;
     };
 
-    auto isVisualDomElement = [&](std::int32_t elemId) -> bool {
-        std::int32_t cur = elemId;
-        for (int depth = 0; cur >= 0 && depth < 64; ++depth) {
-            const auto* el = dom.GetElement(cur);
-            if (!el) return false;
-            const std::string& tag = el->localName.empty() ? el->rawName : el->localName;
-            if (IsNonVisualXamlTag(tag)) return false;
-            cur = el->parentId;
-        }
-        return true;
-    };
-
     // Determine the logical root DOM element mounted as previewRoot (supports Template Scope Isolation)
     std::int32_t domRootId = dom.RootElementId();
     if (isolatedScopeElementId_ >= 0) {
@@ -1008,16 +1253,48 @@ std::size_t XamlDesignerController::SyncVisualBoundsFromAppHost(
         return false;
     };
 
+    // The isolated template's outer declaration is intentionally nonvisual.
+    // Do not filter its actually mounted descendants out of Stage bounds.
+    auto isVisualDomElement = [&](std::int32_t elemId) -> bool {
+        std::int32_t cur = elemId;
+        for (int depth = 0; cur >= 0 && depth < 128; ++depth) {
+            const auto* el = dom.GetElement(cur);
+            if (!el) return false;
+            const std::string& tag = el->localName.empty() ? el->rawName : el->localName;
+            if (IsNonVisualXamlTag(tag)) return false;
+            if (cur == domRootId) return true;
+            cur = el->parentId;
+        }
+        return false;
+    };
+
     std::unordered_map<std::int32_t, aero::VisualNodeId> elemToVisual;
     std::unordered_set<std::uint64_t> claimedVisuals;
 
-    // Pass 1: Exact x:Name / Name match via AeroAppHost::FindVisualByOwnerName (skipping template chrome)
+    // An isolated template can legally reuse a name used elsewhere in the
+    // file or in the Studio shell. Index exact owners within its own mount.
+    std::unordered_map<std::string, aero::VisualNodeId> isolatedOwners;
+    if (isolatedScopeElementId_ >= 0 && previewRootNode.IsValid()) {
+        for (const auto nodeId : bfs) {
+            const auto* node = world.GetNode(nodeId);
+            if (!node || !node->hasScriptOwner || !node->scriptOwner.valid()) continue;
+            std::string name;
+            if (!readScriptString(node->scriptOwner, "Name", name) ||
+                domDeclaredNames.count(name) == 0 || (nodeId != effectiveRoot && isTemplateChrome(nodeId))) continue;
+            auto [it, unique] = isolatedOwners.emplace(std::move(name), nodeId);
+            if (!unique) it->second = {};
+        }
+    }
+    // Pass 1: Exact x:Name / Name matches, skipping control template chrome.
     for (const auto& el : dom.Elements()) {
         if (!isInDomRootSubtree(el.id)) continue;
         if (el.id != domRootId && !isVisualDomElement(el.id)) continue;
         const std::string name = GetElementNameAttr(dom, el.id);
         if (name.empty()) continue;
-        const aero::VisualNodeId visId = host.FindVisualByOwnerName(name);
+        const auto owner = isolatedOwners.find(name);
+        const aero::VisualNodeId visId = isolatedScopeElementId_ >= 0 && previewRootNode.IsValid()
+            ? (owner == isolatedOwners.end() ? aero::VisualNodeId{} : owner->second)
+            : host.FindVisualByOwnerName(name);
         if (!visId.IsValid() || !world.IsAlive(visId)) continue;
         if (previewRootNode.IsValid() && subtreeVisuals.count(PackVisualId(visId)) == 0u) {
             continue;
@@ -1140,6 +1417,50 @@ std::size_t XamlDesignerController::SyncVisualBoundsFromAppHost(
             }
         }
         b.visualNodeId = visId;
+        if (canProjectToCanvas && visNode->layout.hasValidArrange) {
+            DesignerCanvasProjection projected{};
+            projected.layoutRect = visNode->layout.layoutRect;
+            projected.layoutToCanvas = visualToCanvas(*visNode);
+            auto visible = projected.layoutRect;
+            for (auto ancestor = visNode->parent; visId != effectiveRoot &&
+                 ancestor.IsValid() && ancestor != originRef;) {
+                const auto* node = world.GetNode(ancestor);
+                if (!node) break;
+                if (node->layout.layoutMode == aero::LayoutMode::ScrollViewport && node->layout.hasValidArrange) {
+                    if (const auto clip = ScrollClipOnElementPlane(
+                            node->layout.layoutRect, visualToCanvas(*node), projected.layoutToCanvas)) {
+                        visible = IntersectScrollRects(visible, *clip);
+                    }
+                }
+                if (ancestor == effectiveRoot) break;
+                ancestor = node->parent;
+            }
+            if (std::fabs(visible.x - projected.layoutRect.x) > 0.025f ||
+                std::fabs(visible.y - projected.layoutRect.y) > 0.025f ||
+                projected.layoutRect.width - visible.width > 0.025f ||
+                projected.layoutRect.height - visible.height > 0.025f) {
+                projected.scrollVisibleLayoutRect = visible;
+            }
+            const auto outline = projected.scrollVisibleLayoutRect.value_or(projected.layoutRect);
+            projected.bounds = outline.width > 0.0f && outline.height > 0.0f
+                ? projected.layoutToCanvas.TransformRectBounds(outline)
+                : aero::Rect{};
+            projected.adornerBounds = projected.bounds;
+            if (!visNode->layout.hasPerspective3D && !projected.scrollVisibleLayoutRect) {
+                XamlElementTransform2D authored{};
+                // The existing editor rotation handles still draw the current authored 2D
+                // angle themselves. Supply their unrotated box in that specific case.
+                if (GetElementTransform2D(el.id, authored) && std::fabs(authored.angleDeg) > 0.05f) {
+                    if (const auto* parent = world.GetNode(visNode->parent)) {
+                        projected.adornerBounds = visualToCanvas(*parent).TransformRectBounds(projected.layoutRect);
+                    }
+                }
+            }
+            if (std::isfinite(projected.bounds.x) && std::isfinite(projected.bounds.y) &&
+                std::isfinite(projected.bounds.width) && std::isfinite(projected.bounds.height)) {
+                b.canvas = projected;
+            }
+        }
 
         // Only synthesize Canvas.Left/Canvas.Top when live layout hasn't arranged the node yet
         if (!visNode->layout.hasValidArrange && el.parentId >= 0) {
@@ -1413,31 +1734,33 @@ SelectionAdornerRect XamlDesignerController::BuildAdornerForBounds(
     SelectionAdornerRect adorner{};
     adorner.elementId = bounds.elementId;
     adorner.tagName = bounds.tagName;
-    adorner.x = bounds.x;
-    adorner.y = bounds.y;
-    adorner.w = bounds.width;
-    adorner.h = bounds.height;
+    const auto r = bounds.canvas ? bounds.canvas->adornerBounds
+        : aero::Rect{bounds.x, bounds.y, bounds.width, bounds.height};
+    adorner.x = r.x;
+    adorner.y = r.y;
+    adorner.w = r.width;
+    adorner.h = r.height;
 
     const float half = handleSize * 0.5f;
-    const float cx = bounds.x + bounds.width * 0.5f;
-    const float cy = bounds.y + bounds.height * 0.5f;
-    const float rx = bounds.x + bounds.width;
-    const float by = bounds.y + bounds.height;
+    const float cx = r.x + r.width * 0.5f;
+    const float cy = r.y + r.height * 0.5f;
+    const float rx = r.x + r.width;
+    const float by = r.y + r.height;
 
     const float coords[8][2] = {
-        {bounds.x, bounds.y}, // 0: Top-Left
-        {cx,       bounds.y}, // 1: Top-Center
-        {rx,       bounds.y}, // 2: Top-Right
-        {bounds.x, cy},       // 3: Middle-Left
-        {rx,       cy},       // 4: Middle-Right
-        {bounds.x, by},       // 5: Bottom-Left
-        {cx,       by},       // 6: Bottom-Center
-        {rx,       by},       // 7: Bottom-Right
+        {r.x, r.y}, // 0: Top-Left
+        {cx,  r.y}, // 1: Top-Center
+        {rx,  r.y}, // 2: Top-Right
+        {r.x, cy}, // 3: Middle-Left
+        {rx,  cy}, // 4: Middle-Right
+        {r.x, by}, // 5: Bottom-Left
+        {cx,  by}, // 6: Bottom-Center
+        {rx,  by}, // 7: Bottom-Right
     };
 
     for (int i = 0; i < 8; ++i) {
         adorner.handles[static_cast<std::size_t>(i)] = DesignerHandleRect{
-            i,
+            bounds.canvas && bounds.canvas->scrollVisibleLayoutRect ? -1 : i,
             coords[i][0] - half,
             coords[i][1] - half,
             handleSize,
@@ -1459,18 +1782,14 @@ bool XamlDesignerController::HitTestCanvasPoint(
     for (const auto& b : elementBounds_) {
         if (b.width <= 0.5f || b.height <= 0.5f) continue;
         if (!IsElementHitTestableInDom(b.elementId)) continue;
-        if (localX < b.x || localX > b.x + b.width || localY < b.y || localY > b.y + b.height) {
-            continue;
-        }
+        if (!CanvasPointHits(b, localX, localY)) continue;
         if (directLeafOnly) {
             if (const auto* el = dom.GetElement(b.elementId)) {
                 bool hasVisualChildHit = false;
                 for (const std::int32_t cid : el->children) {
                     if (!IsElementHitTestableInDom(cid)) continue;
                     if (const auto* cb = FindElementBounds(cid)) {
-                        if (cb->width > 0.5f && cb->height > 0.5f &&
-                            localX >= cb->x && localX <= cb->x + cb->width &&
-                            localY >= cb->y && localY <= cb->y + cb->height) {
+                        if (CanvasPointHits(*cb, localX, localY)) {
                             hasVisualChildHit = true;
                             break;
                         }
@@ -1513,7 +1832,9 @@ std::optional<SelectionAdornerRect> XamlDesignerController::GetSelectionAdorner(
     if (!b || b->width <= 0.5f || b->height <= 0.5f) {
         return std::nullopt;
     }
-    return BuildAdornerForBounds(*b);
+    auto outline = BuildAdornerForBounds(*b);
+    if (outline.w <= 0.5f || outline.h <= 0.5f) return std::nullopt;
+    return outline;
 }
 
 int XamlDesignerController::HitTestAdornerHandle(float localX, float localY) const noexcept {
@@ -1526,6 +1847,7 @@ int XamlDesignerController::HitTestAdornerHandle(float localX, float localY) con
     }
     const SelectionAdornerRect adorner = BuildAdornerForBounds(*b);
     for (const auto& h : adorner.handles) {
+        if (h.handleIndex < 0) continue;
         if (localX >= h.x && localX <= h.x + h.w && localY >= h.y && localY <= h.y + h.h) {
             return h.handleIndex;
         }
@@ -1700,6 +2022,23 @@ bool XamlDesignerController::ResizeOrMoveSelectedElement(
     const bool isCanvasParent = (parentTag == "Canvas");
     const bool isMoveOp = (handleIndex < 0 || handleIndex > 7);
 
+    // Screen-space gestures arrive in canvas DIPs. Width/margin/Canvas.Left are parent
+    // layout DIPs, which differ inside a Viewbox or a projected panel.
+    if (cachedBounds && cachedBounds->canvas && el->parentId >= 0) {
+        if (const auto* parent = FindElementBounds(el->parentId); parent && parent->canvas) {
+            const auto& r = cachedBounds->canvas->bounds;
+            const aero::Point center{r.x + 0.5f * r.width, r.y + 0.5f * r.height};
+            aero::Point before{}, after{};
+            const auto& map = parent->canvas->layoutToCanvas;
+            if (!map.InverseProjectScreenToLocalPlane(center, before) ||
+                !map.InverseProjectScreenToLocalPlane({center.x + dx, center.y + dy}, after)) {
+                return false;
+            }
+            dx = after.x - before.x;
+            dy = after.y - before.y;
+        }
+    }
+
     // Container-aware Grid Alt+Drag cross-cell reassignment
     if (isMoveOp && altMoveCell && parentTag == "Grid" && el->parentId >= 0) {
         const float targetX = (cachedBounds ? cachedBounds->x : 0.0f) + dx;
@@ -1775,8 +2114,8 @@ bool XamlDesignerController::ResizeOrMoveSelectedElement(
                 6.0f,
                 &snappedX,
                 &snappedY);
-            dx = snappedX - baseWorldX;
-            dy = snappedY - baseWorldY;
+            if (dx != 0.0f) dx = snappedX - baseWorldX;
+            if (dy != 0.0f) dy = snappedY - baseWorldY;
         }
 
         // Collect all movable selected targets (deduplicating descendants when an ancestor is also selected)
@@ -1860,13 +2199,23 @@ bool XamlDesignerController::ResizeOrMoveSelectedElement(
                 if (tpH > 0.0f) nextCT = std::min(nextCT, std::max(0.0f, tpH - tH));
                 nextCL = std::max(0.0f, snapMoveScalar(nextCL));
                 nextCT = std::max(0.0f, snapMoveScalar(nextCT));
-                patchedWorking = working.SetAttributeInPlace(tid, "Canvas.Left", FormatCompactNumber(nextCL), nullptr) || patchedWorking;
-                patchedWorking = working.SetAttributeInPlace(tid, "Canvas.Top", FormatCompactNumber(nextCT), nullptr) || patchedWorking;
-                appliedShifts[tid] = {nextCL - oldCL, nextCT - oldCT};
+                const bool moveX = dx != 0.0f && !HasAuthoredExpression(working, tid, "Canvas.Left") &&
+                    (working.FindAttribute(tid, "Canvas.Left") ||
+                     (!working.FindAttribute(tid, "Canvas.Right") && !HasAuthoredExpression(working, tid, "Canvas.Right")));
+                const bool moveY = dy != 0.0f && !HasAuthoredExpression(working, tid, "Canvas.Top") &&
+                    (working.FindAttribute(tid, "Canvas.Top") ||
+                     (!working.FindAttribute(tid, "Canvas.Bottom") && !HasAuthoredExpression(working, tid, "Canvas.Bottom")));
+                if (moveX) patchedWorking = working.SetAttributeInPlace(tid, "Canvas.Left", FormatCompactNumber(nextCL), nullptr) || patchedWorking;
+                if (moveY) patchedWorking = working.SetAttributeInPlace(tid, "Canvas.Top", FormatCompactNumber(nextCT), nullptr) || patchedWorking;
+                appliedShifts[tid] = {moveX ? nextCL - oldCL : 0.0f, moveY ? nextCT - oldCT : 0.0f};
                 continue;
             }
 
             // Anchor-aware Margin translation inside Grid / Border / Window / UserControl / ContentControl
+            if (HasAuthoredExpression(working, tid, "Margin")) continue;
+            const bool moveX = dx != 0.0f && !HasAuthoredExpression(working, tid, "HorizontalAlignment");
+            const bool moveY = dy != 0.0f && !HasAuthoredExpression(working, tid, "VerticalAlignment");
+            if (!moveX && !moveY) continue;
             ParsedThickness pPad{};
             if (const auto pa = working.GetAttributeValue(tEl->parentId, "Padding")) {
                 pPad = ParseThicknessAttr(*pa);
@@ -1917,7 +2266,9 @@ bool XamlDesignerController::ResizeOrMoveSelectedElement(
             const auto haAttr = working.GetAttributeValue(tid, "HorizontalAlignment");
             const bool hasExplicitHa = haAttr.has_value();
             const std::string ha = hasExplicitHa ? ToLowerCopy(TrimSv(*haAttr)) : std::string{};
-            if (!hasExplicitHa && (hasExplicitW || (!IsMultiChildPanelTag(tTag) && tTag != "Border"))) {
+            if (!moveX) {
+                // Leave margin components and alignment untouched on this axis.
+            } else if (!hasExplicitHa && (hasExplicitW || (!IsMultiChildPanelTag(tTag) && tTag != "Border"))) {
                 const float curDistL = tb ? std::max(0.0f, tb->x - refX) : oldM.left;
                 nextM.left = std::max(0.0f, snapMoveScalar(curDistL + dx));
                 nextM.right = 0.0f;
@@ -1946,7 +2297,9 @@ bool XamlDesignerController::ResizeOrMoveSelectedElement(
             const auto vaAttr = working.GetAttributeValue(tid, "VerticalAlignment");
             const bool hasExplicitVa = vaAttr.has_value();
             const std::string va = hasExplicitVa ? ToLowerCopy(TrimSv(*vaAttr)) : std::string{};
-            if (!hasExplicitVa && (hasExplicitH || (!IsMultiChildPanelTag(tTag) && tTag != "Border"))) {
+            if (!moveY) {
+                // Leave margin components and alignment untouched on this axis.
+            } else if (!hasExplicitVa && (hasExplicitH || (!IsMultiChildPanelTag(tTag) && tTag != "Border"))) {
                 const float curDistT = tb ? std::max(0.0f, tb->y - refY) : oldM.top;
                 nextM.top = std::max(0.0f, snapMoveScalar(curDistT + dy));
                 nextM.bottom = 0.0f;
@@ -2005,12 +2358,11 @@ bool XamlDesignerController::ResizeOrMoveSelectedElement(
 
     bool patchWidth = false;
     bool patchHeight = false;
-    bool patchMargin = false;
-    bool patchCanvas = false;
+    bool patchLeft = false;
+    bool patchTop = false;
 
     float newW = curW;
     float newH = curH;
-    ParsedThickness newMargin = margin;
     float newCanvasLeft = cachedBounds ? std::max(0.0f, cachedBounds->x - parentOriginX) : 0.0f;
     float newCanvasTop = cachedBounds ? std::max(0.0f, cachedBounds->y - parentOriginY) : 0.0f;
     if (isCanvasParent) {
@@ -2026,10 +2378,20 @@ bool XamlDesignerController::ResizeOrMoveSelectedElement(
 
     constexpr float kMinDim = 8.0f;
     {
-        const bool affectsLeft = (handleIndex == 0 || handleIndex == 3 || handleIndex == 5);
-        const bool affectsRight = (handleIndex == 2 || handleIndex == 4 || handleIndex == 7);
-        const bool affectsTop = (handleIndex == 0 || handleIndex == 1 || handleIndex == 2);
-        const bool affectsBottom = (handleIndex == 5 || handleIndex == 6 || handleIndex == 7);
+        const auto& dom = session_.Dom();
+        const auto id = selectedElementId_;
+        const bool horizontal = dx != 0.0f && !HasAuthoredExpression(dom, id, "Width");
+        const bool vertical = dy != 0.0f && !HasAuthoredExpression(dom, id, "Height");
+        const bool leftEditable = !isCanvasParent || (!HasAuthoredExpression(dom, id, "Canvas.Left") &&
+            (dom.FindAttribute(id, "Canvas.Left") ||
+             (!dom.FindAttribute(id, "Canvas.Right") && !HasAuthoredExpression(dom, id, "Canvas.Right"))));
+        const bool topEditable = !isCanvasParent || (!HasAuthoredExpression(dom, id, "Canvas.Top") &&
+            (dom.FindAttribute(id, "Canvas.Top") ||
+             (!dom.FindAttribute(id, "Canvas.Bottom") && !HasAuthoredExpression(dom, id, "Canvas.Bottom"))));
+        const bool affectsLeft = horizontal && leftEditable && (handleIndex == 0 || handleIndex == 3 || handleIndex == 5);
+        const bool affectsRight = horizontal && (handleIndex == 2 || handleIndex == 4 || handleIndex == 7);
+        const bool affectsTop = vertical && topEditable && (handleIndex == 0 || handleIndex == 1 || handleIndex == 2);
+        const bool affectsBottom = vertical && (handleIndex == 5 || handleIndex == 6 || handleIndex == 7);
 
         if (snapToGuides) {
             const float baseX = isCanvasParent ? (parentOriginX + newCanvasLeft) : (cachedBounds ? cachedBounds->x : margin.left);
@@ -2076,7 +2438,7 @@ bool XamlDesignerController::ResizeOrMoveSelectedElement(
                 newW = (effectiveCanvasW > 0.0f) ? std::max(kMinDim, origRight - clampedLeft) : std::max(kMinDim, curW - dx);
                 const float actualDx = curW - newW;
                 newCanvasLeft = (effectiveCanvasW > 0.0f) ? clampedLeft : std::max(0.0f, newCanvasLeft + actualDx);
-                patchCanvas = true;
+                patchLeft = true;
             } else {
                 // In layout containers, resizing changes Width without corrupting Margin
                 newW = std::max(kMinDim, curW - dx);
@@ -2104,7 +2466,7 @@ bool XamlDesignerController::ResizeOrMoveSelectedElement(
                 newH = (effectiveCanvasH > 0.0f) ? std::max(kMinDim, origBottom - clampedTop) : std::max(kMinDim, curH - dy);
                 const float actualDy = curH - newH;
                 newCanvasTop = (effectiveCanvasH > 0.0f) ? clampedTop : std::max(0.0f, newCanvasTop + actualDy);
-                patchCanvas = true;
+                patchTop = true;
             } else {
                 // In layout containers, resizing changes Height without corrupting Margin
                 newH = std::max(kMinDim, curH - dy);
@@ -2122,14 +2484,8 @@ bool XamlDesignerController::ResizeOrMoveSelectedElement(
         };
         if (patchWidth) newW = std::max(kMinDim, snapScalar(newW));
         if (patchHeight) newH = std::max(kMinDim, snapScalar(newH));
-        if (patchMargin) {
-            newMargin.left = std::max(0.0f, snapScalar(newMargin.left));
-            newMargin.top = std::max(0.0f, snapScalar(newMargin.top));
-        }
-        if (patchCanvas) {
-            newCanvasLeft = std::max(0.0f, snapScalar(newCanvasLeft));
-            newCanvasTop = std::max(0.0f, snapScalar(newCanvasTop));
-        }
+        if (patchLeft) newCanvasLeft = std::max(0.0f, snapScalar(newCanvasLeft));
+        if (patchTop) newCanvasTop = std::max(0.0f, snapScalar(newCanvasTop));
     }
 
     if (!callerProvidedMergeKey) {
@@ -2145,11 +2501,10 @@ bool XamlDesignerController::ResizeOrMoveSelectedElement(
     if (patchHeight) {
         patchedWorking = working.SetAttributeInPlace(selectedElementId_, "Height", FormatCompactNumber(newH), nullptr) || patchedWorking;
     }
-    if (patchMargin) {
-        patchedWorking = working.SetAttributeInPlace(selectedElementId_, "Margin", FormatThickness(newMargin), nullptr) || patchedWorking;
-    }
-    if (patchCanvas) {
+    if (patchLeft) {
         patchedWorking = working.SetAttributeInPlace(selectedElementId_, "Canvas.Left", FormatCompactNumber(newCanvasLeft), nullptr) || patchedWorking;
+    }
+    if (patchTop) {
         patchedWorking = working.SetAttributeInPlace(selectedElementId_, "Canvas.Top", FormatCompactNumber(newCanvasTop), nullptr) || patchedWorking;
     }
     if (patchedWorking && working.SourceText() != session_.SourceText()) {
@@ -2169,13 +2524,8 @@ bool XamlDesignerController::ResizeOrMoveSelectedElement(
             if (b.elementId != selectedElementId_) continue;
             if (patchWidth) b.width = newW;
             if (patchHeight) b.height = newH;
-            if (patchMargin) {
-                b.x += (newMargin.left - margin.left);
-                b.y += (newMargin.top - margin.top);
-            } else if (patchCanvas) {
-                b.x += (newCanvasLeft - oldCanvasLeft);
-                b.y += (newCanvasTop - oldCanvasTop);
-            }
+            if (patchLeft) b.x += (newCanvasLeft - oldCanvasLeft);
+            if (patchTop) b.y += (newCanvasTop - oldCanvasTop);
             break;
         }
     }
@@ -2785,20 +3135,29 @@ const std::vector<PaletteControlTemplate>& XamlDesignerController::PaletteContro
         {"Slider", "Slider", "Built-in", "<Slider Minimum=\"0\" Maximum=\"100\" Value=\"50\" Width=\"160\" />"},
         {"ProgressBar", "ProgressBar", "Built-in", "<ProgressBar Minimum=\"0\" Maximum=\"100\" Value=\"78\" Width=\"180\" Height=\"16\" />"},
         {"CheckBox", "CheckBox", "Built-in", "<CheckBox Content=\"CheckBox\" IsChecked=\"False\" />"},
+        {"RadioButton", "RadioButton", "Built-in", "<RadioButton Content=\"Option\" IsChecked=\"False\" />"},
+        {"ToggleButton", "ToggleButton", "Built-in", "<ToggleButton Content=\"Toggle\" Width=\"96\" Height=\"30\" />"},
+        {"ComboBox", "ComboBox", "Built-in", "<ComboBox Width=\"160\" Height=\"28\" />"},
+        {"ListBox", "ListBox", "Built-in", "<ListBox Width=\"180\" Height=\"120\" />"},
+        {"ItemsControl", "ItemsControl", "Built-in", "<ItemsControl Width=\"180\" Height=\"120\" />"},
+        {"TabControl", "TabControl", "Built-in", "<TabControl Width=\"240\" Height=\"140\" />"},
+        {"Expander", "Expander", "Built-in", "<Expander Header=\"Section\" IsExpanded=\"True\" Width=\"200\" />"},
         {"Grid", "Grid", "Built-in", "<Grid></Grid>"},
         {"StackPanel", "StackPanel", "Built-in", "<StackPanel Orientation=\"Vertical\" Spacing=\"6\"></StackPanel>"},
         {"Canvas", "Canvas", "Built-in", "<Canvas Width=\"320\" Height=\"200\"></Canvas>"},
         {"WrapPanel", "WrapPanel", "Built-in", "<WrapPanel Orientation=\"Horizontal\"></WrapPanel>"},
         {"DockPanel", "DockPanel", "Built-in", "<DockPanel></DockPanel>"},
+        {"UniformGrid", "UniformGrid", "Built-in", "<UniformGrid Columns=\"2\" Width=\"200\" Height=\"120\"></UniformGrid>"},
+        {"Viewbox", "Viewbox", "Built-in", "<Viewbox Width=\"160\" Height=\"100\"></Viewbox>"},
         {"ScrollViewer", "ScrollViewer", "Built-in", "<ScrollViewer></ScrollViewer>"},
         {"Border", "Border", "Built-in", "<Border Background=\"#1E2636\" BorderBrush=\"#293448\" BorderThickness=\"1\" CornerRadius=\"6\" Padding=\"8\"></Border>"},
-        {"Rectangle", "Rectangle", "Built-in", "<Border Background=\"#2563EB\" CornerRadius=\"2\" Width=\"96\" Height=\"64\" />"},
-        {"Ellipse", "Ellipse", "Built-in", "<Border Background=\"#06B6D4\" CornerRadius=\"48\" Width=\"64\" Height=\"64\" />"},
-        {"Line", "Line", "Built-in", "<Border Background=\"#60A5FA\" Height=\"2\" Width=\"140\" />"},
+        {"Rectangle", "Rectangle", "Built-in", "<Rectangle Fill=\"#2563EB\" RadiusX=\"2\" RadiusY=\"2\" Width=\"96\" Height=\"64\" />"},
+        {"Ellipse", "Ellipse", "Built-in", "<Ellipse Fill=\"#06B6D4\" Width=\"64\" Height=\"64\" />"},
+        {"Line", "Line", "Built-in", "<Line X1=\"1\" Y1=\"1\" X2=\"139\" Y2=\"1\" Stroke=\"#60A5FA\" StrokeThickness=\"2\" Width=\"140\" Height=\"2\" />"},
         {"Image", "Image", "Built-in", "<Image Width=\"96\" Height=\"96\" Stretch=\"Uniform\" />"},
         {"RenderTargetView", "3D RenderTargetView", "Built-in", "<Image Source=\"viewport://scene_main\" Width=\"180\" Height=\"102\" Stretch=\"UniformToFill\" />"},
-        {"PathChamfer", "Sci-Fi Chamfer Frame", "Templates", "<Path Data=\"M12,0 H220 L232,12 V52 L220,64 H12 L0,52 V12 Z\" Fill=\"#261E2636\" Stroke=\"#06B6D4\" StrokeThickness=\"1.5\" Width=\"232\" Height=\"64\" Stretch=\"Fill\" />"},
-        {"PathHex", "Sci-Fi Hex Slot", "Templates", "<Path Data=\"M28,2 L54,17 V47 L28,62 L2,47 V17 Z\" Fill=\"#1E2636\" Stroke=\"#3B82F6\" StrokeThickness=\"1.5\" Width=\"56\" Height=\"64\" Stretch=\"Uniform\" />"},
+        {"PathChamfer", "Sci-Fi Chamfer Frame", "Templates", "<Path Data=\"M14,2 H220 L232,14 V50 L220,62 H14 L2,50 V14 Z\" Fill=\"#261E2636\" Stroke=\"#06B6D4\" StrokeThickness=\"1.5\" Width=\"236\" Height=\"64\" Stretch=\"None\" />"},
+        {"PathHex", "Sci-Fi Hex Slot", "Templates", "<Path Data=\"M 28,2 L 54,17 V 47 L 28,62 L 2,47 V 17 Z\" Fill=\"#1E2636\" Stroke=\"#3B82F6\" StrokeThickness=\"1.5\" Width=\"56\" Height=\"64\" Stretch=\"None\" />"},
         {"SkillSlot", "HUD SkillSlot Card", "UserControls", "<Border Width=\"56\" Height=\"56\" Background=\"#1E2636\" BorderBrush=\"#3B82F6\" BorderThickness=\"1.5\" CornerRadius=\"6\" Padding=\"4\"><TextBlock Text=\"Q\" FontSize=\"11\" FontWeight=\"Bold\" Foreground=\"#60A5FA\" HorizontalAlignment=\"Right\" VerticalAlignment=\"Bottom\"/></Border>"},
         {"HealthHudBar", "Sci-Fi Health Bar", "Templates", "<Border Width=\"240\" Height=\"26\" Background=\"#141923\" BorderBrush=\"#06B6D4\" BorderThickness=\"1\" CornerRadius=\"4\" Padding=\"3\"><ProgressBar Minimum=\"0\" Maximum=\"100\" Value=\"78\" Foreground=\"#22C55E\"/></Border>"},
     };
@@ -2841,13 +3200,17 @@ bool XamlDesignerController::InsertPaletteControlRect(
     std::int32_t explicitParentId,
     SingleChildConflictMode conflictMode,
     float canvasW,
-    float canvasH) {
+    float canvasH,
+    bool lineRising,
+    std::string_view authoredSnippet) {
     const std::string kindLow = ToLowerCopy(TrimSv(controlKind));
-    std::string snippet;
-    for (const auto& tpl : PaletteControlTemplates()) {
-        if (ToLowerCopy(tpl.kind) == kindLow) {
-            snippet = tpl.xamlSnippet;
-            break;
+    std::string snippet(authoredSnippet);
+    if (snippet.empty()) {
+        for (const auto& tpl : PaletteControlTemplates()) {
+            if (ToLowerCopy(tpl.kind) == kindLow) {
+                snippet = tpl.xamlSnippet;
+                break;
+            }
         }
     }
     if (snippet.empty()) return false;
@@ -2892,8 +3255,9 @@ bool XamlDesignerController::InsertPaletteControlRect(
     }
 
     const auto* pEl = dom.GetElement(parentId);
-    if (!pEl) return false;
+    if (!pEl || (!authoredSnippet.empty() && IsElementLocked(parentId))) return false;
     const std::string pTag = pEl->localName.empty() ? pEl->rawName : pEl->localName;
+    if (!authoredSnippet.empty() && !isContainerTag(pTag)) return false;
 
     // Collect visual children of parentId
     std::vector<std::int32_t> visualChildren;
@@ -2913,7 +3277,20 @@ bool XamlDesignerController::InsertPaletteControlRect(
         }
     };
 
-    if (drawW >= 12.0f && drawH >= 12.0f) {
+    if (kindLow == "line" && std::isfinite(drawW) && std::isfinite(drawH) &&
+        (drawW >= 4.0f || drawH >= 4.0f)) {
+        // Line endpoints in AeroGUI are local coordinates (not normalized Shape
+        // vertices). Fit the author's line to the drawn box, including a pure
+        // horizontal or vertical drag and half-stroke padding.
+        decorateSnippet([&](aero::XamlDomDocument& d, std::int32_t rId) {
+            const float w = std::max(2.0f, std::round(drawW));
+            const float h = std::max(2.0f, std::round(drawH));
+            (void)d.SetAttributeInPlace(rId, "Width", FormatCompactNumber(w));
+            (void)d.SetAttributeInPlace(rId, "Height", FormatCompactNumber(h));
+            (void)d.SetAttributeInPlace(rId, "X2", FormatCompactNumber(w - 1.0f));
+            (void)d.SetAttributeInPlace(rId, lineRising ? "Y1" : "Y2", FormatCompactNumber(h - 1.0f));
+        });
+    } else if (drawW >= 12.0f && drawH >= 12.0f) {
         decorateSnippet([&](aero::XamlDomDocument& d, std::int32_t rId) {
             (void)d.SetAttributeInPlace(rId, "Width", FormatCompactNumber(std::round(drawW)), nullptr);
             (void)d.SetAttributeInPlace(rId, "Height", FormatCompactNumber(std::round(drawH)), nullptr);
@@ -3056,97 +3433,115 @@ bool XamlDesignerController::InsertPaletteControlRect(
 }
 
 bool XamlDesignerController::WrapSelectedInContainer(
-    std::string_view wrapperTag,
-    float canvasW,
-    float canvasH) {
-    (void)canvasW;
-    (void)canvasH;
-    std::vector<std::int32_t> ids = selectedElementIds_;
-    if (ids.empty() && selectedElementId_ >= 0) {
-        ids.push_back(selectedElementId_);
-    }
-    if (ids.empty()) return false;
-
+    std::string_view wrapperTag, float canvasW, float canvasH) {
     const auto& dom = session_.Dom();
-    std::int32_t parentId = -1;
-    float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
-    bool hasAnyBounds = false;
+    const auto& ids = selectedElementIds_;
+    if (ids.empty() || (wrapperTag != "Grid" && wrapperTag != "Border" && wrapperTag != "Canvas" &&
+                        wrapperTag != "StackPanel") ||
+        (wrapperTag == "Border" && ids.size() != 1u)) return false;
 
-    for (const std::int32_t id : ids) {
-        if (id == dom.RootElementId()) return false;
-        const auto* el = dom.GetElement(id);
-        if (!el || el->parentId < 0) return false;
-        if (parentId < 0) parentId = el->parentId;
-        else if (el->parentId != parentId) return false;
-
-        if (const auto* b = FindElementBounds(id)) {
-            minX = std::min(minX, b->x);
-            minY = std::min(minY, b->y);
-            maxX = std::max(maxX, b->x + b->width);
-            maxY = std::max(maxY, b->y + b->height);
-            hasAnyBounds = true;
-        }
+    const auto* first = dom.GetElement(ids.front());
+    const auto* parent = first ? dom.GetElement(first->parentId) : nullptr;
+    if (!parent || IsElementLocked(parent->id)) return false;
+    std::vector<std::size_t> indices;
+    for (auto id : ids) {
+        const auto* node = dom.GetElement(id);
+        if (!node || node->parentId != parent->id || IsElementLocked(id) ||
+            IsNonVisualXamlTag(node->localName) || HasAncestorReference(dom, *node)) return false;
+        const auto slot = std::find(parent->children.begin(), parent->children.end(), id);
+        if (slot == parent->children.end()) return false;
+        indices.push_back(static_cast<std::size_t>(slot - parent->children.begin()));
     }
-
-    const auto* pEl = dom.GetElement(parentId);
-    const std::string pTag = pEl ? (pEl->localName.empty() ? pEl->rawName : pEl->localName) : "";
-    const auto* pb = FindElementBounds(parentId);
-    const float parentOriginX = pb ? pb->x : 0.0f;
-    const float parentOriginY = pb ? pb->y : 0.0f;
+    std::sort(indices.begin(), indices.end());
+    // Combining non-contiguous siblings would also change their layering/order.
+    if (indices.back() - indices.front() + 1u != ids.size()) return false;
 
     aero::XamlDomDocument working = dom;
     std::string wrapperAttrs;
-    if (hasAnyBounds && pTag != "StackPanel" && pTag != "WrapPanel") {
-        const float relWrapX = std::max(0.0f, std::round(minX - parentOriginX));
-        const float relWrapY = std::max(0.0f, std::round(minY - parentOriginY));
-        const float wrapW = std::max(16.0f, std::round(maxX - minX));
-        const float wrapH = std::max(16.0f, std::round(maxY - minY));
-
-        if (pTag == "Canvas") {
-            wrapperAttrs = "Canvas.Left=\"" + FormatCompactNumber(relWrapX) +
-                           "\" Canvas.Top=\"" + FormatCompactNumber(relWrapY) +
-                           "\" Width=\"" + FormatCompactNumber(wrapW) +
-                           "\" Height=\"" + FormatCompactNumber(wrapH) + "\"";
-        } else {
-            wrapperAttrs = "HorizontalAlignment=\"Left\" VerticalAlignment=\"Top\" Margin=\"" +
-                           FormatCompactNumber(relWrapX) + "," + FormatCompactNumber(relWrapY) +
-                           ",0,0\" Width=\"" + FormatCompactNumber(wrapW) +
-                           "\" Height=\"" + FormatCompactNumber(wrapH) + "\"";
+    const auto appendAttr = [&](const char* name, std::string_view value) {
+        if (!wrapperAttrs.empty()) wrapperAttrs += ' ';
+        wrapperAttrs += std::string(name) + "=\"" + aero::EncodeXmlAttributeValue(value) + "\"";
+    };
+    if (parent->localName == "Canvas" && wrapperTag != "StackPanel") {
+        if (!FindElementBounds(first->id)) (void)ComputeFallbackVisualBounds(canvasW, canvasH);
+        float left = 0.0f, top = 0.0f, right = 0.0f, bottom = 0.0f;
+        std::vector<std::pair<float, float>> positions;
+        for (auto id : ids) {
+            for (const char* key : {"Canvas.Right", "Canvas.Bottom", "Margin", "Style"}) {
+                if (dom.FindAttribute(id, key) || HasAuthoredExpression(dom, id, key)) return false;
+            }
+            if (wrapperTag != "Canvas") {
+                for (const char* key : {"HorizontalAlignment", "VerticalAlignment"}) {
+                    if (dom.FindAttribute(id, key) || HasAuthoredExpression(dom, id, key)) return false;
+                }
+            }
+            float x, y;
+            const auto* bounds = FindElementBounds(id);
+            if (!bounds || !ReadLayoutScalar(dom, id, "Canvas.Left", x) ||
+                !ReadLayoutScalar(dom, id, "Canvas.Top", y)) return false;
+            if (positions.empty()) {
+                left = x; top = y; right = x + bounds->width; bottom = y + bounds->height;
+            } else {
+                left = std::min(left, x); top = std::min(top, y);
+                right = std::max(right, x + bounds->width); bottom = std::max(bottom, y + bounds->height);
+            }
+            positions.emplace_back(x, y);
         }
-
-        // Subtract wrapper top-left offset from each child so screen coordinates jump by 0px
-        for (const std::int32_t id : ids) {
-            const auto* cb = FindElementBounds(id);
-            if (!cb) continue;
-            const float localChildX = std::max(0.0f, std::round(cb->x - minX));
-            const float localChildY = std::max(0.0f, std::round(cb->y - minY));
+        appendAttr("Canvas.Left", LayoutNumber(left));
+        appendAttr("Canvas.Top", LayoutNumber(top));
+        appendAttr("Width", LayoutNumber(std::max(0.0f, right - left)));
+        appendAttr("Height", LayoutNumber(std::max(0.0f, bottom - top)));
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            const auto id = ids[i];
+            const auto x = LayoutNumber(positions[i].first - left);
+            const auto y = LayoutNumber(positions[i].second - top);
             if (wrapperTag == "Canvas") {
-                (void)working.RemoveAttributeInPlace(id, "Margin", nullptr);
-                (void)working.SetAttributeInPlace(id, "Canvas.Left", FormatCompactNumber(localChildX), nullptr);
-                (void)working.SetAttributeInPlace(id, "Canvas.Top", FormatCompactNumber(localChildY), nullptr);
-            } else if (wrapperTag != "StackPanel" && wrapperTag != "WrapPanel") {
-                (void)working.RemoveAttributeInPlace(id, "Canvas.Left", nullptr);
-                (void)working.RemoveAttributeInPlace(id, "Canvas.Top", nullptr);
-                (void)working.SetAttributeInPlace(id, "HorizontalAlignment", "Left", nullptr);
-                (void)working.SetAttributeInPlace(id, "VerticalAlignment", "Top", nullptr);
-                (void)working.SetAttributeInPlace(
-                    id,
-                    "Margin",
-                    FormatCompactNumber(localChildX) + "," + FormatCompactNumber(localChildY) + ",0,0",
-                    nullptr);
+                if (!working.SetAttributeInPlace(id, "Canvas.Left", x) ||
+                    !working.SetAttributeInPlace(id, "Canvas.Top", y)) return false;
+            } else {
+                (void)working.RemoveAttributeInPlace(id, "Canvas.Left");
+                (void)working.RemoveAttributeInPlace(id, "Canvas.Top");
+                if (!working.SetAttributeInPlace(id, "HorizontalAlignment", "Left") ||
+                    !working.SetAttributeInPlace(id, "VerticalAlignment", "Top") ||
+                    !working.SetAttributeInPlace(id, "Margin", x + "," + y + ",0,0")) return false;
             }
         }
-    }
-
-    if (!xaml_ops::WrapElementsInPlace(working, ids, wrapperTag, wrapperAttrs, 4u, nullptr)) {
+    } else if (parent->localName == "Grid" && (wrapperTag == "Grid" || wrapperTag == "Border")) {
+        // A transparent wrapper stays in the same Grid cell/span; children
+        // keep their own Margin/Alignment, including bindings on those values.
+        for (const char* key : {"Grid.Row", "Grid.Column", "Grid.RowSpan", "Grid.ColumnSpan"}) {
+            const auto firstValue = dom.GetAttributeValue(first->id, key);
+            const std::string_view fallback = std::string_view(key).find("Span") != std::string_view::npos ? "1" : "0";
+            for (const auto id : ids) {
+                if (HasAuthoredExpression(dom, id, key) ||
+                    dom.GetAttributeValue(id, key).value_or(fallback) != firstValue.value_or(fallback)) return false;
+                if (dom.FindAttribute(id, key) && !working.RemoveAttributeInPlace(id, key)) return false;
+            }
+            if (firstValue) appendAttr(key, *firstValue);
+        }
+    } else if (parent->localName == "StackPanel" && wrapperTag == "StackPanel") {
+        // Contiguous runs can be nested into the same flow orientation.
+        for (const char* key : {"Orientation", "Spacing"}) {
+            if (HasAuthoredExpression(dom, parent->id, key)) return false;
+            if (const auto value = dom.GetAttributeValue(parent->id, key)) appendAttr(key, *value);
+        }
+    } else {
         return false;
     }
-    return session_.ApplySourcePatchFromDesigner(working.SourceText(), "Wrap in <" + std::string(wrapperTag) + ">");
+
+    const auto parentId = parent->id;
+    if (!xaml_ops::WrapElementsInPlace(working, ids, wrapperTag, wrapperAttrs, 4u, nullptr)) return false;
+    if (!session_.ApplySourcePatchFromDesigner(working.SourceText(), "Wrap in <" + std::string(wrapperTag) + ">")) return false;
+    // The old first child ID is now the wrapper position, not necessarily
+    // the key object selected before a multi-selection.
+    if (const auto* updated = session_.Dom().GetElement(parentId); updated && indices.front() < updated->children.size()) {
+        SelectElement(updated->children[indices.front()]);
+    }
+    return true;
 }
 
 bool XamlDesignerController::IsElementLocked(std::int32_t elementId) const noexcept {
     if (elementId < 0) return false;
-    if (lockedElementIds_.count(elementId) != 0u) return true;
     if (const auto* el = session_.Dom().GetElement(elementId)) {
         for (const auto& attr : el->attributes) {
             if ((attr.rawName == "d:IsLocked" || (attr.prefix == "d" && attr.localName == "IsLocked")) &&
@@ -3159,53 +3554,72 @@ bool XamlDesignerController::IsElementLocked(std::int32_t elementId) const noexc
 }
 
 void XamlDesignerController::SetElementLocked(std::int32_t elementId, bool locked) {
-    if (elementId < 0) return;
-    if (locked) {
-        lockedElementIds_.insert(elementId);
-    } else {
-        lockedElementIds_.erase(elementId);
-    }
+    if (IsElementLocked(elementId) != locked) (void)ToggleElementDesignLocked(elementId);
 }
 
 bool XamlDesignerController::ToggleElementLocked(std::int32_t elementId) {
-    if (elementId < 0) return false;
-    const bool next = !IsElementLocked(elementId);
-    SetElementLocked(elementId, next);
-    return next;
+    return ToggleElementDesignLocked(elementId);
 }
 
 bool XamlDesignerController::ToggleElementDesignLocked(std::int32_t elementId) {
-    if (elementId < 0) return false;
-    const bool next = !IsElementLocked(elementId);
-    SetElementLocked(elementId, next);
-
     aero::XamlDomDocument working = session_.Dom();
-    const auto* el = working.GetElement(elementId);
-    if (!el) return next;
+    if (!working.GetElement(elementId)) return false;
 
-    std::string rawAttrName = "d:IsLocked";
-    bool hasAttr = false;
-    for (const auto& attr : el->attributes) {
-        if (attr.rawName == "d:IsLocked" || (attr.prefix == "d" && attr.localName == "IsLocked")) {
-            rawAttrName = attr.rawName;
-            hasAttr = true;
-            break;
-        }
-    }
+    const bool next = !IsElementLocked(elementId);
     if (next) {
         EnsureDesignTimeNamespacesInDom(working);
-        (void)working.SetAttributeInPlace(elementId, "d:IsLocked", "True", nullptr);
-    } else if (hasAttr) {
-        (void)working.RemoveAttributeInPlace(elementId, rawAttrName, nullptr);
+        if (!working.SetAttributeInPlace(elementId, "d:IsLocked", "True", nullptr)) return false;
+    } else if (!working.RemoveAttributeInPlace(elementId, "d:IsLocked", nullptr)) {
+        return true;
     }
+    // One source of truth across undo/redo and DOM reparses.
     (void)session_.ApplySourcePatchFromDesigner(
         working.SourceText(),
         next ? "Lock Element at Design Time (d:IsLocked)" : "Unlock Element at Design Time");
-    SetElementLocked(elementId, next);
-    return next;
+    return IsElementLocked(elementId);
 }
 
-bool XamlDesignerController::DuplicateSelectedElement() {
+bool XamlDesignerController::DeleteSelectedElements() {
+    const auto& dom = session_.Dom();
+    std::unordered_set<std::int32_t> eligible;
+    for (const auto id : selectedElementIds_) {
+        const auto* node = dom.GetElement(id);
+        if (!node || id == dom.RootElementId() || id == isolatedScopeElementId_ ||
+            IsNonVisualXamlTag(node->localName)) continue;
+        bool locked = false;
+        for (const auto* cur = node; cur; cur = dom.GetElement(cur->parentId)) {
+            if (IsElementLocked(cur->id)) { locked = true; break; }
+        }
+        if (!locked) {
+            for (const auto& descendant : dom.Elements()) {
+                if (descendant.fullSpan.startOffset >= node->fullSpan.startOffset &&
+                    descendant.fullSpan.endOffset <= node->fullSpan.endOffset &&
+                    IsElementLocked(descendant.id)) { locked = true; break; }
+            }
+        }
+        if (!locked) eligible.insert(id);
+    }
+    std::vector<aero::XamlTextPatch> patches;
+    for (const auto id : selectedElementIds_) {
+        if (eligible.count(id) == 0u) continue;
+        const auto* node = dom.GetElement(id);
+        bool ancestorSelected = false;
+        for (const auto* p = dom.GetElement(node->parentId); p; p = dom.GetElement(p->parentId)) {
+            if (eligible.count(p->id) != 0u) { ancestorSelected = true; break; }
+        }
+        if (!ancestorSelected) {
+            patches.push_back({node->fullSpan.startOffset, node->fullSpan.Length(), {}});
+        }
+    }
+    if (patches.empty()) return false;
+    if (!session_.ApplySourcePatchFromDesigner(aero::XamlDomDocument::ApplyPatches(
+        dom.SourceText(), std::move(patches)), "Delete XAML Selection")) return false;
+    SelectElement(-1);
+    return true;
+}
+
+bool XamlDesignerController::DuplicateSelectedElement(
+    std::optional<XamlCanvasCloneOffset> canvasOffset) {
     if (selectedElementId_ < 0 || selectedElementId_ == session_.Dom().RootElementId()) {
         return false;
     }
@@ -3214,31 +3628,28 @@ bool XamlDesignerController::DuplicateSelectedElement() {
     if (!origEl || origEl->parentId < 0) return false;
 
     std::int32_t targetId = selectedElementId_;
-    const std::string origLocalName = origEl->localName;
-    const std::string origRawName = origEl->rawName;
-    const std::string origNameAttr = GetElementNameAttr(working, targetId);
 
     const auto* parentEl = working.GetElement(origEl->parentId);
     if (!parentEl) return false;
     const std::string pTag = parentEl->localName.empty() ? parentEl->rawName : parentEl->localName;
+    if (canvasOffset) {
+        if (pTag != "Canvas" || selectedElementIds_.size() != 1u ||
+            IsNonVisualXamlTag(origEl->localName) || !IsElementEffectivelyVisible(targetId) ||
+            !std::isfinite(canvasOffset->x) || !std::isfinite(canvasOffset->y) ||
+            (std::fabs(canvasOffset->x) < 0.001f && std::fabs(canvasOffset->y) < 0.001f)) return false;
+        for (const auto* node = origEl; node; node = working.GetElement(node->parentId)) {
+            if (IsElementLocked(node->id)) return false;
+        }
+    }
     if (IsSingleChildContainerTag(pTag)) {
-        std::vector<std::int32_t> wrapIds{targetId};
-        if (!xaml_ops::WrapElementsInPlace(working, wrapIds, "Grid", {}, 2u, nullptr)) {
-            return false;
-        }
-        targetId = -1;
-        if (!origNameAttr.empty()) {
-            targetId = working.FindElementByName(origNameAttr);
-        }
-        if (targetId < 0) {
-            for (const auto& cand : working.Elements()) {
-                if (cand.parentId >= 0 &&
-                    cand.localName == origLocalName &&
-                    cand.rawName == origRawName) {
-                    targetId = cand.id;
-                }
-            }
-        }
+        const auto parentId = parentEl->id;
+        const auto slot = std::find(parentEl->children.begin(), parentEl->children.end(), targetId);
+        if (slot == parentEl->children.end()) return false;
+        const auto index = static_cast<std::size_t>(slot - parentEl->children.begin());
+        if (!xaml_ops::WrapElementsInPlace(working, {targetId}, "Grid", {}, 2u, nullptr)) return false;
+        const auto* owner = working.GetElement(parentId);
+        const auto* wrapper = owner && index < owner->children.size() ? working.GetElement(owner->children[index]) : nullptr;
+        targetId = wrapper && !wrapper->children.empty() ? wrapper->children.front() : -1;
         if (targetId < 0) return false;
     }
 
@@ -3261,18 +3672,46 @@ bool XamlDesignerController::DuplicateSelectedElement() {
     if (srcEl->fullSpan.endOffset > fullSrc.size() || srcEl->fullSpan.startOffset >= srcEl->fullSpan.endOffset) {
         return false;
     }
-    const std::string rawSnippet = fullSrc.substr(srcEl->fullSpan.startOffset, srcEl->fullSpan.Length());
-    const bool hasXNameAttr = working.GetAttributeValue(targetId, "x:Name").has_value();
-
-    // Generate unique duplicate name before inserting into working
-    std::string nextDupName;
-    if (!origNameAttr.empty()) {
-        nextDupName = origNameAttr + "_Copy";
-        int suffix = 2;
-        while (working.FindElementByName(nextDupName) >= 0 && suffix < 64) {
-            nextDupName = origNameAttr + "_Copy" + std::to_string(suffix++);
+    const auto span = srcEl->fullSpan;
+    const auto scope = xaml_ops::NameScopeOf(working, targetId);
+    const auto isCopied = [&](const aero::XamlDomElement& node) {
+        return node.fullSpan.startOffset >= span.startOffset && node.fullSpan.endOffset <= span.endOffset;
+    };
+    std::unordered_map<std::string, std::size_t> nameCounts;
+    for (const auto& node : working.Elements()) {
+        if (xaml_ops::NameScopeOf(working, node.id) != scope) continue;
+        const auto name = GetElementNameAttr(working, node.id);
+        if (!name.empty()) ++nameCounts[name];
+    }
+    std::vector<std::pair<std::string, std::string>> renames;
+    std::vector<aero::XamlTextPatch> copyPatches;
+    // Template scopes wholly inside the copied subtree are new independent
+    // scopes; only the scope shared by source and duplicate needs new names.
+    for (const auto& node : working.Elements()) {
+        if (xaml_ops::NameScopeOf(working, node.id) != scope || !isCopied(node)) continue;
+        const auto name = GetElementNameAttr(working, node.id);
+        if (name.empty()) continue;
+        if (nameCounts[name] != 1u) return false; // Already ambiguous: don't guess.
+        std::string nextName = name + "_Copy";
+        for (unsigned suffix = 2u; nameCounts.count(nextName); ++suffix) {
+            nextName = name + "_Copy" + std::to_string(suffix);
+        }
+        nameCounts.emplace(nextName, 1u);
+        renames.emplace_back(name, nextName);
+        const auto patch = working.BuildSetAttributePatch(node.id,
+            working.FindAttribute(node.id, "x:Name") ? "x:Name" : "Name", nextName);
+        if (!patch) return false;
+        copyPatches.push_back(*patch);
+    }
+    for (const auto& node : working.Elements()) {
+        if (xaml_ops::NameScopeOf(working, node.id) != scope || !isCopied(node)) continue;
+        for (const auto& rename : renames) {
+            AppendRenameReferences(working, node, rename.first, rename.second, copyPatches);
         }
     }
+    for (auto& patch : copyPatches) patch.replaceStart -= span.startOffset;
+    const auto rawSnippet = aero::XamlDomDocument::ApplyPatches(
+        std::string_view(fullSrc).substr(span.startOffset, span.Length()), std::move(copyPatches));
 
     if (!xaml_ops::InsertChildAtIndexInPlace(working, parentAfter, insertIdx, rawSnippet, 2u, nullptr)) {
         return false;
@@ -3281,26 +3720,46 @@ bool XamlDesignerController::DuplicateSelectedElement() {
     const auto* parentPostInsert = working.GetElement(parentAfter);
     if (parentPostInsert && insertIdx < parentPostInsert->children.size()) {
         const std::int32_t dupId = parentPostInsert->children[insertIdx];
-        if (!nextDupName.empty()) {
-            const char* nameAttrKey = hasXNameAttr ? "x:Name" : "Name";
-            (void)working.SetAttributeInPlace(dupId, nameAttrKey, nextDupName, nullptr);
-        }
-        if (effPTag == "Canvas") {
+        if (canvasOffset) {
+            const auto placeAxis = [&](float delta, const char* start, const char* end) {
+                if (std::fabs(delta) < 0.001f) return true; // Preserve the untouched axis byte-for-byte.
+                if (HasAuthoredExpression(working, dupId, start)) return false;
+                const bool useEnd = !working.FindAttribute(dupId, start) &&
+                    (working.FindAttribute(dupId, end) || HasAuthoredExpression(working, dupId, end));
+                const char* key = useEnd ? end : start;
+                float base = 0.0f;
+                if (!ReadLayoutScalar(working, dupId, key, base)) return false;
+                const float next = base + (useEnd ? -delta : delta);
+                return std::isfinite(next) && working.SetAttributeInPlace(dupId, key, LayoutNumber(next));
+            };
+            if (!placeAxis(canvasOffset->x, "Canvas.Left", "Canvas.Right") ||
+                !placeAxis(canvasOffset->y, "Canvas.Top", "Canvas.Bottom")) return false;
+        } else if (effPTag == "Canvas") {
             float cl = 0.0f, ct = 0.0f;
             if (const auto v = working.GetAttributeValue(dupId, "Canvas.Left")) (void)TryParseFloat(*v, cl);
             if (const auto v = working.GetAttributeValue(dupId, "Canvas.Top")) (void)TryParseFloat(*v, ct);
-            (void)working.SetAttributeInPlace(dupId, "Canvas.Left", FormatCompactNumber(cl + 12.0f), nullptr);
-            (void)working.SetAttributeInPlace(dupId, "Canvas.Top", FormatCompactNumber(ct + 12.0f), nullptr);
-        } else if (effPTag != "StackPanel" && effPTag != "WrapPanel") {
+            if (!HasAuthoredExpression(working, dupId, "Canvas.Left") &&
+                !working.FindAttribute(dupId, "Canvas.Right") && !HasAuthoredExpression(working, dupId, "Canvas.Right")) {
+                (void)working.SetAttributeInPlace(dupId, "Canvas.Left", FormatCompactNumber(cl + 12.0f), nullptr);
+            }
+            if (!HasAuthoredExpression(working, dupId, "Canvas.Top") &&
+                !working.FindAttribute(dupId, "Canvas.Bottom") && !HasAuthoredExpression(working, dupId, "Canvas.Bottom")) {
+                (void)working.SetAttributeInPlace(dupId, "Canvas.Top", FormatCompactNumber(ct + 12.0f), nullptr);
+            }
+        } else if (effPTag != "StackPanel" && effPTag != "WrapPanel" &&
+                   !HasAuthoredExpression(working, dupId, "Margin")) {
             ParsedThickness m{};
             if (const auto v = working.GetAttributeValue(dupId, "Margin")) m = ParseThicknessAttr(*v);
             m.left += 12.0f;
             m.top += 12.0f;
             (void)working.SetAttributeInPlace(dupId, "Margin", FormatThickness(m), nullptr);
         }
+    } else {
+        return false;
     }
 
-    if (!session_.ApplySourcePatchFromDesigner(working.SourceText(), "Duplicate XAML Element")) {
+    if (!session_.ApplySourcePatchFromDesigner(working.SourceText(),
+        canvasOffset ? "Duplicate and Move XAML Element" : "Duplicate XAML Element")) {
         return false;
     }
     if (const auto* updatedParent = session_.Dom().GetElement(parentAfter)) {
@@ -3368,58 +3827,91 @@ bool XamlDesignerController::ReorderSelectedElement(int siblingDelta) {
 }
 
 bool XamlDesignerController::UnwrapSelectedContainer() {
-    if (selectedElementId_ < 0 || selectedElementId_ == session_.Dom().RootElementId()) {
-        return false;
-    }
-    aero::XamlDomDocument working = session_.Dom();
-    const auto* container = working.GetElement(selectedElementId_);
-    if (!container || container->parentId < 0) return false;
-    const auto* parent = working.GetElement(container->parentId);
-    if (!parent) return false;
+    const auto& dom = session_.Dom();
+    const auto* container = dom.GetElement(selectedElementId_);
+    const auto* parent = container ? dom.GetElement(container->parentId) : nullptr;
+    if (!container || !parent || container->children.empty() || container->isSelfClosing ||
+        IsElementLocked(container->id) || IsElementLocked(parent->id) ||
+        !TrimSv(container->innerText).empty() || HasAncestorReference(dom, *container)) return false;
+    const auto containerId = container->id;
+    const auto parentId = parent->id;
+    const auto slot = std::find(parent->children.begin(), parent->children.end(), containerId);
+    if (slot == parent->children.end()) return false;
+    const auto index = static_cast<std::size_t>(slot - parent->children.begin());
+    const auto& tag = container->localName;
+    const auto& parentTag = parent->localName;
+    const bool canvas = parentTag == "Canvas" && (tag == "Canvas" || tag == "Grid" || tag == "Border");
+    const bool grid = parentTag == "Grid" && (tag == "Grid" || tag == "Border");
+    const bool stack = parentTag == "StackPanel" && tag == "StackPanel";
+    if (!canvas && !grid && !stack) return false;
 
-    std::vector<std::string> childSnippets;
-    const std::string& src = working.SourceText();
-    for (const std::int32_t cid : container->children) {
-        const auto* cel = working.GetElement(cid);
-        if (!cel) continue;
-        const std::string cTag = cel->localName.empty() ? cel->rawName : cel->localName;
-        if (IsNonVisualXamlTag(cTag)) continue;
-        if (cel->fullSpan.endOffset <= src.size() && cel->fullSpan.startOffset < cel->fullSpan.endOffset) {
-            childSnippets.push_back(src.substr(cel->fullSpan.startOffset, cel->fullSpan.Length()));
-        }
-    }
-    if (childSnippets.empty()) return false;
-
-    const std::string pTag = parent->localName.empty() ? parent->rawName : parent->localName;
-    if (IsSingleChildContainerTag(pTag) && childSnippets.size() > 1u) {
+    // Never remove a semantic owner (DataContext, namespace, resources,
+    // attached actions, name, style, definitions, etc.) as an ungroup side effect.
+    for (const auto& attr : container->attributes) {
+        const auto& key = attr.rawName;
+        if (canvas && (key == "Canvas.Left" || key == "Canvas.Top" || key == "Width" || key == "Height") &&
+            !HasAuthoredExpression(dom, containerId, key)) continue;
+        if (grid && (key == "Grid.Row" || key == "Grid.Column" || key == "Grid.RowSpan" || key == "Grid.ColumnSpan") &&
+            !HasAuthoredExpression(dom, containerId, key)) continue;
+        if (stack && (key == "Orientation" || key == "Spacing") &&
+            !HasAuthoredExpression(dom, containerId, key) &&
+            std::string_view(attr.value) == dom.GetAttributeValue(parentId, key).value_or("")) continue;
         return false;
     }
 
-    std::size_t containerIdx = 0u;
-    for (std::size_t i = 0u; i < parent->children.size(); ++i) {
-        if (parent->children[i] == selectedElementId_) {
-            containerIdx = i;
-            break;
+    float left = 0.0f, top = 0.0f;
+    if (canvas && (!ReadLayoutScalar(dom, containerId, "Canvas.Left", left) ||
+                   !ReadLayoutScalar(dom, containerId, "Canvas.Top", top))) return false;
+    aero::XamlDomDocument working = dom;
+    for (auto id : container->children) {
+        const auto* child = dom.GetElement(id);
+        if (!child || IsNonVisualXamlTag(child->localName) || IsElementLocked(id)) return false;
+        if (canvas) {
+            float x = 0.0f, y = 0.0f;
+            for (const char* key : {"Canvas.Right", "Canvas.Bottom", "Style"}) {
+                if (dom.FindAttribute(id, key) || HasAuthoredExpression(dom, id, key)) return false;
+            }
+            if (tag == "Canvas") {
+                if (!ReadLayoutScalar(dom, id, "Canvas.Left", x) || !ReadLayoutScalar(dom, id, "Canvas.Top", y)) return false;
+            } else {
+                if (dom.GetAttributeValue(id, "HorizontalAlignment") != "Left" ||
+                    dom.GetAttributeValue(id, "VerticalAlignment") != "Top" ||
+                    HasAuthoredExpression(dom, id, "Margin") ||
+                    dom.FindAttribute(id, "Canvas.Left") || dom.FindAttribute(id, "Canvas.Top")) return false;
+                if (const auto margin = dom.GetAttributeValue(id, "Margin")) {
+                    const std::string raw(*margin);
+                    char* end = nullptr;
+                    x = std::strtof(raw.c_str(), &end);
+                    if (!end || end == raw.c_str() || *end++ != ',') return false;
+                    const auto* yStart = end;
+                    y = std::strtof(yStart, &end);
+                    if (end == yStart || TrimSv(end) != ",0,0") return false;
+                    if (!working.RemoveAttributeInPlace(id, "Margin")) return false;
+                }
+                if (!working.RemoveAttributeInPlace(id, "HorizontalAlignment") ||
+                    !working.RemoveAttributeInPlace(id, "VerticalAlignment")) return false;
+            }
+            if (!std::isfinite(left + x) || !std::isfinite(top + y) ||
+                !working.SetAttributeInPlace(id, "Canvas.Left", LayoutNumber(left + x)) ||
+                !working.SetAttributeInPlace(id, "Canvas.Top", LayoutNumber(top + y))) return false;
+        } else if (grid) {
+            for (const char* key : {"Grid.Row", "Grid.Column", "Grid.RowSpan", "Grid.ColumnSpan"}) {
+                if (dom.FindAttribute(id, key) || HasAuthoredExpression(dom, id, key)) return false;
+                if (const auto value = dom.GetAttributeValue(containerId, key);
+                    value && !working.SetAttributeInPlace(id, key, *value)) return false;
+            }
         }
     }
-    const std::int32_t parentId = container->parentId;
-    if (!working.RemoveElementInPlace(selectedElementId_, nullptr)) {
-        return false;
-    }
-    for (std::size_t i = 0u; i < childSnippets.size(); ++i) {
-        if (!xaml_ops::InsertChildAtIndexInPlace(working, parentId, containerIdx + i, childSnippets[i], 2u, nullptr)) {
-            return false;
-        }
-    }
-    if (!session_.ApplySourcePatchFromDesigner(working.SourceText(), "Unwrap XAML Container")) {
-        return false;
-    }
-    if (const auto* updatedParent = session_.Dom().GetElement(parentId)) {
-        if (containerIdx < updatedParent->children.size()) {
-            SelectElement(updatedParent->children[containerIdx]);
-        } else {
-            SelectElement(parentId);
-        }
+    const auto* updatedContainer = working.GetElement(containerId);
+    const auto& text = working.SourceText();
+    const auto begin = updatedContainer->openTagSpan.endOffset;
+    const auto end = updatedContainer->closeTagSpan.startOffset;
+    const std::vector<aero::XamlTextPatch> patch{{updatedContainer->fullSpan.startOffset,
+        updatedContainer->fullSpan.Length(), text.substr(begin, end - begin)}};
+    if (!session_.ApplySourcePatchFromDesigner(aero::XamlDomDocument::ApplyPatches(text, patch),
+        "Unwrap XAML Container")) return false;
+    if (const auto* updated = session_.Dom().GetElement(parentId); updated && index < updated->children.size()) {
+        SelectElement(updated->children[index]);
     }
     return true;
 }
@@ -3430,9 +3922,11 @@ XamlValueSourceKind XamlDesignerController::ClassifyPropertySource(
     const auto& dom = session_.Dom();
     const std::string elName = GetElementNameAttr(dom, elementId);
     if (!elName.empty()) {
+        const auto scopeId = xaml_ops::NameScopeOf(dom, elementId);
         for (const auto& node : dom.Elements()) {
             const std::string tag = node.localName.empty() ? node.rawName : node.localName;
             if (tag.find("Animation") != std::string::npos || tag == "Setter") {
+                if (xaml_ops::NameScopeOf(dom, node.id) != scopeId) continue;
                 const auto tn = dom.GetAttributeValue(node.id, "Storyboard.TargetName");
                 const auto tp = dom.GetAttributeValue(node.id, "Storyboard.TargetProperty");
                 if (tn.has_value() && *tn == elName && tp.has_value() && tp->find(attrName) != std::string_view::npos) {
@@ -3969,6 +4463,9 @@ bool XamlDesignerController::MoveElementToGridCell(
         return false;
     }
 
+    for (const char* key : {"Grid.Row", "Grid.Column", "Margin", "HorizontalAlignment", "VerticalAlignment"}) {
+        if (HasAuthoredExpression(dom, elemId, key)) return false;
+    }
     const DesignerElementBounds* gb = FindElementBounds(el->parentId);
     const float gx = gb ? gb->x : 0.0f;
     const float gy = gb ? gb->y : 0.0f;
@@ -4080,6 +4577,13 @@ bool XamlDesignerController::GetElementRotationAndPivot(
         }
     }
 
+    // Existing runtime transforms without an explicit origin use (0, 0).
+    // A new design transform defaults to the canvas handle's center instead.
+    if (!dom.FindAttribute(elemId, "RenderTransformOrigin") &&
+        (dom.FindAttribute(elemId, "RenderTransform") || HasAuthoredExpression(dom, elemId, "RenderTransform"))) {
+        outPivotNormX = outPivotNormY = 0.0f;
+    }
+
     // Check inline RenderTransform="rotate(deg)" fallback as well as <Tag.RenderTransform>
     if (const auto rtAttr = dom.GetAttributeValue(elemId, "RenderTransform")) {
         const std::string low = ToLowerCopy(*rtAttr);
@@ -4110,7 +4614,7 @@ bool XamlDesignerController::GetElementRotationAndPivot(
                         (void)TryParseFloat(*av, outAngleDeg);
                     }
                 } else if (tTag == "TransformGroup") {
-                    for (const std::int32_t gcid : tEl->children) {
+                    for (const std::int32_t gcid : TransformGroupChildren(dom, tEl)->children) {
                         if (const auto* gEl = dom.GetElement(gcid)) {
                             const std::string gTag = gEl->localName.empty() ? gEl->rawName : gEl->localName;
                             if (gTag == "RotateTransform") {
@@ -4133,96 +4637,12 @@ bool XamlDesignerController::SetElementRotationAndPivot(
     float pivotNormX,
     float pivotNormY,
     std::string mergeKey) {
-    if (elemId < 0 || IsElementLocked(elemId)) {
-        return false;
-    }
-    aero::XamlDomDocument working = session_.Dom();
-    const auto* origEl = working.GetElement(elemId);
-    if (!origEl) {
-        return false;
-    }
-
-    const float clampedPivX = std::clamp(pivotNormX, 0.0f, 1.0f);
-    const float clampedPivY = std::clamp(pivotNormY, 0.0f, 1.0f);
-    const std::string originStr = FormatCompactNumber(clampedPivX) + "," + FormatCompactNumber(clampedPivY);
-    (void)working.SetAttributeInPlace(elemId, "RenderTransformOrigin", originStr, nullptr);
-    if (working.GetAttributeValue(elemId, "RenderTransform").has_value()) {
-        (void)working.RemoveAttributeInPlace(elemId, "RenderTransform", nullptr);
-    }
-
-    const auto* el = working.GetElement(elemId);
-    if (!el) {
-        return false;
-    }
-    const std::string propElemName = el->rawName + ".RenderTransform";
-    const std::string angleStr = FormatCompactNumber(angleDeg);
-
-    std::int32_t rtPropId = -1;
-    for (const std::int32_t cid : el->children) {
-        if (const auto* ch = working.GetElement(cid)) {
-            if (ch->rawName == propElemName) {
-                rtPropId = cid;
-                break;
-            }
-        }
-    }
-
-    if (rtPropId >= 0) {
-        const auto* rtProp = working.GetElement(rtPropId);
-        std::int32_t rotId = -1;
-        std::int32_t tgId = -1;
-        if (rtProp) {
-            for (const std::int32_t tid : rtProp->children) {
-                if (const auto* tEl = working.GetElement(tid)) {
-                    const std::string tTag = tEl->localName.empty() ? tEl->rawName : tEl->localName;
-                    if (tTag == "RotateTransform") {
-                        rotId = tid;
-                        break;
-                    }
-                    if (tTag == "TransformGroup") {
-                        tgId = tid;
-                        for (const std::int32_t gcid : tEl->children) {
-                            if (const auto* gEl = working.GetElement(gcid)) {
-                                const std::string gTag = gEl->localName.empty() ? gEl->rawName : gEl->localName;
-                                if (gTag == "RotateTransform") {
-                                    rotId = gcid;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (rotId >= 0) {
-            if (std::fabs(angleDeg) <= 1e-3f && tgId < 0 && rtProp && rtProp->children.size() == 1u) {
-                (void)working.RemoveElementInPlace(rtPropId, nullptr);
-            } else {
-                (void)working.SetAttributeInPlace(rotId, "Angle", angleStr, nullptr);
-            }
-        } else if (std::fabs(angleDeg) > 1e-3f) {
-            const std::string rotTag = "<RotateTransform Angle=\"" + angleStr + "\"/>";
-            if (tgId >= 0) {
-                (void)working.InsertChildInPlace(tgId, rotTag, 4u, nullptr);
-            } else {
-                (void)working.InsertChildInPlace(rtPropId, rotTag, 4u, nullptr);
-            }
-        }
-    } else if (std::fabs(angleDeg) > 1e-3f) {
-        const std::string normRtBlock =
-            "<" + propElemName + ">\n"
-            "    <RotateTransform Angle=\"" + angleStr + "\"/>\n"
-            "</" + propElemName + ">";
-        const std::string reindented = xaml_ops::ReindentSnippetForParentInsertion(
-            working, elemId, 0u, normRtBlock, 4u);
-        if (!xaml_ops::InsertChildAtIndexInPlace(working, elemId, 0u, reindented, 4u, nullptr)) {
-            return false;
-        }
-    }
-
-    return session_.ApplySourcePatchFromDesigner(
-        working.SourceText(), "Set Element Rotation & Pivot", std::move(mergeKey));
+    XamlElementTransform2D transform;
+    if (!GetElementTransform2D(elemId, transform)) return false;
+    transform.angleDeg = angleDeg;
+    transform.pivotX = pivotNormX;
+    transform.pivotY = pivotNormY;
+    return SetElementTransform2D(elemId, transform, std::move(mergeKey));
 }
 
 bool XamlDesignerController::GetElementTransform2D(
@@ -4265,7 +4685,7 @@ bool XamlDesignerController::GetElementTransform2D(
                 if (!tEl) continue;
                 const std::string tTag = tEl->localName.empty() ? tEl->rawName : tEl->localName;
                 if (tTag == "TransformGroup") {
-                    for (const std::int32_t gcid : tEl->children) {
+                    for (const std::int32_t gcid : TransformGroupChildren(dom, tEl)->children) {
                         inspectTransformNode(gcid);
                     }
                 } else {
@@ -4281,84 +4701,95 @@ bool XamlDesignerController::SetElementTransform2D(
     std::int32_t elemId,
     const XamlElementTransform2D& transform,
     std::string mergeKey) {
-    if (elemId < 0 || IsElementLocked(elemId)) {
-        return false;
-    }
-    aero::XamlDomDocument working = session_.Dom();
-    const auto* origEl = working.GetElement(elemId);
-    if (!origEl) return false;
+    if (elemId < 0 || IsElementLocked(elemId)) return false;
+    const auto& dom = session_.Dom();
+    const auto* node = dom.GetElement(elemId);
+    if (!node) return false;
+    XamlElementTransform2D prior;
+    if (!GetElementTransform2D(elemId, prior)) return false;
 
-    const float clampedPivX = std::clamp(transform.pivotX, 0.0f, 1.0f);
-    const float clampedPivY = std::clamp(transform.pivotY, 0.0f, 1.0f);
-    const bool nonDefaultPivot =
-        (std::fabs(clampedPivX - 0.5f) > 1e-3f || std::fabs(clampedPivY - 0.5f) > 1e-3f);
-    const bool hasScale =
-        (std::fabs(transform.scaleX - 1.0f) > 1e-3f || std::fabs(transform.scaleY - 1.0f) > 1e-3f);
-    const bool hasSkew =
-        (std::fabs(transform.skewX) > 1e-3f || std::fabs(transform.skewY) > 1e-3f);
-    const bool hasRot = (std::fabs(transform.angleDeg) > 1e-3f);
-    const bool hasTrans =
-        (std::fabs(transform.translateX) > 1e-3f || std::fabs(transform.translateY) > 1e-3f);
-    const int activeCount =
-        (hasScale ? 1 : 0) + (hasSkew ? 1 : 0) + (hasRot ? 1 : 0) + (hasTrans ? 1 : 0);
-
-    if (activeCount > 0 || nonDefaultPivot || working.GetAttributeValue(elemId, "RenderTransformOrigin").has_value()) {
-        if (activeCount == 0 && !nonDefaultPivot) {
-            (void)working.RemoveAttributeInPlace(elemId, "RenderTransformOrigin", nullptr);
-        } else {
-            const std::string originStr = FormatCompactNumber(clampedPivX) + "," + FormatCompactNumber(clampedPivY);
-            (void)working.SetAttributeInPlace(elemId, "RenderTransformOrigin", originStr, nullptr);
+    struct Field { const char* name; float before; float after; };
+    struct Kind { const char* tag; Field a; Field b; };
+    const Kind changes[] = {
+        {"ScaleTransform", {"ScaleX", prior.scaleX, transform.scaleX}, {"ScaleY", prior.scaleY, transform.scaleY}},
+        {"SkewTransform", {"AngleX", prior.skewX, transform.skewX}, {"AngleY", prior.skewY, transform.skewY}},
+        {"RotateTransform", {"Angle", prior.angleDeg, transform.angleDeg}, {nullptr, 0.0f, 0.0f}},
+        {"TranslateTransform", {"X", prior.translateX, transform.translateX}, {"Y", prior.translateY, transform.translateY}},
+    };
+    const auto differs = [](const Field& f) { return f.name && std::fabs(f.after - f.before) > 1e-3f; };
+    const std::string propName = node->rawName + ".RenderTransform";
+    const aero::XamlDomElement* property = nullptr;
+    for (auto id : node->children) {
+        if (const auto* child = dom.GetElement(id); child && child->localName == node->localName + ".RenderTransform") {
+            if (property) return false;
+            property = child;
         }
     }
-    if (working.GetAttributeValue(elemId, "RenderTransform").has_value()) {
-        (void)working.RemoveAttributeInPlace(elemId, "RenderTransform", nullptr);
-    }
+    const auto* root = property && property->children.size() == 1u ? dom.GetElement(property->children.front()) : nullptr;
+    const bool group = root && root->localName == "TransformGroup";
+    const auto* list = group ? TransformGroupChildren(dom, root) : property;
 
-    const auto* el = working.GetElement(elemId);
-    if (!el) return false;
-    const std::string propElemName = el->rawName + ".RenderTransform";
-    for (const std::int32_t cid : el->children) {
-        if (const auto* ch = working.GetElement(cid); ch && ch->rawName == propElemName) {
-            (void)working.RemoveElementInPlace(cid, nullptr);
-            break;
+    aero::XamlDomDocument working = dom;
+    std::string additions;
+    for (const auto& kind : changes) {
+        if (!differs(kind.a) && !differs(kind.b)) continue;
+        if (dom.FindAttribute(elemId, "RenderTransform") || (property && !root)) return false;
+        std::int32_t target = -1;
+        if (list) {
+            for (auto id : list->children) {
+                if (const auto* child = dom.GetElement(id); child && child->localName == kind.tag) {
+                    if (target >= 0) return false; // No unique component for the handle.
+                    target = id;
+                }
+            }
         }
-    }
-
-    if (activeCount > 0) {
-        std::string innerXml;
-        auto appendLine = [&](const std::string& line, int indent) {
-            innerXml.append(static_cast<std::size_t>(indent), ' ');
-            innerXml += line + "\n";
+        const auto set = [&](const Field& f) {
+            if (!differs(f)) return true;
+            if (!std::isfinite(f.after)) return false;
+            if (target >= 0) {
+                return !HasAuthoredExpression(dom, target, f.name) &&
+                    working.SetAttributeInPlace(target, f.name, FormatCompactNumber(f.after), nullptr);
+            }
+            additions += " " + std::string(f.name) + "=\"" + FormatCompactNumber(f.after) + "\"";
+            return true;
         };
-        const int leafIndent = (activeCount > 1) ? 8 : 4;
-        if (activeCount > 1) {
-            appendLine("<TransformGroup>", 4);
+        if (target < 0) additions += "<" + std::string(kind.tag);
+        if (!set(kind.a) || !set(kind.b)) return false;
+        if (target < 0) additions += "/>";
+    }
+    if (!additions.empty()) {
+        if (group) {
+            if (!working.InsertChildInPlace(list->id, additions, 4u, nullptr)) return false;
+        } else if (root) {
+            if (root->localName != "ScaleTransform" && root->localName != "SkewTransform" &&
+                root->localName != "RotateTransform" && root->localName != "TranslateTransform" &&
+                root->localName != "MatrixTransform") return false;
+            const auto* current = working.GetElement(root->id);
+            const auto& src = working.SourceText();
+            const std::string grouped = "<TransformGroup>" +
+                src.substr(current->fullSpan.startOffset, current->fullSpan.Length()) +
+                additions + "</TransformGroup>";
+            const std::vector<aero::XamlTextPatch> patch{{current->fullSpan.startOffset, current->fullSpan.Length(), grouped}};
+            const auto updated = aero::XamlDomDocument::ApplyPatches(src, patch);
+            if (!aero::XamlDomDocument::Parse(updated, working, nullptr)) return false;
+        } else {
+            const bool many = additions.find("/><") != std::string::npos;
+            if (many) additions = "<TransformGroup>" + additions + "</TransformGroup>";
+            if (!xaml_ops::InsertChildAtIndexInPlace(working, elemId, 0u,
+                "<" + propName + ">" + additions + "</" + propName + ">", 4u, nullptr)) return false;
         }
-        if (hasScale) {
-            appendLine("<ScaleTransform ScaleX=\"" + FormatCompactNumber(transform.scaleX) +
-                       "\" ScaleY=\"" + FormatCompactNumber(transform.scaleY) + "\"/>", leafIndent);
-        }
-        if (hasSkew) {
-            appendLine("<SkewTransform AngleX=\"" + FormatCompactNumber(transform.skewX) +
-                       "\" AngleY=\"" + FormatCompactNumber(transform.skewY) + "\"/>", leafIndent);
-        }
-        if (hasRot) {
-            appendLine("<RotateTransform Angle=\"" + FormatCompactNumber(transform.angleDeg) + "\"/>", leafIndent);
-        }
-        if (hasTrans) {
-            appendLine("<TranslateTransform X=\"" + FormatCompactNumber(transform.translateX) +
-                       "\" Y=\"" + FormatCompactNumber(transform.translateY) + "\"/>", leafIndent);
-        }
-        if (activeCount > 1) {
-            appendLine("</TransformGroup>", 4);
-        }
-        const std::string normRtBlock =
-            "<" + propElemName + ">\n" + innerXml + "</" + propElemName + ">";
-        const std::string reindented = xaml_ops::ReindentSnippetForParentInsertion(
-            working, elemId, 0u, normRtBlock, 4u);
-        if (!xaml_ops::InsertChildAtIndexInPlace(working, elemId, 0u, reindented, 4u, nullptr)) {
-            return false;
-        }
+    }
+    const float pivotX = std::clamp(transform.pivotX, 0.0f, 1.0f);
+    const float pivotY = std::clamp(transform.pivotY, 0.0f, 1.0f);
+    if (!std::isfinite(pivotX) || !std::isfinite(pivotY)) return false;
+    const bool newCenteredTransform = !property && !dom.FindAttribute(elemId, "RenderTransformOrigin") &&
+        (differs(changes[0].a) || differs(changes[0].b) ||
+         differs(changes[1].a) || differs(changes[1].b) || differs(changes[2].a));
+    if (newCenteredTransform || std::fabs(pivotX - prior.pivotX) > 1e-3f ||
+        std::fabs(pivotY - prior.pivotY) > 1e-3f) {
+        if (HasAuthoredExpression(dom, elemId, "RenderTransformOrigin") ||
+            !working.SetAttributeInPlace(elemId, "RenderTransformOrigin",
+                FormatCompactNumber(pivotX) + "," + FormatCompactNumber(pivotY), nullptr)) return false;
     }
 
     return session_.ApplySourcePatchFromDesigner(
@@ -4399,229 +4830,135 @@ bool XamlDesignerController::ReparentOrReorderElement(
     std::int32_t elemId,
     std::int32_t newParentId,
     int insertIndex,
-    float canvasW,
-    float canvasH) {
-    const auto& dom = session_.Dom();
-    if (elemId < 0 || elemId == dom.RootElementId() || IsElementLocked(elemId)) {
+    float /*canvasW*/,
+    float /*canvasH*/,
+    std::string* outError) {
+    const auto fail = [outError](const char* reason) {
+        if (outError) *outError = reason;
         return false;
-    }
+    };
+    if (outError) outError->clear();
+    const auto& dom = session_.Dom();
     const auto* el = dom.GetElement(elemId);
     const auto* newParent = dom.GetElement(newParentId);
-    if (!el || !newParent || elemId == newParentId) {
-        return false;
+    const auto* oldParent = el ? dom.GetElement(el->parentId) : nullptr;
+    if (!el || !oldParent || !newParent || el == newParent || elemId == isolatedScopeElementId_ ||
+        IsNonVisualXamlTag(el->localName)) return fail("Select a visual child and a valid layout container.");
+    if (IsNonVisualXamlTag(oldParent->localName)) return fail("Move this property-element value in XAML source.");
+    for (const auto* p = newParent; p; p = dom.GetElement(p->parentId)) {
+        if (p == el) return fail("An element cannot be moved into its own subtree.");
+        if (IsElementLocked(p->id)) return fail("The destination is locked.");
     }
-
-    // Reject cycles
-    for (std::int32_t anc = newParent->parentId, guard = 0; anc >= 0 && guard < 256; ++guard) {
-        if (anc == elemId) {
-            return false;
-        }
-        const auto* ancEl = dom.GetElement(anc);
-        if (!ancEl) break;
-        anc = ancEl->parentId;
+    std::unordered_set<std::int32_t> oldAncestors;
+    for (const auto* p = el; p; p = dom.GetElement(p->parentId)) {
+        if (IsElementLocked(p->id)) return fail("The selection is locked.");
+        if (p != el) oldAncestors.insert(p->id);
     }
-
-    const std::string newPTag = newParent->localName.empty() ? newParent->rawName : newParent->localName;
-    const bool acceptsVisualChildren =
-        IsMultiChildPanelTag(newPTag) || IsSingleChildContainerTag(newPTag) ||
-        newPTag == "Window" || newPTag == "Page" || newPTag == "UserControl" ||
-        newPTag == "ControlTemplate" || newPTag == "DataTemplate";
-    if (!acceptsVisualChildren) {
-        return false;
-    }
-
-    // Same-parent sibling reorder
-    if (newParentId == el->parentId) {
-        const int targetIdx = insertIndex < 0
-            ? (static_cast<int>(newParent->children.size()) - 1)
-            : std::clamp(insertIndex, 0, std::max(0, static_cast<int>(newParent->children.size()) - 1));
-        return ReorderElementToIndex(elemId, targetIdx);
-    }
-
-    if (elementBounds_.empty()) {
-        (void)ComputeFallbackVisualBounds(canvasW, canvasH);
-    }
-    const DesignerElementBounds* elemB = FindElementBounds(elemId);
-    const DesignerElementBounds* newParentB = FindElementBounds(newParentId);
-    const auto gridTracks = (newPTag == "Grid")
-        ? InspectGridTracks(newParentId, canvasW, canvasH)
-        : std::vector<XamlGridTrackInfo>{};
-
-    std::string normSnippet = xaml_ops::ExtractElementNormalizedSnippet(dom, elemId);
-    if (normSnippet.empty()) {
-        return false;
-    }
-
-    // Adapt layout/positioning attributes to the target container semantics
-    {
-        aero::XamlDomDocument snippetDoc;
-        if (aero::XamlDomDocument::Parse(normSnippet, snippetDoc, nullptr) && snippetDoc.RootElementId() >= 0) {
-            const std::int32_t rId = snippetDoc.RootElementId();
-            if (newPTag == "StackPanel" || newPTag == "WrapPanel") {
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Margin", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Canvas.Left", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Canvas.Top", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Canvas.Right", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Canvas.Bottom", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Grid.Row", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Grid.Column", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Grid.RowSpan", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Grid.ColumnSpan", nullptr);
-            } else if (newPTag == "Canvas") {
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Margin", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Grid.Row", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Grid.Column", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Grid.RowSpan", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Grid.ColumnSpan", nullptr);
-                const float relX = (elemB && newParentB) ? std::max(0.0f, std::round(elemB->x - newParentB->x)) : 0.0f;
-                const float relY = (elemB && newParentB) ? std::max(0.0f, std::round(elemB->y - newParentB->y)) : 0.0f;
-                (void)snippetDoc.SetAttributeInPlace(rId, "Canvas.Left", FormatCompactNumber(relX), nullptr);
-                (void)snippetDoc.SetAttributeInPlace(rId, "Canvas.Top", FormatCompactNumber(relY), nullptr);
-            } else if (newPTag == "Grid") {
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Canvas.Left", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Canvas.Top", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Canvas.Right", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Canvas.Bottom", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Grid.RowSpan", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Grid.ColumnSpan", nullptr);
-                if (elemB && newParentB) {
-                    const float relX = std::max(0.0f, elemB->x - newParentB->x);
-                    const float relY = std::max(0.0f, elemB->y - newParentB->y);
-                    int targetCol = 0;
-                    int targetRow = 0;
-                    float colStartPx = 0.0f;
-                    float rowStartPx = 0.0f;
-                    bool gotCol = false;
-                    bool gotRow = false;
-                    for (const auto& tr : gridTracks) {
-                        if (tr.isColumn && !gotCol && relX <= tr.startPx + tr.lengthPx) {
-                            targetCol = tr.index;
-                            colStartPx = tr.startPx;
-                            gotCol = true;
-                        } else if (!tr.isColumn && !gotRow && relY <= tr.startPx + tr.lengthPx) {
-                            targetRow = tr.index;
-                            rowStartPx = tr.startPx;
-                            gotRow = true;
-                        }
-                    }
-                    const float cellX = std::max(0.0f, std::round(relX - colStartPx));
-                    const float cellY = std::max(0.0f, std::round(relY - rowStartPx));
-                    if (targetRow > 0) (void)snippetDoc.SetAttributeInPlace(rId, "Grid.Row", std::to_string(targetRow), nullptr);
-                    else (void)snippetDoc.RemoveAttributeInPlace(rId, "Grid.Row", nullptr);
-                    if (targetCol > 0) (void)snippetDoc.SetAttributeInPlace(rId, "Grid.Column", std::to_string(targetCol), nullptr);
-                    else (void)snippetDoc.RemoveAttributeInPlace(rId, "Grid.Column", nullptr);
-                    (void)snippetDoc.SetAttributeInPlace(rId, "HorizontalAlignment", "Left", nullptr);
-                    (void)snippetDoc.SetAttributeInPlace(rId, "VerticalAlignment", "Top", nullptr);
-                    (void)snippetDoc.SetAttributeInPlace(
-                        rId, "Margin", FormatCompactNumber(cellX) + "," + FormatCompactNumber(cellY) + ",0,0", nullptr);
-                } else {
-                    (void)snippetDoc.RemoveAttributeInPlace(rId, "Grid.Row", nullptr);
-                    (void)snippetDoc.RemoveAttributeInPlace(rId, "Grid.Column", nullptr);
-                }
-            } else {
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Canvas.Left", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Canvas.Top", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Grid.Row", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Grid.Column", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Grid.RowSpan", nullptr);
-                (void)snippetDoc.RemoveAttributeInPlace(rId, "Grid.ColumnSpan", nullptr);
-            }
-            normSnippet = snippetDoc.SourceText();
+    for (const auto& node : dom.Elements()) {
+        if (node.fullSpan.startOffset >= el->fullSpan.startOffset &&
+            node.fullSpan.endOffset <= el->fullSpan.endOffset && IsElementLocked(node.id)) {
+            return fail("The selection contains a locked element.");
         }
     }
 
-    // Handle single-child containers that already have a visual child by auto-wrapping in a <Grid>
-    const bool singleChildContainer =
-        IsSingleChildContainerTag(newPTag) ||
-        newPTag == "Window" || newPTag == "Page" || newPTag == "UserControl" ||
-        newPTag == "ControlTemplate" || newPTag == "DataTemplate";
-    bool hasOtherVisualChild = false;
-    if (singleChildContainer) {
-        for (const std::int32_t cid : newParent->children) {
-            if (cid == elemId) continue;
-            if (const auto* ch = dom.GetElement(cid)) {
-                const std::string cTag = ch->localName.empty() ? ch->rawName : ch->localName;
-                if (!IsNonVisualXamlTag(cTag)) {
-                    hasOtherVisualChild = true;
-                    break;
-                }
-            }
-        }
-    }
-
-    aero::XamlDomDocument working = dom;
-    if (hasOtherVisualChild) {
-        const auto remPatch = working.BuildRemoveElementPatch(elemId);
-        if (!remPatch.has_value()) return false;
-        const std::size_t origParentOffset = newParent->openTagSpan.startOffset;
-        const std::size_t postRemoveParentOffset =
-            (origParentOffset >= remPatch->replaceStart + remPatch->replaceLength)
-                ? (origParentOffset - remPatch->replaceLength)
-                : origParentOffset;
-        if (!working.RemoveElementInPlace(elemId, nullptr)) {
-            return false;
-        }
-        std::int32_t resolvedParentId = -1;
-        for (const auto& cand : working.Elements()) {
-            if (cand.openTagSpan.startOffset == postRemoveParentOffset) {
-                resolvedParentId = cand.id;
-                break;
-            }
-        }
-        if (resolvedParentId < 0) return false;
-        std::vector<std::int32_t> visChildren;
-        if (const auto* rp = working.GetElement(resolvedParentId)) {
-            for (const std::int32_t cid : rp->children) {
-                if (const auto* ch = working.GetElement(cid)) {
-                    const std::string cTag = ch->localName.empty() ? ch->rawName : ch->localName;
-                    if (!IsNonVisualXamlTag(cTag)) visChildren.push_back(cid);
-                }
-            }
-        }
-        if (!visChildren.empty()) {
-            if (!xaml_ops::WrapElementsInPlace(working, visChildren, "Grid", {}, 4u, nullptr)) {
-                return false;
-            }
-        }
-        std::int32_t gridId = resolvedParentId;
-        if (const auto* rp2 = working.GetElement(resolvedParentId)) {
-            for (const std::int32_t cid : rp2->children) {
-                if (const auto* ch = working.GetElement(cid)) {
-                    const std::string cTag = ch->localName.empty() ? ch->rawName : ch->localName;
-                    if (cTag == "Grid") {
-                        gridId = cid;
-                        break;
-                    }
-                }
-            }
-        }
-        const auto* gridEl = working.GetElement(gridId);
-        const std::size_t insIdx = gridEl ? gridEl->children.size() : 0u;
-        const std::string reindented = xaml_ops::ReindentSnippetForParentInsertion(
-            working, gridId, insIdx, normSnippet, 4u);
-        if (!xaml_ops::InsertChildAtIndexInPlace(working, gridId, insIdx, reindented, 4u, nullptr)) {
-            return false;
-        }
-        return session_.ApplySourcePatchFromDesigner(working.SourceText(), "Reparent XAML Element");
-    }
-
-    const std::size_t effInsertIdx = insertIndex < 0
-        ? newParent->children.size()
+    const auto& targetTag = newParent->localName;
+    const bool singleContent = IsSingleChildContainerTag(targetTag) || targetTag == "Window" ||
+        targetTag == "Page" || targetTag == "UserControl" || targetTag == "ControlTemplate" || targetTag == "DataTemplate";
+    if (!singleContent && !IsMultiChildPanelTag(targetTag)) return fail("The destination cannot contain visual children.");
+    const bool sameParent = oldParent == newParent;
+    const auto preIndex = insertIndex < 0 ? newParent->children.size()
         : std::min(static_cast<std::size_t>(insertIndex), newParent->children.size());
-
-    if (!xaml_ops::ReparentElementInPlace(
-            working, elemId, newParentId, effInsertIdx, normSnippet, 4u, nullptr)) {
-        return false;
+    auto postIndex = preIndex;
+    if (sameParent) {
+        const auto it = std::find(newParent->children.begin(), newParent->children.end(), elemId);
+        if (it == newParent->children.end()) return fail("Cannot resolve the current child position.");
+        const auto oldIndex = static_cast<std::size_t>(it - newParent->children.begin());
+        if (preIndex > oldIndex) --postIndex;
+        if (postIndex == oldIndex) return false; // Unchanged drop slot.
+    } else {
+        if (xaml_ops::NameScopeOf(dom, oldParent->id) != xaml_ops::NameScopeOf(dom, newParentId)) {
+            return fail("Move across XAML name scopes in source to preserve element references.");
+        }
+        auto oldNamespaces = InheritedXmlNamespaces(dom, oldParent->id);
+        auto newNamespaces = InheritedXmlNamespaces(dom, newParentId);
+        for (const auto& attr : el->attributes) {
+            if (attr.rawName == "xmlns" || attr.prefix == "xmlns") {
+                oldNamespaces.erase(attr.rawName);
+                newNamespaces.erase(attr.rawName); // Moves with the subtree, so it shadows either parent.
+            }
+        }
+        if (oldNamespaces != newNamespaces) return fail("The destination changes inherited XML namespace declarations.");
+        const auto* common = newParent;
+        while (common && !oldAncestors.count(common->id)) common = dom.GetElement(common->parentId);
+        for (auto* branch : {oldParent, newParent}) {
+            for (auto* p = branch; p && p != common; p = dom.GetElement(p->parentId)) {
+                if (HasReparentContextBoundary(dom, *p)) {
+                    return fail("Moving here could change inherited data, resources, styles, or XML context.");
+                }
+            }
+        }
+        if (HasAncestorReference(dom, *el)) {
+            return fail("Moving this subtree could change a binding that depends on its parent or siblings.");
+        }
+        if (singleContent) {
+            if (!TrimSv(newParent->innerText).empty() ||
+                dom.FindAttribute(newParentId, "Content") || dom.FindAttribute(newParentId, "Child") ||
+                HasAuthoredExpression(dom, newParentId, "Content") || HasAuthoredExpression(dom, newParentId, "Child")) {
+                return fail("The destination already has content. Move it first.");
+            }
+            for (auto child : newParent->children) {
+                if (const auto* node = dom.GetElement(child); node && !IsNonVisualXamlTag(node->localName)) {
+                    return fail("The destination accepts one visual child and already contains one.");
+                }
+            }
+        }
     }
 
-    const std::string movedName = GetElementNameAttr(dom, elemId);
-    if (!session_.ApplySourcePatchFromDesigner(working.SourceText(), "Reparent XAML Element")) {
-        return false;
+    // Keep the exact subtree bytes: reindentation can change significant
+    // whitespace inside a multiline value or under xml:space="preserve".
+    const auto span = el->fullSpan;
+    std::string snippet = dom.SourceText().substr(span.startOffset, span.Length());
+    if (!sameParent) {
+        // Margin/alignment apply to all supported parents and move verbatim.
+        // Container-specific layout values may be removed only if literal and
+        // leaving the container that interprets them, not when they are bindings.
+        aero::XamlDomDocument carried;
+        if (!aero::XamlDomDocument::Parse(snippet, carried, nullptr)) return fail("Cannot safely parse the moved XAML.");
+        const auto id = carried.RootElementId();
+        for (const char* key : {"Canvas.Left", "Canvas.Top", "Canvas.Right", "Canvas.Bottom",
+                                "Grid.Row", "Grid.Column", "Grid.RowSpan", "Grid.ColumnSpan", "DockPanel.Dock"}) {
+            const auto prop = std::string_view(key);
+            const auto owner = prop.substr(0u, prop.find('.'));
+            const bool leaving = oldParent->localName == owner && targetTag != owner;
+            const bool entering = oldParent->localName != owner && targetTag == owner;
+            const bool expression = HasAuthoredExpression(carried, id, key);
+            const bool attribute = carried.FindAttribute(id, key) != nullptr;
+            if ((leaving && expression) || (entering && (expression || attribute))) {
+                return fail("The drop would discard or activate an authored container layout property. Edit it in XAML first.");
+            }
+            if (leaving && attribute && !carried.RemoveAttributeInPlace(id, key)) {
+                return fail("Cannot safely convert the moved element's layout.");
+            }
+        }
+        snippet = carried.SourceText();
     }
-    if (!movedName.empty()) {
-        const std::int32_t newId = session_.Dom().FindElementByName(movedName);
-        if (newId >= 0) {
-            SelectElement(newId);
+
+    const auto insertion = xaml_ops::BuildInsertChildAtIndexPatch(dom, newParentId, preIndex, snippet);
+    if (!insertion) return fail("Cannot resolve the destination slot.");
+    if (insertion->replaceStart >= span.startOffset && insertion->replaceStart < span.endOffset) {
+        return fail("The drop overlaps the moved source.");
+    }
+    const auto parentOffset = newParent->openTagSpan.startOffset -
+        (span.endOffset <= newParent->openTagSpan.startOffset ? span.Length() : 0u);
+    const aero::XamlTextPatch removal{span.startOffset, span.Length(), {}};
+    auto next = aero::XamlDomDocument::ApplyPatches(dom.SourceText(), {removal, *insertion});
+    if (!session_.ApplySourcePatchFromDesigner(next, sameParent ? "Reorder XAML Element" : "Reparent XAML Element")) {
+        return fail("Cannot apply the drop to the current XAML document.");
+    }
+    for (const auto& parent : session_.Dom().Elements()) {
+        if (parent.openTagSpan.startOffset == parentOffset && postIndex < parent.children.size()) {
+            SelectElement(parent.children[postIndex]);
+            break;
         }
     }
     return true;
@@ -4642,8 +4979,8 @@ bool XamlDesignerController::RenameElementXName(
         return false;
     }
 
-    aero::XamlDomDocument working = dom;
     if (trimmed.empty()) {
+        aero::XamlDomDocument working = dom;
         bool removed = false;
         if (working.GetAttributeValue(elemId, "x:Name").has_value()) {
             removed = working.RemoveAttributeInPlace(elemId, "x:Name", nullptr) || removed;
@@ -4666,37 +5003,25 @@ bool XamlDesignerController::RenameElementXName(
         }
     }
 
-    // Prevent duplicate x:Name collisions in the same XAML document
-    const std::int32_t collisionId = dom.FindElementByName(trimmed);
-    if (collisionId >= 0 && collisionId != elemId) {
-        return false;
-    }
+    const auto scopeId = xaml_ops::NameScopeOf(dom, elemId);
+    std::vector<aero::XamlTextPatch> patches;
+    const bool hadPlainNameOnly = !dom.FindAttribute(elemId, "x:Name") && dom.FindAttribute(elemId, "Name");
+    const auto rename = dom.BuildSetAttributePatch(elemId, hadPlainNameOnly ? "Name" : "x:Name", trimmed);
+    if (!rename) return false;
+    patches.push_back(*rename);
 
-    const bool hadPlainNameOnly =
-        !working.GetAttributeValue(elemId, "x:Name").has_value() &&
-        working.GetAttributeValue(elemId, "Name").has_value();
-    const char* targetAttr = hadPlainNameOnly ? "Name" : "x:Name";
-    if (!working.SetAttributeInPlace(elemId, targetAttr, trimmed, nullptr)) {
-        return false;
-    }
-
-    // Keep Storyboard.TargetName & Trigger/VSM Setter TargetName synchronized on rename
-    if (!oldName.empty()) {
-        const std::size_t elemCount = working.Elements().size();
-        for (std::size_t idx = 0u; idx < elemCount; ++idx) {
-            const std::int32_t nid = static_cast<std::int32_t>(idx);
-            if (const auto stn = working.GetAttributeValue(nid, "Storyboard.TargetName");
-                stn.has_value() && *stn == oldName) {
-                (void)working.SetAttributeInPlace(nid, "Storyboard.TargetName", trimmed, nullptr);
-            }
-            if (const auto tn = working.GetAttributeValue(nid, "TargetName");
-                tn.has_value() && *tn == oldName) {
-                (void)working.SetAttributeInPlace(nid, "TargetName", trimmed, nullptr);
-            }
+    for (const auto& node : dom.Elements()) {
+        if (xaml_ops::NameScopeOf(dom, node.id) != scopeId) continue;
+        if (node.id != elemId && (dom.GetAttributeValue(node.id, "x:Name") == trimmed ||
+                                  dom.GetAttributeValue(node.id, "Name") == trimmed)) {
+            return false;
         }
+        if (!oldName.empty()) AppendRenameReferences(dom, node, oldName, trimmed, patches);
     }
 
-    return session_.ApplySourcePatchFromDesigner(working.SourceText(), "Rename Element x:Name");
+    // All offsets refer to one immutable document, and undo restores it in one step.
+    return session_.ApplySourcePatchFromDesigner(
+        aero::XamlDomDocument::ApplyPatches(dom.SourceText(), std::move(patches)), "Rename Element x:Name");
 }
 
 } // namespace aero_studio

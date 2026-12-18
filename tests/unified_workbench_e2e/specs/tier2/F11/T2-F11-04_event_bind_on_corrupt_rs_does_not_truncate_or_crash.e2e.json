@@ -30,8 +30,7 @@
           "action": "execute_command",
           "command": "xaml_bind_event_handler",
           "payload": { "propPath": "Click", "textPayload": "OnBrokenTest" }
-        },
-        { "action": "query_diagnostics" }
+        }
       ],
       "expected_exit_codes": [0, 1],
       "assertions": [

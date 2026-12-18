@@ -1,6 +1,7 @@
 #pragma once
 
 #include "aero/app/AeroAppHost.hpp"
+#include "aero_engine/runtime/HudGamepad.hpp"
 #include "aero_studio/bridge/ISchemaInspector.hpp"
 #include "aero_studio/bridge/IViewportSurfaceBridge.hpp"
 #include "aero_studio/bridge/SharedMemoryProtocol.hpp"
@@ -10,6 +11,7 @@
 #include "realscript/game/GameScripting.h"
 #include "realscript/game/GameplayMetadata.h"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -84,6 +86,33 @@ struct LiveRuntimeEntityNode {
     }
 };
 
+// A native visual instance is not its authored XAML name or a scene entity.
+struct LiveXamlVisualNode {
+    aero::VisualNodeId id{};
+    int depth = 0;
+    std::string name;
+    std::string kind;
+    bool hitTestVisible = false;
+    float width = 0.0f;
+    float height = 0.0f;
+    int sourceLine = 0;
+    int sourceColumn = 0;
+    std::string runtimeSummary;
+};
+
+// Viewport-normalized drawing data and current native focus, for a read-only
+// Studio adorner. A zero world means the sandbox cannot be inspected.
+struct LiveXamlFocusGraph {
+    std::uint64_t world = 0;
+    std::string nodes;
+    std::string links;
+    std::string current;
+    // Direction status: dash = no proven edge, A = authored/unresolved,
+    // B = wired but blocked by native flags, R = wired/eligible.
+    std::string directions;
+    bool limited = false;
+};
+
 struct LiveRuntimeInspectData {
     std::uint64_t entityId = 0u;
     std::string name;
@@ -117,9 +146,13 @@ public:
         std::string_view xamlText,
         std::string* outError = nullptr) = 0;
 
+    void PollHudGamepads(bool active);
+    virtual void SendGamepadButton(std::uint32_t, aero::GamepadButton, bool) {}
     virtual void SendPointerEvent(const ViewportInputEvent& ev) { (void)ev; }
     virtual void SendInputAction(std::string_view action, bool pressed) { (void)action; (void)pressed; }
-    virtual void SendInputKey(std::uint16_t aeroKeyCode, bool pressed) { (void)aeroKeyCode; (void)pressed; }
+    virtual void SendInputKey(std::uint16_t aeroKeyCode, bool pressed, std::uint8_t modifiers = 0u) {
+        (void)aeroKeyCode; (void)pressed; (void)modifiers;
+    }
 
     [[nodiscard]] virtual IViewportSurfaceBridge* PreviewViewportBridge() noexcept { return nullptr; }
     [[nodiscard]] virtual std::vector<RuntimeLogItem> DrainLogs() = 0;
@@ -132,6 +165,8 @@ public:
         (void)debugger;
         return false;
     }
+protected:
+    aero_bridge::HudGamepadEdges hudGamepads_;
 };
 
 // Built-in pure UI + RealScript interactive Play Mode sandbox (User Decision A3).
@@ -183,7 +218,8 @@ public:
 
     void SendPointerEvent(const ViewportInputEvent& ev) override;
     void SendInputAction(std::string_view action, bool pressed) override;
-    void SendInputKey(std::uint16_t aeroKeyCode, bool pressed) override;
+    void SendGamepadButton(std::uint32_t index, aero::GamepadButton button, bool down) override;
+    void SendInputKey(std::uint16_t aeroKeyCode, bool pressed, std::uint8_t modifiers = 0u) override;
 
     [[nodiscard]] IViewportSurfaceBridge* PreviewViewportBridge() noexcept override { return this; }
     [[nodiscard]] std::vector<RuntimeLogItem> DrainLogs() override;
@@ -192,6 +228,17 @@ public:
     [[nodiscard]] std::optional<realscript::game::InspectorTypeSchema> GetScriptInspectorSchema(
         std::string_view canonicalTypeName) const override;
     bool AttachDebugger(ScriptDebuggerSession& debugger) override;
+
+    // Standalone-only. The external runtime SPI has no XAML visual identity.
+    [[nodiscard]] std::uint64_t LiveXamlWorldId() const noexcept;
+    [[nodiscard]] LiveXamlFocusGraph SnapshotXamlFocusGraph() const;
+    [[nodiscard]] std::vector<LiveXamlVisualNode> SnapshotLiveXaml(std::size_t precisionLimit = 320) const;
+    [[nodiscard]] std::optional<LiveXamlVisualNode> InspectLiveXaml(
+        std::uint64_t world, aero::VisualNodeId id) const;
+    [[nodiscard]] std::optional<LiveXamlVisualNode> PickLiveXaml(
+        std::uint64_t world, float normX, float normY);
+    [[nodiscard]] const std::string& MountedXamlPath() const noexcept { return mountedXamlPath_; }
+    [[nodiscard]] const std::string& MountedXamlText() const noexcept { return mountedXamlText_; }
 
     // Access to isolated sandbox host & script VM for tests / snapshots
     [[nodiscard]] aero::AeroAppHost* SandboxUiHost() noexcept { return sandboxHost_.get(); }
@@ -222,7 +269,10 @@ private:
     bool BuildSandboxCompileInput(
         aero::AeroV3CompileInput& outInput,
         std::string& outEffectiveXaml,
-        std::string& outCacheKey) const;
+        std::string& outCacheKey,
+        std::string* outAuthoredXaml = nullptr) const;
+    [[nodiscard]] aero::Point SandboxPointer(float normX, float normY) const noexcept;
+    void IndexMountedXamlSource();
     bool RebuildSandboxUi(std::string* outError = nullptr);
     bool AttachSandboxUiDebugger();
     void ExecuteSandboxFrame(std::function<void()> operation);
@@ -264,6 +314,17 @@ private:
     std::vector<std::pair<std::uint64_t, std::string>> trackedVmComponents_;
     std::unordered_map<std::string, std::string> lastSyncedVmValues_;
 
+    struct LiveXamlOrigin {
+        aero::VisualNodeId id{};
+        aero::ObjectRef owner{};
+        int line = 0;
+        int column = 0;
+        std::string tabIndex;
+        std::array<bool, 4> authoredXYFocus{};
+    };
+    std::string mountedXamlPath_;
+    std::string mountedXamlText_;
+    std::vector<LiveXamlOrigin> liveXamlOrigins_;
     std::unique_ptr<aero::AeroAppHost> sandboxHost_;
     ScriptDebuggerSession* debuggerSession_ = nullptr;
     std::shared_ptr<realscript::debug::DebugController> uiDebugController_;
@@ -311,6 +372,10 @@ public:
 
     void DisconnectAndTerminate() noexcept;
     [[nodiscard]] bool IsConnected() const noexcept { return connected_; }
+    [[nodiscard]] bool SupportsHudKeyboard() const noexcept { return connected_ && supportsHudKeyboard_; }
+    void SendGamepadButton(std::uint32_t index, aero::GamepadButton button, bool down) override;
+    void SendInputKey(std::uint16_t aeroKeyCode, bool pressed, std::uint8_t modifiers = 0u) override;
+    void ReleaseInputKeys();
     [[nodiscard]] const std::string& RemoteEngineName() const noexcept { return remoteEngineName_; }
     [[nodiscard]] const std::string& RemoteRhiBackend() const noexcept { return remoteRhiBackend_; }
     [[nodiscard]] bool HasZeroCopyDxgiShare() const noexcept { return sharedD3dSrv_ != nullptr; }
@@ -464,6 +529,8 @@ private:
     bool hasLastPiePos_ = false;
     int heldButtons_ = 0;
 
+    bool supportsHudKeyboard_ = false;
+    bool supportsHudGamepad_ = false;
     std::string remoteEngineName_;
     std::string remoteRhiBackend_;
     std::string remoteAmbientStubs_;
